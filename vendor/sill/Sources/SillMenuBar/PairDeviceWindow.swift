@@ -229,7 +229,7 @@ struct PairDeviceView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: AppShareDesign.Layout.iconGap) {
-            Image(nsImage: StatusGlyph.image(.streaming))
+            Image(nsImage: StatusGlyph.brandMark)
                 .resizable()
                 .renderingMode(.template)
                 .aspectRatio(contentMode: .fit)

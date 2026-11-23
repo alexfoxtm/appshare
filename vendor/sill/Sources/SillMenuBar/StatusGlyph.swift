@@ -99,12 +99,18 @@ extension VerticalAlignment {
     static let appShareControlCenter = VerticalAlignment(ControlCenter.self)
 }
 
-/// An offset pair of windows, drawn as a template so the menu bar supplies its own foreground.
+/// The AppShare mark, drawn as a template so the menu bar supplies the foreground.
+/// Paths are the mark in `assets/appshare-logo.svg` and `assets/icon.svg`: the back window is the
+/// open path that stops short of the front window, and the arrow is `M30.5 37H43.5 M38.5 32L43.5 37 38.5 42`.
 enum StatusGlyph {
     enum State: Equatable, CaseIterable { case idle, connected, streaming, attention }
 
     /// 18 pt tall: 16 pt of drawing and a point above and below, like the system's own items.
     static let size = NSSize(width: 21, height: 18)
+
+    /// The plain brand mark (both windows outlined, arrow in the front window). Headers use this.
+    /// The menu bar uses `image(_:)` so a connected or streaming session can fill the front window.
+    static var brandMark: NSImage { image(.idle) }
 
     static let symbolFallback: NSImage? = {
         let image = NSImage(systemSymbolName: "macbook.and.ipad", accessibilityDescription: AppModel.displayName)
@@ -123,42 +129,94 @@ enum StatusGlyph {
         return image
     }
 
+    /// Stroke 3.5 in the logo's path space is 1.45 pt in this image. The path's centre is (31.5, 32).
+    private static let stroke: CGFloat = 1.45
+    private static let unit: CGFloat = stroke / 3.5
+    /// Front-window fill when a viewer is connected and nothing is streaming.
+    private static let connectedFill: CGFloat = 0.45
+
+    private static func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        CGPoint(x: size.width / 2 + (x - 31.5) * unit, y: size.height / 2 + (y - 32) * unit)
+    }
+
+    private struct Mark {
+        var back: CGPath
+        var front: CGPath
+        var arrow: CGPath
+        var frontBounds: CGRect
+    }
+
+    private static func mark() -> Mark {
+        let back = CGMutablePath()
+        back.move(to: pt(18, 37))
+        back.addLine(to: pt(17, 37))
+        back.addQuadCurve(to: pt(13, 33), control: pt(13, 37))
+        back.addLine(to: pt(13, 19))
+        back.addQuadCurve(to: pt(17, 15), control: pt(13, 15))
+        back.addLine(to: pt(36, 15))
+        back.addQuadCurve(to: pt(40, 19), control: pt(40, 15))
+
+        let origin = pt(24, 25)
+        let far = pt(50, 49)
+        let bounds = CGRect(x: origin.x, y: origin.y, width: far.x - origin.x, height: far.y - origin.y)
+        let radius = 4 * unit
+        let front = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+        let arrow = CGMutablePath()
+        arrow.move(to: pt(30.5, 37))
+        arrow.addLine(to: pt(43.5, 37))
+        arrow.move(to: pt(38.5, 32))
+        arrow.addLine(to: pt(43.5, 37))
+        arrow.addLine(to: pt(38.5, 42))
+        return Mark(back: back, front: front, arrow: arrow, frontBounds: bounds)
+    }
+
     private static func draw(_ state: State, in ctx: CGContext) {
-        let back = CGRect(x: 2.5, y: 2.0, width: 13, height: 10.5)
-        let front = CGRect(x: 6.0, y: 5.5, width: 12.5, height: 10.5)
-        let backWindow = CGPath(roundedRect: back, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil)
-        let frontWindow = CGPath(roundedRect: front, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil)
+        let mark = mark()
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.setStrokeColor(NSColor.black.cgColor)
-        ctx.setLineWidth(1.45)
-        ctx.addPath(backWindow)
-        ctx.strokePath()
-        ctx.setBlendMode(.clear)
-        ctx.addPath(frontWindow)
-        ctx.fillPath()
-        ctx.setBlendMode(.normal)
-        ctx.addPath(frontWindow)
+        ctx.setLineWidth(stroke)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addPath(mark.back)
         ctx.strokePath()
 
         switch state {
-        case .idle: break
-        case .connected:
-            ctx.fillEllipse(in: CGRect(x: front.midX - 1.45, y: front.midY - 1.45, width: 2.9, height: 2.9))
-        case .streaming:
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.move(to: CGPoint(x: 9.4, y: 10.75))
-            ctx.addLine(to: CGPoint(x: 15.1, y: 10.75))
-            ctx.move(to: CGPoint(x: 12.8, y: 8.45))
-            ctx.addLine(to: CGPoint(x: 15.1, y: 10.75))
-            ctx.addLine(to: CGPoint(x: 12.8, y: 13.05))
+        case .idle, .attention:
+            ctx.addPath(mark.front)
             ctx.strokePath()
-        case .attention:
-            let dot = CGRect(x: 15.5, y: 11.5, width: 5.0, height: 5.0)
+            ctx.addPath(mark.arrow)
+            ctx.strokePath()
+        case .connected, .streaming:
+            let alpha: CGFloat = state == .connected ? connectedFill : 1
+            ctx.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+            ctx.addPath(mark.front)
+            ctx.fillPath()
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.addPath(mark.front)
+            ctx.strokePath()
+            // The arrow is a hole, so the menu bar shows through the filled window.
             ctx.setBlendMode(.clear)
-            ctx.fillEllipse(in: dot.insetBy(dx: -1.15, dy: -1.15))
+            ctx.addPath(mark.arrow)
+            ctx.strokePath()
             ctx.setBlendMode(.normal)
-            ctx.fillEllipse(in: dot)
         }
+        if state == .attention { drawAttentionDot(on: mark.frontBounds, in: ctx) }
+    }
+
+    /// The existing knocked-out dot, on the front window's lower-right and clear of the arrow.
+    private static func drawAttentionDot(on front: CGRect, in ctx: CGContext) {
+        let diameter: CGFloat = 5
+        let halo: CGFloat = 1.15
+        let radius = diameter / 2
+        var center = CGPoint(x: front.maxX, y: front.maxY)
+        if center.y > size.height - radius - 0.2 { center.y = size.height - radius - 0.2 }
+        if center.x > size.width - radius - 0.2 { center.x = size.width - radius - 0.2 }
+        let dot = CGRect(x: center.x - radius, y: center.y - radius, width: diameter, height: diameter)
+        ctx.setBlendMode(.clear)
+        ctx.fillEllipse(in: dot.insetBy(dx: -halo, dy: -halo))
+        ctx.setBlendMode(.normal)
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fillEllipse(in: dot)
     }
 }

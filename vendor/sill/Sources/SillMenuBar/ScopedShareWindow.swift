@@ -252,7 +252,7 @@ private struct ScopedShareLayout<Source: View, Recipient: View>: View {
         // Glyph and both pop-ups share one centre line; the labels above the pop-ups don't move it.
         HStack(alignment: .appShareControlCenter, spacing: AppShareDesign.Space.md) {
             endpoint("Mac window", image: "macwindow") { source }
-            Image(nsImage: StatusGlyph.image(.streaming))
+            Image(nsImage: StatusGlyph.brandMark)
                 .resizable()
                 .renderingMode(.template)
                 .aspectRatio(contentMode: .fit)
