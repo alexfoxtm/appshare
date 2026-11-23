@@ -3,6 +3,7 @@ import StreamProtocol
 import AppKit
 import ApplicationServices
 import Carbon
+import os
 import ScreenCaptureKit
 
 /// Milestone 3's fallback scaling: instead of a virtual display per device, resize the real window
@@ -14,6 +15,7 @@ import ScreenCaptureKit
 /// second per call, not the host.
 @MainActor
 final class WindowSizer {
+    private static let log = Logger(subsystem: "dev.appshare.mac", category: "session")
     /// AX refuses everything while the host is untrusted; say so once, not on every viewport.
     private var warnedUntrusted = false
 
@@ -59,13 +61,16 @@ final class WindowSizer {
     /// match `scopedElement` made, never a looser one). Same answers as `resize`.
     func fit(_ ax: AXUIElement, of window: SCWindow, to size: CGSize) -> Fit? {
         guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
-        AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetMessagingTimeout(ax, Self.restoreTimeout)
         // The frame before is read in the sequence: the AX frame is live; the SCWindow's (the fallback)
         // can be two seconds stale.
         let p = Placement(windowID: window.windowID, pid: pid, element: ax, originalFrame: .null,
                           appName: window.owningApplication?.applicationName ?? "?", title: window.title ?? "")
         var windows = AXWindows(sizer: self)
-        switch WindowRestore.fit(p, to: size, fallback: Self.liveBounds(of: window.windowID) ?? window.frame, on: &windows) {
+        let result = Self.withEnhancedUISuspended(pid: pid) {
+            WindowRestore.fit(p, to: size, fallback: Self.liveBounds(of: window.windowID) ?? window.frame, on: &windows)
+        }
+        switch result {
         case .fullScreen:
             print("Window sizing: \(windows.name(p)) is full screen; not resizing.")
             return nil
@@ -76,6 +81,26 @@ final class WindowSizer {
             if timedOut { print("Window sizing: \(windows.name(p)) did not answer the size in time; if it takes it later, it still goes back.") }
             return Fit(placement: p.homed(at: before), after: after)
         }
+    }
+
+    /// Electron, Chromium, and Safari can silently ignore or clamp `AXPosition`/`AXSize` writes
+    /// while `AXEnhancedUserInterface` is enabled. Temporarily suspend it around geometry writes
+    /// and restore its prior value afterward (matching macOS window managers such as Rectangle).
+    @discardableResult
+    private static func withEnhancedUISuspended<T>(pid: pid_t, restoreAfter: Bool = true, _ body: () -> T) -> T {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var raw: CFTypeRef?
+        let wasEnhanced = AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &raw) == .success
+            && (raw as? Bool) == true
+        if wasEnhanced {
+            _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
+        let result = body()
+        if wasEnhanced && restoreAfter {
+            _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+        return result
     }
 
     /// WindowRestore's reads and writes through Accessibility (a fit, a fitted window's way back),
@@ -475,26 +500,33 @@ final class WindowSizer {
     /// real display: if its original display has gone meanwhile, it is nudged onto the main one.
     @discardableResult
     func restore(_ p: Placement) -> Bool {
+        let cgBefore = Self.liveBounds(of: p.windowID)
         var active = p
-        var err = move(active, to: active.originalFrame)
-        if err == .invalidUIElement || err == .cannotComplete {
-            guard let live = Self.liveBounds(of: p.windowID) else { return true }
-            if let fresh = Self.axWindow(pid: p.pid, frame: live) {
-                active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
-                                   originalFrame: p.originalFrame, appName: p.appName, title: p.title)
+        let err = Self.withEnhancedUISuspended(pid: p.pid, restoreAfter: false) { () -> AXError in
+            var e = move(active, to: active.originalFrame)
+            if e == .invalidUIElement || e == .cannotComplete {
+                guard let live = Self.liveBounds(of: p.windowID) else { return .success }
+                if let fresh = Self.axWindow(pid: p.pid, frame: live) {
+                    active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
+                                       originalFrame: p.originalFrame, appName: p.appName, title: p.title)
+                }
+                e = move(active, to: active.originalFrame)
             }
-            err = move(active, to: active.originalFrame)
+            // Electron/Chromium windows can clamp an expanding size against the current origin on the
+            // first pass or apply size asynchronously; verify read-back and apply one clean follow-up.
+            if e == .success,
+               let after = Self.frame(of: active.element),
+               !WindowRestore.same(after, active.originalFrame) {
+                _ = Self.set(active.element, position: active.originalFrame.origin)
+                _ = Self.set(active.element, size: active.originalFrame.size)
+                _ = Self.set(active.element, position: active.originalFrame.origin)
+            }
+            return e
         }
-        // Electron/Chromium windows can clamp an expanding size against the current origin on the
-        // first pass or apply size asynchronously; verify read-back and apply one clean follow-up.
-        if err == .success,
-           let after = Self.frame(of: active.element),
-           !WindowRestore.same(after, active.originalFrame) {
-            _ = Self.set(active.element, position: active.originalFrame.origin)
-            _ = Self.set(active.element, size: active.originalFrame.size)
-            _ = Self.set(active.element, position: active.originalFrame.origin)
-        }
-        if let live = Self.liveBounds(of: p.windowID), !Self.onAnyScreen(live),
+        let axAfter = Self.frame(of: active.element)
+        let cgAfter = Self.liveBounds(of: p.windowID)
+        Self.log.notice("restore.apply win=\(p.windowID) err=\(err.rawValue) target=\(WindowRestore.text(p.originalFrame), privacy: .public) cgBefore=\(cgBefore.map(WindowRestore.text) ?? "nil", privacy: .public) axAfter=\(axAfter.map(WindowRestore.text) ?? "nil", privacy: .public) cgAfter=\(cgAfter.map(WindowRestore.text) ?? "nil", privacy: .public)")
+        if let live = cgAfter, !Self.onAnyScreen(live),
            let area = Self.visibleArea(around: CGDisplayBounds(CGMainDisplayID())) {
             // The original display was unplugged while the window was away: keep it reachable.
             let origin = WindowRestore.keep(live, in: area)

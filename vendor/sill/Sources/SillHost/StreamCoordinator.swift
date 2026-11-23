@@ -3662,19 +3662,40 @@ package final class StreamCoordinator {
     @discardableResult
     private func restoreFits(keeping keep: CGWindowID?) -> Bool {
         let entryCount = fits.entries.count
+        var placementsByID: [CGWindowID: WindowSizer.Placement] = [:]
+        for (id, entry) in fits.entries where id != keep {
+            placementsByID[id] = entry.handle
+        }
         var windows = WindowSizer.AXWindows(sizer: sizer)
         var putBack = false
         let results = fits.restore(keeping: keep, staged: stage.placement?.windowID, on: &windows)
+        var verifyTargets: [(WindowSizer.Placement, CGRect)] = []
         for s in results {
-            if case .restore = s.decision {
+            if case .restore(let targetFrame, _) = s.decision {
                 Stats.shared.bump(s.done ? "win.restored" : "win.restoreFailed")
                 putBack = putBack || s.done
+                if let placement = placementsByID[s.id] {
+                    verifyTargets.append((placement.homed(at: targetFrame), targetFrame))
+                }
             }
             if let line = s.line { print(line) }
             sessionLog.notice("restoreFits.item win=\(s.id) decision=\(String(describing: s.decision), privacy: .public) done=\(s.done)")
         }
         if entryCount > 0 || !results.isEmpty {
             sessionLog.notice("restoreFits.done entries=\(entryCount) restored=\(putBack)")
+        }
+        if !verifyTargets.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard let self, self.scopedShare == nil, self.backgroundHold == nil else { return }
+                for (placement, targetFrame) in verifyTargets {
+                    guard let live = WindowSizer.liveBounds(of: placement.windowID) else { continue }
+                    if !WindowRestore.same(live, targetFrame) {
+                        self.sessionLog.notice("restoreFits.retry win=\(placement.windowID) live=\(WindowRestore.text(live), privacy: .public) target=\(WindowRestore.text(targetFrame), privacy: .public)")
+                        _ = self.sizer.restore(placement)
+                    }
+                }
+            }
         }
         return putBack
     }

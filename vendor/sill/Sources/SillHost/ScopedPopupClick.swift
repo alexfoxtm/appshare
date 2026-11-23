@@ -227,17 +227,18 @@ enum ScopedPopupClick {
     }
 }
 
-/// The down/up pair `LiveDividerSink.post` sends for `.down` and `.up`: a private event source,
-/// click count 1, the shared window stamped on the event.
+/// Posts a real HID-level left click at `point` after `ScopedAXActions.pointerClick` has proved
+/// all 12 security gates (frontmost app, focused window, strictly inside window, uncovered by any
+/// other window, system-wide AX hit matches `pid`, unprotected target inside `window`).
 ///
-/// Chromium drops that pair when it is delivered with `postToPid` (the page never sees
-/// pointerdown). The same events posted to the session tap arrive as a trusted click. The caller
-/// has already proved this process is frontmost, this window is focused, and `point` is inside it
-/// and uncovered, so the session event lands on the shared window.
+/// Chromium/Electron drops `postToPid` clicks on Radix menus and ignores `.cgSessionEventTap`
+/// clicks when HID tracking state has not moved to `point`. Using `.hidSystemState` +
+/// `.mouseEventNumber = 0` + `.cghidEventTap` matches `InputInjector` so WindowServer updates
+/// cursor tracking and delivers authentic `pointerenter` / `pointerdown` / `pointerup` / `click`.
 enum ScopedPopupClickPoster {
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint) -> Bool {
-        guard pid > 0 else { return false }
-        let source = CGEventSource(stateID: .privateState)
+        guard pid > 0, windowID > 0 else { return false }
+        let source = CGEventSource(stateID: .hidSystemState)
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(1)
         func send(_ type: CGEventType, clickState: Int64? = nil) -> Bool {
@@ -246,18 +247,14 @@ enum ScopedPopupClickPoster {
             if let clickState {
                 event.setIntegerValueField(.mouseEventClickState, value: clickState)
             }
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
-            event.post(tap: .cgSessionEventTap)
+            event.setIntegerValueField(.mouseEventNumber, value: 0)
+            event.post(tap: .cghidEventTap)
             return true
         }
-        // Deliver mouseMoved first so Chromium/Electron updates hit-test & hover state on the
-        // target control, then space down/up slightly so Radix pointerdown/click handlers fire
-        // reliably on the very first tap.
         _ = send(.mouseMoved)
-        Thread.sleep(forTimeInterval: 0.012)
+        Thread.sleep(forTimeInterval: 0.015)
         guard send(.leftMouseDown, clickState: 1) else { return false }
-        Thread.sleep(forTimeInterval: 0.018)
+        Thread.sleep(forTimeInterval: 0.020)
         return send(.leftMouseUp, clickState: 1)
     }
 }

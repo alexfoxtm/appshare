@@ -225,6 +225,8 @@ class MainActivity : Activity() {
     private var resumeGraceUntil = 0L
     private var resumeOverlayClear: Runnable? = null
     private var backgroundHoldTimeout: Runnable? = null
+    private var deferredNetworkStart: Runnable? = null
+    private var pendingNetworkMac: PairedMac? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
     private var waitingFor: Connection? = null
@@ -237,7 +239,12 @@ class MainActivity : Activity() {
         store = Store(this)
         hub = EmbeddedHub.get(this)
         hub.attach(this, ::onAccount, ::openLogin)
-        discovery = Discovery(this) { macs -> found = macs; renderList(); reconnectIfRegistered() }
+        discovery = Discovery(this) { macs ->
+            found = macs
+            if (hasNearbyPairedMac()) cancelDeferredNetworkStart()
+            renderList()
+            reconnectIfRegistered()
+        }
         buildConnectScreen()
         setContentView(connectRoot)
         work.execute {
@@ -276,7 +283,9 @@ class MainActivity : Activity() {
         mic?.setInForeground(true)
         finishMicPermission()
         renderMic()
-        hub.pollNow()
+        if (netSnap.state != "stopped" || returning == Cover.AUTH || !isOnWifi() || current?.nodeId != null) {
+            hub.pollNow()
+        }
         if (returning == Cover.AUTH) hub.browserReturned()
         tryRedeem()
         resumeEmbeddedIfReady()
@@ -338,6 +347,46 @@ class MainActivity : Activity() {
         backgroundHoldSince = 0L
     }
 
+    private fun isOnWifi(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun hasNearbyPairedMac(): Boolean {
+        val paired = store.pairedMacs()
+        return found.any { matchPaired(it, paired) != null }
+    }
+
+    private fun cancelDeferredNetworkStart() {
+        deferredNetworkStart?.let { main.removeCallbacks(it) }
+        deferredNetworkStart = null
+    }
+
+    /**
+     * Keep Tailscale/AppShare Network off on launch while on Wi-Fi so direct LAN discovery is
+     * used first. If no nearby paired Mac is detected on Wi-Fi within 3.5 s (or if the phone is
+     * on cellular / resuming a Tailscale session / signing in), bring Tailscale up as an option.
+     */
+    private fun startNetworkIfNeeded(immediate: Boolean = false) {
+        cancelDeferredNetworkStart()
+        val needsNow = immediate || !isOnWifi() || current?.nodeId != null || armedQr != null ||
+            cover == Cover.AUTH || netSnap.state != "stopped"
+        if (needsNow) {
+            hub.foreground()
+            return
+        }
+        if (hasNearbyPairedMac()) return
+        val check = Runnable {
+            deferredNetworkStart = null
+            if (!inForeground || stopped || session != null || connectPending) return@Runnable
+            if (!hasNearbyPairedMac()) hub.foreground()
+        }
+        deferredNetworkStart = check
+        main.postDelayed(check, 3_500L)
+    }
+
     override fun onStart() {
         super.onStart()
         val hadBackgroundHold = backgroundHoldSince > 0L
@@ -349,7 +398,7 @@ class MainActivity : Activity() {
         lookingSince = System.currentTimeMillis()
         main.postDelayed({ renderList() }, 3500)
         discovery.start()
-        hub.foreground()
+        startNetworkIfNeeded()
         val live = session
         if (hadBackgroundHold && !holdValid) {
             resumeOnStart = false
@@ -395,6 +444,8 @@ class MainActivity : Activity() {
             return
         }
         stopped = true
+        cancelDeferredNetworkStart()
+        pendingNetworkMac = null
         clearOffer()
         discovery.stop()
         if ((session != null || connectPending) && !userEnded) {
@@ -575,7 +626,9 @@ class MainActivity : Activity() {
                 available = !unavailable,
                 onTap = {
                     if (!busy) {
-                        if (onlineNode != null) startEmbedded(mac, onlineNode, explicit = true) else tapPaired(mac)
+                        // Prefer direct Wi-Fi first via tapPaired (which falls back to Tailscale if
+                        // no direct Wi-Fi path is reachable or when on cellular).
+                        tapPaired(mac)
                     }
                 },
                 onForget = { confirmForget(mac) },
@@ -966,6 +1019,13 @@ class MainActivity : Activity() {
         renderList()
         tryRedeem()
         if (inForeground && !stopped) {
+            if (snap.state == "running") {
+                val pending = pendingNetworkMac
+                if (pending != null && session == null && !busy) {
+                    pendingNetworkMac = null
+                    savedMac(pending)?.let { routeSaved(it, reportUnavailable = true) }
+                }
+            }
             resumeEmbeddedIfReady()
             considerAuto()
         }
@@ -986,6 +1046,7 @@ class MainActivity : Activity() {
 
     private fun requestNetworkLogin() {
         loginCancelled = false
+        startNetworkIfNeeded(immediate = true)
         hub.requestLogin()
     }
 
@@ -1382,6 +1443,17 @@ class MainActivity : Activity() {
     }
 
     private fun routeSaved(mac: PairedMac, reportUnavailable: Boolean): Boolean {
+        if (netSnap.state == "stopped") {
+            startNetworkIfNeeded(immediate = true)
+            val node = mac.nodeID?.takeIf { EmbeddedIds.isStable(it) }
+            if (node != null) {
+                startEmbedded(mac, node, explicit = true)
+            } else {
+                pendingNetworkMac = mac
+                setStatus("Starting AppShare Network…")
+            }
+            return true
+        }
         val plan = AppShareRoute.pairedNetwork(mac.nodeID, netSnap)
         when (plan.plan) {
             Plan.EMBEDDED -> plan.nodeId?.let { startEmbedded(mac, it, explicit = true) }
@@ -1492,6 +1564,9 @@ class MainActivity : Activity() {
 
     private fun considerAuto() {
         if (!inForeground || stopped || busy || session != null || autoHold || streamView != null || armedQr != null) return
+        // Never auto-connect over Tailscale while on Wi-Fi or when a direct LAN Mac is visible:
+        // Tailscale is only an automatic path when off Wi-Fi (e.g. cellular/5G) or chosen on fallback.
+        if (isOnWifi() || hasNearbyPairedMac()) return
         if (netSnap.state != "running" || reconnectAttempt > 0) return
         val online = netSnap.peers.filter { it.online }
         val paired = store.pairedMacs().filter { mac ->

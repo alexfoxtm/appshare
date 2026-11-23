@@ -283,8 +283,10 @@ final class ScopedAXActions {
             return refusal
         }
         guard allowsAction() else { return .denied }
+        let role = access.readString(target, kAXRoleAttribute) ?? "?"
+        let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point)
-        popupLog.notice("popup.click posted=\(posted)")
+        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) pt=(\(Int(point.x)),\(Int(point.y)))")
         return posted ? nil : .denied
     }
 
@@ -736,6 +738,10 @@ struct ScopedAXAccess {
         var value: CFTypeRef?
         guard prepare(node), AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
         return value
+    }
+
+    func readString(_ node: AXUIElement, _ attribute: String) -> String? {
+        read(node, attribute) as? String
     }
 
     func flag(_ node: AXUIElement, _ attribute: String) -> Bool? {
