@@ -227,6 +227,7 @@ class MainActivity : Activity() {
     private var backgroundHoldTimeout: Runnable? = null
     private var deferredNetworkStart: Runnable? = null
     private var pendingNetworkMac: PairedMac? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
     private var waitingFor: Connection? = null
@@ -387,6 +388,45 @@ class MainActivity : Activity() {
         main.postDelayed(check, 3_500L)
     }
 
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                if (!wifi) {
+                    main.post {
+                        if (inForeground && !stopped && session == null && !connectPending &&
+                            netSnap.state == "stopped" && hub.isAccountEnabled()) {
+                            startNetworkIfNeeded(immediate = true)
+                        }
+                    }
+                }
+            }
+            override fun onLost(network: android.net.Network) {
+                main.post {
+                    if (inForeground && !stopped && session == null && !connectPending &&
+                        !isOnWifi() && netSnap.state == "stopped" && hub.isAccountEnabled()) {
+                        startNetworkIfNeeded(immediate = true)
+                    }
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
+
     override fun onStart() {
         super.onStart()
         val hadBackgroundHold = backgroundHoldSince > 0L
@@ -398,6 +438,7 @@ class MainActivity : Activity() {
         lookingSince = System.currentTimeMillis()
         main.postDelayed({ renderList() }, 3500)
         discovery.start()
+        registerNetworkCallback()
         startNetworkIfNeeded()
         val live = session
         if (hadBackgroundHold && !holdValid) {
@@ -444,6 +485,7 @@ class MainActivity : Activity() {
             return
         }
         stopped = true
+        unregisterNetworkCallback()
         cancelDeferredNetworkStart()
         pendingNetworkMac = null
         clearOffer()
@@ -2844,7 +2886,7 @@ class MainActivity : Activity() {
         val voiceId = output?.voiceId()
         val voice = voiceId != null && micScope?.let { it.combined && it.nonce == voiceId } == true
         streamView?.setAppAudio(VoiceUi(output?.currentGrant(), output?.isListening() == true, voice,
-            voice && output?.isMuted() == true))
+            voice && output.isMuted()))
     }
 
     private fun enableAudio(output: ScopedAudioOutput, grant: String, voice: Long? = null): Boolean {

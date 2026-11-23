@@ -833,6 +833,7 @@ package final class StreamCoordinator {
                     let route = self.routes[id]
                     let paired = self.sessionPaired(id)
                     if !manualDisconnect,
+                       share.backgroundPaused,
                        let route,
                        let fp = route.fingerprint,
                        paired,
@@ -6150,8 +6151,6 @@ extension StreamCoordinator {
                     guard let self, let share else { return false }
                     return self.allowsScopedAX(share)
                 })
-            default:
-                break
             }
         case .scopedFieldEdit:
             guard let editor = share.actions?.fieldEditor else { return }

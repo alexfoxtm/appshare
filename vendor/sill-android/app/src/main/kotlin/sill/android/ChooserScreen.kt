@@ -535,9 +535,10 @@ internal object ChooserScreen {
             box.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             box.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL
             for (slot in actions) {
-                val isStandbyConnect = slot.id == "signIn" && model.networkConnectLabel != null
+                val standbyLabel = if (slot.id == "signIn") model.networkConnectLabel else null
+                val isStandbyConnect = standbyLabel != null
                 val primary = slot.role == Surfaces.Role.PRIMARY && !isStandbyConnect
-                val label = if (isStandbyConnect) model.networkConnectLabel!! else slot.label
+                val label = standbyLabel ?: slot.label
                 val button = Button(context)
                 button.text = label
                 button.contentDescription = label

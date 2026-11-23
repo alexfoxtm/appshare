@@ -69,8 +69,23 @@ struct ContentView: View {
         // appshare://pair from the Camera, Messages or `xcrun simctl openurl`: a confirmation first.
         .onOpenURL { client.handleOpenURL($0) }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { EmbeddedNetwork.shared.foreground() }
-            if phase == .background { client.cancelWindowSelection() }
+            if phase == .active {
+                if client.hostScopedWindow || client.hasScopedBackgroundHold {
+                    client.leaveScopedBackgroundHold()
+                }
+                EmbeddedNetwork.shared.foregroundIfNeeded(
+                    hasDirectMac: { client.hasNearbyPairedMac },
+                    forceNow: client.hasActiveEmbeddedSession
+                )
+            }
+            if phase == .background {
+                EmbeddedNetwork.shared.cancelDeferredStart()
+                client.cancelWindowSelection()
+                if client.hostScopedWindow { client.enterScopedBackgroundHold() }
+            }
+        }
+        .onChange(of: client.macs) { _, _ in
+            if client.hasNearbyPairedMac { EmbeddedNetwork.shared.cancelDeferredStart() }
         }
         .onReceive(EmbeddedNetwork.shared.$disconnectRevision.dropFirst()) { _ in
             client.stopEmbeddedConnections()

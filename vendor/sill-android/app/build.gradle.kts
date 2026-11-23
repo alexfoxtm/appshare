@@ -4,7 +4,7 @@ plugins {
 
 val appVersion = (findProperty("versionName") as String?) ?: rootProject.file("../../VERSION").readText().trim()
 // Increase the install sequence independently of the marketing version.
-val appVersionCode = (findProperty("versionCode") as String?)?.toInt() ?: 137
+val appVersionCode = (findProperty("versionCode") as String?)?.toInt() ?: 138
 
 // Release signing from the environment (scripts/release.sh reads the password from the macOS
 // keychain). Without it a release build is unsigned, as on CI.

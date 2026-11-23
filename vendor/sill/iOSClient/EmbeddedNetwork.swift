@@ -1,6 +1,7 @@
 import AppShareNetwork
 import Combine
 import Foundation
+import Network
 import StreamProtocol
 import UIKit
 
@@ -30,7 +31,7 @@ final class EmbeddedNetwork: ObservableObject {
         var title: String {
             switch self {
             case .stopped, .needsLogin: return "Signed out"
-            case .starting: return "Connecting…"
+            case .starting: return "Connecting to Tailscale…"
             case .needsApproval: return "Waiting for approval in Tailscale"
             case .running: return "Connected"
             case .error: return "Tailscale is unavailable"
@@ -95,15 +96,38 @@ final class EmbeddedNetwork: ObservableObject {
     @Published private(set) var closing = false
     @Published private(set) var signOutWarning = false
     @Published private(set) var signOutFailed = false
+    @Published private(set) var onLocalWiFi = true
     private var generation = 0
     private var poll: DispatchWorkItem?
+    private var deferredStart: DispatchWorkItem?
+    private var pathMonitor: NWPathMonitor?
     private var polling = false
     private var openLogin: ((URL) -> Void)?
     private var openedLogin = false
     private var requestedLogin = false
     private var automaticSelectionConsumed = false
 
+    var hasSavedAccount: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+
     var preferredPeer: String? { UserDefaults.standard.string(forKey: Self.preferredPeerKey) }
+
+    private init() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let wasWiFi = self.onLocalWiFi
+                self.onLocalWiFi = wifi
+                if wasWiFi && !wifi && !self.enabled && !self.closing && self.hasSavedAccount {
+                    self.cancelDeferredStart()
+                    self.start()
+                }
+            }
+        }
+        monitor.start(queue: Self.queue)
+        self.pathMonitor = monitor
+    }
 
     func takeAutomaticSelection() -> Bool {
         guard !automaticSelectionConsumed, !UserDefaults.standard.bool(forKey: Self.automaticSuppressionKey),
@@ -127,7 +151,20 @@ final class EmbeddedNetwork: ObservableObject {
 
     // MARK: Main queue
 
+    func cancelDeferredStart() {
+        deferredStart?.cancel()
+        deferredStart = nil
+    }
+
     func foreground() {
+        foregroundIfNeeded(hasDirectMac: { false }, forceNow: true)
+    }
+
+    /// Keeps Tailscale in standby on Wi-Fi so direct LAN discovery runs first. If no direct Wi-Fi
+    /// Mac is detected within 3.5 s (or the device is on cellular/5G, or resuming a Tailscale
+    /// session), starts Tailscale automatically.
+    func foregroundIfNeeded(hasDirectMac: @escaping () -> Bool, forceNow: Bool = false) {
+        cancelDeferredStart()
         guard !closing else { return }
         if Self.logoutPending {
             signOut()
@@ -141,8 +178,28 @@ final class EmbeddedNetwork: ObservableObject {
                 poll = nil
                 refresh(generation: generation)
             }
-        } else if UserDefaults.standard.bool(forKey: Self.enabledKey) {
-            start()
+        } else if hasSavedAccount {
+            if forceNow || !onLocalWiFi {
+                start()
+            } else if !hasDirectMac() {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, !self.closing, !self.enabled, self.hasSavedAccount else { return }
+                    self.deferredStart = nil
+                    if !hasDirectMac() { self.start() }
+                }
+                deferredStart = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+            }
+        }
+    }
+
+    func connectStandby() {
+        cancelDeferredStart()
+        guard !closing, !authorizing, !signOutFailed, !Self.logoutPending else { return }
+        automaticSelectionConsumed = false
+        UserDefaults.standard.removeObject(forKey: Self.automaticSuppressionKey)
+        if !enabled || snapshot.state == .error {
+            start(restart: enabled)
         }
     }
 

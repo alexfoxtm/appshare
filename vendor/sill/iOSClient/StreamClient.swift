@@ -3923,6 +3923,18 @@ final class StreamClient: ObservableObject {
     /// On `queue`: pause client-side liveness timeout while suspended in background hold.
     private var backgroundLivenessPaused = false
 
+    var hasNearbyPairedMac: Bool {
+        macs.contains { $0.route != .remote && ($0.macID != nil || $0.savedByName != nil) }
+    }
+
+    var hasActiveEmbeddedSession: Bool {
+        session?.embeddedPeerID != nil || reconnect?.embeddedPeerID != nil
+    }
+
+    var hasScopedBackgroundHold: Bool {
+        scopedBackgroundHoldUntil != nil
+    }
+
     /// Hold a scoped share across a short app switch on iPad/iPhone for up to 5 minutes.
     /// Tells the Mac to pause capture immediately (avoiding the 4 s frame-drain drop), and
     /// disconnects cleanly after 5 minutes if the user does not return.

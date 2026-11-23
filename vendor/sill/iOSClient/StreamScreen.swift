@@ -666,10 +666,8 @@ struct StreamScreen: View {
             if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false }
             if phase == .background {
                 composerTarget = nil
-                if client.hostScopedWindow { client.enterScopedBackgroundHold() }
             }
             if phase == .active {
-                if client.hostScopedWindow { client.leaveScopedBackgroundHold() }
                 if usesScopedViewer { sendViewport() }
             }
         }

@@ -182,13 +182,25 @@ struct EmbeddedNetworkSection: View {
         }
     }
 
+    private var isSignedInStandby: Bool {
+        network.snapshot.state == .stopped && network.hasSavedAccount && !network.closing
+            && !network.authorizing && !network.signOutWarning && !network.signOutFailed
+    }
+
     @ViewBuilder private var actions: some View {
         if network.authorizing {
             networkButton("Cancel") { network.stop() }
         } else if network.snapshot.state == .running || network.snapshot.state == .needsApproval || network.signOutFailed {
             networkButton("Sign Out") { network.signOut() }
         } else if network.snapshot.state != .starting, !network.closing {
-            if network.enabled {
+            if isSignedInStandby {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    networkButton("Connect") { network.connectStandby() }
+                    networkButton("Sign Out") { network.signOut() }
+                }
+            } else if network.enabled {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
@@ -224,6 +236,7 @@ struct EmbeddedNetworkSection: View {
         if network.snapshot.state == .needsApproval, let name = network.snapshot.name {
             return "Approve \(name) in Tailscale."
         }
+        if isSignedInStandby { return "Standby · Using direct Wi-Fi" }
         return network.snapshot.state == .running ? "Connected through Tailscale" : network.snapshot.state.title
     }
 
@@ -233,7 +246,8 @@ struct EmbeddedNetworkSection: View {
     }
 
     private var automaticPeer: EmbeddedNetwork.Peer? {
-        guard scenePhase == .active, pairingPeer == nil, network.snapshot.state == .running else { return nil }
+        guard scenePhase == .active, pairingPeer == nil, network.snapshot.state == .running,
+              !client.hasNearbyPairedMac else { return nil }
         let online = network.snapshot.peers.filter(\.online)
         let id = SavedMacs.embeddedAutomaticPeer(onlineIDs: Set(online.map(\.id)), preferred: network.preferredPeer, in: client.savedMacs)
         return online.first { $0.id == id }
