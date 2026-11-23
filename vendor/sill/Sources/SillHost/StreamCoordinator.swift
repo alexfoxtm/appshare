@@ -4723,7 +4723,8 @@ extension StreamCoordinator {
         if pointer {
             let pid = share.process.processIdentifier
             if let match {
-                let actions = ScopedAXActions(window: match, pid: pid, frame: share.frame)
+                let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
+                                              launched: share.launched, frame: share.frame)
                 share.actions = actions
                 actions.fieldEditor?.onSelectionChange = { [weak self, weak share] in
                     guard let self, let share, self.scopedShare === share,

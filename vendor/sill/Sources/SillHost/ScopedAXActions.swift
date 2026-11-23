@@ -1,15 +1,20 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import StreamProtocol
 
 /// Only actions exposed by an AX element proved to descend from the selected window are used.
-/// Pointer motion is local on the viewer. Raw events, drag, global gestures and menu commands
-/// would need a different target guarantee, so they do not enter this adapter.
+/// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
+/// enter this adapter. A web popup that ignores `AXPress` is the exception: one foreground-verified
+/// left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
+/// session tap only after the shared window is frontmost, focused, and uncovered.
 @MainActor
 final class ScopedAXActions {
     private let window: AXUIElement
     private let app: AXUIElement
     private let pid: pid_t
+    private let windowID: CGWindowID
+    private let launched: WindowOwnerLaunch
     /// The window's frame the viewer's points map into: rebound when AppShare refits the window
     /// (StreamCoordinator.refitScopedShare) to the bounds read back from the window server.
     var frame: CGRect
@@ -17,9 +22,11 @@ final class ScopedAXActions {
     /// Kind 203's inline edits for the field `fieldEditor` binds (InlineFieldEditor).
     let inlineEditor: InlineFieldEditor<AXUIElement>?
 
-    init(window: AXUIElement, pid: pid_t, frame: CGRect) {
+    init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
         self.window = window
         self.pid = pid
+        self.windowID = windowID
+        self.launched = launched
         self.frame = frame
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -98,9 +105,11 @@ final class ScopedAXActions {
             return
         }
         guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        var justFocusedWindow = false
         if selectsField, allowsAction(), !WindowSizer.isFocused(window, pid: pid),
            let process = NSRunningApplication(processIdentifier: pid) {
             WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
+            justFocusedWindow = true
         }
         guard allowsAction() else { return }
         let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
@@ -114,6 +123,34 @@ final class ScopedAXActions {
         }
         let candidates = path.dropLast()
         let previousFocused = selectsField ? access.element(app, kAXFocusedUIElementAttribute) : nil
+        let press = action == (kAXPressAction as String)
+        func pressTarget(_ target: AXUIElement, along chain: [AXUIElement]) {
+            let control = access.popupControl(target, along: chain)
+            if press, ScopedPopupClick.prefersPointer(control) {
+                if pointerClick(target, at: point, allowsAction: allowsAction) { return }
+                if justFocusedWindow, !WindowSizer.isFocused(window, pid: pid) {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(90))
+                        guard let self, allowsAction() else { return }
+                        if self.pointerClick(target, at: point, allowsAction: allowsAction) { return }
+                        let retryAccess = ScopedAXAccess()
+                        guard retryAccess.prepare(target) else { return }
+                        _ = AXUIElementPerformAction(target, action as CFString)
+                    }
+                    return
+                }
+            }
+            guard allowsAction(), access.prepare(target) else { return }
+            let status = AXUIElementPerformAction(target, action as CFString)
+            if selectsField, status == .success {
+                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+            }
+            guard press else { return }
+            var after = control
+            after.expandedAfter = access.flag(target, "AXExpanded")
+            guard ScopedPopupClick.pressWasNoOp(after) else { return }
+            _ = pointerClick(target, at: point, allowsAction: allowsAction)
+        }
         if selectsField {
             for field in candidates {
                 guard let isEditor = ScopedAXAccess.textEditor(field, prepare: access.prepare), access.hasTime else {
@@ -128,26 +165,20 @@ final class ScopedAXActions {
             fieldEditor?.clear()
         }
 
-        if let target = candidates.first(where: { access.supports(action, on: $0) }) {
-            guard allowsAction(), access.prepare(target) else { return }
-            let status = AXUIElementPerformAction(target, action as CFString)
-            if selectsField, status == .success {
-                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
-            }
+        if let target = candidates.first(where: { access.supports(action, on: $0) })
+            ?? (press ? candidates.first(where: { ScopedAXAccess.pointerRole($0, prepare: access.prepare) }) : nil) {
+            pressTarget(target, along: Array(path))
             return
         }
         if scroll == nil, access.hasTime,
            let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
-                                                allowEditor: selectsField) {
+                                                allowEditor: selectsField, allowPointerRole: press) {
             if selectsField, ScopedAXAccess.textEditor(fallback, prepare: access.prepare) == true {
                 fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
                 return
             }
-            guard allowsAction(), access.prepare(fallback) else { return }
-            let status = AXUIElementPerformAction(fallback, action as CFString)
-            if selectsField, status == .success {
-                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
-            }
+            guard let chain = access.path(from: fallback, through: window, pid: pid) else { return }
+            pressTarget(fallback, along: chain)
             return
         }
         guard let scroll, access.hasTime else { return }
@@ -159,6 +190,124 @@ final class ScopedAXActions {
             guard access.path(from: bar, through: candidate, pid: pid) != nil else { return }
             access.scroll(bar, by: scroll, allowsAction: allowsAction)
             return
+        }
+    }
+
+    /// A real left click, only while the shared window is the focused front window and `target`
+    /// is the unprotected element under `point`. An in-window menu portal stays inside this
+    /// window, so the same check accepts its items. A separate popup window does not.
+    private func pointerClick(_ target: AXUIElement, at point: CGPoint, allowsAction: () -> Bool) -> Bool {
+        guard allowsAction() else { return false }
+        let access = ScopedAXAccess()
+        var gate = ScopedPopupClick.Gate(
+            allowsAction: true,
+            trusted: AXIsProcessTrusted(),
+            secureInput: IsSecureEventInputEnabled(),
+            postEventAccess: CGPreflightPostEventAccess(),
+            launchMatches: false,
+            frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            windowFocused: WindowSizer.isFocused(window, pid: pid),
+            pointInside: ScopedPopupClick.strictlyInside(point, frame),
+            uncovered: pointUncovered(point),
+            targetAtPoint: false,
+            targetInWindow: false,
+            unprotected: false,
+            ownerMatches: false
+        )
+        if let live = NSRunningApplication(processIdentifier: pid) {
+            gate.launchMatches = launched.matches(live)
+        }
+        var screen = gate
+        screen.targetAtPoint = true
+        screen.targetInWindow = true
+        screen.unprotected = true
+        screen.ownerMatches = true
+        guard ScopedPopupClick.refusal(screen) == nil else { return false }
+        let hit = verifiedHit(at: point, target: target, access: access)
+        gate.ownerMatches = hit.ownerMatches
+        gate.unprotected = hit.unprotected
+        gate.targetInWindow = hit.inWindow
+        gate.targetAtPoint = hit.coversTarget
+        guard ScopedPopupClick.refusal(gate) == nil, allowsAction() else { return false }
+        return ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point)
+    }
+
+    /// The system-wide element at `point` belongs to this process and is unprotected, and the
+    /// app's own element there descends from the shared window through `target`.
+    private func verifiedHit(at point: CGPoint, target: AXUIElement, access: ScopedAXAccess) -> ScopedPopupClick.Hit {
+        let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var top: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &top) == .success,
+              let top else { return miss }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(top, &owner) == .success, owner == pid else { return miss }
+        guard ScopedAXAccess.unprotected(top, prepare: access.prepare) else {
+            return .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)
+        }
+        var appHit: AXUIElement?
+        guard access.prepare(app),
+              AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &appHit) == .success,
+              let appHit, let path = access.path(from: appHit, through: window, pid: pid) else {
+            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+        }
+        let covers = path.contains { CFEqual($0, target) } ||
+            (access.frame(of: target).map {
+                $0.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point)
+            } == true && access.path(from: target, through: window, pid: pid) != nil)
+        return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
+    }
+
+    /// `point` is strictly inside the shared window's live bounds and no window above it covers it.
+    private func pointUncovered(_ point: CGPoint) -> Bool {
+        guard let own = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let mine = own.first(where: { Self.windowNumber($0) == windowID }),
+              Self.pid(mine) == pid,
+              (mine[kCGWindowIsOnscreen as String] as? Bool) == true,
+              let bounds = Self.bounds(mine),
+              ScopedPopupClick.strictlyInside(point, bounds),
+              let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]]
+        else { return false }
+        var covers: [ScopedPopupClick.Cover] = []
+        for info in above {
+            guard let rect = Self.bounds(info) else { return false }
+            covers.append(.init(rect: rect, alpha: Self.alpha(info), owner: info[kCGWindowOwnerName as String] as? String))
+        }
+        return !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames())
+    }
+
+    /// Display visible frames in CG top-left points (menu bar and Dock excluded).
+    private static func visibleFrames() -> [CGRect] {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return [] }
+        return NSScreen.screens.map { screen in
+            let visible = screen.visibleFrame
+            return CGRect(x: visible.minX, y: primaryHeight - visible.maxY, width: visible.width, height: visible.height)
+        }
+    }
+
+    private static func windowNumber(_ info: [String: Any]) -> UInt32? {
+        let raw = info[kCGWindowNumber as String]
+        if let id = raw as? UInt32 { return id }
+        if let id = raw as? Int, id >= 0 { return UInt32(id) }
+        return (raw as? NSNumber)?.uint32Value
+    }
+
+    private static func pid(_ info: [String: Any]) -> pid_t? {
+        let raw = info[kCGWindowOwnerPID as String]
+        if let pid = raw as? pid_t { return pid }
+        if let pid = raw as? Int { return pid_t(pid) }
+        return (raw as? NSNumber).map { pid_t($0.int32Value) }
+    }
+
+    private static func alpha(_ info: [String: Any]) -> Double {
+        if let alpha = info[kCGWindowAlpha as String] as? Double { return alpha }
+        return (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+    }
+
+    private static func bounds(_ info: [String: Any]) -> CGRect? {
+        (info[kCGWindowBounds as String] as? [String: Any]).flatMap {
+            CGRect(dictionaryRepresentation: $0 as CFDictionary)
         }
     }
 
@@ -329,14 +478,13 @@ struct ScopedAXAccess {
             let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
             if attribute == kAXSubroleAttribute, result == .attributeUnsupported || result == .noValue { continue }
             guard result == .success, let name = value as? String else { return false }
-            let normalized = name.lowercased()
-            if normalized.contains("secure") || normalized.contains("password") || normalized.contains("protected") { return false }
+            if ScopedPopupClick.roleIsProtected(name, subrole: nil, protectedContent: nil) { return false }
         }
         guard prepare(element) else { return false }
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, "AXProtectedContent" as CFString, &value)
         if result == .success, let value, CFGetTypeID(value) == CFBooleanGetTypeID() {
-            return (value as? Bool) == false
+            return !ScopedPopupClick.roleIsProtected(nil, subrole: nil, protectedContent: (value as? Bool) == true)
         }
         return result == .attributeUnsupported || result == .noValue
     }
@@ -411,33 +559,37 @@ struct ScopedAXAccess {
         return names.contains(action)
     }
 
+    func frame(of node: AXUIElement) -> CGRect? {
+        guard let posVal = read(node, kAXPositionAttribute), CFGetTypeID(posVal) == AXValueGetTypeID(),
+              let sizeVal = read(node, kAXSizeAttribute), CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &origin),
+              AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &size),
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
     /// Geometry-pruned fallback inside the verified window when AXUIElementCopyElementAtPosition
     /// lands on an unactionable container (such as Chrome's tab strip groups over a tab Close button).
     func findActionable(at point: CGPoint, action: String, in window: AXUIElement, pid: pid_t,
-                        allowEditor: Bool) -> AXUIElement? {
+                        allowEditor: Bool, allowPointerRole: Bool = false) -> AXUIElement? {
         var best: (element: AXUIElement, area: CGFloat)?
         var visited = 0
-        func frame(of node: AXUIElement) -> CGRect? {
-            guard let posVal = read(node, kAXPositionAttribute), CFGetTypeID(posVal) == AXValueGetTypeID(),
-                  let sizeVal = read(node, kAXSizeAttribute), CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
-            var origin = CGPoint.zero
-            var size = CGSize.zero
-            guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &origin),
-                  AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &size),
-                  size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
-            return CGRect(origin: origin, size: size)
-        }
         func walk(_ node: AXUIElement, depth: Int) {
-            guard hasTime, depth <= 16, visited < 300 else { return }
+            guard ScopedPopupClick.admit(depth: depth, visited: visited, hasTime: hasTime) else { return }
             visited += 1
             var owner: pid_t = 0
-            guard prepare(node), AXUIElementGetPid(node, &owner) == .success, owner == pid,
-                  Self.unprotected(node, prepare: prepare) else { return }
+            guard prepare(node), AXUIElementGetPid(node, &owner) == .success else { return }
+            let ownerMatches = owner == pid
+            let open = ownerMatches && Self.unprotected(node, prepare: prepare)
+            guard ScopedPopupClick.branchAllowed(ownerMatches: ownerMatches, unprotected: open) else { return }
             if let rect = frame(of: node) {
-                guard rect.insetBy(dx: -2, dy: -2).contains(point) else { return }
+                guard rect.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point) else { return }
                 if depth > 0 {
                     let actionable = supports(action, on: node) ||
-                        (allowEditor && Self.textEditor(node, prepare: prepare) == true)
+                        (allowEditor && Self.textEditor(node, prepare: prepare) == true) ||
+                        (allowPointerRole && Self.pointerRole(node, prepare: prepare))
                     if actionable {
                         let area = rect.width * rect.height
                         if best == nil || area < best!.area {
@@ -451,7 +603,7 @@ struct ScopedAXAccess {
             guard AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &raw) == .success,
                   let children = raw as? [AXUIElement] else { return }
             for child in children {
-                guard hasTime, visited < 300 else { return }
+                guard ScopedPopupClick.admit(depth: depth + 1, visited: visited, hasTime: hasTime) else { return }
                 walk(child, depth: depth + 1)
             }
         }
@@ -526,5 +678,64 @@ struct ScopedAXAccess {
         var value: CFTypeRef?
         guard prepare(node), AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
         return value
+    }
+
+    func flag(_ node: AXUIElement, _ attribute: String) -> Bool? {
+        guard let value = read(node, attribute) else { return nil }
+        return value as? Bool
+    }
+
+    func popupControl(_ node: AXUIElement, along path: [AXUIElement]) -> ScopedPopupClick.Control {
+        let ancestors = chain(node, path)
+        let inWeb = webTree(ancestors)
+        let inMenu = inWeb && ancestors.dropFirst().contains { candidate in
+            guard hasTime, let role = read(candidate, kAXRoleAttribute) as? String else { return false }
+            return ScopedPopupClick.webMenuContainers.contains(role)
+        }
+        return ScopedPopupClick.Control(
+            role: (read(node, kAXRoleAttribute) as? String) ?? "",
+            subrole: read(node, kAXSubroleAttribute) as? String,
+            hasPopup: ScopedPopupClick.hasPopup(from: read(node, "AXHasPopup")),
+            inWebTree: inWeb,
+            inWebMenu: inMenu,
+            expandedBefore: flag(node, "AXExpanded"),
+            expandedAfter: nil
+        )
+    }
+
+    /// A Chromium or Electron document: an `AXWebArea` ancestor, or a DOM attribute on the leaf side of the path.
+    private func webTree(_ nodes: [AXUIElement]) -> Bool {
+        var probedDOM = 0
+        for node in nodes {
+            guard hasTime else { return false }
+            if read(node, kAXRoleAttribute) as? String == "AXWebArea" { return true }
+            if probedDOM < 4 {
+                probedDOM += 1
+                if read(node, "AXDOMClassList") != nil || read(node, "AXDOMIdentifier") != nil { return true }
+            }
+        }
+        return false
+    }
+
+    private func chain(_ node: AXUIElement, _ path: [AXUIElement]) -> [AXUIElement] {
+        for index in path.indices where CFEqual(path[index], node) {
+            return Array(path[index...])
+        }
+        return [node]
+    }
+
+    static func pointerRole(_ node: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+        func string(_ attribute: String) -> String? {
+            guard prepare(node) else { return nil }
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
+            return value as? String
+        }
+        if let role = string(kAXRoleAttribute), ScopedPopupClick.pointerRoles.contains(role) { return true }
+        if let subrole = string(kAXSubroleAttribute), ScopedPopupClick.pointerRoles.contains(subrole) { return true }
+        guard prepare(node) else { return false }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, "AXHasPopup" as CFString, &value) == .success else { return false }
+        return ScopedPopupClick.hasPopup(from: value)
     }
 }

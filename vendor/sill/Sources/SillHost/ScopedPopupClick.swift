@@ -1,0 +1,243 @@
+import CoreGraphics
+import Foundation
+
+/// A left click posted only when Accessibility's press cannot open a web menu.
+///
+/// Radix, Headless UI and other Electron menus open on `pointerdown`. `AXPress` can return
+/// success and leave `AXExpanded` false. The click is the same down/up pair `LiveDividerSink`
+/// builds for a divider drag: warped onto the point, addressed to the shared window, then posted
+/// to the session tap. Chromium does not deliver that pair from `postToPid`. Nothing is posted
+/// until every gate holds.
+///
+/// Chromium and Electron render a Radix menu as a portal inside the same document, so the items
+/// are descendants of the shared `AXWindow` (`AXMenu`, `AXGroup`, `AXMenuItem`). A later click
+/// uses this same path. A menu that is a separate window is not the shared window, and the hit
+/// check refuses it.
+enum ScopedPopupClick {
+    /// `findActionable` stops after this depth. 48-deep Electron trees still fit: a frame that
+    /// misses the point is not descended into, and `ScopedAXPath` can prove a path of 64 elements
+    /// (a node at depth 63).
+    static let maxDepth = 63
+    static let maxNodes = 300
+    static let hitSlop: CGFloat = 2
+
+    static let pointerRoles: Set<String> = [
+        "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuItemRadio",
+        "AXMenuItemCheckbox", "AXRadioButton", "AXCheckBox", "AXSwitch", "AXTab",
+    ]
+    static let webMenuContainers: Set<String> = ["AXMenu", "AXList", "AXPopover"]
+
+    static func admit(depth: Int, visited: Int, hasTime: Bool) -> Bool {
+        hasTime && depth >= 0 && depth <= maxDepth && visited >= 0 && visited < maxNodes
+    }
+
+    /// A foreign owner or protected content ends the branch. Descendants are not actionable.
+    static func branchAllowed(ownerMatches: Bool, unprotected: Bool) -> Bool {
+        ownerMatches && unprotected
+    }
+
+    static func roleIsProtected(_ role: String?, subrole: String?, protectedContent: Bool?) -> Bool {
+        if protectedContent == true { return true }
+        for name in [role, subrole] {
+            guard let normalized = name?.lowercased() else { continue }
+            if normalized.contains("secure") || normalized.contains("password") || normalized.contains("protected") {
+                return true
+            }
+        }
+        return false
+    }
+
+    struct Control: Equatable {
+        var role: String
+        var subrole: String?
+        var hasPopup: Bool
+        var inWebTree: Bool
+        var inWebMenu: Bool = false
+        var expandedBefore: Bool?
+        var expandedAfter: Bool?
+    }
+
+    /// Web and Electron controls that ignore `AXPress` and follow a real pointer click.
+    static func prefersPointer(_ control: Control) -> Bool {
+        guard control.inWebTree else { return false }
+        if control.inWebMenu { return true }
+        if pointerRoles.contains(control.role) { return true }
+        if let subrole = control.subrole, pointerRoles.contains(subrole) { return true }
+        return control.hasPopup
+    }
+
+    /// A popup trigger whose press left it collapsed. Absent `AXExpanded` is not proof.
+    static func pressWasNoOp(_ control: Control) -> Bool {
+        let trigger = control.role == "AXPopUpButton" || control.subrole == "AXPopUpButton" || control.hasPopup
+        guard trigger else { return false }
+        return control.expandedAfter == false && control.expandedBefore != true
+    }
+
+    static func hasPopup(from value: Any?) -> Bool {
+        guard let value else { return false }
+        if let flag = value as? Bool { return flag }
+        if let text = value as? String {
+            let name = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !name.isEmpty && name != "false" && name != "0" && name != "none"
+        }
+        if let number = value as? NSNumber { return number.intValue != 0 }
+        return false
+    }
+
+    /// Not on the frame's edge. `CGRect.contains` includes the minimum edges.
+    static func strictlyInside(_ point: CGPoint, _ frame: CGRect) -> Bool {
+        guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite,
+              point.x.isFinite, point.y.isFinite, frame.minX.isFinite, frame.minY.isFinite else { return false }
+        return point.x > frame.minX && point.x < frame.maxX && point.y > frame.minY && point.y < frame.maxY
+    }
+
+    struct Cover: Equatable {
+        var rect: CGRect
+        var alpha: Double
+        var owner: String?
+        init(rect: CGRect, alpha: Double, owner: String? = nil) {
+            self.rect = rect
+            self.alpha = alpha
+            self.owner = owner
+        }
+    }
+
+    /// Menu bar, cursor and the Dock's full-screen hit window. They sit above every window in
+    /// `optionOnScreenAboveWindow`, but a point in a display's visible frame is not under them.
+    static let systemChromeOwners: Set<String> = ["Dock", "Window Server"]
+
+    /// A window above the shared window covers `point`. An unreadable list fails closed.
+    /// Dock and Window Server chrome do not cover a point that is already in a visible frame.
+    static func occluded(_ point: CGPoint, by covers: [Cover], unreadable: Bool, visibleFrames: [CGRect] = []) -> Bool {
+        if unreadable || !point.x.isFinite || !point.y.isFinite { return true }
+        let inVisible = visibleFrames.contains { $0.width > 0 && $0.height > 0 && $0.contains(point) }
+        return covers.contains { cover in
+            guard cover.alpha > 0, cover.rect.contains(point) else { return false }
+            if inVisible, let owner = cover.owner, systemChromeOwners.contains(owner) { return false }
+            return true
+        }
+    }
+
+    enum Refusal: String, Equatable {
+        case denied
+        case untrusted
+        case secureInput
+        case noPostAccess
+        case launchMismatch
+        case notFrontmost
+        case unfocused
+        case outside
+        case occluded
+        case foreign
+        case protectedContent
+        case notInWindow
+        case missingTarget
+    }
+
+    struct Hit: Equatable {
+        var ownerMatches: Bool
+        var unprotected: Bool
+        var inWindow: Bool
+        var coversTarget: Bool
+    }
+
+    struct Gate: Equatable {
+        var allowsAction: Bool
+        var trusted: Bool
+        var secureInput: Bool
+        var postEventAccess: Bool
+        var launchMatches: Bool
+        var frontmost: Bool
+        var windowFocused: Bool
+        var pointInside: Bool
+        var uncovered: Bool
+        var targetAtPoint: Bool
+        var targetInWindow: Bool
+        var unprotected: Bool
+        var ownerMatches: Bool
+    }
+
+    static func refusal(_ gate: Gate) -> Refusal? {
+        if !gate.allowsAction { return .denied }
+        if !gate.trusted { return .untrusted }
+        if gate.secureInput { return .secureInput }
+        if !gate.postEventAccess { return .noPostAccess }
+        if !gate.launchMatches { return .launchMismatch }
+        if !gate.frontmost { return .notFrontmost }
+        if !gate.windowFocused { return .unfocused }
+        if !gate.pointInside { return .outside }
+        if !gate.uncovered { return .occluded }
+        if !gate.ownerMatches { return .foreign }
+        if !gate.unprotected { return .protectedContent }
+        if !gate.targetInWindow { return .notInWindow }
+        if !gate.targetAtPoint { return .missingTarget }
+        return nil
+    }
+
+    struct SearchNode {
+        var id: Int
+        var ownerMatches: Bool
+        var unprotected: Bool
+        var supportsPress: Bool
+        var frame: CGRect?
+        var children: [SearchNode]
+    }
+
+    /// The smallest pressable node under `point`. Same budget and pruning as `findActionable`:
+    /// depth, node count, time, a frame that misses the point, a foreign owner, protected content.
+    /// The root itself is never the target.
+    static func findPressable(at point: CGPoint, in root: SearchNode, hasTime: (Int) -> Bool = { _ in true }) -> SearchNode? {
+        var best: (node: SearchNode, area: CGFloat)?
+        var visited = 0
+        func usable(_ rect: CGRect?) -> CGRect? {
+            guard let rect, rect.width > 0, rect.height > 0,
+                  rect.width.isFinite, rect.height.isFinite else { return nil }
+            return rect
+        }
+        func walk(_ node: SearchNode, depth: Int) {
+            guard admit(depth: depth, visited: visited, hasTime: hasTime(visited)) else { return }
+            visited += 1
+            guard branchAllowed(ownerMatches: node.ownerMatches, unprotected: node.unprotected) else { return }
+            if let rect = usable(node.frame) {
+                guard rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(point) else { return }
+                if depth > 0, node.supportsPress {
+                    let area = rect.width * rect.height
+                    if best == nil || area < best!.area { best = (node, area) }
+                }
+            }
+            for child in node.children {
+                guard admit(depth: depth + 1, visited: visited, hasTime: hasTime(visited)) else { return }
+                walk(child, depth: depth + 1)
+            }
+        }
+        walk(root, depth: 0)
+        return best?.node
+    }
+}
+
+/// The down/up pair `LiveDividerSink.post` sends for `.down` and `.up`: a private event source,
+/// click count 1, the shared window stamped on the event.
+///
+/// Chromium drops that pair when it is delivered with `postToPid` (the page never sees
+/// pointerdown). The same events posted to the session tap arrive as a trusted click. The caller
+/// has already proved this process is frontmost, this window is focused, and `point` is inside it
+/// and uncovered, so the session event lands on the shared window.
+enum ScopedPopupClickPoster {
+    static func click(pid: pid_t, windowID: UInt32, at point: CGPoint) -> Bool {
+        guard pid > 0 else { return false }
+        let source = CGEventSource(stateID: .privateState)
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(1)
+        func send(_ type: CGEventType) -> Bool {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                      mouseCursorPosition: point, mouseButton: .left) else { return false }
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
+            event.post(tap: .cgSessionEventTap)
+            return true
+        }
+        guard send(.leftMouseDown) else { return false }
+        return send(.leftMouseUp)
+    }
+}
