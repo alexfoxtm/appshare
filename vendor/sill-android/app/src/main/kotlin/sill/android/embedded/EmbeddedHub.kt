@@ -90,6 +90,9 @@ class EmbeddedHub private constructor(context: Context) {
         }
     }
 
+    fun isAccountEnabled(): Boolean =
+        try { consent.readFully().contentEquals(byteArrayOf(1)) } catch (_: java.io.IOException) { false }
+
     fun foreground() {
         controller.foreground(stateDir.absolutePath)
     }

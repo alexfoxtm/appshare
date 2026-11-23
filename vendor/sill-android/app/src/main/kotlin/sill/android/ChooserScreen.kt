@@ -51,6 +51,8 @@ internal data class ChooserModel(
     val versionCode: String = ChooserFixture.VERSION_CODE,
     val onSignIn: () -> Unit = {},
     val onSignOut: () -> Unit = {},
+    val networkConnectLabel: String? = null,
+    val onConnectNetwork: (() -> Unit)? = null,
     val onCancelAuth: () -> Unit = {},
     val onSearchNearby: () -> Unit = {},
     val onAddMac: () -> Unit = {},
@@ -113,12 +115,17 @@ internal object ChooserContract {
         return out
     }
 
-    fun networkFace(snap: AccountSnapshot, authorizing: Boolean, loginCancelled: Boolean): NetworkFace {
+    fun networkFace(
+        snap: AccountSnapshot,
+        authorizing: Boolean,
+        loginCancelled: Boolean,
+        signedInStandby: Boolean = false,
+    ): NetworkFace {
         if (authorizing) {
             return NetworkFace(setOf("networkAuthorizing"), "Finish signing in in your browser.", "")
         }
         return when (snap.state) {
-            "starting" -> NetworkFace(emptySet(), "Connecting\u2026", "")
+            "starting" -> NetworkFace(emptySet(), "Connecting to Tailscale\u2026", "")
             "running" -> {
                 val who = listOfNotNull(snap.account, snap.tailnet).map { it.trim() }.filter { it.isNotEmpty() }
                 val caps = mutableSetOf("networkRunning")
@@ -136,6 +143,14 @@ internal object ChooserContract {
                 NetworkFace(setOf("networkSignedOut"), "Tailscale is unavailable", "")
             }
             else -> {
+                if (signedInStandby && !snap.remoteRevoked && !loginCancelled &&
+                    snap.failure != "login-unfinished" && snap.failure != "remote-revocation-unconfirmed") {
+                    return NetworkFace(
+                        setOf("networkSignedOut", "networkSignOutToo"),
+                        "Standby \u00b7 Using direct Wi-Fi",
+                        "",
+                    )
+                }
                 val status = when {
                     snap.remoteRevoked -> "This AppShare sign-in was revoked. Sign in again."
                     loginCancelled || snap.failure == "login-unfinished" -> "Sign-in wasn't finished. Try again."
@@ -520,17 +535,19 @@ internal object ChooserScreen {
             box.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             box.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL
             for (slot in actions) {
-                val primary = slot.role == Surfaces.Role.PRIMARY
+                val isStandbyConnect = slot.id == "signIn" && model.networkConnectLabel != null
+                val primary = slot.role == Surfaces.Role.PRIMARY && !isStandbyConnect
+                val label = if (isStandbyConnect) model.networkConnectLabel!! else slot.label
                 val button = Button(context)
-                button.text = slot.label
-                button.contentDescription = slot.label
+                button.text = label
+                button.contentDescription = label
                 DiscoveryStyle.styleAction(button, primary = primary, compact = true, capsule = primary)
                 if (!primary) DiscoveryStyle.styleMuted(button)
                 button.isClickable = true
                 button.isFocusable = true
                 button.setOnClickListener {
                     when (slot.id) {
-                        "signIn" -> model.onSignIn()
+                        "signIn" -> if (isStandbyConnect) model.onConnectNetwork?.invoke() else model.onSignIn()
                         "signOut", "signOutToo" -> model.onSignOut()
                         "networkCancel" -> model.onCancelAuth()
                     }

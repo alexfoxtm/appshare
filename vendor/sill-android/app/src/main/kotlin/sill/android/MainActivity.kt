@@ -588,7 +588,8 @@ class MainActivity : Activity() {
 
     private fun chooserModel(): ChooserModel {
         val paired = store.pairedMacs()
-        val face = ChooserContract.networkFace(netSnap, cover == Cover.AUTH, loginCancelled)
+        val signedInStandby = netSnap.state == "stopped" && hub.isAccountEnabled()
+        val face = ChooserContract.networkFace(netSnap, cover == Cover.AUTH, loginCancelled, signedInStandby = signedInStandby)
         val caps = face.caps.toMutableSet()
         val showNetworkPeers = "networkRunning" in caps && netSnap.state == "running"
         val onlinePeers = if (showNetworkPeers) netSnap.peers.filter { it.online && EmbeddedIds.isStable(it.id) }
@@ -675,6 +676,16 @@ class MainActivity : Activity() {
             versionCode = BuildInfo.BUILD,
             onSignIn = { if (!busy) requestNetworkLogin() },
             onSignOut = { if (!busy) confirmSignOut() },
+            networkConnectLabel = if (signedInStandby) "Connect" else null,
+            onConnectNetwork = if (signedInStandby) {
+                {
+                    if (!busy) {
+                        autoHold = false
+                        autoTried = null
+                        startNetworkIfNeeded(immediate = true)
+                    }
+                }
+            } else null,
             onCancelConnection = { if (connectPending) endSession(byUser = true) },
             onCancelAuth = {
                 cover = Cover.NONE
@@ -1564,9 +1575,10 @@ class MainActivity : Activity() {
 
     private fun considerAuto() {
         if (!inForeground || stopped || busy || session != null || autoHold || streamView != null || armedQr != null) return
-        // Never auto-connect over Tailscale while on Wi-Fi or when a direct LAN Mac is visible:
-        // Tailscale is only an automatic path when off Wi-Fi (e.g. cellular/5G) or chosen on fallback.
-        if (isOnWifi() || hasNearbyPairedMac()) return
+        // If a direct Wi-Fi paired Mac is detected, never auto-connect over Tailscale.
+        // Otherwise (no direct Wi-Fi Mac detected, cellular/5G, or user manually tapped Connect),
+        // connect automatically once Tailscale is running.
+        if (hasNearbyPairedMac()) return
         if (netSnap.state != "running" || reconnectAttempt > 0) return
         val online = netSnap.peers.filter { it.online }
         val paired = store.pairedMacs().filter { mac ->

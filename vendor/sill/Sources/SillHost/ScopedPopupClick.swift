@@ -239,11 +239,12 @@ enum ScopedPopupClickPoster {
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
         let source = CGEventSource(stateID: .hidSystemState)
-        CGWarpMouseCursorPosition(point)
-        CGAssociateMouseAndMouseCursorPosition(1)
-        func send(_ type: CGEventType, clickState: Int64? = nil) -> Bool {
+        source?.localEventsSuppressionInterval = 0
+        func send(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> Bool {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type,
-                                      mouseCursorPosition: point, mouseButton: .left) else { return false }
+                                      mouseCursorPosition: pos, mouseButton: .left) else { return false }
+            // Clear modifier flags so Radix (which ignores ctrlKey/metaKey clicks) never rejects it.
+            event.flags = []
             if let clickState {
                 event.setIntegerValueField(.mouseEventClickState, value: clickState)
             }
@@ -251,10 +252,17 @@ enum ScopedPopupClickPoster {
             event.post(tap: .cghidEventTap)
             return true
         }
-        _ = send(.mouseMoved)
-        Thread.sleep(forTimeInterval: 0.015)
-        guard send(.leftMouseDown, clickState: 1) else { return false }
-        Thread.sleep(forTimeInterval: 0.020)
-        return send(.leftMouseUp, clickState: 1)
+        // Do NOT call CGWarpMouseCursorPosition here: macOS's warp arms a 250 ms local-event
+        // suppression timer that drops subsequent HID clicks and turns mouseMoved into a zero-delta
+        // no-op. Posting a 1 pt lead-in mouseMoved to .cghidEventTap moves the cursor naturally and
+        // guarantees Chromium/Radix receives a real non-zero pointermove + pointerenter before down.
+        let approach = CGPoint(x: max(0, point.x - 1), y: point.y)
+        _ = send(.mouseMoved, at: approach)
+        Thread.sleep(forTimeInterval: 0.008)
+        _ = send(.mouseMoved, at: point)
+        Thread.sleep(forTimeInterval: 0.022)
+        guard send(.leftMouseDown, at: point, clickState: 1) else { return false }
+        Thread.sleep(forTimeInterval: 0.032)
+        return send(.leftMouseUp, at: point, clickState: 1)
     }
 }
