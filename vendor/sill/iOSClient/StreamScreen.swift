@@ -2152,6 +2152,12 @@ struct StreamScreen: View {
             if !hidden { scopedHeader(fold: fold, width: size.width) }
             ZStack(alignment: .topTrailing) {
                 GeometryReader { picture in
+                    let pictureFrame = picture.frame(in: .global)
+                    let kbInset = scopedKeyboardInset(in: pictureFrame)
+                    let terminalFitHeight = (keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard)
+                        ? max(200, picture.size.height - kbInset) : picture.size.height
+                    let effectiveFit = CGSize(width: picture.size.width.rounded(.down),
+                                              height: terminalFitHeight.rounded(.down))
                     streamSurface
                         .background(Color.black)
                         .overlay { LockedMacShade(client: client) }
@@ -2166,10 +2172,14 @@ struct StreamScreen: View {
                         .onGeometryChange(for: CGSize.self, of: { $0.size }) { panelSize = $0 }
                         .tourTarget(.stream)
                         .clipped()
-                        .padding(.bottom, scopedKeyboardInset(in: picture.frame(in: .global)))
+                        .padding(.bottom, kbInset)
+                        .onChange(of: effectiveFit, initial: true) { _, next in
+                            guard next.width > 0, next.height > 0 else { return }
+                            measureScopedFit(next)
+                        }
                         .overlay(alignment: .bottom) {
                             if keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard {
-                                let kbHeight = max(0, scopedKeyboardInset(in: picture.frame(in: .global)) - 46)
+                                let kbHeight = max(0, kbInset - 46)
                                 ScopedTerminalKeyBar(
                                     sendKey: { usage, mods in
                                         guard let startedAt = client.connectedAt else { return }
@@ -2181,7 +2191,6 @@ struct StreamScreen: View {
                             }
                         }
                 }
-                .onGeometryChange(for: CGSize.self, of: { $0.size }) { measureScopedFit($0) }
                 .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
                                              trailing: max(0, size.width - room.maxX)) : EdgeInsets())
                 .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
