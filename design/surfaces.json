@@ -1,0 +1,152 @@
+{
+  "$comment": "AppShare surface contract: the order, words and conditions of what a person can see and do on each shared screen. The iPad is canonical; iPhone and Galaxy must produce the same sequence for the same state. Check: python3 scripts/surface_parity.py check. Contract and capture format: design/README.md, 'Surface parity'.",
+  "version": 1,
+  "canonical": "ipad",
+  "viewers": {
+    "ipad":   { "source": "vendor/sill/iOSClient", "capture": "ax", "note": "Canonical. Labels below were read from ContentView.swift (ConnectScreen), EmbeddedNetworkSection.swift and StreamScreen.swift (ScopedWindowHeader)." },
+    "iphone": { "source": "vendor/sill/iOSClient", "capture": "ax", "note": "Same SwiftUI screens as the iPad. Portrait uses PortraitStreamScreen's bar, which is not yet verified against session.header; capture it before claiming parity." },
+    "galaxy": { "source": "vendor/sill-android/app", "capture": "ax or uia", "note": "Discovery: MainActivity.buildConnectScreen. Session: StreamView.buildAppBar and showAppControls." }
+  },
+  "host": {
+    "note": "The Mac is the host, not a viewer, so its screens are not compared slot by slot. Viewer words that point at a Mac control must use the Mac's own label.",
+    "terms": {
+      "network": "AppShare Network",
+      "pairDevice": "Pair Device",
+      "stop": "Stop Sharing"
+    }
+  },
+  "roles": {
+    "heading":     { "actionable": false },
+    "text":        { "actionable": false },
+    "row":         { "actionable": true },
+    "primary":     { "actionable": true, "primary": true },
+    "secondary":   { "actionable": true },
+    "toggle":      { "actionable": true },
+    "menu":        { "actionable": true },
+    "menuItem":    { "actionable": true },
+    "destructive": { "actionable": true }
+  },
+  "capabilities": {
+    "windowPicker":       "A paired, scoped Mac offers device-initiated window selection",
+    "macs":               "At least one Mac row is listed under Your Macs (nearby or saved)",
+    "statusLine":         "The client has a status other than the idle Looking… line",
+    "updateNotice":       "The status is an update notice with a store link",
+    "networkSignedOut":   "AppShare Network is stopped or needs login, not authorizing",
+    "networkSignOutToo":  "Signed out but the network is still enabled (Sign In and Sign Out both offered)",
+    "networkAuthorizing": "Tailscale sign-in is open in the browser",
+    "networkRunning":     "Signed in (running, needs approval, or a failed sign-out)",
+    "networkAccount":     "Running with an account or tailnet name to show",
+    "networkPeersEmpty":  "Running with no Mac online in the tailnet",
+    "networkPeers":       "At least one Mac is online in the tailnet",
+    "embeddedConnecting": "A connection through AppShare Network is in progress",
+    "nearbyHint":         "The client offers nearby (peer-to-peer) search",
+    "searchingNearby":    "Nearby search is on",
+    "window":             "A host-scoped window is showing (the grant's window list has an active window)",
+    "menus":              "The Mac sent the window's app menus",
+    "composer":           "The grant allows text: a scoped field target or terminal input",
+    "trackpadShown":      "The trackpad overlay is showing"
+  },
+  "surfaces": {
+    "chooser": {
+      "title": "Discovery: Your Macs",
+      "capture": "Connect screen in list style with no card open (no pending link, not adding, no home card). Galaxy has no tile style, so compare list style.",
+      "host": "Mac menu bar: AppShare Network and Pair Device… create what this screen lists.",
+      "slots": [
+        { "id": "title",            "role": "heading",     "label": "Your Macs" },
+        { "id": "styleToggle",      "role": "toggle",      "label": "Show as tiles", "when": ["macs"], "note": "Shown in list style; the tile style reads 'Show as list'." },
+        { "id": "status",           "role": "text",        "label": "{status}", "when": ["statusLine"] },
+        { "id": "updateLink",       "role": "secondary",   "label": "Update AppShare in the App Store", "when": ["updateNotice"] },
+        { "id": "macRow",           "role": "row",         "label": "{rows}", "repeat": true, "when": ["macs"] },
+        { "id": "looking",          "role": "text",        "label": "{looking}", "when": ["!macs", "!statusLine"] },
+        { "id": "networkTitle",     "role": "heading",     "label": "AppShare Network" },
+        { "id": "networkStatus",    "role": "text",        "label": "{networkStatus}" },
+        { "id": "networkAccount",   "role": "text",        "label": "{networkAccount}", "when": ["networkRunning", "networkAccount"] },
+        { "id": "networkCancel",    "role": "secondary",   "label": "Cancel", "when": ["networkAuthorizing"] },
+        { "id": "signIn",           "role": "primary",     "label": "Sign In", "when": ["networkSignedOut"] },
+        { "id": "signOut",          "role": "secondary",   "label": "Sign Out", "when": ["networkRunning"] },
+        { "id": "signOutToo",       "role": "secondary",   "label": "Sign Out", "when": ["networkSignedOut", "networkSignOutToo"] },
+        { "id": "networkHint",      "role": "text",        "label": "Open AppShare on your Mac and sign in to the same Tailscale account.", "when": ["networkRunning", "networkPeersEmpty"] },
+        { "id": "networkRow",       "role": "row",         "label": "{peers}", "repeat": true, "when": ["networkRunning", "networkPeers"] },
+        { "id": "cancelConnection", "role": "secondary",   "label": "Cancel Connection", "when": ["embeddedConnecting"] },
+        { "id": "searchNearby",     "role": "secondary",   "label": "Search Nearby", "when": ["nearbyHint", "!searchingNearby"] },
+        { "id": "alsoLooking",      "role": "text",        "label": "Also looking nearby", "when": ["nearbyHint", "searchingNearby"] },
+        { "id": "addMac",           "role": "secondary",   "label": "Add a Mac…" },
+        { "id": "requirement",      "role": "text",        "label": "Requires AppShare on your Mac." },
+        { "id": "version",          "role": "text",        "label": "AppShare version {*}, build {*}" }
+      ]
+    },
+    "session.header": {
+      "title": "In-session header over a shared window",
+      "capture": "Stream screen of a host-scoped share, menu closed, keyboard and settings closed. Ignore the picture and the bottom key row.",
+      "host": "Mac menu bar shows the app, recipient and Stop Sharing for the same grant.",
+      "slots": [
+        { "id": "identity",        "role": "heading", "label": "{app}{*}", "note": "App name, then the window title when it differs, read as one heading." },
+        { "id": "macMenus",        "role": "menu",    "label": "{app} menus", "when": ["window", "menus"] },
+        { "id": "compose",         "role": "secondary", "label": "{composer}", "when": ["composer"] },
+        { "id": "sessionControls", "role": "menu",    "label": "Session controls" }
+      ]
+    },
+    "session.more": {
+      "title": "Session controls menu (the header's more menu)",
+      "capture": "Session controls open. Only the menu's items are compared; header elements behind it are ignored.",
+      "host": "None. Stop Sharing on the Mac ends the same session that Disconnect ends here.",
+      "slots": [
+        { "id": "chooseWindow", "role": "menuItem",    "label": "Choose App", "when": ["windowPicker"] },
+        { "id": "fitWindow",    "role": "menuItem",    "label": "Fit Window", "when": ["window"] },
+        { "id": "zoomIn",       "role": "menuItem",    "label": "Zoom In", "when": ["window"] },
+        { "id": "zoomOut",      "role": "menuItem",    "label": "Zoom Out", "when": ["window"] },
+        { "id": "showTrackpad", "role": "menuItem",    "label": "Show Trackpad", "when": ["window", "!trackpadShown"] },
+        { "id": "hideTrackpad", "role": "menuItem",    "label": "Hide Trackpad", "when": ["window", "trackpadShown"] },
+        { "id": "settings",     "role": "menuItem",    "label": "Settings" },
+        { "id": "disconnect",   "role": "destructive", "label": "Disconnect" }
+      ]
+    }
+  },
+  "ignore": {
+    "session.header": ["Trackpad", "Waiting for the picture…"]
+  },
+  "states": {
+    "chooser.one-paired-signed-out": {
+      "surface": "chooser",
+      "describe": "One paired Mac on the same network, AppShare Network signed out, idle status.",
+      "caps": { "macs": true, "networkSignedOut": true },
+      "values": { "rows": ["Parity Mac A, {*}"], "networkStatus": "Signed out" }
+    },
+    "chooser.empty-signed-out": {
+      "surface": "chooser",
+      "describe": "First launch: nothing paired or found, AppShare Network signed out.",
+      "caps": { "networkSignedOut": true, "nearbyHint": true },
+      "values": { "looking": "Looking for Macs on this network", "networkStatus": "Signed out" }
+    },
+    "chooser.signed-in-no-peers": {
+      "surface": "chooser",
+      "describe": "Nothing nearby; signed in to AppShare Network with no Mac online.",
+      "caps": { "networkRunning": true, "networkPeersEmpty": true },
+      "values": { "looking": "Looking for Macs on this network", "networkStatus": "Connected through Tailscale" }
+    },
+    "session.header.scoped-menus-composer": {
+      "surface": "session.header",
+      "describe": "View & Control grant on one window; the Mac sent its menus; a text field is targeted.",
+      "caps": { "window": true, "menus": true, "composer": true },
+      "values": { "app": "Parity Notes", "composer": "Compose text for the selected field" }
+    },
+    "session.header.scoped-plain": {
+      "surface": "session.header",
+      "describe": "One shared window, no menus sent, no text target.",
+      "caps": { "window": true },
+      "values": { "app": "Parity Notes" }
+    },
+    "session.more.scoped": {
+      "surface": "session.more",
+      "describe": "Session controls over a shared window, trackpad hidden.",
+      "caps": { "window": true },
+      "values": { "app": "Parity Notes" }
+    },
+    "session.more.no-window": {
+      "surface": "session.more",
+      "describe": "Connected, the Mac has not shown a window yet. The header names the Mac.",
+      "caps": {},
+      "values": { "app": "Parity Mac A" }
+    }
+  }
+}

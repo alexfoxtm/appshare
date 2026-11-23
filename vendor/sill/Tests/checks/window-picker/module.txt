@@ -1,0 +1,6 @@
+Sources/SillHost/WindowPickerBroker.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/StreamMessage.swift
+flags: -package-name sill

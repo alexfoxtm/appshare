@@ -1,0 +1,665 @@
+package sill.protocol
+
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class NetError(val code: String) : Exception(code)
+
+data class NetPeer(val id: String, val name: String, val online: Boolean)
+
+data class NetStatus(
+    val state: String,
+    val name: String?,
+    val account: String?,
+    val tailnet: String?,
+    val peers: List<NetPeer>,
+    val authURL: String?,
+    val remoteRevoked: Boolean,
+) {
+    override fun toString() = "state=$state"
+}
+
+/** A loopback bridge. [proof] is the raw 32 bytes, wiped after the preamble is written. */
+class NetBridge(val port: Int, val handle: String, val proof: ByteArray) {
+    override fun toString() = "bridge"
+    fun wipe() { proof.fill(0) }
+}
+
+data class AccountSnapshot(
+    val state: String,
+    val name: String?,
+    val account: String?,
+    val tailnet: String?,
+    val peers: List<NetPeer>,
+    val failure: String?,
+    val remoteRevoked: Boolean,
+) {
+    val canSignOut get() = state == "running" || state == "needsApproval" || failure == "logout-state"
+
+    fun banner(loginCancelled: Boolean = false): String = when (state) {
+        "running" -> {
+            val who = listOfNotNull(account, tailnet).map { SafeText.label(it) }.filter { it.isNotBlank() }
+            if (who.isEmpty()) "Signed in" else who.joinToString(" · ")
+        }
+        "needsApproval" -> "Approve this phone in Tailscale, then return here."
+        "starting" -> "Starting AppShare Network…"
+        "error" -> when (failure) {
+            "interfaces" -> "Couldn't read this phone's network, so AppShare Network did not start."
+            "unavailable" -> "AppShare Network isn't available in this build."
+            "offline" -> "The phone is offline. The saved sign-in is unchanged."
+            "logout-state" -> "AppShare Network is off. The saved sign-in couldn't be removed."
+            else -> "AppShare Network couldn't start."
+        }
+        "needsLogin" -> when {
+            remoteRevoked -> "This AppShare sign-in was revoked. Sign in again."
+            loginCancelled || failure == "login-unfinished" -> "Sign-in wasn't finished. Try again."
+            else -> "Sign in to AppShare Network."
+        }
+        else -> when (failure) {
+            "signed-out" -> "Signed out of AppShare Network."
+            "remote-revocation-unconfirmed" -> "Signed out on this phone. Remote sign-out couldn't be confirmed."
+            "logout-preference" -> "Signed out on this phone. Couldn't save the auto-start setting."
+            "login-unfinished" -> "Sign-in wasn't finished. Try again."
+            else -> "Sign in to AppShare Network."
+        }
+    }
+}
+
+object EmbeddedIds {
+    fun isStable(id: String): Boolean =
+        id.length in 1..128 && id.none { it.isWhitespace() || it == '/' || it == ':' || it == '%' || it == '@' }
+}
+
+object TokenProof {
+    /** 64 lowercase hex characters, the engine's one-use token. Upper case is rejected. */
+    fun decode(hex: String?): ByteArray? {
+        if (hex == null || hex.length != 64) return null
+        val out = ByteArray(32)
+        for (i in 0 until 32) {
+            val hiChar = hex[i * 2]
+            val loChar = hex[i * 2 + 1]
+            if (hiChar !in '0'..'9' && hiChar !in 'a'..'f') return null
+            if (loChar !in '0'..'9' && loChar !in 'a'..'f') return null
+            val hi = hiChar.digitToInt(16)
+            val lo = loChar.digitToInt(16)
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+}
+
+object OfficialLogin {
+    private val path = Regex("^/a/[A-Za-z0-9_-]{1,256}$")
+
+    fun allows(raw: String): Boolean {
+        if (raw.contains('#') || raw.contains('?') || raw.contains('@')) return false
+        val uri = try { java.net.URI(raw) } catch (_: Exception) { return false }
+        if (!uri.scheme.equals("https", true)) return false
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.fragment != null) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host != "login.tailscale.com" && host != "controlplane.tailscale.com") return false
+        return path.matches(uri.rawPath ?: return false)
+    }
+}
+
+/** Writes the 32 proof bytes to 127.0.0.1 and nowhere else. The bytes are wiped before return. */
+object LoopbackDial {
+    fun open(port: Int, proof: ByteArray, timeoutMs: Int = Tls.DIAL_TIMEOUT_MS): Socket {
+        try {
+            if (proof.size != 32 || port !in 1..65535) throw NetError("no-path")
+            val raw = Socket()
+            try {
+                raw.tcpNoDelay = true
+                raw.connect(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port), timeoutMs)
+                raw.soTimeout = timeoutMs
+                raw.getOutputStream().write(proof)
+                raw.getOutputStream().flush()
+                return raw
+            } catch (_: Exception) {
+                try { raw.close() } catch (_: Exception) {}
+                throw NetError("no-path")
+            }
+        } finally {
+            proof.fill(0)
+        }
+    }
+}
+
+object NetDir {
+    fun prepare(parent: File): File {
+        val dir = File(parent, "appshare-net")
+        dir.mkdirs()
+        try {
+            Files.setPosixFilePermissions(
+                dir.toPath(),
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                ),
+            )
+        } catch (_: Exception) {
+        }
+        return dir
+    }
+}
+
+enum class LeaveReason { CONFIG, AUTH, BACKGROUND }
+
+data class Leave(val releaseSession: Boolean, val stopNode: Boolean, val logout: Boolean)
+
+object EmbeddedLifecycle {
+    /** Configuration changes keep the node. Background stops it and keeps the account. Sign-out is separate. */
+    fun leave(reason: LeaveReason): Leave = when (reason) {
+        LeaveReason.CONFIG -> Leave(releaseSession = false, stopNode = false, logout = false)
+        LeaveReason.AUTH -> Leave(releaseSession = true, stopNode = false, logout = false)
+        LeaveReason.BACKGROUND -> Leave(releaseSession = true, stopNode = true, logout = false)
+    }
+}
+
+enum class Plan { DIRECT, EMBEDDED, PIN, SIGN_IN, NO_PATH, REVOKED }
+
+data class DialPlan(val plan: Plan, val nodeId: String?)
+
+object AppShareRoute {
+    fun embeddedReady(nodeId: String?, snapshot: AccountSnapshot) =
+        nodeId != null && snapshot.state == "running" && snapshot.peers.any { it.online && it.id == nodeId }
+
+    fun reconnectDelay(attempt: Int): Long? = when (attempt) {
+        in 1..4 -> 1000L shl (attempt - 1)
+        in 5..10 -> 15_000L
+        else -> null
+    }
+
+    /**
+     * Picks a route. A tailnet or loopback [host] is ignored. A saved node that went offline is not
+     * replaced by a display name. A missing node id is rediscovered from the Sill pin, not the label.
+     */
+    fun plan(
+        host: String?,
+        resolved: List<String>,
+        nodeId: String?,
+        state: String,
+        peers: List<NetPeer>,
+        remoteRevoked: Boolean,
+    ): DialPlan {
+        if (remoteRevoked && state == "needsLogin") return DialPlan(Plan.REVOKED, null)
+        val direct = host != null && NetAddress.allowsDirect(host, resolved)
+        if (direct) return DialPlan(Plan.DIRECT, null)
+        return networkPlan(nodeId, state, peers, remoteRevoked, canProbe = nodeId != null || host != null)
+    }
+
+    /** Route an already-paired Mac without using its potentially stale LAN address. */
+    fun pairedNetwork(nodeId: String?, snapshot: AccountSnapshot) =
+        networkPlan(nodeId, snapshot.state, snapshot.peers, snapshot.remoteRevoked, canProbe = true)
+
+    private fun networkPlan(
+        nodeId: String?, state: String, peers: List<NetPeer>, remoteRevoked: Boolean, canProbe: Boolean,
+    ): DialPlan {
+        if (remoteRevoked && state == "needsLogin") return DialPlan(Plan.REVOKED, null)
+        if (state != "running") return DialPlan(Plan.SIGN_IN, null)
+        if (nodeId != null && peers.any { it.id == nodeId && it.online }) return DialPlan(Plan.EMBEDDED, nodeId)
+        if (nodeId != null && peers.any { it.id == nodeId && !it.online }) return DialPlan(Plan.NO_PATH, nodeId)
+        if (canProbe && peers.any { it.online && EmbeddedIds.isStable(it.id) }) return DialPlan(Plan.PIN, null)
+        return DialPlan(Plan.NO_PATH, null)
+    }
+}
+
+/** Which activity may receive callbacks. A replaced owner makes the previous one stale. */
+class ProcessOwner {
+    private var current: Any? = null
+
+    @Synchronized
+    fun attach(owner: Any) { current = owner }
+
+    @Synchronized
+    fun detach(owner: Any) { if (current === owner) current = null }
+
+    @Synchronized
+    fun isCurrent(owner: Any) = current === owner
+}
+
+interface NodeLinks {
+    fun start(): Boolean
+    fun stop()
+}
+
+/**
+ * One embedded node. Native calls are serialized. Foreground restore requires a previously
+ * enabled sign-in. Logout always names the installation, even with the node stopped.
+ */
+class EmbeddedController(
+    private val prepare: () -> Unit,
+    private val transport: (String) -> String,
+    private val links: NodeLinks,
+    private val role: String = "android",
+    private val intervalMs: Long = 1000,
+    private val accountEnabled: () -> Boolean = { false },
+    private val saveAccountEnabled: (Boolean) -> Unit = {},
+    private val loginTimeoutMs: Long = 5 * 60_000,
+    private val browserReturnGraceMs: Long = 5_000,
+    private val displayName: String? = null,
+) {
+    private val net = AppShareNet(transport)
+    private val exec = Executors.newSingleThreadExecutor { Thread(it, "appshare-net").apply { isDaemon = true } }
+    private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "appshare-net-timer").apply { isDaemon = true } }
+    private val epoch = AtomicLong(0)
+    private val looping = AtomicBoolean(false)
+    private val held = ConcurrentHashMap.newKeySet<String>()
+    private val loginGeneration = AtomicLong(0)
+
+    @Volatile var alive = false
+        private set
+    @Volatile private var configuredDir: String? = null
+    private var nodeStarted = false
+    private var loginAttempt: Long? = null
+    private var loginDeadline = 0L
+    private var loginOpened = false
+    private var restoreEnabled: Boolean? = null
+    private data class Published(val state: AccountSnapshot, val epoch: Long)
+
+    @Volatile private var published = Published(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), 0)
+    val snapshot get() = published.state
+
+    var onStatus: (AccountSnapshot) -> Unit = {}
+    var onLoginUrl: (String, Long) -> Unit = { _, _ -> }
+
+    @Synchronized
+    fun foreground(dir: String) {
+        configuredDir = dir
+        val ticket = epoch.get()
+        exec.execute {
+            if (epoch.get() != ticket) return@execute
+            if (alive) pollOnce(ticket)
+            else if (canRestore() && bringUp(dir, ticket)) pollOnce(ticket)
+        }
+    }
+
+    /** Stop the node and its bridges. The account directory is left in place. */
+    @Synchronized
+    fun background() {
+        loginGeneration.incrementAndGet()
+        alive = false
+        val ticket = epoch.incrementAndGet()
+        exec.execute {
+            clearLogin()
+            stopNode()
+            if (snapshot.state != "stopped" && snapshot.failure != "logout-state") {
+                publish(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), ticket)
+            }
+        }
+    }
+
+    @Synchronized
+    fun logout() {
+        loginGeneration.incrementAndGet()
+        alive = false
+        val ticket = epoch.incrementAndGet()
+        val dir = configuredDir
+        exec.execute {
+            clearLogin()
+            restoreEnabled = false
+            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
+            releaseHeld()
+            val remoteRevoked = try {
+                if (dir.isNullOrBlank()) throw NetError("invalid-installation")
+                prepare()
+                net.logout(dir, role)
+            } catch (_: Throwable) {
+                stopNode()
+                publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
+                return@execute
+            }
+            nodeStarted = false
+            stopNode()
+            if (epoch.get() != ticket) return@execute
+            publish(AccountSnapshot(
+                state = "stopped",
+                name = null,
+                account = null,
+                tailnet = null,
+                peers = emptyList(),
+                failure = when {
+                    !saved -> "logout-preference"
+                    remoteRevoked -> "signed-out"
+                    else -> "remote-revocation-unconfirmed"
+                },
+                remoteRevoked = remoteRevoked,
+            ), ticket)
+        }
+    }
+
+    fun pollNow() { val ticket = epoch.get(); exec.execute { pollOnce(ticket) } }
+
+    @Synchronized
+    fun requestLogin() {
+        val dir = configuredDir ?: return
+        val ticket = epoch.get()
+        val attempt = loginGeneration.incrementAndGet()
+        exec.execute {
+            if (epoch.get() != ticket || !isCurrentLogin(attempt)) return@execute
+            if (!alive || snapshot.state == "error") {
+                if (nodeStarted) stopNode()
+                if (!bringUp(dir, ticket)) return@execute
+            }
+            loginAttempt = attempt
+            loginOpened = false
+            loginDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(loginTimeoutMs)
+            try { net.login() } catch (_: NetError) { abandonLogin(ticket); return@execute }
+            pollOnce(ticket)
+        }
+    }
+
+    fun isCurrentLogin(attempt: Long) = loginGeneration.get() == attempt
+
+    fun isCurrentSnapshot(value: AccountSnapshot): Boolean {
+        val current = published
+        return current.state === value && current.epoch == epoch.get()
+    }
+
+    /** Browser return can race the control-plane response. Poll briefly before ending the attempt. */
+    fun browserReturned() {
+        val attempt = loginGeneration.get()
+        val ticket = epoch.get()
+        exec.execute {
+            if (loginAttempt != attempt || !isCurrentLogin(attempt) || epoch.get() != ticket) return@execute
+            loginDeadline = minOf(loginDeadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(browserReturnGraceMs))
+            pollOnce(ticket)
+        }
+    }
+
+    fun dial(peerId: String): NetBridge? {
+        val ticket = epoch.get()
+        val task = exec.submit(Callable {
+            if (!alive || epoch.get() != ticket) return@Callable null
+            val bridge = try { net.dial(peerId) } catch (_: NetError) { null } ?: return@Callable null
+            if (!alive || epoch.get() != ticket) {
+                try { net.close(bridge.handle) } catch (_: Exception) {}
+                bridge.wipe()
+                return@Callable null
+            }
+            held.add(bridge.handle)
+            bridge
+        })
+        return try { task.get() } catch (_: Exception) { null }
+    }
+
+    fun release(handle: String) {
+        exec.execute {
+            if (held.remove(handle)) {
+                try { net.close(handle) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun shutdown() {
+        background()
+        timer.shutdownNow()
+        exec.shutdown()
+    }
+
+    private fun bringUp(dir: String, ticket: Long): Boolean {
+        if (epoch.get() != ticket) return false
+        publish(AccountSnapshot("starting", null, null, null, emptyList(), null, false), ticket)
+        try {
+            prepare()
+        } catch (_: Throwable) {
+            try { links.stop() } catch (_: Exception) {}
+            publish(AccountSnapshot("error", null, null, null, emptyList(), "unavailable", false), ticket)
+            return false
+        }
+        if (epoch.get() != ticket) return false
+        val up = try { links.start() } catch (_: Exception) { false }
+        if (!up) {
+            try { links.stop() } catch (_: Exception) {}
+            publish(AccountSnapshot("error", null, null, null, emptyList(), "interfaces", false), ticket)
+            return false
+        }
+        if (epoch.get() != ticket) {
+            try { links.stop() } catch (_: Exception) {}
+            return false
+        }
+        try {
+            net.start(dir, role, displayName)
+            nodeStarted = true
+        } catch (e: NetError) {
+            if (e.code == "engine-error" || e.code == "already-started") net.stop()
+            stopNode()
+            publish(AccountSnapshot("error", null, null, null, emptyList(), e.code, false), ticket)
+            return false
+        }
+        if (epoch.get() != ticket) {
+            stopNode()
+            return false
+        }
+        alive = true
+        arm()
+        return true
+    }
+
+    private fun arm() {
+        if (!looping.compareAndSet(false, true)) return
+        schedule()
+    }
+
+    private fun schedule() {
+        timer.schedule({
+            exec.execute {
+                if (!alive) {
+                    looping.set(false)
+                    return@execute
+                }
+                pollOnce(epoch.get())
+                if (alive) schedule() else looping.set(false)
+            }
+        }, intervalMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun pollOnce(ticket: Long) {
+        if (!alive || epoch.get() != ticket) return
+        val status = try { net.status() } catch (e: NetError) {
+            if (loginExpired()) {
+                abandonLogin(ticket)
+                return
+            }
+            if (e.code != "stale" && alive && epoch.get() == ticket) {
+                publish(snapshot.copy(state = "error", peers = emptyList(), failure = "offline", remoteRevoked = false), ticket)
+            }
+            return
+        }
+        if (!alive || epoch.get() != ticket) return
+        if (status.state == "running" || status.state == "needsApproval") {
+            if (!canRestore()) {
+                if (runCatching { saveAccountEnabled(true) }.isSuccess) restoreEnabled = true
+            }
+            clearLogin()
+        } else if (loginExpired()) {
+            abandonLogin(ticket)
+            return
+        } else if (status.state == "error" || status.state == "stopped") {
+            clearLogin()
+            stopNode()
+        }
+        val url = status.authURL
+        val attempt = loginAttempt
+        if (attempt != null && isCurrentLogin(attempt) && !loginOpened && url != null && OfficialLogin.allows(url)) {
+            loginOpened = true
+            onLoginUrl(url, attempt)
+        }
+        publish(AccountSnapshot(
+            state = status.state,
+            name = status.name?.let { SafeText.label(it) }?.ifBlank { null },
+            account = status.account?.let { SafeText.label(it) }?.ifBlank { null },
+            tailnet = status.tailnet?.let { SafeText.label(it) }?.ifBlank { null },
+            peers = status.peers,
+            failure = snapshot.failure?.takeIf { it == "login-unfinished" && status.state == "needsLogin" },
+            remoteRevoked = status.remoteRevoked,
+        ), ticket)
+    }
+
+    private fun loginExpired() = loginAttempt != null && System.nanoTime() - loginDeadline >= 0
+
+    private fun canRestore() = restoreEnabled ?: accountEnabled()
+
+    private fun clearLogin() {
+        val attempt = loginAttempt ?: return
+        loginGeneration.compareAndSet(attempt, attempt + 1)
+        loginAttempt = null
+        loginOpened = false
+    }
+
+    private fun abandonLogin(ticket: Long) {
+        if (epoch.get() != ticket) return
+        clearLogin()
+        // A cancelled first sign-in never enables background or launch restore.
+        val state = if (canRestore()) "needsLogin" else "stopped"
+        if (state == "stopped") stopNode()
+        publish(AccountSnapshot(state, null, null, null, emptyList(), "login-unfinished", false), ticket)
+    }
+
+    private fun stopNode() {
+        alive = false
+        releaseHeld()
+        if (nodeStarted) net.stop()
+        nodeStarted = false
+        try { links.stop() } catch (_: Exception) {}
+    }
+
+    private fun publish(next: AccountSnapshot, ticket: Long) {
+        if (epoch.get() != ticket) return
+        published = Published(next, ticket)
+        onStatus(next)
+    }
+
+    private fun releaseHeld() {
+        val handles = held.toList()
+        held.clear()
+        for (handle in handles) {
+            try { net.close(handle) } catch (_: Exception) {}
+        }
+    }
+}
+
+class AppShareNet(private val transport: (String) -> String) {
+    private val generation = AtomicLong(0)
+    @Volatile var dir: String? = null
+        private set
+
+    fun start(dir: String, role: String = "android", displayName: String? = null) {
+        val ticket = generation.get()
+        val request = linkedMapOf("op" to "start", "dir" to dir, "role" to role)
+        displayName?.let { SafeText.label(it) }?.takeIf { it.isNotBlank() }?.let { request["displayName"] = it }
+        invoke(request, ticket)
+        this.dir = dir
+    }
+
+    fun status(): NetStatus {
+        val ticket = generation.get()
+        val map = invoke(linkedMapOf("op" to "status"), ticket)
+        if (generation.get() != ticket) throw NetError("stale")
+        return parseStatus(map)
+    }
+
+    fun login() {
+        val ticket = generation.get()
+        invoke(linkedMapOf("op" to "login"), ticket)
+    }
+
+    fun dial(peer: String): NetBridge {
+        if (!EmbeddedIds.isStable(peer)) throw NetError("no-path")
+        val ticket = generation.get()
+        val map = try {
+            invoke(linkedMapOf("op" to "dial", "peer" to peer), ticket)
+        } catch (e: NetError) {
+            if (e.code == "stale") throw e
+            throw NetError("no-path")
+        }
+        val handle = map.str("handle")
+        val proof = TokenProof.decode(map.str("token"))
+        val port = map.long("port")?.toInt()
+        if (generation.get() != ticket) {
+            if (handle != null) close(handle)
+            proof?.fill(0)
+            throw NetError("stale")
+        }
+        if (handle.isNullOrBlank() || proof == null || port == null || port !in 1..65535) {
+            if (!handle.isNullOrBlank()) close(handle)
+            proof?.fill(0)
+            throw NetError("no-path")
+        }
+        return NetBridge(port, handle, proof)
+    }
+
+    fun close(handle: String) {
+        if (handle.isBlank()) return
+        try { transport(Json.write(linkedMapOf("op" to "close", "handle" to handle))) } catch (_: Exception) {}
+    }
+
+    fun stop() {
+        generation.incrementAndGet()
+        try { transport(Json.write(linkedMapOf("op" to "stop"))) } catch (_: Exception) {}
+    }
+
+    /** Returns whether the engine acknowledged remote revocation. */
+    fun logout(dir: String, role: String): Boolean {
+        generation.incrementAndGet()
+        val ticket = generation.get()
+        val result = invoke(linkedMapOf(
+            "op" to "logout",
+            "dir" to dir,
+            "role" to role,
+        ), ticket)
+        this.dir = null
+        return result.bool("remoteRevoked") == true
+    }
+
+    private fun invoke(body: Map<String, Any?>, ticket: Long): Map<String, Any?> {
+        if (generation.get() != ticket) throw NetError("stale")
+        val text = try { transport(Json.write(body)) } catch (_: Exception) { throw NetError("unavailable") }
+        if (generation.get() != ticket) throw NetError("stale")
+        val parsed = try { Json.parse(text) as? Map<String, Any?> } catch (_: Exception) { null } ?: throw NetError("bad-reply")
+        if (parsed.bool("ok") != true) throw NetError(safeCode(parsed.str("error")))
+        return parsed
+    }
+
+    private fun parseStatus(map: Map<String, Any?>): NetStatus {
+        val peers = map.list("peers").orEmpty().mapNotNull { item ->
+            val row = item as? Map<*, *> ?: return@mapNotNull null
+            @Suppress("UNCHECKED_CAST")
+            val peer = row as? Map<String, Any?> ?: return@mapNotNull null
+            val id = peer.str("id") ?: return@mapNotNull null
+            if (!EmbeddedIds.isStable(id)) return@mapNotNull null
+            val label = peer.str("displayName")?.let { SafeText.label(it) }?.takeIf { it.isNotBlank() }
+                ?: SafeText.label(peer.str("name") ?: "")
+            NetPeer(id, label, peer.bool("online") == true)
+        }
+        val state = map.str("state")?.takeIf { it in states } ?: "error"
+        return NetStatus(
+            state = state,
+            name = map.str("name"),
+            account = map.str("account"),
+            tailnet = map.str("tailnet"),
+            peers = peers,
+            authURL = map.str("authURL"),
+            remoteRevoked = map.bool("remoteRevoked") == true,
+        )
+    }
+
+    private fun safeCode(raw: String?): String {
+        val code = raw ?: return "error"
+        if (!code.matches(Regex("[a-z0-9-]{1,32}"))) return "error"
+        return code
+    }
+
+    private val states = setOf("stopped", "starting", "needsLogin", "needsApproval", "running", "error")
+}

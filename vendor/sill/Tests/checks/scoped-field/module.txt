@@ -1,0 +1,9 @@
+flags: -parse-as-library
+Sources/SillHost/ScopedAXPath.swift
+Sources/SillHost/ScopedFieldEditor.swift
+Sources/StreamProtocol/ScopedFieldEdit.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/ScopedFieldTap.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift

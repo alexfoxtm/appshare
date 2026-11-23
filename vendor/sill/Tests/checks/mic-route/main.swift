@@ -1,0 +1,217 @@
+// mic-route: MicrophoneReaders (demand bound to the granted app) and MicrophoneRoute (the share's optional,
+// temporary default-input route) against fake process facts and a fake Core Audio. Opens no audio device.
+import Foundation
+
+var failures = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok { failures += 1; print("FAIL line \(line): \(what)") }
+}
+
+// MARK: Readers
+
+struct Proc { var alive = true; var parent: Int32?; var path: String?; var team: String? }
+struct FakeFacts: MicrophoneProcessFacts {
+    var procs: [Int32: Proc]
+    func isAlive(_ pid: Int32) -> Bool { procs[pid]?.alive ?? false }
+    func parent(_ pid: Int32) -> Int32? { procs[pid]?.parent }
+    func executablePath(_ pid: Int32) -> String? { procs[pid]?.path }
+    func teamID(_ pid: Int32) -> String? { procs[pid]?.team }
+}
+
+let bundle = "/Applications/Claude.app"
+let app = MicrophoneReaders.App(pid: 500, bundleID: "com.anthropic.claudefordesktop", bundlePath: bundle)
+let helperPath = bundle + "/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"
+var facts = FakeFacts(procs: [
+    500: Proc(parent: 1, path: bundle + "/Contents/MacOS/Claude", team: "TEAM1"),
+    501: Proc(parent: 500, path: helperPath, team: "TEAM1"),                          // audio helper, child
+    502: Proc(parent: 503, path: helperPath, team: "TEAM1"),                          // grandchild via a zygote
+    503: Proc(parent: 500, path: helperPath, team: "TEAM1"),
+    600: Proc(parent: 1, path: "/Applications/Zoom.app/Contents/MacOS/zoom", team: "TEAM2"), // a local call
+    601: Proc(parent: 500, path: "/tmp/evil", team: "TEAM1"),                          // outside the bundle
+    602: Proc(parent: 500, path: helperPath, team: "TEAM9"),                          // another team
+    603: Proc(parent: 500, path: helperPath, team: nil),                              // unsigned or ad hoc
+    604: Proc(parent: 1, path: helperPath, team: "TEAM1"),                            // not a descendant
+    605: Proc(parent: 500, path: "/Applications/Claude.app.evil/Contents/MacOS/x", team: "TEAM1"),
+    606: Proc(parent: 500, path: "/Applications/Claude.app/../Evil.app/Contents/MacOS/x", team: "TEAM1"),
+    607: Proc(parent: 607, path: helperPath, team: "TEAM1"),                          // a parent loop
+])
+let R = MicrophoneReaders.Reader.init
+let bound = MicrophoneReaders.Binding.app(app)
+
+check(MicrophoneReaders.authorized([R(500, "com.anthropic.claudefordesktop")], binding: .none, facts: facts) == [],
+      "nothing bound: nobody hears, no demand")
+check(MicrophoneReaders.authorized([R(600, ""), R(500, ""), R(600, ""), R(0, "")], binding: .anyReader, facts: facts) == [500, 600],
+      "whole-host mode: every real reader, once, sorted")
+check(MicrophoneReaders.authorized([R(500, "")], binding: bound, facts: facts) == [500], "the granted app itself")
+check(MicrophoneReaders.authorized([R(501, "com.anthropic.claudefordesktop.helper")], binding: bound, facts: facts) == [501],
+      "its audio helper: in the bundle, same team, a child")
+check(MicrophoneReaders.authorized([R(502, "")], binding: bound, facts: facts) == [502], "a grandchild helper")
+check(MicrophoneReaders.authorized([R(500, ""), R(600, "us.zoom.xos")], binding: bound, facts: facts) == [500],
+      "concurrent readers: only the granted app's, never the other call")
+check(MicrophoneReaders.authorized([R(600, "com.anthropic.claudefordesktop")], binding: bound, facts: facts) == [],
+      "a bundle ID that merely matches proves nothing")
+for (pid, why) in [(601, "outside the bundle"), (602, "another team"), (603, "unsigned"), (604, "not a descendant"),
+                   (605, "a sibling path that shares the prefix"), (606, "a path that climbs out"), (607, "a parent loop"),
+                   (999, "unknown")] as [(Int32, String)] {
+    check(MicrophoneReaders.authorized([R(pid, "")], binding: bound, facts: facts) == [], "helper refused: \(why)")
+}
+facts.procs[500]?.alive = false
+check(MicrophoneReaders.authorized([R(500, "")], binding: bound, facts: facts) == [], "the app's pid after it quit")
+facts.procs[500]?.alive = true
+facts.procs[500]?.team = nil
+check(MicrophoneReaders.authorized([R(501, "")], binding: bound, facts: facts) == [], "an unsigned app vouches for no helper")
+facts.procs[500]?.team = "TEAM1"
+facts.procs[503]?.parent = 1
+check(MicrophoneReaders.authorized([R(502, "")], binding: bound, facts: facts) == [], "a chain that leaves the app")
+facts.procs[503]?.parent = 500
+let noBundle = MicrophoneReaders.Binding.app(.init(pid: 500, bundleID: nil, bundlePath: "/"))
+check(MicrophoneReaders.authorized([R(500, ""), R(501, "")], binding: noBundle, facts: facts) == [500],
+      "an app with no bundle: itself only")
+
+check(MicrophoneReaders.parse([["pid": 5, "bundle": "a"], ["pid": 0], ["bundle": "x"], "junk", ["pid": 7]] as [Any])
+      == [R(5, "a"), R(7, "")], "the driver's list: malformed entries skipped")
+check(MicrophoneReaders.parse("junk").isEmpty && MicrophoneReaders.parse(nil).isEmpty, "not a list: nobody")
+
+// MARK: Route
+
+let appShare = "net.waypair.appshare.microphone"
+final class FakeAudio: MicrophoneRouteSystem {
+    let appShareUID = appShare
+    var devices: Set<String> = [appShare, "BuiltInMic", "USBMic"]
+    var builtIn: String? = "BuiltInMic"
+    var current: String? = "USBMic"
+    var running: Set<String> = []
+    var routable = false
+    var failSet = false
+    var interruptReadAfterSwitch = false
+    var inputReadable = true
+    var events: [String] = []
+    func defaultInputUID() -> String? { inputReadable ? current : nil }
+    func setDefaultInput(_ uid: String) -> Bool {
+        guard !failSet, devices.contains(uid), uid != appShare || routable else { return false }
+        current = uid; events.append("default:\(uid)")
+        if interruptReadAfterSwitch { inputReadable = false }
+        return true
+    }
+    func deviceExists(_ uid: String) -> Bool { devices.contains(uid) }
+    func isRunningSomewhere(_ uid: String) -> Bool { running.contains(uid) }
+    func setRoutable(_ on: Bool) -> Bool {
+        guard devices.contains(appShare) else { return !on }
+        routable = on; events.append("routable:\(on)"); return true
+    }
+    func fallbackInputUID() -> String? { builtIn.flatMap { devices.contains($0) ? $0 : nil } }
+}
+final class FakeJournal: MicrophoneRouteJournal {
+    var record: MicrophoneRoute.Record?
+    var failSave = false
+    weak var audio: FakeAudio?
+    func load() -> MicrophoneRoute.Record? { record }
+    func save(_ r: MicrophoneRoute.Record) -> Bool {
+        guard !failSave else { return false }
+        record = r; audio?.events.append("journal:\(r.previousUID)"); return true
+    }
+    func clear() { record = nil }
+}
+func fresh() -> (FakeAudio, FakeJournal, MicrophoneRoute) {
+    let a = FakeAudio(), j = FakeJournal()
+    j.audio = a
+    return (a, j, MicrophoneRoute(system: a, journal: j, clock: { 1000 }))
+}
+
+do { // The plain share: routed, then restored exactly.
+    let (a, j, r) = fresh()
+    check(r.begin() == .routed && a.current == appShare && a.routable, "begin routes to AppShare Microphone")
+    check(j.record == .init(previousUID: "USBMic", routedAt: 1000), "the previous input journalled")
+    check(a.events.firstIndex(of: "journal:USBMic")! < a.events.firstIndex(of: "default:\(appShare)")!,
+          "journal written before the switch")
+    check(r.begin() == .kept && a.events.filter { $0.hasPrefix("default:") }.count == 1, "a handoff keeps it, no second switch")
+    check(r.end() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil, "end restores")
+    check(r.end() == .nothing, "a second end does nothing")
+}
+do { // Never over a live local call.
+    let (a, j, r) = fresh()
+    a.running = ["USBMic"]
+    check(r.begin() == .busy && a.current == "USBMic" && !a.routable && j.record == nil, "busy: nothing changed")
+    check(r.end() == .nothing && a.current == "USBMic", "and nothing to restore")
+}
+do { // No driver.
+    let (a, j, r) = fresh()
+    a.devices.remove(appShare)
+    check(r.begin() == .unavailable && a.current == "USBMic" && j.record == nil, "no driver: unavailable")
+}
+do { // An input lookup can be temporarily unavailable while Core Audio restarts.
+    let (a, j, r) = fresh()
+    check(r.begin() == .routed, "route active before the lookup failure")
+    a.current = nil
+    r.observe()
+    check(r.isRouted && j.record?.previousUID == "USBMic", "an unknown default is not a user choice")
+    check(r.begin() == .pendingVerification && j.record?.previousUID == "USBMic", "an unknown handoff keeps recovery pending")
+    check(r.end() == .failed && j.record?.previousUID == "USBMic", "an unknown default leaves recovery pending")
+    a.current = appShare
+    check(r.recover() == .restored("USBMic") && j.record == nil, "recovery restores once the default is readable")
+
+    let (interrupted, record, route) = fresh()
+    interrupted.interruptReadAfterSwitch = true
+    check(route.begin() == .pendingVerification && route.isRouted && record.record?.previousUID == "USBMic",
+          "an unreadable switch result keeps the previous input and ownership")
+    interrupted.interruptReadAfterSwitch = false
+    interrupted.inputReadable = true
+    check(route.end() == .restored("USBMic"), "stop restores an input that switched before readback failed")
+}
+do { // Already on AppShare Microphone without a journal: never journal it as the previous input.
+    let (a, j, r) = fresh()
+    a.routable = true; a.current = appShare
+    check(r.begin() == .failed && j.record == nil && !a.routable, "never records itself as the previous input")
+}
+do { // Failures leave nothing behind.
+    let (a, j, r) = fresh()
+    j.failSave = true
+    check(r.begin() == .failed && a.current == "USBMic" && !a.routable, "no journal, no switch")
+    j.failSave = false
+    a.failSet = true
+    check(r.begin() == .failed && a.current == "USBMic" && !a.routable && j.record == nil, "switch refused: cleaned up")
+}
+do { // The person picks another input during the share: it wins, now and at the end, and across a handoff.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.current = "BuiltInMic"
+    r.observe()
+    check(r.state == .idle && j.record == nil && !a.routable, "yielded to the person's choice")
+    check(r.end() == .nothing && a.current == "BuiltInMic", "their choice survives the end")
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.current = "BuiltInMic"
+    check(s.begin() == .userChose && b.current == "BuiltInMic" && k.record == nil, "a handoff never takes it back")
+}
+do { // The previous input left during the share: the built-in input, else keep the journal for later.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.devices.remove("USBMic")
+    check(r.end() == .restored("BuiltInMic") && a.current == "BuiltInMic" && j.record == nil, "fallback to built-in")
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.devices.remove("USBMic"); b.builtIn = nil
+    check(s.end() == .noTarget && b.current == appShare && k.record != nil, "no target: journal kept")
+    b.devices.insert("USBMic")
+    let later = MicrophoneRoute(system: b, journal: k)
+    check(later.recover() == .restored("USBMic") && b.current == "USBMic" && !b.routable && k.record == nil,
+          "recovered once the input is back")
+}
+do { // A crash or kill during the share, then the next launch.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    let relaunched = MicrophoneRoute(system: a, journal: j)
+    check(relaunched.recover() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil,
+          "launch restores the journalled input")
+    check(relaunched.recover() == .nothing, "once")
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.current = "BuiltInMic" // changed in Sound settings while AppShare was not running
+    check(MicrophoneRoute(system: b, journal: k).recover() == .keptUserChoice && b.current == "BuiltInMic" && !b.routable && k.record == nil,
+          "launch keeps a choice made meanwhile")
+    let (c, _, t) = fresh()
+    c.routable = true
+    check(t.recover() == .nothing && !c.routable, "a routable driver without a journal is made non-routable")
+}
+
+if failures == 0 { print("mic-route: demand binding and the default-input route hold.") } else { exit(1) }

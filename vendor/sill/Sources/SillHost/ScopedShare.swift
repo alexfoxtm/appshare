@@ -1,0 +1,92 @@
+import AppKit
+import Network
+import ScreenCaptureKit
+import StreamProtocol
+
+@MainActor
+final class ScopedWindowShare {
+    let publication: ScopedPublication.Grant
+    let connection: NWConnection
+    let source: StreamSource
+    let window: SCWindow
+    private(set) var info: WindowInfo
+    let process: NSRunningApplication
+    let launched: WindowOwnerLaunch
+    /// The bounds the share is bound to (picture, input, liveness). Changes only when AppShare itself refits the
+    /// window to the recipient's viewport (`fitSharedWindow`), to the bounds read back from the window server.
+    var frame: CGRect {
+        didSet {
+            info.width = Int(frame.width.rounded())
+            info.height = Int(frame.height.rounded())
+        }
+    }
+    /// The exact Accessibility element of the window (`WindowSizer.scopedElement`), for refits; nil without one.
+    var fitElement: AXUIElement?
+    /// AppShare selected Normal from Maximized. Restore the style only from the last frame AppShare can account for.
+    var iTermFitFrame: CGRect?
+    enum ITermRestorePress { case awaitingMark, timedOut }
+    /// AXPress may take effect after a timeout. Keep ownership until the Maximized mark is confirmed.
+    var iTermRestorePress: ITermRestorePress?
+    /// A refit is under way: input waits and the liveness watch does not judge the bounds until it lands.
+    var refitting = false
+    /// Another viewport came while a refit ran: one more refit follows it, to the newest.
+    var refitAgain = false
+    let audioDisplay: SCDisplay?
+    var actions: ScopedAXActions?
+    /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
+    var divider: ScopedDividerDriver?
+    var taskUI: ScopedTaskUI?
+    var terminalRequested = false
+    var terminal: ITermSessionInput?
+    var routesInputToField: Bool {
+        actions?.fieldEditor?.hasFieldSelection == true || actions?.inlineEditor?.grant != nil
+    }
+    var lastScroll: TimeInterval = 0
+    var lastClick: TimeInterval = 0
+    var lastKeyframe: TimeInterval = 0
+
+    init?(window: SCWindow, choice: ScopedWindowChoice, connection: NWConnection, clipboard: Bool, microphone: Bool, control: Bool,
+          appAudio: Bool = false, audioDisplay: SCDisplay? = nil) {
+        guard let pid = window.owningApplication?.processID,
+              pid == choice.owner.processIdentifier, !choice.owner.isTerminated,
+              let app = NSRunningApplication(processIdentifier: pid), choice.launched.matches(app) else { return nil }
+        self.window = window
+        self.info = choice.info
+        self.connection = connection
+        self.source = .window(window.windowID)
+        self.process = app
+        self.launched = choice.launched
+        self.frame = window.frame
+        self.audioDisplay = audioDisplay
+        self.publication = .init(generation: UUID(), recipient: ObjectIdentifier(connection),
+                                 clipboard: clipboard, microphone: microphone, control: control,
+                                 appAudio: appAudio)
+    }
+
+    func liveBounds() -> CGRect? {
+        guard !process.isTerminated, !process.isHidden,
+              let running = NSRunningApplication(processIdentifier: process.processIdentifier),
+              launched.matches(running),
+              let values = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.windowID) as? [[String: Any]],
+              let info = values.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == window.windowID }),
+              (info[kCGWindowOwnerPID as String] as? pid_t) == process.processIdentifier,
+              (info[kCGWindowIsOnscreen as String] as? Bool) == true,
+              let bounds = info[kCGWindowBounds as String] as? [String: Any] else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+}
+
+package struct ScopedWindowChoice: Identifiable {
+    package let info: WindowInfo
+    let owner: NSRunningApplication
+    let launched: WindowOwnerLaunch
+    package var id: UInt32 { info.id }
+    package var applicationURL: URL? { owner.bundleURL }
+}
+
+package struct ScopedRecipientChoice: Identifiable {
+    let connection: NWConnection
+    let fingerprint: Data
+    package let label: String
+    package var id: ObjectIdentifier { ObjectIdentifier(connection) }
+}

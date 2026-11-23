@@ -1,0 +1,485 @@
+package sill.protocol
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Kind 202 as the phone remembers it. A waiting share stays on the same socket. A consumed choice
+ * ends on denial or when the picker key disappears, and the next grant can be chosen.
+ */
+class WindowPickerTest {
+    private val offer = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    private val first = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    private val second = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    private val third = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    private val mac = "mac-1"
+
+    @Test fun malformedPickerDoesNotFailTheList() {
+        val list = WindowList.parse("""{"macName":"Office","windows":[],"active":{"none":{}},"windowPicker":{"version":9,"state":"ready"}}""".toByteArray())
+        assertNotNull(list)
+        assertEquals("Office", list.macName)
+        assertNull(list.windowPicker)
+        val unknown = WindowList.parse("""{"macName":"Office","windows":[],"active":{"none":{}},"windowPicker":{"version":1,"state":"later"}}""".toByteArray())
+        assertNotNull(unknown)
+        assertNull(unknown.windowPicker)
+    }
+
+    @Test fun readyListKeepsScalarCapsAndDropsBidi() {
+        val app = "😀".repeat(128)
+        val title = "é".repeat(256)
+        val parsed = WindowPicker.parse(jsonReady(app, title))
+        assertEquals(WindowPicker.Phase.READY, parsed?.phase)
+        assertEquals(app, parsed?.choices?.single()?.app)
+        assertEquals(title, parsed?.choices?.single()?.title)
+
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(jsonReady("😀".repeat(129), "Chat"))?.phase)
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(jsonReady("Claude", "é".repeat(257)))?.phase)
+        assertTrue(WindowPicker.parse(jsonReady("😀".repeat(129), "Chat"))?.choices.orEmpty().isEmpty())
+
+        val spoofed = WindowPicker.parse(jsonReady("Claude\u202Eevil", "Chat\u2066now"))
+        assertEquals("Claudeevil — Chatnow", spoofed?.choices?.single()?.row())
+        assertFalse(spoofed?.choices?.single()?.row()?.contains("\u202E") == true)
+
+        val duplicated = """{"version":1,"state":"ready","offer":"$offer","choices":[
+            {"id":"$first","app":"A","title":"One"},
+            {"id":"$first","app":"B","title":"Two"}]}"""
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(Json.parseObject(duplicated.toByteArray()))?.phase)
+    }
+
+    @Test fun tooManyChoicesBecomesAvailable() {
+        val choices = (0 until 49).joinToString(",") { i ->
+            val id = "ddddddd${i % 10}-dddd-4ddd-8ddd-dddddddddddd".let { base ->
+                // 49 unique lowercase ids are not required to fail: the count alone drops the list.
+                first
+            }
+            """{"id":"$id","app":"A","title":"$i"}"""
+        }
+        val raw = """{"version":1,"state":"ready","offer":"$offer","choices":[$choices]}"""
+        val parsed = WindowPicker.parse(Json.parseObject(raw.toByteArray()))
+        assertEquals(WindowPicker.Phase.AVAILABLE, parsed?.phase)
+        assertTrue(parsed?.choices.orEmpty().isEmpty())
+    }
+
+    @Test fun iconsAreRequestedOnlyAfterAdvertisementAndKeepRowsUsableWhenInvalid() {
+        val ad = WindowPicker.parse(Json.parseObject("""{"version":1,"state":"available","icons":1}""".toByteArray()))
+        val choosing = WindowChoice()
+        choosing.observe(list(ad), 0, true, mac)
+        assertEquals(true, Json.parseObject(assertNotNull(choosing.request(0)))?.bool("icons"))
+        val legacy = WindowChoice()
+        legacy.observe(list(advertised("available")), 0, true, mac)
+        assertNull(Json.parseObject(assertNotNull(legacy.request(0)))?.bool("icons"))
+
+        val png = "iVBORw0KGgoAAAANSUhEUgAAADgAAAA4CAYAAACohjseAAAAWklEQVR4nO3PsQ0AMAjAMP5/mp6BUnnIHs/O7M/N9QAgIOD9BCAg4L8B1gOsB1gPsB5gPcB6gPUA6wHWA6wHWA+wHmA9wHqA9QDrAdYDrAdYD7AeYD3AeoD1HnXiaOk3zCixAAAAAElFTkSuQmCC"
+        val ready = """{"version":1,"state":"ready","offer":"$offer","icons":1,"choices":[
+            {"id":"$first","app":"Example","title":"A","appID":"$third","iconPNG":"$png"},
+            {"id":"$second","app":"Example","title":"B","appID":"$third","iconPNG":42}]}"""
+        val parsed = assertNotNull(WindowPicker.parse(Json.parseObject(ready.toByteArray())))
+        val group = WindowPicker.groups(parsed.choices).single()
+        assertEquals(png, group.iconPNG)
+        assertNotNull(WindowPicker.iconPng(group.iconPNG))
+        assertEquals(listOf("A", "B"), group.windows.map(WindowPicker.Choice::rowTitle))
+        assertNull(group.windows[1].iconPNG)
+        assertNull(WindowPicker.iconPng(png.replace("ADgAAAA4", "AfgAAAA4")))
+        assertNull(WindowPicker.iconPng("A".repeat(20_000)))
+    }
+
+    @Test fun waitingNoneStillOffersAvailableAndPending() {
+        val choice = WindowChoice()
+        val waiting = list(advertised("available"), active = Source.None)
+        assertFalse(choice.observe(waiting, 0, true, mac))
+        assertTrue(choice.offered)
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(0))
+        assertNotNull(choice.request(0))
+        assertEquals(WindowPicker.Phase.PENDING, choice.phase(1))
+        assertFalse(WindowPicker.canSend(list(advertised("available"), active = Source.Desktop)))
+        assertFalse(WindowPicker.canSend(list(advertised("available"), scoped = false)))
+        assertFalse(WindowPicker.canSend(list(advertised("available"), locked = true)))
+        assertTrue(WindowPicker.canSend(waiting))
+        assertTrue(choice.observe(list(advertised("available"), active = Source.Desktop), 2, true, mac))
+        assertFalse(choice.offered)
+    }
+
+    @Test fun waitingGrantThenSecondChoose() {
+        val choice = WindowChoice()
+        assertFalse(choice.observe(list(ready()), 0, true, mac))
+        val firstBody = choice.choose(first, 1_000)
+        assertNotNull(firstBody)
+        assertEquals("choose", WindowPicker.readCommand(firstBody))
+        assertNull(choice.choose(first, 1_100))
+        // The offer is consumed. available/pending on the waiting list must not free a second choose.
+        assertTrue(choice.observe(list(advertised("available"), active = Source.None), 1_200, true, mac))
+        assertNull(choice.choose(first, 1_300))
+        assertFalse(choice.succeeded)
+
+        val granted = list(advertised("available"), active = Source.Window(7))
+        assertTrue(choice.observe(granted, 2_000, true, mac))
+        assertEquals(WindowChoice.Arrival.CONFIRMED, choice.noteStream(granted, mac, 2_000))
+        assertTrue(choice.succeeded)
+        assertNull(choice.handoffPin)
+
+        val again = ready(offer = second, id = second)
+        assertFalse(choice.observe(list(again, active = Source.Window(7)), 3_000, true, mac))
+        assertNotNull(choice.choose(second, 3_100))
+        assertEquals(WindowChoice.Ending.Switch::class, choice.onGoodbye(Goodbye.WINDOW_SWITCH, 3_200)::class)
+    }
+
+    @Test fun deniedOrOmissionWhilePendingIsTerminal() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        assertTrue(choice.observe(list(advertised("denied"), active = Source.None), 1_500, true, mac))
+        assertEquals(WindowChoice.Arrival.EXPIRED, choice.noteStream(list(advertised("denied"), active = Source.None), mac, 1_500))
+        assertFalse(choice.succeeded)
+        assertEquals(WindowPicker.Phase.DENIED, choice.phase(1_500))
+        assertNull(choice.choose(first, 1_600))
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(1_500 + WindowPicker.DENIED_MS))
+
+        val other = WindowChoice()
+        other.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        assertNotNull(other.request(0))
+        assertTrue(other.observe(list(null, active = Source.None), 1_000, true, mac))
+        assertEquals(WindowChoice.Arrival.EXPIRED, other.noteStream(list(active = Source.None), mac, 1_000))
+        assertFalse(other.offered)
+
+        val picked = WindowChoice()
+        picked.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertNotNull(picked.choose(first, 500))
+        assertTrue(picked.observe(list(active = Source.None), 800, true, mac))
+        assertFalse(picked.succeeded)
+        assertNull(picked.choose(first, 900))
+        assertEquals(WindowChoice.Ending.Continue, picked.onSocketFailure(1_000))
+    }
+
+    @Test fun waitingChooseExpiresAndCanBeChosenAgain() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        assertFalse(choice.grantExpired(1_000 + WindowPicker.GRANT_MS - 1))
+        assertTrue(choice.grantExpired(1_000 + WindowPicker.GRANT_MS))
+        assertEquals(WindowChoice.Arrival.EXPIRED, choice.noteStream(list(ready(), active = Source.None), mac, 21_000))
+        choice.observe(list(ready(offer = second, id = second), active = Source.None), 22_000, true, mac)
+        assertNotNull(choice.choose(second, 22_100))
+    }
+
+    @Test fun activeSwitchStillNeedsWindowSwitch() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.Window(4)), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        assertTrue(choice.opening)
+        assertTrue(choice.observe(list(ready(), active = Source.Window(4)), 1_100, true, mac))
+        assertFalse(choice.succeeded)
+        val handoff = choice.onGoodbye(Goodbye.WINDOW_SWITCH, 1_200) as WindowChoice.Ending.Switch
+        assertEquals(1_000 + WindowPicker.GRANT_MS, handoff.untilMs)
+        val granted = list(advertised("available"), active = Source.Window(9))
+        assertEquals(WindowChoice.Arrival.IGNORED, choice.noteStream(list(advertised("available"), active = Source.None), mac, 1_300))
+        assertEquals(WindowChoice.Arrival.CONFIRMED, choice.noteStream(granted, mac, 1_400))
+        assertTrue(choice.succeeded)
+        assertEquals(WindowChoice.Ending.Stop, choice.onGoodbye(Goodbye.WINDOW_SWITCH, 1_500))
+        assertEquals(WindowChoice.Ending.Continue, choice.onSocketFailure(1_600))
+    }
+
+    @Test fun socketFailureWhileChoosingStopsAndHandoffRetriesOnce() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.Window(4)), 0, true, mac)
+        choice.choose(first, 1_000)
+        assertEquals(WindowChoice.Ending.Stop, choice.onSocketFailure(1_100))
+        assertEquals(WindowChoice.Ending.Continue, choice.onSocketFailure(1_200))
+
+        val handoff = WindowChoice()
+        handoff.observe(list(ready(), active = Source.Window(4)), 0, true, mac)
+        handoff.choose(first, 1_000)
+        val ending = handoff.onGoodbye(Goodbye.WINDOW_SWITCH, 2_000) as WindowChoice.Ending.Switch
+        assertEquals(mac, ending.pin.macID)
+        assertEquals(WindowChoice.Ending.RetrySame::class, handoff.onSocketFailure(2_500)::class)
+        assertEquals(WindowChoice.Ending.Stop, handoff.onGoodbye(Goodbye.QUIT, 2_600))
+        handoff.cancel()
+        assertEquals(WindowChoice.Ending.Continue, handoff.onSocketFailure(2_700))
+    }
+
+    @Test fun waitingChooseShowsOpeningUntilItIsAdmitted() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertFalse(choice.opening)
+        assertNotNull(choice.choose(first, 1_000))
+        assertTrue(choice.opening)
+        assertEquals(WindowPicker.OPENING, "Opening app…")
+        assertNull(choice.localNote)
+        val granted = list(advertised("available"), active = Source.Window(9))
+        assertEquals(WindowChoice.Arrival.CONFIRMED, choice.noteStream(granted, mac, 1_200))
+        assertFalse(choice.opening)
+        assertNull(choice.localNote)
+        assertTrue(choice.succeeded)
+    }
+
+    @Test fun unqueuedChooseSurfacesARefusalAndDoesNotRetry() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        choice.releaseUnsent()
+        assertFalse(choice.opening)
+        assertEquals(WindowPicker.NOT_SENT, choice.localNote)
+        assertNull(choice.denialNote)
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(1_100))
+        assertNull(choice.choose(first, 1_100))
+        choice.acknowledgeNotice()
+        assertNull(choice.localNote)
+    }
+
+    @Test fun expiredChoiceCanRetryFromWaitingOrStreaming() {
+        for (source in listOf(Source.None, Source.Window(4))) {
+            val choice = WindowChoice()
+            choice.observe(list(ready(), active = source), 0, true, mac)
+            assertNotNull(choice.choose(first, 1_000))
+            val deadline = 1_000 + WindowPicker.GRANT_MS
+            assertFalse(choice.grantExpired(deadline - 1))
+            assertTrue(choice.grantExpired(deadline))
+            assertFalse(choice.opening)
+            assertTrue(choice.offered)
+            assertEquals(WindowPicker.TIMED_OUT, choice.localNote)
+            val neutral = list(advertised("available"), active = source)
+            choice.observe(neutral, deadline, true, mac)
+            assertEquals(WindowChoice.Arrival.EXPIRED, choice.noteStream(neutral, mac, deadline))
+            val denied = WindowPicker.Advertised(WindowPicker.Phase.DENIED, null, emptyList(), note = "Window closed.")
+            val refusal = list(denied, active = source)
+            choice.observe(refusal, deadline + 1, true, mac)
+            assertEquals(WindowChoice.Arrival.EXPIRED, choice.noteStream(refusal, mac, deadline + 1))
+            assertEquals("Window closed.", choice.denialNote)
+            assertNull(choice.localNote)
+            assertNotNull(choice.request(deadline + 1 + WindowPicker.DENIED_MS))
+        }
+    }
+
+    @Test fun hostDenialNoteIsNotReplacedByALocalRefusal() {
+        val denied = WindowPicker.Advertised(
+            WindowPicker.Phase.DENIED, null, emptyList(), note = "Archive has no shareable window.",
+        )
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.None), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        choice.releaseUnsent()
+        assertEquals(WindowPicker.NOT_SENT, choice.localNote)
+        assertTrue(choice.observe(list(denied, active = Source.None), 1_200, true, mac))
+        assertNull(choice.localNote)
+        assertEquals("Archive has no shareable window.", choice.denialNote)
+        assertEquals(WindowPicker.Phase.DENIED, choice.phase(1_200))
+        assertFalse(choice.grantExpired(1_200 + WindowPicker.GRANT_MS))
+        assertEquals("Archive has no shareable window.", choice.denialNote)
+    }
+
+    @Test fun unsentChooseDoesNotBecomeAHandoff() {
+        val choice = WindowChoice()
+        choice.observe(list(ready(), active = Source.Window(4)), 0, true, mac)
+        assertNotNull(choice.choose(first, 1_000))
+        choice.releaseUnsent()
+        assertTrue(choice.offered)
+        assertEquals(WindowChoice.Ending.Continue, choice.onSocketFailure(1_100))
+        assertEquals(WindowChoice.Ending.Stop, choice.onGoodbye(Goodbye.WINDOW_SWITCH, 1_200))
+    }
+
+    @Test fun chooseWindowSlotStaysFirst() {
+        val shown = Surfaces.visible(Surfaces.SESSION_MORE, setOf("window", "windowPicker", "trackpadShown"))
+        assertEquals("chooseWindow", shown.first().id)
+        assertEquals("Choose App", shown.first().label)
+        assertFalse(Surfaces.visible(Surfaces.SESSION_MORE, setOf("window")).any { it.id == "chooseWindow" })
+    }
+
+    @Test fun readyPageIsOptionalAndZeroBased() {
+        val plain = WindowPicker.parse(jsonReady("Notes", "Todo"))
+        assertEquals(0, plain?.page)
+        assertEquals(1, plain?.pageCount)
+        assertNull(plain?.choices?.single()?.appID)
+
+        val paged = WindowPicker.parse(jsonReady("Notes", "Todo", page = 1, pageCount = 3, appID = "com.apple.Notes", kind = "window"))
+        assertEquals(WindowPicker.Phase.READY, paged?.phase)
+        assertEquals(1, paged?.page)
+        assertEquals(3, paged?.pageCount)
+        assertEquals("com.apple.Notes", paged?.choices?.single()?.appID)
+        assertEquals("window", paged?.choices?.single()?.kind)
+
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(jsonReady("Notes", "Todo", page = 1, pageCount = 1))?.phase)
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(jsonReady("Notes", "Todo", page = 0, pageCount = 0))?.phase)
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(jsonReady("Notes", "Todo", page = -1, pageCount = 2))?.phase)
+        val spoofedId = WindowPicker.parse(jsonReady("Notes", "Todo", appID = "com.apple\u202E.Notes", kind = "win\u2066dow"))
+        assertNull(spoofedId?.choices?.single()?.appID)
+        assertNull(spoofedId?.choices?.single()?.kind)
+        assertEquals("Notes", spoofedId?.choices?.single()?.app)
+    }
+
+    @Test fun groupsByProcessAndFallsBackToAppName() {
+        val notesA = WindowPicker.Choice(first, "Notes", "A", appID = "pid-notes")
+        val notesB = WindowPicker.Choice(second, "Notes", "B", appID = "pid-notes", kind = "window")
+        val safari = WindowPicker.Choice(third, "Safari", "Tab", appID = "pid-safari", kind = "window")
+        val grouped = WindowPicker.groups(listOf(notesA, safari, notesB))
+        assertEquals(listOf("Notes", "Safari"), grouped.map { it.name })
+        assertEquals(listOf("A", "B"), grouped[0].windows.map { it.title })
+        assertEquals(2, grouped[0].windows.size)
+
+        val flat = WindowPicker.groups(listOf(
+            WindowPicker.Choice(first, "Notes", "A"),
+            WindowPicker.Choice(second, "Notes", "B"),
+            WindowPicker.Choice(third, "Mail", "Inbox"),
+        ))
+        assertEquals(listOf("Mail", "Notes"), flat.map { it.name })
+        assertEquals(2, flat.first { it.name == "Notes" }.windows.size)
+    }
+
+    @Test fun detailIsOptionalAndDoesNotDropTheRow() {
+        val absent = WindowPicker.parse(jsonReady("Claude", "", kind = WindowPicker.APP_KIND))
+        assertEquals(WindowPicker.Phase.READY, absent?.phase)
+        assertNull(absent?.choices?.single()?.detail)
+        assertEquals("", absent?.choices?.single()?.title)
+        assertEquals(WindowPicker.APP_KIND, absent?.choices?.single()?.kind)
+
+        val hidden = WindowPicker.parse(jsonReady("Claude", "", kind = WindowPicker.APP_KIND, detail = "Hidden"))
+        assertEquals("Hidden", hidden?.choices?.single()?.detail)
+
+        val cleared = WindowPicker.parse(jsonReady("Claude", "Chat", kind = WindowPicker.WINDOW_KIND, detail = "  \u202E  "))
+        assertEquals(WindowPicker.Phase.READY, cleared?.phase)
+        assertNull(cleared?.choices?.single()?.detail)
+        assertEquals("Chat", cleared?.choices?.single()?.title)
+
+        val tooLong = WindowPicker.parse(jsonReady("Claude", "Chat", detail = "H".repeat(WindowPicker.MAX_DETAIL + 1)))
+        assertEquals(WindowPicker.Phase.READY, tooLong?.phase)
+        assertEquals("Chat", tooLong?.choices?.single()?.title)
+        assertNull(tooLong?.choices?.single()?.detail)
+    }
+
+    @Test fun appRowDoesNotInventAClosedWindow() {
+        val fallback = WindowPicker.Choice(first, "Claude", "", kind = WindowPicker.APP_KIND, detail = null)
+        val legacy = WindowPicker.Choice(second, "Claude", "No open window", kind = WindowPicker.APP_KIND, detail = "No open window")
+        val legacyTitleOnly = WindowPicker.Choice(third, "Mail", "No open window", kind = WindowPicker.APP_KIND)
+        val hidden = WindowPicker.Choice(first, "Zed", "Hidden app", kind = WindowPicker.APP_KIND, detail = "Hidden")
+        val hiddenDetailOnly = WindowPicker.Choice(second, "Zed", "", kind = WindowPicker.APP_KIND, detail = "Hidden")
+        val document = WindowPicker.Choice(third, "Claude", "No open window", kind = WindowPicker.WINDOW_KIND)
+        val untitled = WindowPicker.Choice(first, "Code", "", kind = WindowPicker.WINDOW_KIND)
+        val sameName = WindowPicker.Choice(second, "Notes", "Notes", kind = WindowPicker.WINDOW_KIND)
+        val minimized = WindowPicker.Choice(third, "Notes", "Notes", kind = WindowPicker.WINDOW_KIND, detail = "Minimized")
+        val chat = WindowPicker.Choice(first, "Claude", "Chat", kind = WindowPicker.WINDOW_KIND)
+        val olderWindow = WindowPicker.Choice(second, "Claude", "No open window")
+
+        assertNull(WindowPicker.rowDetail(group(fallback)))
+        assertNull(WindowPicker.rowDetail(group(legacy)))
+        assertNull(WindowPicker.rowDetail(group(legacyTitleOnly)))
+        assertEquals("Hidden", WindowPicker.rowDetail(group(hidden)))
+        assertEquals("Hidden", WindowPicker.rowDetail(group(hiddenDetailOnly)))
+        assertEquals("No open window", WindowPicker.rowDetail(group(document)))
+        assertEquals("Untitled Window", WindowPicker.rowDetail(group(untitled)))
+        assertNull(WindowPicker.rowDetail(group(sameName)))
+        assertEquals("Minimized", WindowPicker.rowDetail(group(minimized)))
+        assertEquals("Chat", WindowPicker.rowDetail(group(chat)))
+        assertEquals("No open window", WindowPicker.rowDetail(group(olderWindow)))
+
+        assertEquals("Claude", fallback.rowTitle())
+        assertEquals("Claude", legacy.rowTitle())
+        assertEquals("Open App", WindowPicker.Choice(first, "", "", kind = WindowPicker.APP_KIND).rowTitle())
+        assertEquals("No open window", document.rowTitle())
+        assertEquals("Untitled Window", untitled.rowTitle())
+
+        val several = WindowPicker.AppGroup("name:Claude", "Claude", listOf(chat, document))
+        assertEquals("2 windows", WindowPicker.rowDetail(several))
+        val grouped = WindowPicker.groups(listOf(fallback, legacy, hiddenDetailOnly))
+        assertEquals(listOf("Claude", "Zed"), grouped.map { it.name })
+        assertEquals(2, grouped.first().windows.size)
+    }
+
+    @Test fun pageRequestRevalidatesTheCurrentOffer() {
+        val firstBody = WindowPicker.requestBody()
+        val parsed = Json.parseObject(firstBody)
+        assertEquals("request", parsed?.str("action"))
+        assertFalse(parsed!!.containsKey("page"))
+        assertFalse(parsed.containsKey("offer"))
+        assertEquals("request", WindowPicker.readCommand(firstBody))
+
+        val pageBody = WindowPicker.requestPageBody(1, offer)
+        assertNotNull(pageBody)
+        val page = Json.parseObject(pageBody)
+        assertEquals(1L, page?.long("page"))
+        assertEquals(offer, page?.str("offer"))
+        assertEquals("request", WindowPicker.readCommand(pageBody))
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf("action" to "request", "page" to 1))))
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf("action" to "request", "offer" to offer))))
+        assertNull(WindowPicker.requestPageBody(1, "not-a-token"))
+
+        val choice = WindowChoice()
+        assertFalse(choice.observe(list(ready(page = 0, pageCount = 2)), 0, true, mac))
+        assertNull(choice.request(100))
+        assertNull(choice.requestPage(1, second, 200))
+        assertNull(choice.requestPage(0, offer, 200))
+        val turned = choice.requestPage(1, offer, 200)
+        assertNotNull(turned)
+        assertEquals("request", WindowPicker.readCommand(turned))
+        assertEquals(1, choice.requestedPage)
+        assertEquals(WindowPicker.Phase.READY, choice.phase(200))
+        assertEquals(offer, choice.offer(200))
+
+        assertTrue(choice.observe(list(ready(offer = second, id = second, page = 0, pageCount = 2)), 1_000, true, mac))
+        assertNull(choice.requestedPage)
+        assertNull(choice.requestPage(1, offer, 5_000))
+        val next = assertNotNull(choice.requestPage(1, second, 5_000))
+        assertEquals(second, Json.parseObject(next)?.str("offer"))
+        choice.abandonPage()
+        assertNull(choice.requestedPage)
+        assertNotNull(choice.choose(second, 9_000))
+
+        val empty = WindowChoice()
+        empty.observe(list(WindowPicker.Advertised(WindowPicker.Phase.READY, offer, emptyList())), 0, true, mac)
+        assertNotNull(empty.request(0))
+        assertEquals(WindowPicker.Phase.PENDING, empty.phase(1))
+    }
+
+    private fun jsonReady(
+        app: String,
+        title: String,
+        page: Int? = null,
+        pageCount: Int? = null,
+        appID: String? = null,
+        kind: String? = null,
+        detail: String? = null,
+    ): Map<String, Any?>? {
+        val pageFields = buildString {
+            if (page != null) append(""","page":$page""")
+            if (pageCount != null) append(""","pageCount":$pageCount""")
+        }
+        val markers = buildString {
+            if (appID != null) append(""","appID":${Json.write(appID)}""")
+            if (kind != null) append(""","kind":${Json.write(kind)}""")
+            if (detail != null) append(""","detail":${Json.write(detail)}""")
+        }
+        return Json.parseObject(
+            """{"version":1,"state":"ready","offer":"$offer"$pageFields,"choices":[{"id":"$first","app":${Json.write(app)},"title":${Json.write(title)}$markers}]}""".toByteArray(),
+        )
+    }
+
+    private fun advertised(state: String) = WindowPicker.Advertised(
+        when (state) {
+            "pending" -> WindowPicker.Phase.PENDING
+            "ready" -> WindowPicker.Phase.READY
+            "denied" -> WindowPicker.Phase.DENIED
+            else -> WindowPicker.Phase.AVAILABLE
+        },
+        null,
+        emptyList(),
+    )
+
+    private fun group(choice: WindowPicker.Choice) = WindowPicker.AppGroup("name:${choice.app}", choice.app.ifEmpty { "Mac App" }, listOf(choice))
+
+    private fun ready(offer: String = this.offer, id: String = first, page: Int = 0, pageCount: Int = 1) =
+        WindowPicker.Advertised(
+            WindowPicker.Phase.READY, offer, listOf(WindowPicker.Choice(id, "Claude", "Chat")), page, pageCount,
+        )
+
+    private fun list(
+        picker: WindowPicker.Advertised? = null,
+        active: Source = Source.None,
+        launch: String? = "launch-1",
+        locked: Boolean? = null,
+        scoped: Boolean? = true,
+    ) = WindowList(
+        "Mac", emptyList(), active, launch, null, null, null, null,
+        scopedWindow = scoped, locked = locked, windowPicker = picker,
+    )
+}

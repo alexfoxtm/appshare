@@ -1,0 +1,3413 @@
+package sill.android
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
+import sill.protocol.ClipboardWire
+import sill.protocol.DesignTokens
+import sill.protocol.Composer
+import sill.protocol.Draft
+import sill.protocol.FieldComposer
+import sill.protocol.Source
+import sill.protocol.FoldLayout
+import sill.protocol.FoldPose
+import sill.protocol.HostScope
+import sill.protocol.InlineField
+import sill.protocol.InlineFieldEditor
+import sill.protocol.Input
+import sill.protocol.DividerMotion
+import sill.protocol.ScopedDivider
+import sill.protocol.ScopedDividerDrag
+import sill.protocol.ScopedField
+import sill.protocol.ScopedFieldTap
+import sill.protocol.ScopedFit
+import sill.protocol.ScreenSignIn
+import sill.protocol.ScopedPointer
+import sill.protocol.Shortcuts
+import sill.protocol.TerminalShortcut
+import sill.protocol.WindowPicker
+import sill.protocol.Surfaces
+import sill.protocol.WindowList
+import sill.protocol.Modifiers
+import sill.protocol.PhoneText
+import sill.protocol.PictureScroll
+import sill.protocol.PictureStroke
+import sill.protocol.PixelRect
+import sill.protocol.PointerAction
+import sill.protocol.RelativeCursor
+import java.util.UUID
+import sill.protocol.SafeText
+import sill.protocol.ScrollPhase
+import sill.protocol.TrackpadMath
+import sill.protocol.ViewportSize
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+private const val FIELD_IME_WINDOW_MS = 1_200L
+
+/**
+ * The stream screen: the Mac's picture, letterboxed, with touch on it.
+ *
+ * Direct touch (the default, on the cover, flat, and either half-open posture): tap clicks, a drag
+ * scrolls, a hold drags or right-clicks, a pinch zooms the picture on this phone. Trackpad is off
+ * until it is turned on in Session controls. On a half-open fold the picture stays off the hinge
+ * and the other pane is that trackpad only while Trackpad is on.
+ *
+ * Two or three fingers moving together pan a cropped shared window on this phone. A pinch zooms it.
+ * When the host says `WindowList.scopedScroll` 1, one finger scrolls the shared window continuously.
+ * Two fingers moving together also scroll it when the picture fits. An older scoped host keeps
+ * one vertical page at the lift.
+ *
+ * A live unlocked Claude window can also advertise its sidebar seam. One finger that moves
+ * sideways on that seam drags it. The Mac draws its own pointer for that stroke. A vertical
+ * move, a tap, a pinch, and the trackpad stay on their existing paths.
+ *
+ * A granted Mac field takes inline edits from Android's native keyboard while that list
+ * carries an inline grant. A generic field token, or a later list that omits inline, uses
+ * native committed text for older field implementations. A current inline grant takes precedence.
+ */
+private enum class Mode { NONE, PENDING, SCROLL, HELD, DRAG, TWO }
+
+private enum class Rel { NONE, PENDING, MOVE, HELD, DRAG, SCROLL }
+
+private data class PanShare(val session: Long, val launchID: String?, val windowID: Long)
+
+private data class AccessiblePan(
+    val share: PanShare,
+    val slot: PixelRect,
+    val directions: List<PicturePanDirection>,
+)
+
+@SuppressLint("ViewConstructor")
+class StreamView(
+    context: Context,
+    private val send: (Map<String, Any?>) -> Unit,
+    private val onWindows: () -> Unit,
+    private val onDisconnect: () -> Unit,
+    private val onMenus: () -> Unit,
+    private val onPaste: () -> Unit,
+    private val onClipboardOptions: (() -> Unit)? = null,
+    private val onAppAudio: (String, Boolean) -> Unit = { _, _ -> },
+    /** Start (true) or Stop (false) combined voice chat for this audio grant. */
+    private val onVoiceChat: (String, Boolean) -> Unit = { _, _ -> },
+    private val iconForApp: (String) -> Bitmap? = { null },
+) : FrameLayout(context) {
+
+    val surface = SurfaceView(context)
+    private val touch = TouchLayer(context)
+    private val draft = Draft()
+    private val field = FieldComposer()
+    private var fieldInput: InlineInput? = null
+    private var fieldPosition: Pair<Double, Double>? = null
+    private var fieldTimeout: Runnable? = null
+    private var fieldResume: Pair<FieldComposer.Pin, Boolean>? = null
+    private var fieldForeground = true
+    private val inlineEditor = InlineFieldEditor()
+    private var inlineInput: InlineInput? = null
+    private var fieldImeRequest: Runnable? = null
+    private var fieldImeTarget: InlineInput? = null
+    private var inlineResume: Pair<InlineFieldEditor.Target, Boolean>? = null
+    private var terminalInput: TerminalInput? = null
+    private var inlineTap: InlineTap? = null
+    private var fieldTapOpenUntil = 0L
+    private var inlineAnchor: InlineAnchor? = null
+    private val inlineNotice = TextView(context)
+    private var inlineNoticeMessage: String? = null
+    private var inlineTimeout: Runnable? = null
+    private var fieldStamp = 0L
+    private var writingComposer = false
+    private val cursorModel = RelativeCursor()
+    private val bar = LinearLayout(context)
+    private val appIcon = ImageView(context)
+    private val titleGroup = LinearLayout(context)
+    private val appTitle = TextView(context)
+    private val windowTitle = TextView(context)
+    private val menusButton = ImageButton(context)
+    private val keyboardButton = ImageButton(context)
+    private val trackpadButton = ImageButton(context)
+    private val sessionButton = ImageButton(context)
+    private var controlsMenu: PopupMenu? = null
+    private var settingsDialog: AlertDialog? = null
+    private val keyRow = LinearLayout(context)
+    private val keyRowScroll = HorizontalScrollView(context)
+    private val terminalKeys = HorizontalScrollView(context)
+    private var terminalControl: Button? = null
+    private var terminalControlArmed = false
+    private val terminalShortcutButtons = ArrayList<Button>(3)
+    private val chrome = LinearLayout(context)
+    private val editorBackdrop = View(context)
+    private val editorTitle = TextView(context)
+    private val editorHelp = TextView(context)
+    private val composerRow = LinearLayout(context)
+    private val composer = EditText(context)
+    private val rejection = TextView(context)
+    private val returnButton = Button(context)
+    private val controlC = Button(context)
+    private val accessory = LinearLayout(context)
+    private val padHint = TextView(context)
+    private val waitBox = LinearLayout(context)
+    private val waitLabel = TextView(context)
+    private val signInNotice = TextView(context)
+    private val chooseWindowButton = Button(context)
+    private val unlockButton = Button(context)
+    private val unlockDisclosure = TextView(context)
+    private val signInSlot = FrameLayout(context)
+    private val status = TextView(context)
+    private val main = Handler(Looper.getMainLooper())
+    private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cursorStroke = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tapRingStroke = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cursorPath = Path()
+    private var tapFlashPoint: Pair<Double, Double>? = null
+    private var tapFlashUntil = 0L
+    private val clearTapFlash = Runnable {
+        tapFlashPoint = null
+        tapFlashUntil = 0L
+        invalidate()
+    }
+
+    private var videoW = 16
+    private var videoH = 10
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private var keyboardPanX = 0f
+    private var keyboardPanY = 0f
+    private var composerOpen = false
+    private var imeBottom = 0
+    private var imeVisible = false
+    private var systemBottom = 0
+    private var safeLeft = 0
+    private var safeRight = 0
+    private var safeTop = 0
+    private var chromeInPicture = false
+    private var terminalKeysBounds: PixelRect? = null
+    private var laidOutTerminalPicture = false
+    private var displayedSlot = PixelRect(0, 0, 0, 0)
+    private var displayedPicture = StreamPicture(displayedSlot, displayedSlot)
+    private var displayedPanShare: PanShare? = null
+    private var displayedPad: PixelRect? = null
+    private var wholeHost = true
+    private var allowsText = false
+    private var waiting = false
+    private var hostList: WindowList? = null
+    private var appAudio = VoiceUi(null, listening = false, voice = false, muted = false)
+    private var menuReady = false
+    private var iconBundle: String? = null
+    /** A mouse or stylus is using the picture. A finger does not draw the trackpad dot. */
+    private var precisePointer = false
+    private var foldLayout = FoldLayout(FoldPose.FULL, PixelRect(0, 0, 0, 0), null)
+
+    private val latched = LinkedHashSet<Long>()
+    private val latchButtons = HashMap<Long, Button>()
+    private val streamWindowManager = context.getSystemService(WindowManager::class.java)
+    private val locationInWindow = IntArray(2)
+
+    /** The window keeps its size even on Android builds that shorten the content view for the IME. */
+    internal val streamWindowHeight: Int
+        get() {
+            val manager = streamWindowManager ?: return height
+            getLocationInWindow(locationInWindow)
+            val fullHeight = manager.currentWindowMetrics.bounds.height() - locationInWindow[1]
+            return if (fullHeight > 0) fullHeight else height
+        }
+
+    /** Raw terminal Ctrl. The Mac-shortcut option sends Ctrl as ⌘ and Meta as ⌃. */
+    var macShortcuts = false
+
+    var onMacShortcutsChange: (Boolean) -> Unit = {}
+    var onTrackpadChange: (Boolean) -> Unit = {}
+    var onViewportChanged: () -> Unit = {}
+    var onScopedFieldTap: (Long, WindowList, Double, Double, String) -> Boolean = { _, _, _, _, _ -> false }
+    var onTerminalInput: (Long, WindowList, List<Map<String, Any?>>, () -> Boolean) -> Boolean = { _, _, _, _ -> false }
+    var onFieldInsert: (Long, ByteArray, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
+    var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
+    /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
+    var onChooseWindow: () -> Unit = {}
+    var onUnlockMac: () -> Unit = {}
+    var windowPickerOffered = false
+        set(value) {
+            field = value
+            refreshChooseWindow()
+        }
+    private var unlockOffered = false
+    private var interactiveSignInOffered = false
+    private var signInHandoffOffered = false
+    private var signInOpen = false
+    /** The cover says [WindowPicker.OPENING] while the Mac resolves a choice on this socket. */
+    private var opening = false
+    /** The Mac's explanation or the local send/timeout message. */
+    var pickerNotice: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            refreshWaitCopy()
+        }
+    private var switching = false
+    private var gesturesLive = false
+    private lateinit var sendButton: Button
+
+    var trackpadMode = false
+        set(v) {
+            field = v
+            if (isAttachedToWindow) updateAppBar()
+            requestLayout()
+            invalidate()
+        }
+
+    /** Sets the pad and reports a new fit size when the picture pane changes. Does not persist it. */
+    fun applyTrackpadMode(on: Boolean) {
+        if (trackpadMode == on) return
+        val before = if (width > 0) panelSizeDp() else null
+        trackpadMode = on
+        if (before != null && panelSizeDp() != before) onViewportChanged()
+    }
+
+    var drawMode = false
+    var onDrawModeChange: (Boolean) -> Unit = {}
+
+    init {
+        setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        isForceDarkAllowed = false
+        clipChildren = true
+        isSaveEnabled = false
+        addView(surface, LayoutParams(1, 1))
+        padHint.text = "Trackpad · Drag to move · Tap to click · 2-finger scroll or right-click"
+        padHint.gravity = Gravity.CENTER
+        padHint.setTextColor(DesignTokens.Neutral.SUPPORTING)
+        padHint.textSize = 13f
+        val padInset = dp(DesignTokens.Layout.GUTTER_DP)
+        padHint.setPadding(padInset, padInset / 2, padInset, padInset / 2)
+        padHint.background = pill(DesignTokens.Neutral.SURFACE, dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat())
+        padHint.visibility = GONE
+        addView(padHint, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(touch, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        status.setTextColor(DesignTokens.Neutral.TEXT)
+        status.textSize = 14f
+        status.gravity = Gravity.CENTER
+        status.text = "Waiting for the picture…"
+        status.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        inlineNotice.setTextColor(DesignTokens.Neutral.TEXT)
+        inlineNotice.setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        inlineNotice.textSize = 14f
+        inlineNotice.gravity = Gravity.CENTER
+        inlineNotice.setPadding(dp(12), dp(8), dp(12), dp(8))
+        inlineNotice.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        inlineNotice.visibility = GONE
+        addView(inlineNotice, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+        waitBox.orientation = LinearLayout.VERTICAL
+        waitBox.gravity = Gravity.CENTER
+        waitBox.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        waitBox.visibility = GONE
+        waitBox.isClickable = true
+        waitBox.setPadding(dp(24), dp(24), dp(24), dp(24))
+        waitLabel.setTextColor(DesignTokens.Neutral.TEXT)
+        waitLabel.textSize = 18f
+        waitLabel.gravity = Gravity.CENTER
+        waitLabel.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        waitBox.addView(waitLabel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val chooseLabel = Surfaces.SESSION_MORE.firstOrNull { it.id == "chooseWindow" }?.label ?: "Choose App"
+        initEditorButton(chooseWindowButton, chooseLabel, primary = true) { onChooseWindow() }
+        chooseWindowButton.visibility = GONE
+        waitBox.addView(chooseWindowButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(16)
+        })
+        signInNotice.setTextColor(DesignTokens.Neutral.TEXT)
+        signInNotice.textSize = 16f
+        signInNotice.gravity = Gravity.CENTER
+        signInNotice.visibility = GONE
+        signInNotice.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        waitBox.addView(signInNotice, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+        unlockDisclosure.setTextColor(DesignTokens.Neutral.SUPPORTING)
+        unlockDisclosure.textSize = 14f
+        unlockDisclosure.gravity = Gravity.CENTER
+        unlockDisclosure.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        unlockDisclosure.maxWidth = dp(560)
+        unlockDisclosure.visibility = GONE
+        waitBox.addView(unlockDisclosure, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.SM_DP)
+        })
+        initEditorButton(unlockButton, ScreenSignIn.UNLOCK, primary = true) { onUnlockMac() }
+        unlockButton.visibility = GONE
+        waitBox.addView(unlockButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(16)
+        })
+        addView(waitBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        buildAppBar()
+
+        accessory.orientation = LinearLayout.VERTICAL
+
+        buildChrome()
+        buildTerminalKeys()
+        cursorFill.color = DesignTokens.Neutral.TEXT
+        cursorStroke.color = DesignTokens.Neutral.CANVAS
+        cursorStroke.style = Paint.Style.STROKE
+        cursorStroke.strokeWidth = 1.5f * resources.displayMetrics.density
+        cursorStroke.strokeJoin = Paint.Join.ROUND
+        cursorStroke.strokeCap = Paint.Cap.ROUND
+        tapRingStroke.color = DesignTokens.withAlpha(DesignTokens.Neutral.TEXT, 0.9f)
+        tapRingStroke.style = Paint.Style.STROKE
+        tapRingStroke.strokeWidth = 1.5f * resources.displayMetrics.density
+        signInSlot.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        signInSlot.visibility = GONE
+        signInSlot.isClickable = true
+        addView(signInSlot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        setOnApplyWindowInsetsListener { _, insets ->
+            val before = if (width > 0) panelSizeDp() else null
+            val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+            val sys = insets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val visible = insets.isVisible(WindowInsets.Type.ime())
+            if (imeVisible && !visible) retireTerminalInput()
+            imeVisible = visible
+            imeBottom = ime
+            systemBottom = sys.bottom
+            safeLeft = sys.left
+            safeRight = sys.right
+            safeTop = sys.top
+            updateChrome()
+            requestLayout()
+            // The terminal publishes its live slot after layout. Other apps keep their fitted size.
+            val after = if (width > 0) panelSizeDp() else null
+            if (!canOpenTerminalKeyboard() && before != null && after != before) onViewportChanged()
+            insets
+        }
+    }
+
+    private fun buildAppBar() {
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.minimumHeight = dp(DesignTokens.MinTarget.ANDROID + 2 * DesignTokens.Space.XS_DP)
+        bar.setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        val barPadding = dp(DesignTokens.Space.XS_DP)
+        val barInset = dp(DesignTokens.Space.MD_DP)
+        bar.setPadding(barInset, barPadding, barInset, barPadding)
+        bar.isClickable = true
+        bar.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+
+        val iconSize = dp(DesignTokens.Layout.ICON_SLOT_DP)
+        appIcon.scaleType = ImageView.ScaleType.FIT_CENTER
+        appIcon.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        appIcon.setImageDrawable(viewerIcon(ViewerGlyph.WINDOW))
+
+        titleGroup.orientation = LinearLayout.VERTICAL
+        titleGroup.isAccessibilityHeading = true
+        titleGroup.isScreenReaderFocusable = true
+        appTitle.text = "AppShare"
+        appTitle.textSize = 16f
+        appTitle.setTypeface(appTitle.typeface, Typeface.BOLD)
+        appTitle.setTextColor(DesignTokens.Neutral.TEXT)
+        windowTitle.textSize = 13f
+        windowTitle.setTextColor(DesignTokens.Neutral.SUPPORTING)
+        windowTitle.visibility = GONE
+        listOf(appTitle, windowTitle).forEach { title ->
+            title.isSingleLine = true
+            title.ellipsize = TextUtils.TruncateAt.END
+            title.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            titleGroup.addView(title, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        for (slot in Surfaces.visible(Surfaces.SESSION_HEADER, setOf("window", "menus", "composer"))) {
+            when (slot.id) {
+                "identity" -> {
+                    bar.addView(appIcon, LinearLayout.LayoutParams(iconSize, iconSize))
+                    bar.addView(titleGroup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(DesignTokens.Layout.ICON_GAP_DP)
+                    })
+                }
+                "macMenus" -> headerAction(menusButton, ViewerGlyph.APP_MENU, slot.label, onMenus)
+                "compose" -> {
+                    headerAction(keyboardButton, ViewerGlyph.KEYBOARD, slot.label, ::toggleKeyboard)
+                    headerAction(trackpadButton, ViewerGlyph.POINTER, "Show trackpad and pointer", ::toggleTrackpad)
+                }
+                "sessionControls" -> headerAction(sessionButton, ViewerGlyph.MORE, slot.label, ::showAppControls)
+            }
+        }
+        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        updateAppBar()
+    }
+
+    private fun headerAction(button: ImageButton, icon: ViewerGlyph, label: String, action: () -> Unit) {
+        initIconButton(button, icon, label, action)
+        val touchSize = dp(DesignTokens.MinTarget.ANDROID)
+        bar.addView(button, LinearLayout.LayoutParams(touchSize, touchSize).apply {
+            marginStart = dp(DesignTokens.Space.XS_DP)
+        })
+    }
+
+    private fun viewerIcon(glyph: ViewerGlyph) = ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP))
+
+    private fun initIconButton(button: ImageButton, glyph: ViewerGlyph, label: String, action: () -> Unit) {
+        button.contentDescription = label
+        button.scaleType = ImageView.ScaleType.CENTER
+        button.setImageDrawable(viewerIcon(glyph))
+        button.setPadding(0, 0, 0, 0)
+        button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+            pill(DesignTokens.Neutral.TEXT, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2))
+        button.setOnClickListener { action() }
+    }
+
+    private fun buildChrome() {
+        editorBackdrop.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        editorBackdrop.setOnClickListener { dismissComposer() }
+        addView(editorBackdrop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        chrome.orientation = LinearLayout.VERTICAL
+        chrome.isClickable = true
+        chrome.background = pill(DesignTokens.Neutral.SURFACE, dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat())
+        chrome.clipToOutline = true
+        val editorBar = FrameLayout(context)
+        val barHeight = dp(DesignTokens.MinTarget.ANDROID)
+        editorTitle.gravity = Gravity.CENTER
+        editorTitle.setPadding(barHeight, 0, barHeight, 0)
+        editorTitle.textSize = 16f
+        editorTitle.setTextColor(DesignTokens.Neutral.TEXT)
+        editorTitle.setTypeface(editorTitle.typeface, Typeface.BOLD)
+        editorTitle.isAccessibilityHeading = true
+        editorBar.addView(editorTitle, LayoutParams(LayoutParams.MATCH_PARENT, barHeight))
+        val close = ImageButton(context)
+        initIconButton(close, ViewerGlyph.CLOSE, "Close") { dismissComposer() }
+        editorBar.addView(close, LayoutParams(barHeight, barHeight, Gravity.START or Gravity.CENTER_VERTICAL))
+        chrome.addView(editorBar, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(gutter, dp(DesignTokens.Space.SM_DP), gutter, gutter)
+        }
+        val scroll = ScrollView(context).apply { addView(body) }
+        chrome.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        editorHelp.setTextColor(DesignTokens.Neutral.SUPPORTING)
+        editorHelp.textSize = 14f
+        body.addView(editorHelp, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        composer.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        composer.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        composer.isSaveEnabled = false
+        composer.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        composer.setTextColor(DesignTokens.Neutral.TEXT)
+        composer.highlightColor = DesignTokens.withAlpha(DesignTokens.Neutral.TEXT, 0.333f)
+        composer.minHeight = dp(120)
+        composer.maxLines = 6
+        composer.gravity = Gravity.TOP or Gravity.START
+        composer.background = pill(DesignTokens.Neutral.CONTROL, dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()).apply {
+            val focused = arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf())
+            setStroke(dp(DesignTokens.Layout.HAIRLINE_DP),
+                ColorStateList(focused, intArrayOf(DesignTokens.Neutral.ACTION, DesignTokens.Neutral.DIVIDER)))
+        }
+        val inputPadding = dp(DesignTokens.Space.MD_DP)
+        composer.setPadding(inputPadding, inputPadding, inputPadding, inputPadding)
+        composer.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId != EditorInfo.IME_ACTION_SEND) false else {
+                sendDraft()
+                true
+            }
+        }
+        composer.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (writingComposer) return
+                val value = s?.toString() ?: ""
+                draft.text = value
+                syncFieldChrome()
+            }
+        })
+        body.addView(composer, editorItem())
+
+        composerRow.orientation = LinearLayout.HORIZONTAL
+        composerRow.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        composerRow.isBaselineAligned = false
+        sendButton = Button(context)
+        initEditorButton(sendButton, "Send Text", primary = true, ::sendDraft)
+        composerRow.addView(sendButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        initEditorButton(returnButton, "Send Return", primary = false, ::sendEnter)
+        composerRow.addView(returnButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+            marginStart = dp(DesignTokens.Space.SM_DP)
+        })
+        body.addView(composerRow, editorItem())
+
+        keyRow.orientation = LinearLayout.HORIZONTAL
+        keyRowScroll.addView(keyRow)
+        keyRowScroll.isHorizontalScrollBarEnabled = false
+        keyButton("esc", "Escape") { tapKey(0x29) }
+        keyButton("tab", "Tab") { tapKey(0x2B) }
+        latchButton("⌘", "Command", Modifiers.COMMAND)
+        latchButton("⌃", "Control", Modifiers.CONTROL)
+        latchButton("⌥", "Option", Modifiers.OPTION)
+        latchButton("⇧", "Shift", Modifiers.SHIFT)
+        keyButton("←", "Left arrow") { tapKey(0x50) }
+        keyButton("↑", "Up arrow") { tapKey(0x52) }
+        keyButton("↓", "Down arrow") { tapKey(0x51) }
+        keyButton("→", "Right arrow") { tapKey(0x4F) }
+        keyButton("⌫", "Delete") { tapKey(0x2A) }
+        body.addView(keyRowScroll, editorItem())
+        initEditorButton(controlC, "Send Control-C", primary = false) {
+            if (field.pin == null && allowsText) chord(Shortcuts.HID_C, Modifiers.CONTROL)
+        }
+        body.addView(controlC, editorItem(LayoutParams.WRAP_CONTENT))
+
+        rejection.setTextColor(DesignTokens.Neutral.TEXT)
+        rejection.textSize = 13f
+        rejection.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        body.addView(rejection, editorItem())
+        addView(chrome, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        syncFieldChrome()
+        gesturesLive = true
+    }
+
+    private fun buildTerminalKeys() {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val x = dp(DesignTokens.Space.SM_DP)
+            val y = dp(DesignTokens.Space.XS_DP)
+            setPadding(x, y, x, y)
+        }
+        fun action(label: String, description: String, send: (TerminalInput) -> Unit) =
+            keyButton(label, description, row, gap = DesignTokens.Space.XS_DP, flat = true) {
+                terminalInput?.takeIf { it.hasFocus() }?.let(send)
+            }.apply { tooltipText = description }
+        fun key(label: String, description: String, keyCode: Int, modifiers: Long = 0) {
+            val usage = HidKeys.usage(keyCode) ?: return
+            action(label, description) { it.sendKey(usage, modifiers) }
+        }
+        key("Tab", "Tab", KeyEvent.KEYCODE_TAB)
+        key("Shift+Tab", "Shift+Tab", KeyEvent.KEYCODE_TAB, Modifiers.SHIFT)
+        terminalControl = keyButton("Ctrl", "Control next letter", row, gap = DesignTokens.Space.XS_DP, flat = true) {
+            if (!canOpenTerminalKeyboard()) return@keyButton
+            if (terminalControlArmed) {
+                setTerminalControl(false)
+            } else if (terminalInput?.prepareControl() == true) {
+                setTerminalControl(true)
+            }
+        }
+        key("Esc", "Escape", KeyEvent.KEYCODE_ESCAPE)
+        key("←", "Left arrow", KeyEvent.KEYCODE_DPAD_LEFT)
+        key("→", "Right arrow", KeyEvent.KEYCODE_DPAD_RIGHT)
+        key("↑", "Up arrow", KeyEvent.KEYCODE_DPAD_UP)
+        key("↓", "Down arrow", KeyEvent.KEYCODE_DPAD_DOWN)
+        key("Ctrl-C", "Control-C", KeyEvent.KEYCODE_C, Modifiers.CONTROL)
+        fun shortcut(label: String, description: String, shortcut: TerminalShortcut) {
+            terminalShortcutButtons += action(label, description) { input ->
+                if (hasTerminalKeyExtras()) input.sendShortcut(shortcut)
+            }.apply { visibility = GONE }
+        }
+        shortcut("Ctrl+B,%", "tmux Split Left and Right", TerminalShortcut.TMUX_SPLIT_HORIZONTAL)
+        shortcut("Ctrl+B,\"", "tmux Split Top and Bottom", TerminalShortcut.TMUX_SPLIT_VERTICAL)
+        shortcut("Ctrl+B,o", "tmux Next Pane", TerminalShortcut.TMUX_NEXT_PANE)
+        key("Home", "Home", KeyEvent.KEYCODE_MOVE_HOME)
+        key("End", "End", KeyEvent.KEYCODE_MOVE_END)
+        key("PgUp", "Page Up", KeyEvent.KEYCODE_PAGE_UP)
+        key("PgDn", "Page Down", KeyEvent.KEYCODE_PAGE_DOWN)
+        listOf('|' to "Pipe", '~' to "Tilde", '/' to "Slash", '-' to "Hyphen", '`' to "Backtick", '\\' to "Backslash")
+            .forEach { (symbol, description) -> action(symbol.toString(), description) { it.sendSymbol(symbol) } }
+        terminalKeys.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        terminalKeys.setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        terminalKeys.isFocusable = false
+        terminalKeys.visibility = GONE
+        terminalKeys.addView(row)
+        addView(terminalKeys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun setTerminalControl(armed: Boolean) {
+        if (terminalControlArmed == armed) return
+        terminalControlArmed = armed
+        terminalControl?.let { styleKey(it, armed, flat = true) }
+    }
+
+    private fun hasTerminalKeyExtras() = canOpenTerminalKeyboard() && TerminalShortcut.offered(hostList)
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (!gesturesLive) return
+        if (visibility == VISIBLE) {
+            post(::resumeFieldKeyboards)
+        } else {
+            touch.cancelGesture()
+            retireTerminalInput()
+            suspendFieldKeyboards()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus && gesturesLive) {
+            retireTerminalInput()
+            suspendFieldKeyboards(keepTap = true)
+        }
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) post(::resumeFieldKeyboards)
+    }
+
+    fun setFieldForeground(foreground: Boolean) {
+        fieldForeground = foreground
+        if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
+    }
+
+    private fun suspendFieldKeyboards(keepTap: Boolean = false) {
+        val soft = imeVisible || imeBottom > systemBottom || fieldImeRequest != null
+        if (keepTap) {
+            if (inlineInput?.hasFocus() == true) inlineEditor.target?.let { inlineResume = it to soft }
+            if (fieldInput?.hasFocus() == true) field.pin?.let { fieldResume = it to soft }
+        } else cancelFieldOpening()
+        val position = fieldPosition
+        removeInlineInput(hideKeyboard = false)
+        removeFieldInput(hideKeyboard = false)
+        if (fieldResume != null) fieldPosition = position
+        inlineEditor.discardDeferred()
+    }
+
+    private fun resumeFieldKeyboards() {
+        if (!fieldForeground || !isAttachedToWindow || !hasWindowFocus() || windowVisibility != VISIBLE || waiting || signInOpen) return
+        if (fieldTapOpenUntil != 0L && SystemClock.uptimeMillis() >= fieldTapOpenUntil) cancelFieldOpening()
+        inlineResume?.let { (target, soft) ->
+            if (inlineEditor.target != target || inlineEditor.failure != null && fieldTapOpenUntil == 0L) inlineResume = null
+            else if (inlineEditor.pending == null) openInlineKeyboard(soft)
+        }
+        fieldResume?.let { (pin, soft) ->
+            if (field.pin != pin) fieldResume = null
+            else if (field.acceptsCommit) openFieldKeyboard(soft)
+        }
+    }
+
+    private fun cancelFieldOpening() {
+        inlineTap = null
+        fieldTapOpenUntil = 0L
+        inlineResume = null
+        fieldResume = null
+        cancelFieldImeRequest()
+    }
+
+    private fun editorItem(width: Int = LayoutParams.MATCH_PARENT) =
+        LinearLayout.LayoutParams(width, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.MD_DP)
+        }
+
+    private fun initEditorButton(button: Button, label: String, primary: Boolean, action: () -> Unit) {
+        button.text = label
+        button.isAllCaps = false
+        button.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+        button.minimumWidth = dp(DesignTokens.MinTarget.ANDROID)
+        val padding = dp(DesignTokens.Space.MD_DP)
+        button.setPadding(padding, 0, padding, 0)
+        styleKey(button, primary)
+        button.setOnClickListener { action() }
+    }
+
+    fun placeAccessory(view: View) {
+        if (view.parent === accessory) return
+        (view.parent as? ViewGroup)?.removeView(view)
+        accessory.addView(view, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        requestLayout()
+    }
+
+    /** Drops the field, the rejection, and the trackpad cursor. Preferences stay. */
+    fun clearEphemeral() {
+        main.removeCallbacks(clearTapFlash)
+        tapFlashPoint = null
+        tapFlashUntil = 0L
+        dismissTerminalKeyboard()
+        clearInlineField()
+        dismissComposer()
+        field.disconnect()
+        fieldStamp = 0L
+        draft.text = ""
+        draft.rejection = null
+        setComposerText("")
+        showRejection(null)
+        syncFieldChrome()
+        cursorModel.reset()
+        invalidate()
+    }
+
+    /**
+     * The latest list for [sessionStamp]. A new token, window, scope, lock, or session drops the
+     * unsent draft. The same grant leaves it, including while an insert is waiting for its ack.
+     */
+    fun onHostList(list: WindowList, sessionStamp: Long) {
+        val previous = hostList
+        val sourceChanged = previous == null || previous.active != list.active ||
+            previous.launchID != list.launchID || sessionStamp != fieldStamp
+        val tapScopeChanged = ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)
+        if (sourceChanged || tapScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
+        if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
+        if (terminalInput != null && (sourceChanged || !PhoneText.openTerminalComposerOnTap(list))) {
+            dismissTerminalKeyboard()
+        }
+        val scrollChanged = previous != null && PictureScroll.grant(previous) != PictureScroll.grant(list)
+        val dividerChanged = previous != null && ScopedDivider.grant(previous) != ScopedDivider.grant(list)
+        if (sourceChanged || scrollChanged || tapScopeChanged) touch.cancelGesture(notify = false)
+        else if (dividerChanged) touch.dropDivider()
+        // Two fitted windows can have the same video dimensions.
+        if (sourceChanged) resetZoom()
+        if (previous == null || sourceChanged || previous.scopedWindow != list.scopedWindow || list.locked == true) {
+            if (!sourceChanged) resetKeyboardPan()
+            menuReady = false
+            controlsMenu?.dismiss()
+            settingsDialog?.dismiss()
+            if (previous != null) dismissComposer()
+        } else if (previous.clipboard != list.clipboard || previous.terminalInput != list.terminalInput ||
+            previous.microphone != list.microphone ||
+            previous.scopedField != list.scopedField) {
+            controlsMenu?.dismiss()
+            settingsDialog?.dismiss()
+        }
+        hostList = list
+        fieldStamp = sessionStamp
+        inlineTap = inlineTap?.takeIf { it.current(sessionStamp, list) }
+        setScope(list.scopedWindow == true, list.active == Source.None, HostScope.allowsText(list))
+        val extrasVisibility = if (TerminalShortcut.offered(list)) VISIBLE else GONE
+        terminalShortcutButtons.forEach { it.visibility = extrasVisibility }
+        observeInlineField(sessionStamp, list)
+        observeFieldKeyboard(sessionStamp, list)
+        updateAppBar()
+        syncFieldChrome()
+        updateInputNotice()
+    }
+
+    private fun observeFieldKeyboard(session: Long, list: WindowList) {
+        val previous = field.pin
+        val input = fieldInput
+        val hadUnconfirmedEdit = field.pending != null
+        val continued = field.observe(session, PhoneText.fieldList(list))
+        val pin = field.pin
+        val tap = inlineTap?.takeIf {
+            pin != null && it.confirmed(list, PhoneText.openFieldKeyboard(list, tapPending = true,
+                grantChanged = pin != it.fieldBefore && pin != previous))
+        }
+        if (pin == previous && tap == null) return
+        if (pin != previous) cancelFieldTimeout()
+        val resume = fieldResume
+        fieldResume = if (continued && pin != null && resume != null && resume.first == previous) pin to resume.second else null
+        if (tap == null && fieldResume != null) {
+            resumeFieldKeyboards()
+            return
+        }
+        if (tap == null && continued && input?.hasFocus() == true && input.hasWindowFocus()) {
+            input.flushChanges()
+            return
+        }
+        if (pin != previous) removeFieldInput(hideKeyboard = tap == null && inlineInput?.hasFocus() != true)
+        if (tap != null && pin != null) {
+            inlineTap = null
+            fieldPosition = tap.position
+            fieldTapOpenUntil = SystemClock.uptimeMillis() + FIELD_IME_WINDOW_MS
+            fieldResume = pin to true
+            resetKeyboardPan()
+            resumeFieldKeyboards()
+        } else if ((input != null || resume != null) && inlineInput?.hasFocus() != true) {
+            setInlineNotice(if (hadUnconfirmedEdit) "Your last edit may not have reached the Mac. Tap the field again to edit."
+                else "Tap the Mac field again to edit.")
+        }
+    }
+
+    /** Kind 201 sends only native committed text. A compatible Mac can prove a successor grant. */
+    fun onFieldAck(sessionStamp: Long, payload: ByteArray) {
+        if (sessionStamp != fieldStamp) return
+        val reply = ScopedField.parseAck(payload) ?: return
+        val result = field.ack(sessionStamp, reply) ?: return
+        if (field.awaitingContinuation) return
+        cancelFieldTimeout()
+        if (fieldInput != null || fieldResume != null) {
+            retireFieldKeyboard(when (result) {
+                FieldComposer.AckResult.INSERTED -> "Tap the Mac field again to continue typing."
+                FieldComposer.AckResult.REFUSED -> "The Mac refused the last edit. Tap the field again to edit."
+                FieldComposer.AckResult.UNKNOWN -> "Your last edit may not have reached the Mac. Tap the field again to edit."
+            })
+        }
+    }
+
+    private fun openFieldKeyboard(soft: Boolean): Boolean {
+        if (!fieldForeground || !hasWindowFocus() || PhoneText.route(hostList) != PhoneText.Route.FIELD || !field.acceptsCommit) return false
+        dismissComposer()
+        setInlineNotice(null)
+        val input = fieldInput ?: InlineInput(context, multiline = false, segment = "", backspaceAllowed = { false },
+            committedOnly = true) { origin, value, _, _ -> submitFieldCommit(origin, value) }.also {
+            fieldInput = it
+            addView(it, indexOfChild(touch), LayoutParams(1, 1))
+        }
+        if (!input.requestFocus() && !soft) return false
+        fieldResume = null
+        if (soft) requestFieldIme(input)
+        return true
+    }
+
+    private fun submitFieldCommit(input: InlineInput, value: String) {
+        if (input !== fieldInput || !input.hasWindowFocus() || !field.acceptsCommit) return
+        field.edit(value)
+        val body = field.submit(fieldStamp)
+        input.clearCommit()
+        if (body == null) {
+            setInlineNotice(field.notice)
+            return
+        }
+        val pending = field.pending ?: return
+        if (!onFieldInsert(fieldStamp, body, input::permitsQueuedWrite) {
+                main.post {
+                    if (field.pending === pending) {
+                        cancelFieldTimeout()
+                        field.abandon()
+                        resumeFieldKeyboards()
+                    }
+                }
+            }) {
+            field.abandon()
+            retireFieldKeyboard("The edit could not be sent. Tap the field again to edit.")
+            return
+        }
+        setInlineNotice(null)
+        val timeout = Runnable {
+            if (field.pending != null) retireFieldKeyboard("Your last edit may not have reached the Mac. Tap the field again to edit.")
+            else if (field.awaitingContinuation) retireFieldKeyboard("Tap the Mac field again to continue typing.")
+        }
+        fieldTimeout = timeout
+        main.postDelayed(timeout, 6_000)
+    }
+
+    private fun retireFieldKeyboard(message: String) {
+        fieldResume = null
+        cancelFieldTimeout()
+        field.discardOutstanding()
+        removeFieldInput(hideKeyboard = true)
+        setInlineNotice(message)
+        updateAppBar()
+    }
+
+    private fun cancelFieldTimeout() {
+        fieldTimeout?.let(main::removeCallbacks)
+        fieldTimeout = null
+    }
+
+    private fun removeFieldInput(hideKeyboard: Boolean) {
+        val input = fieldInput
+        fieldInput = null
+        fieldPosition = null
+        if (input == null) return
+        cancelFieldImeRequest(input)
+        input.retire()
+        if (hideKeyboard) input.windowToken?.let {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it, 0)
+        }
+        removeView(input)
+    }
+
+    private data class InlineTap(
+        val session: Long,
+        val source: Source.Window,
+        val launchID: String?,
+        val before: InlineFieldEditor.Target?,
+        val fieldBefore: FieldComposer.Pin?,
+        val position: Pair<Double, Double>,
+        val expiresAt: Long,
+        val id: String?,
+        val scope: String?,
+    ) {
+        fun current(stamp: Long, list: WindowList): Boolean = session == stamp && list.active == source &&
+            list.launchID == launchID && list.scopedWindow == true && list.locked != true && ScopedFieldTap.scope(list) == scope &&
+            SystemClock.uptimeMillis() < expiresAt
+
+        fun confirmed(list: WindowList, legacyNewGrant: Boolean): Boolean =
+            if (id != null && scope != null) ScopedFieldTap.confirmed(list, id, scope)
+            else legacyNewGrant && list.scopedFieldTap == null
+    }
+
+    private data class InlineAnchor(
+        val target: InlineFieldEditor.Target,
+        val launchID: String?,
+        val position: Pair<Double, Double>,
+    )
+
+    private fun inlinePosition(): Pair<Double, Double>? = inlineAnchor?.takeIf {
+        it.target == inlineEditor.target && it.launchID == hostList?.launchID
+    }?.position ?: fieldPosition.takeIf { fieldInput != null }
+
+    private fun expectInlineField(position: Pair<Double, Double>, list: WindowList?): InlineTap? {
+        cancelFieldOpening()
+        val source = list?.active as? Source.Window ?: return null
+        if (list.scopedWindow != true || list.locked == true) return null
+        val scope = ScopedFieldTap.scope(list)
+        if (list.scopedFieldTap == ScopedFieldTap.GENERATION && scope == null) return null
+        val id = scope?.let { UUID.randomUUID().toString() }
+        val expiry = SystemClock.uptimeMillis() + if (id == null) 2_000L else ScopedFieldTap.MAX_AGE_MS
+        return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, expiry, id, scope)
+            .also { inlineTap = it }
+    }
+
+    private fun observeInlineField(session: Long, list: WindowList) {
+        val previous = inlineEditor.target
+        val previousInput = inlineInput
+        val wasFocused = previousInput?.hasFocus() == true || inlineResume != null
+        val previousSegment = inlineEditor.segment
+        val replacement = inlineEditor.observe(session, list)
+        val target = inlineEditor.target
+        val tap = inlineTap?.takeIf {
+            target != null && it.confirmed(list, target != previous && target != it.before && list.inlineField?.replaces == null)
+        }
+        if (target != previous) {
+            inlineResume = null
+            val oldAnchor = inlineAnchor
+            inlineAnchor = null
+            cancelInlineTimeout()
+            if (tap == null && replacement && target != null && previousInput?.canResetForReplacement(previousSegment) == true) {
+                val grant = HostScope.inlineGrant(list)
+                val sameTraits = (grant?.multiline ?: true) == previousInput.multilineMode &&
+                    (grant?.literalInput == InlineField.LITERAL_INPUT_GENERATION) == previousInput.literalMode &&
+                    (grant?.submit == InlineField.SUBMIT_GENERATION && grant.multiline == false) == previousInput.submitMode
+                inlineAnchor = oldAnchor?.takeIf { it.target == previous }?.copy(target = target)
+                if (sameTraits) {
+                    previousInput.resetForNewBaseline()
+                    return
+                }
+                inlineInput = null
+                previousInput.retire()
+                val opened = openInlineKeyboard(soft = imeVisible || imeBottom > systemBottom)
+                removeView(previousInput)
+                if (!opened) {
+                    removeInlineInput(hideKeyboard = true)
+                    setInlineNotice("Tap the Mac field again to edit.")
+                }
+                return
+            }
+            val lostEdit = inlineEditor.failure == InlineFieldEditor.Failure.TARGET_LOST
+            removeInlineInput(hideKeyboard = tap == null)
+            if (tap != null) {
+                setInlineNotice(null)
+            } else if (lostEdit) {
+                setInlineNotice("Your last edit may not have reached the Mac. Tap the field again to edit.")
+            } else if (wasFocused) {
+                setInlineNotice("Tap the Mac field again to edit.")
+            } else if (target != null) {
+                setInlineNotice(null)
+            }
+        } else if (inlineEditor.failure == InlineFieldEditor.Failure.UNKNOWN && inlineInput != null) {
+            failInline(InlineFieldEditor.Failure.UNKNOWN)
+            return
+        }
+        if (tap != null && target != null) {
+            inlineTap = null
+            inlineAnchor = InlineAnchor(target, list.launchID, tap.position)
+            fieldTapOpenUntil = SystemClock.uptimeMillis() + FIELD_IME_WINDOW_MS
+            inlineResume = target to true
+            resetKeyboardPan()
+            resumeFieldKeyboards()
+        }
+    }
+
+    private fun openInlineKeyboard(soft: Boolean): Boolean {
+        val existing = inlineInput
+        if (!fieldForeground || !hasWindowFocus() || !inlineEditor.reopen(reusingInput = existing != null)) return false
+        dismissComposer()
+        setInlineNotice(null)
+        val input = existing ?: newInlineInput()
+        // Back dismisses the keyboard by clearing focusability. A later tap has to restore it.
+        input.isFocusable = true
+        input.isFocusableInTouchMode = true
+        if (!input.requestFocus() && !soft) return false
+        inlineResume = null
+        if (soft) requestFieldIme(input)
+        return true
+    }
+
+    /** Focus can precede attachment to the IME. Stop once the served editor's keyboard is visible. */
+    private fun requestFieldIme(input: InlineInput) {
+        cancelFieldImeRequest()
+        val deadline = (SystemClock.uptimeMillis() + FIELD_IME_WINDOW_MS).let { end ->
+            if (fieldTapOpenUntil == 0L) end else min(end, fieldTapOpenUntil)
+        }
+        val request = object : Runnable {
+            private var tookFocus = input.hasFocus()
+
+            override fun run() {
+                if (fieldImeRequest !== this) return
+                if ((!fieldForeground || waiting || signInOpen || !hasWindowFocus() || tookFocus && !input.hasFocus() ||
+                        (inlineInput !== input && fieldInput !== input)) || SystemClock.uptimeMillis() >= deadline) {
+                    cancelFieldImeRequest(input)
+                    return
+                }
+                val manager = context.getSystemService(InputMethodManager::class.java)
+                if (imeVisible && manager?.isActive(input) == true) {
+                    fieldTapOpenUntil = 0L
+                    cancelFieldImeRequest(input)
+                    return
+                }
+                if (input.isAttachedToWindow && input.isLaidOut) {
+                    if (!input.hasFocus()) input.requestFocus()
+                    if (input.hasFocus()) {
+                        tookFocus = true
+                        showNativeKeyboard(input)
+                    }
+                }
+                main.postDelayed(this, 100)
+            }
+        }
+        fieldImeTarget = input
+        fieldImeRequest = request
+        main.post(request)
+    }
+
+    private fun cancelFieldImeRequest(input: InlineInput? = null) {
+        if (input != null && fieldImeTarget !== input) return
+        fieldImeRequest?.let(main::removeCallbacks)
+        fieldImeTarget = null
+        fieldImeRequest = null
+    }
+
+    /** The tap that focused the field may already have ended, so ask the window as well as the IME. */
+    private fun showNativeKeyboard(input: View) {
+        input.windowInsetsController?.show(WindowInsets.Type.ime())
+        context.getSystemService(InputMethodManager::class.java)
+            ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun canOpenTerminalKeyboard() = !waiting && !signInOpen && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
+
+    private fun terminalImeShowing() = imeVisible || imeBottom > systemBottom
+
+    private fun openTerminalKeyboard(soft: Boolean): Boolean {
+        if (!fieldForeground || !hasWindowFocus() || !canOpenTerminalKeyboard()) return false
+        val input = terminalInput ?: TerminalInput(context,
+            current = { it === terminalInput && fieldForeground && canOpenTerminalKeyboard() },
+            send = ::sendTerminalInput,
+            controlArmed = { terminalControlArmed },
+            takeControl = { terminalControlArmed.also { setTerminalControl(false) } },
+            controlUsage = { TerminalShortcut.controlUsage(it, hasTerminalKeyExtras()) },
+        ).also {
+            terminalInput = it
+            addView(it, indexOfChild(touch), LayoutParams(1, 1))
+        }
+        if (!input.requestFocus()) return false
+        if (soft) input.post {
+            if (input === terminalInput && input.hasFocus()) showNativeKeyboard(input)
+        }
+        return true
+    }
+
+    private fun sendTerminalInput(origin: TerminalInput, events: List<Map<String, Any?>>): Boolean {
+        val list = hostList ?: return false
+        return origin === terminalInput && canOpenTerminalKeyboard() && onTerminalInput(fieldStamp, list, events) {
+            origin.isLive
+        }
+    }
+
+    private fun retireTerminalInput(): TerminalInput? {
+        setTerminalControl(false)
+        val input = terminalInput ?: return null
+        terminalInput = null
+        input.retire()
+        removeView(input)
+        return input
+    }
+
+    fun dismissTerminalKeyboard(): Boolean {
+        val token = terminalInput?.windowToken ?: return retireTerminalInput() != null
+        retireTerminalInput()
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+        return true
+    }
+
+    private fun newInlineInput(): InlineInput {
+        val grant = HostScope.inlineGrant(hostList)
+        val input = InlineInput(
+            context,
+            grant?.multiline ?: true,
+            inlineEditor.segment,
+            backspaceAllowed = { origin -> inlineInput === origin && inlineEditor.canBackspace },
+            literalInput = grant?.literalInput == InlineField.LITERAL_INPUT_GENERATION,
+            submitAllowed = { origin -> inlineInput === origin && inlineEditor.canSubmit },
+        ) { origin, value, backspaces, submit ->
+            if (inlineInput === origin && origin.hasWindowFocus()) {
+                val edit = inlineEditor.change(value, backspaces, submit)
+                setInlineNotice(if (inlineEditor.failure == InlineFieldEditor.Failure.INVALID_TEXT) {
+                    "Use printable text up to 8 KB to continue editing the Mac field."
+                } else null)
+                sendInline(edit)
+            }
+        }
+        inlineInput = input
+        // Pointer hit testing stays on TouchLayer. Only the native input connection uses this view.
+        addView(input, indexOfChild(touch), LayoutParams(1, 1))
+        return input
+    }
+
+    fun onInlineFieldAck(session: Long, ack: InlineField.Ack) {
+        if (session != fieldStamp) return
+        val waiting = inlineEditor.pending ?: return
+        val next = inlineEditor.acknowledge(session, ack)
+        if (inlineEditor.pending === waiting) return
+        cancelInlineTimeout()
+        when (inlineEditor.failure) {
+            InlineFieldEditor.Failure.REFUSED -> failInline(InlineFieldEditor.Failure.REFUSED)
+            InlineFieldEditor.Failure.UNKNOWN -> failInline(InlineFieldEditor.Failure.UNKNOWN)
+            else -> {
+                sendInline(next)
+                resumeFieldKeyboards()
+            }
+        }
+    }
+
+    private fun sendInline(edit: InlineField.Edit?) {
+        if (edit == null) return
+        val input = inlineInput
+        if (input == null || !hasWindowFocus()) {
+            inlineEditor.discardUnsent(edit)
+            return
+        }
+        if (!onInlineEdit(fieldStamp, edit, input::permitsQueuedWrite) {
+                main.post {
+                    if (inlineEditor.discardUnsent(edit)) {
+                        cancelInlineTimeout()
+                        resumeFieldKeyboards()
+                    }
+                }
+            }) {
+            failInline(InlineFieldEditor.Failure.UNAVAILABLE)
+            return
+        }
+        val timeout = Runnable {
+            if (inlineEditor.pending === edit) failInline(InlineFieldEditor.Failure.UNKNOWN)
+        }
+        inlineTimeout = timeout
+        main.postDelayed(timeout, 6_000)
+    }
+
+    private fun failInline(failure: InlineFieldEditor.Failure) {
+        inlineEditor.stop(failure)
+        inlineResume = null
+        inlineTap = null
+        cancelInlineTimeout()
+        removeInlineInput(hideKeyboard = true)
+        setInlineNotice(when (failure) {
+            InlineFieldEditor.Failure.UNAVAILABLE -> "The edit could not be sent. Tap the Mac field again to continue."
+            InlineFieldEditor.Failure.REFUSED -> "The Mac refused the last edit. Tap the field again to continue."
+            else -> "Check the Mac field before editing again. The last edit was not confirmed."
+        })
+        updateAppBar()
+    }
+
+    private fun setInlineNotice(message: String?) {
+        inlineNoticeMessage = message
+        updateInputNotice()
+    }
+
+    private fun updateInputNotice() {
+        val message = if (PhoneText.terminalInputUnavailable(hostList)) {
+            "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
+        } else inlineNoticeMessage
+        if (inlineNotice.text.toString() == message.orEmpty()) return
+        inlineNotice.text = message.orEmpty()
+        inlineNotice.visibility = if (message == null) GONE else VISIBLE
+        requestLayout()
+    }
+
+    private fun cancelInlineTimeout() {
+        inlineTimeout?.let(main::removeCallbacks)
+        inlineTimeout = null
+    }
+
+    fun dismissInlineKeyboard(): Boolean {
+        cancelFieldOpening()
+        if (fieldInput?.hasFocus() == true) {
+            removeFieldInput(hideKeyboard = true)
+            return true
+        }
+        val input = inlineInput?.takeIf { it.hasFocus() } ?: return false
+        cancelFieldImeRequest(input)
+        input.flushChanges()
+        if (inlineInput !== input) return true
+        input.windowToken?.let { context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it, 0) }
+        input.isFocusable = false
+        input.clearFocus()
+        return true
+    }
+
+    private fun removeInlineInput(hideKeyboard: Boolean) {
+        val input = inlineInput ?: return
+        inlineInput = null
+        cancelFieldImeRequest(input)
+        input.retire()
+        if (hideKeyboard) {
+            input.windowToken?.let { context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it, 0) }
+        }
+        removeView(input)
+    }
+
+    private fun clearInlineField() {
+        inlineEditor.observe(fieldStamp, null)
+        cancelFieldOpening()
+        inlineAnchor = null
+        inlineResume = null
+        fieldResume = null
+        cancelInlineTimeout()
+        cancelFieldTimeout()
+        field.discardOutstanding()
+        removeFieldInput(hideKeyboard = true)
+        removeInlineInput(hideKeyboard = true)
+        setInlineNotice(null)
+    }
+
+    /** The session object changed or ended. The draft is not carried onto the next one. */
+    fun onFieldSession(sessionStamp: Long) {
+        if (sessionStamp == fieldStamp) return
+        dismissTerminalKeyboard()
+        touch.cancelGesture(notify = false)
+        clearInlineField()
+        field.disconnect()
+        hostList = null
+        updateInputNotice()
+        menuReady = false
+        controlsMenu?.dismiss()
+        settingsDialog?.dismiss()
+        dismissComposer()
+        updateAppBar()
+        fieldStamp = sessionStamp
+        draft.text = ""
+        draft.rejection = null
+        setComposerText("")
+        showRejection(null)
+        syncFieldChrome()
+    }
+
+    /**
+     * [scoped] hides Desktop, window, and app commands. [activeNone] covers the picture until the
+     * Mac shares a window. [textOk] is whether Send may type.
+     */
+    fun setScope(scoped: Boolean, activeNone: Boolean, textOk: Boolean) {
+        val lostTerminal = allowsText && !textOk && field.pin == null
+        wholeHost = !scoped
+        allowsText = textOk
+        val covered = switching || opening || (scoped && (activeNone || hostList?.locked == true))
+        if (covered && !waiting) stopGestures()
+        waiting = covered
+        if (covered || !scoped || !textOk) dismissTerminalKeyboard()
+        surface.visibility = if (scoped && hostList?.locked == true) INVISIBLE else VISIBLE
+        waitBox.visibility = if (waiting) VISIBLE else GONE
+        refreshWaitCopy()
+        refreshChooseWindow()
+        refreshUnlock()
+        val pointer = scoped && !waiting && hasPicture()
+        touch.contentDescription = if (pointer) "Pointer for this window" else null
+        touch.updatePanActions()
+        padHint.contentDescription = if (scoped) "Pointer for this window" else null
+        if (lostTerminal) {
+            draft.text = ""
+            draft.rejection = null
+            setComposerText("")
+            showRejection(null)
+            dismissComposer()
+        }
+    }
+
+    /** Covers the picture until the new scoped stream is confirmed. Does not drop [windowPickerOffered]. */
+    fun showSwitching(on: Boolean) {
+        switching = on
+        val list = hostList
+        setScope(list?.scopedWindow == true, list?.active == Source.None, HostScope.allowsText(list))
+    }
+
+    /** Covers the waiting picture while a queued choose has not been admitted. */
+    fun showOpening(on: Boolean) {
+        if (opening == on) {
+            refreshWaitCopy()
+            return
+        }
+        opening = on
+        val list = hostList
+        setScope(list?.scopedWindow == true, list?.active == Source.None, HostScope.allowsText(list))
+    }
+
+    private fun refreshWaitCopy() {
+        if (!waiting) return
+        val text = when {
+            hostList?.locked == true && hostList?.offConsole == true -> "Connected. Sign in to your account on the Mac to choose an app."
+            hostList?.locked == true -> "Connected. Your Mac is locked."
+            switching -> WindowPicker.SWITCHING
+            opening -> WindowPicker.OPENING
+            !pickerNotice.isNullOrBlank() -> pickerNotice
+            else -> HostScope.WAITING
+        }
+        waitLabel.text = text
+        waitLabel.contentDescription = text
+    }
+
+    private fun chooseWindowSlot(): Surfaces.Slot? {
+        if (!windowPickerOffered || switching || opening || hostList?.locked == true) return null
+        return Surfaces.visible(Surfaces.SESSION_MORE, setOf("windowPicker")).firstOrNull { it.id == "chooseWindow" }
+    }
+
+    private fun refreshChooseWindow() {
+        val slot = chooseWindowSlot()
+        val show = waiting && !switching && !opening && slot != null
+        chooseWindowButton.visibility = if (show) VISIBLE else GONE
+        if (slot != null) {
+            chooseWindowButton.text = slot.label
+            chooseWindowButton.contentDescription = slot.label
+        }
+        if (show && pickerNotice.isNullOrBlank()) {
+            waitLabel.text = "Choose an app here or share a window from the Mac."
+            waitLabel.contentDescription = waitLabel.text
+        }
+    }
+
+    /** Unlock stays on the locked on-console wait, and only while this session still offers it. */
+    fun setUnlockOffer(on: Boolean, interactive: Boolean = false, handoff: Boolean = false) {
+        if (unlockOffered == on && interactiveSignInOffered == interactive && signInHandoffOffered == handoff) {
+            refreshUnlock()
+            return
+        }
+        unlockOffered = on
+        interactiveSignInOffered = interactive
+        signInHandoffOffered = handoff
+        unlockButton.text = if (interactive) "Open Mac Lock Screen…" else ScreenSignIn.UNLOCK
+        val disclosure = "Temporarily shows and controls your Mac screen. Your desktop may briefly appear."
+        unlockDisclosure.text = if (handoff) {
+            "$disclosure The Lock Screen view closes at unlock. Apple Screen Sharing stays connected while you choose or use an app."
+        } else disclosure
+        unlockButton.contentDescription = if (interactive) "${unlockButton.text} ${unlockDisclosure.text}" else null
+        refreshUnlock()
+    }
+
+    /** A fixed sign-in sentence. Null clears it. This does not replace the lock line. */
+    fun setSignInNotice(text: String?) {
+        val shown = text?.takeIf { it.isNotBlank() }.orEmpty()
+        if (signInNotice.text.toString() != shown) {
+            signInNotice.text = shown
+            signInNotice.contentDescription = shown.ifBlank { null }
+        }
+        refreshUnlock()
+    }
+
+    fun showSignIn(view: View) {
+        signInOpen = true
+        stopGestures()
+        dismissTerminalKeyboard()
+        (view.parent as? ViewGroup)?.removeView(view)
+        signInSlot.removeAllViews()
+        signInSlot.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        signInSlot.visibility = VISIBLE
+        signInSlot.bringToFront()
+        touch.updatePanActions()
+        refreshUnlock()
+    }
+
+    fun clearSignIn() {
+        signInOpen = false
+        signInSlot.removeAllViews()
+        signInSlot.visibility = GONE
+        touch.updatePanActions()
+        refreshUnlock()
+    }
+
+    private fun refreshUnlock() {
+        val onLock = waiting && hostList?.locked == true && hostList?.offConsole != true && !signInOpen
+        unlockButton.visibility = if (onLock && unlockOffered) VISIBLE else GONE
+        unlockDisclosure.visibility = if (onLock && unlockOffered && interactiveSignInOffered) VISIBLE else GONE
+        signInNotice.visibility = if (onLock && signInNotice.text.isNotBlank()) VISIBLE else GONE
+    }
+
+    fun setRemoteMenusAvailable(available: Boolean) {
+        if (menuReady == available) return
+        menuReady = available
+        controlsMenu?.dismiss()
+        updateAppBar()
+    }
+
+    internal fun setAppAudio(state: VoiceUi) {
+        if (appAudio == state) return
+        appAudio = state
+        settingsDialog?.dismiss()
+    }
+
+    private fun activeWindow() = hostList?.takeUnless { it.locked == true }?.let { list ->
+        val window = list.active as? Source.Window ?: return@let null
+        list.windows.singleOrNull { it.id == window.id }
+    }
+
+    private fun hasPicture(): Boolean = activeWindow() != null || hostList?.let {
+        it.locked != true && it.scopedWindow != true && it.active == Source.Desktop
+    } == true
+
+    private fun canCompose(): Boolean {
+        return hasPicture() && wholeHost && PhoneText.route(hostList) == PhoneText.Route.TERMINAL && allowsText
+    }
+
+    private fun updateAppBar() {
+        val list = hostList?.takeUnless { it.locked == true }
+        val window = activeWindow()
+        val fromDesktop = list?.scopedWindow != true && list?.active == Source.Desktop
+        val host = SafeText.label(hostList?.macName.orEmpty()).ifBlank { "Mac" }
+        val target = SafeText.label(window?.appName.orEmpty()).ifBlank {
+            if (fromDesktop) "Desktop" else host
+        }
+        val detail = SafeText.label(if (fromDesktop) list.macName else window?.title.orEmpty(), 96)
+        if (appTitle.text.toString() != target) appTitle.text = target
+        if (windowTitle.text.toString() != detail) windowTitle.text = detail
+        windowTitle.visibility = if (detail.isNotEmpty() && detail != target) VISIBLE else GONE
+        if (iconBundle != window?.bundleID) {
+            iconBundle = window?.bundleID
+            refreshAppIcon(iconBundle)
+        }
+        val caps = buildSet {
+            if (hasPicture()) add("window")
+            if (menuReady) add("menus")
+            if (canCompose() || canOpenTerminalKeyboard() || field.acceptsCommit || fieldInput != null ||
+                (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit)) add("composer")
+        }
+        val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
+        menusButton.visibility = if (slots.any { it.id == "macMenus" }) VISIBLE else GONE
+        keyboardButton.visibility = if (slots.any { it.id == "compose" }) VISIBLE else GONE
+        val showPointerToggle = hasPicture() && !waiting && !signInOpen
+        trackpadButton.visibility = if (showPointerToggle) VISIBLE else GONE
+        val padActive = trackpadVisible()
+        trackpadButton.contentDescription = if (padActive) "Hide trackpad and pointer" else "Show trackpad and pointer"
+        val toggleFill = if (padActive) pill(DesignTokens.Neutral.DIVIDER, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2) else null
+        trackpadButton.background = RippleDrawable(
+            ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+            toggleFill,
+            pill(DesignTokens.Neutral.TEXT, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2),
+        )
+        for (slot in slots) {
+            when (slot.id) {
+                "identity" -> titleGroup.contentDescription = slot.label.replace("{app}", target)
+                    .replace("{*}", if (windowTitle.visibility == VISIBLE) ", $detail" else "")
+                "macMenus" -> menusButton.contentDescription = slot.label.replace("{app}", target)
+                "compose" -> {
+                    val composerLabel = when (PhoneText.route(hostList)) {
+                        PhoneText.Route.INLINE, PhoneText.Route.FIELD -> "Show keyboard for the Mac field"
+                        else -> if (canOpenTerminalKeyboard()) "Show terminal keyboard" else "Compose terminal text"
+                    }
+                    keyboardButton.contentDescription = slot.label.replace("{composer}", composerLabel)
+                }
+            }
+        }
+    }
+
+    fun refreshAppIcon(bundle: String?) {
+        val selected = activeWindow()?.bundleID
+        if (bundle != null && bundle != selected) return
+        val bitmap = selected?.let(iconForApp)
+        if (bitmap != null) appIcon.setImageBitmap(bitmap)
+        else appIcon.setImageDrawable(viewerIcon(ViewerGlyph.WINDOW))
+    }
+
+    private fun showAppControls() {
+        val popup = PopupMenu(context, sessionButton, Gravity.END)
+        popup.setForceShowIcon(true)
+        fun item(title: String, icon: ViewerGlyph, action: () -> Unit) {
+            popup.menu.add(title).apply {
+                setIcon(viewerIcon(icon))
+                setOnMenuItemClickListener { action(); true }
+            }
+        }
+        val caps = buildSet {
+            if (hasPicture()) add("window")
+            if (trackpadVisible()) add("trackpadShown")
+            if (windowPickerOffered && !switching) add("windowPicker")
+        }
+        for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
+            when (slot.id) {
+                "chooseWindow" -> item(slot.label, ViewerGlyph.WINDOW, onChooseWindow)
+                "fitWindow" -> item(slot.label, ViewerGlyph.FIT, ::resetZoom)
+                "zoomIn" -> item(slot.label, ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
+                "zoomOut" -> item(slot.label, ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
+                "showTrackpad", "hideTrackpad" -> item(slot.label, ViewerGlyph.TRACKPAD, ::toggleTrackpad)
+                "settings" -> item(slot.label, ViewerGlyph.SETTINGS, ::showSettings)
+                "disconnect" -> item(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
+            }
+        }
+        controlsMenu = popup
+        popup.setOnDismissListener { if (controlsMenu === popup) controlsMenu = null }
+        popup.show()
+    }
+
+    fun chooseAppFromSettings() {
+        if (!windowPickerOffered || switching) return
+        settingsDialog?.dismiss()
+        onChooseWindow()
+    }
+
+    private fun showSettings() {
+        if (settingsDialog != null) return
+        val list = hostList?.takeUnless { it.locked == true }
+        val picture = hasPicture()
+        val canControl = picture && (wholeHost || menuReady || allowsText || field.pin != null)
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(gutter, dp(DesignTokens.Space.SM_DP), gutter, gutter)
+        }
+        fun item(title: String, action: () -> Unit) {
+            val button = Button(context)
+            initEditorButton(button, title, primary = false) {
+                settingsDialog?.dismiss()
+                action()
+            }
+            body.addView(button, editorItem())
+        }
+        fun setting(title: String, checked: Boolean, action: (Boolean) -> Unit) {
+            val toggle = android.widget.Switch(context).apply {
+                text = title
+                isChecked = checked
+                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                setOnCheckedChangeListener { _, enabled -> action(enabled) }
+            }
+            body.addView(toggle, editorItem())
+        }
+        if (wholeHost && list != null) item("Switch Window", onWindows)
+        if (canControl) {
+            item("Scroll Up") { scrollStep(0.2) }
+            item("Scroll Down") { scrollStep(-0.2) }
+            setting("Draw mode", drawMode) { drawMode = it; onDrawModeChange(it) }
+        }
+        if (picture && allowsText && field.pin == null) setting("Ctrl sends Command", macShortcuts) {
+            macShortcuts = it
+            onMacShortcutsChange(it)
+        }
+        if (picture && ClipboardWire.hostTakes(list?.clipboard)) {
+            onClipboardOptions?.let { item("Clipboard", it) }
+            item("Paste from Device", onPaste)
+        }
+        if (picture && (list?.scopedWindow == true || list?.microphone == 1) && accessory.childCount != 0) {
+            (accessory.parent as? ViewGroup)?.removeView(accessory)
+            body.addView(accessory, editorItem())
+        }
+        val audioState = appAudio
+        val grant = audioState.grant
+        if (picture && grant != null) {
+            // Mute only silences this device's speaker; Stop Voice Chat ends both directions.
+            for (label in audioState.labels(MicScopes.micGrant(list) != null)) when (label) {
+                VoiceUi.START_VOICE -> item(label) { onVoiceChat(grant, true) }
+                VoiceUi.STOP_VOICE -> item(label) { onVoiceChat(grant, false) }
+                VoiceUi.HEAR, VoiceUi.UNMUTE -> item(label) { onAppAudio(grant, true) }
+                VoiceUi.MUTE -> item(label) { onAppAudio(grant, false) }
+            }
+        }
+        if (body.childCount == 0) {
+            body.addView(TextView(context).apply {
+                text = "Choose a shared window on the Mac to see its controls."
+                setTextColor(DesignTokens.Neutral.SUPPORTING)
+            }, editorItem())
+        }
+        val scroller = ScrollView(context).apply { addView(body) }
+        val dialog = AlertDialog.Builder(context).setTitle("Settings").setView(scroller)
+            .setPositiveButton("Close", null).create()
+        settingsDialog = dialog
+        dialog.setOnDismissListener {
+            if (accessory.parent === body) body.removeView(accessory)
+            if (settingsDialog === dialog) settingsDialog = null
+        }
+        dialog.show()
+    }
+
+    private fun scrollStep(dy: Double) {
+        val room = displayedPicture.visible.toRectF()
+        val point = if (showCursor()) cursorModel.x to cursorModel.y
+                    else normalized(room.centerX(), room.centerY(), false) ?: return
+        send(Input.scroll(point.first, point.second, 0.0, dy))
+    }
+
+    fun applyFold(layout: FoldLayout) {
+        if (foldLayout == layout) return
+        val before = if (width > 0) panelSizeDp() else null
+        controlsMenu?.dismiss()
+        foldLayout = layout
+        updateChrome()
+        requestLayout()
+        invalidate()
+        if (before != null && panelSizeDp() != before) onViewportChanged()
+    }
+
+    private fun updateChrome() {
+        val terminal = composerOpen && allowsText && field.pin == null
+        val open = if (composerOpen) VISIBLE else GONE
+        editorBackdrop.visibility = open
+        chrome.visibility = open
+        returnButton.visibility = if (terminal) VISIBLE else GONE
+        keyRowScroll.visibility = returnButton.visibility
+        controlC.visibility = returnButton.visibility
+        rejection.visibility = if (composerOpen && !rejection.text.isNullOrEmpty()) VISIBLE else GONE
+        bar.importantForAccessibility = if (composerOpen) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                                        else IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun syncFieldChrome() {
+        editorTitle.text = "Terminal input"
+        chrome.accessibilityPaneTitle = editorTitle.text
+        editorHelp.text = "Type or dictate one line. Send Text adds it to the terminal. Return submits it."
+        val terminalDraft = Composer.assess(draft.text)
+        sendButton.isEnabled = allowsText && draft.text.isNotEmpty() && terminalDraft is Composer.Assessment.Ok
+        returnButton.isEnabled = draft.text.isEmpty()
+        composer.contentDescription = "Terminal text"
+        val terminalNotice = (terminalDraft as? Composer.Assessment.Rejected)?.reason?.takeIf { draft.text.isNotEmpty() }
+        showRejection(terminalNotice)
+    }
+
+    private fun setComposerText(value: String) {
+        writingComposer = true
+        composer.setText(value)
+        composer.setSelection(composer.text?.length ?: 0)
+        writingComposer = false
+    }
+
+    private fun focusComposer() {
+        if (!canCompose()) return
+        composerOpen = true
+        updateChrome()
+        requestLayout()
+        composer.requestFocus()
+        composer.post { if (composerOpen && composer.hasFocus()) showNativeKeyboard(composer) }
+    }
+
+    fun dismissComposer(): Boolean {
+        if (!composerOpen) return false
+        composerOpen = false
+        hideComposerKeyboard()
+        clearLatches()
+        updateChrome()
+        requestLayout()
+        return true
+    }
+
+    fun stopGestures() = touch.cancelGesture()
+
+    override fun onDetachedFromWindow() {
+        stopGestures()
+        dismissTerminalKeyboard()
+        controlsMenu?.dismiss()
+        settingsDialog?.dismiss()
+        clearInlineField()
+        dismissComposer()
+        super.onDetachedFromWindow()
+    }
+
+    private fun hideComposerKeyboard() {
+        composer.windowToken?.let { context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it, 0) }
+        composer.clearFocus()
+    }
+
+    private fun showRejection(text: String?) {
+        rejection.text = text ?: ""
+        if (field.pin == null) draft.rejection = text
+        updateChrome()
+    }
+
+    private fun sendDraft() {
+        draft.text = composer.text?.toString() ?: ""
+        if (!canCompose()) {
+            showRejection(if (wholeHost) "This Mac is not taking text." else "This window is not taking typed text.")
+            return
+        }
+        val events = draft.send()
+        if (draft.rejection != null) {
+            showRejection(draft.rejection)
+            return
+        }
+        showRejection(null)
+        if (events.isEmpty()) return
+        events.forEach { send(it) }
+        setComposerText("")
+        syncFieldChrome()
+    }
+
+    /** HID Return, down then up. Not used while a shared text field is granted. */
+    private fun sendEnter() {
+        if (field.pin != null || !allowsText) return
+        Composer.enterEvents().forEach { send(it) }
+    }
+
+    fun setVideoSize(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        status.visibility = GONE
+        if (w == videoW && h == videoH) return
+        videoW = w; videoH = h
+        surface.holder.setFixedSize(w, h)
+        resetZoom()
+        touch.refitPicture()
+    }
+
+    fun showStatus(text: String?) {
+        status.text = text ?: ""
+        status.visibility = if (text == null) GONE else VISIBLE
+    }
+
+    private fun picturePane() = foldLayout.picture.takeIf {
+        foldLayout.pose != FoldPose.FULL && it.width > 0 && it.height > 0
+    } ?: PixelRect(0, 0, width, streamWindowHeight)
+
+    private fun liveBottom() = StreamPicture.liveBottom(height, streamWindowHeight, systemBottom, imeBottom)
+
+    private fun pictureSlot(): PixelRect {
+        val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
+        val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
+    }
+
+    private fun PixelRect.toRectF() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+
+    private fun pictureRoom(): RectF = pictureSlot().toRectF()
+
+    private fun keyboardCropsPicture() = !wholeHost &&
+        (imeBottom > systemBottom || height < streamWindowHeight - systemBottom)
+
+    private fun pictureFitRoom() = if (wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
+
+    private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
+        keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
+
+    private fun fitted(r: RectF): RectF {
+        if (r.width() <= 0f || r.height() <= 0f) return RectF()
+        val s = min(r.width() / videoW, r.height() / videoH)
+        val w = videoW * s; val h = videoH * s
+        return RectF(r.centerX() - w / 2, r.centerY() - h / 2, r.centerX() + w / 2, r.centerY() + h / 2)
+    }
+
+    private fun projectPicture(slot: PixelRect, applyKeyboardPan: Boolean = true): StreamPicture {
+        val room = pictureFitRoom()
+        val f = fitted(room)
+        val w = f.width() * zoom; val h = f.height() * zoom
+        val cx = f.centerX() + panX; val cy = f.centerY() + panY
+        val base = PixelRect((cx - w / 2).toInt(), (cy - h / 2).toInt(),
+            (cx + w / 2).toInt(), (cy + h / 2).toInt())
+        val cropped = keyboardCrop(slot, room)
+        // Leave room for the line being edited and its controls on either side of the tap.
+        val picture = StreamPicture.place(base, slot, cropped,
+            inlinePosition()?.second, dp(DesignTokens.MinTarget.ANDROID))
+        return if (cropped && applyKeyboardPan && (keyboardPanX != 0f || keyboardPanY != 0f)) {
+            picture.pan(slot, keyboardPanX, keyboardPanY)
+        } else picture
+    }
+
+    private fun videoRect(): RectF = displayedPicture.frame.toRectF()
+
+    /** The letterboxed, zoomed, panned picture. Divider hits use this same rectangle. */
+    private fun videoBox(): ScopedPointer.Box {
+        val v = videoRect()
+        return ScopedPointer.Box(v.left.toDouble(), v.top.toDouble(), v.right.toDouble(), v.bottom.toDouble())
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        positionFoldChrome()
+        val slot = pictureSlot()
+        if (!keyboardCrop(slot)) resetKeyboardPan()
+        clampPan(slot)
+        if (!wholeHost && slot != displayedSlot) touch.cancelGesture()
+        displayedSlot = slot
+        laidOutTerminalPicture = canOpenTerminalKeyboard()
+        if (laidOutTerminalPicture) post { onViewportChanged() }
+        displayedPicture = projectPicture(slot)
+        displayedPanShare = panShare()
+        touch.updatePanActions()
+        val rect = displayedPicture.frame
+        if (surface.left != rect.left || surface.top != rect.top || surface.width != rect.width || surface.height != rect.height) {
+            surface.measure(MeasureSpec.makeMeasureSpec(rect.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(rect.height, MeasureSpec.EXACTLY))
+            surface.layout(rect.left, rect.top, rect.right, rect.bottom)
+        }
+        positionInlineUi(videoRect(), slot.toRectF())
+        terminalInput?.let { input ->
+            if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)
+        }
+        positionStatus()
+        positionPadHint()
+        invalidate()
+        if (signInSlot.visibility == VISIBLE) {
+            signInSlot.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            signInSlot.layout(0, 0, width, height)
+            signInSlot.bringToFront()
+        }
+    }
+
+    private fun positionInlineUi(video: RectF, room: RectF) {
+        if (room.isEmpty) return
+        (inlineInput ?: fieldInput)?.let { input ->
+            val anchor = inlinePosition()
+            val x = (video.left + (anchor?.first ?: 0.5) * video.width()).toInt()
+                .coerceIn(room.left.toInt(), room.right.toInt() - 1)
+            val y = (video.top + (anchor?.second ?: 1.0) * video.height()).toInt()
+                .coerceIn(room.top.toInt(), room.bottom.toInt() - 1)
+            input.layout(x, y, x + 1, y + 1)
+        }
+        if (inlineNotice.visibility != VISIBLE) return
+        val inset = dp(DesignTokens.Space.SM_DP)
+        val maximum = (room.width().toInt() - 2 * inset).coerceAtLeast(0)
+        inlineNotice.measure(MeasureSpec.makeMeasureSpec(maximum, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(room.height().toInt(), MeasureSpec.AT_MOST))
+        val x = room.centerX().toInt() - inlineNotice.measuredWidth / 2
+        val y = (room.bottom.toInt() - inlineNotice.measuredHeight - inset).coerceAtLeast(room.top.toInt())
+        inlineNotice.layout(x, y, x + inlineNotice.measuredWidth, y + inlineNotice.measuredHeight)
+    }
+
+    private fun positionFoldChrome() {
+        val controls = foldLayout.controls
+        val safeBottom = liveBottom()
+        fun visibleHeight(pane: PixelRect) = min(safeBottom, pane.bottom) - max(safeTop, pane.top)
+        val safe = PixelRect(safeLeft, safeTop, width - safeRight, safeBottom)
+        val showTerminalKeys = canOpenTerminalKeyboard() && terminalImeShowing() && terminalInput?.hasFocus() == true
+        val target = dp(DesignTokens.MinTarget.ANDROID)
+        val keysHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
+        val verticalGap = dp(DesignTokens.Space.SM_DP)
+        val controlsKeys = if (showTerminalKeys && controls != null) {
+            StreamPicture.terminalKeyStrip(controls, safe, null, keysHeight, target, verticalGap)
+        } else null
+        val minimum = dp(if (composerOpen) 196 else 72) + (controlsKeys?.height ?: 0)
+        // The terminal keys can sit next to the IME even if the app bar must move across the hinge.
+        chromeInPicture = controls != null && visibleHeight(controls) < minimum &&
+            visibleHeight(foldLayout.picture) > visibleHeight(controls)
+        val pane = if (chromeInPicture) foldLayout.picture else controls
+        val paneLeft = max(safeLeft, pane?.left ?: 0)
+        val paneRight = min(width - safeRight, pane?.right ?: width)
+        val top = max(safeTop, pane?.top ?: 0) + verticalGap
+        val paneBottom = min(safeBottom, pane?.bottom ?: height)
+        val bottom = paneBottom - verticalGap
+        val barRect = if (paneRight > paneLeft && bottom > top) {
+            measureChrome(bar, paneRight - paneLeft, bottom - top)
+            bar.layout(paneLeft, top, paneRight, top + bar.measuredHeight)
+            PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        } else null
+        val keys = if (showTerminalKeys) {
+            controls?.let { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
+                ?: StreamPicture.terminalKeyStrip(picturePane(), safe, barRect, keysHeight, target, verticalGap)
+        } else null
+        positionTerminalKeys(keys)
+        if (composerOpen && barRect != null) {
+            val (railWidth, offset) = DiscoveryStyle.column(paneRight - paneLeft, resources.displayMetrics.density)
+            val editorWidth = min(railWidth, dp(560))
+            val editorLeft = paneLeft + offset + (railWidth - editorWidth) / 2
+            measureChrome(chrome, editorWidth, bottom - barRect.bottom)
+            chrome.layout(editorLeft, bottom - chrome.measuredHeight, editorLeft + editorWidth, bottom)
+        }
+    }
+
+    private fun positionTerminalKeys(bounds: PixelRect?) {
+        terminalKeysBounds = bounds
+        terminalKeys.visibility = if (bounds == null) GONE else VISIBLE
+        if (bounds == null) return
+        terminalKeys.measure(MeasureSpec.makeMeasureSpec(bounds.width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(bounds.height, MeasureSpec.EXACTLY))
+        terminalKeys.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+
+    private fun measureChrome(view: View, width: Int, height: Int) {
+        view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height.coerceAtLeast(0), MeasureSpec.AT_MOST))
+    }
+
+    private fun positionStatus() {
+        val room = pictureRoom()
+        val width = room.width().toInt().coerceAtLeast(0)
+        val height = room.height().toInt().coerceAtLeast(0)
+        if (waitBox.visibility == VISIBLE) {
+            waitBox.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            waitBox.layout(room.left.toInt(), room.top.toInt(), room.right.toInt(), room.bottom.toInt())
+        } else if (status.visibility == VISIBLE) {
+            status.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+            val left = room.centerX().toInt() - status.measuredWidth / 2
+            val top = room.centerY().toInt() - status.measuredHeight / 2
+            status.layout(left, top, left + status.measuredWidth, top + status.measuredHeight)
+        }
+    }
+
+    private fun positionPadHint() {
+        val band = controlBand()
+        displayedPad = band
+        if (band == null) {
+            padHint.visibility = GONE
+            padHint.layout(0, 0, 0, 0)
+            return
+        }
+        padHint.visibility = VISIBLE
+        padHint.measure(MeasureSpec.makeMeasureSpec(band.width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(band.height, MeasureSpec.EXACTLY))
+        padHint.layout(band.left, band.top, band.right, band.bottom)
+    }
+
+    /** The on-screen trackpad. It follows the keyboard so the pad stays reachable. */
+    private fun controlBand(): PixelRect? = trackpadBand(keyboardClosed = false)
+
+    /**
+     * [keyboardClosed] measures the pad as it sits with the software keyboard hidden.
+     * The host fit uses that rect. The live pad may move or disappear while the keyboard is open,
+     * and that must not change the size sent to the Mac.
+     */
+    private fun trackpadBand(keyboardClosed: Boolean): PixelRect? {
+        if ((!keyboardClosed && composerOpen) || !trackpadVisible()) return null
+        val windowHeight = streamWindowHeight
+        val c = foldLayout.controls
+        val safeBottom = if (keyboardClosed) windowHeight - systemBottom else {
+            terminalKeysBounds?.takeIf { c == null || it.overlaps(c) }?.top ?: liveBottom()
+        }
+        if (c == null) {
+            val gap = dp(DesignTokens.Space.SM_DP)
+            val bottom = safeBottom - gap
+            val requestedHeight = (windowHeight * 0.2f).toInt().coerceIn(dp(84), dp(150))
+            val picture = picturePane()
+            val floor = if (keyboardClosed) hostChromeCut(picture) else bar.bottom
+            val top = (bottom - requestedHeight).coerceAtLeast(floor + gap)
+            val left = if (keyboardClosed) safeLeft else bar.left
+            val right = if (keyboardClosed) width - safeRight else bar.right
+            if (bottom - top < dp(DesignTokens.MinTarget.ANDROID) || right <= left) return null
+            return PixelRect(left, top, right, bottom)
+        }
+        val moved = if (keyboardClosed) hostChromeInPicture() else chromeInPicture
+        val barBottom = if (keyboardClosed) hostBarRect().bottom else bar.bottom
+        val top = if (moved) c.top else max(c.top, barBottom)
+        val bottom = min(c.bottom, safeBottom)
+        val left = max(c.left, safeLeft)
+        val right = min(c.right, width - safeRight)
+        if (right <= left || bottom - top < dp(48)) return null
+        return PixelRect(left, top, right, bottom)
+    }
+
+    /** True when the controls pane itself is too small for the app bar. The keyboard is not a reason. */
+    private fun hostChromeInPicture(): Boolean {
+        val controls = foldLayout.controls ?: return false
+        val safeBottom = streamWindowHeight - systemBottom
+        fun visible(pane: PixelRect) = min(safeBottom, pane.bottom) - max(safeTop, pane.top)
+        return visible(controls) < dp(72) && visible(foldLayout.picture) > visible(controls)
+    }
+
+    /** Where the app bar sits with the software keyboard closed. */
+    private fun hostBarRect(): PixelRect {
+        val gap = dp(DesignTokens.Space.SM_DP)
+        val controls = foldLayout.controls
+        val moved = hostChromeInPicture()
+        val pane = if (moved) foldLayout.picture.takeIf { it.width > 0 && it.height > 0 } else controls
+        val paneLeft = max(safeLeft, pane?.left ?: 0)
+        val paneRight = min(width - safeRight, pane?.right ?: width).coerceAtLeast(paneLeft)
+        val top = max(safeTop, pane?.top ?: 0) + gap
+        // Measure the closed-keyboard header, even if the live header has moved across the hinge.
+        val paneBottom = min(streamWindowHeight - systemBottom, pane?.bottom ?: streamWindowHeight)
+        measureChrome(bar, paneRight - paneLeft, paneBottom - gap - top)
+        return PixelRect(paneLeft, top, paneRight, top + bar.measuredHeight)
+    }
+
+    /**
+     * The app bar's bottom where it covers the picture, ignoring a keyboard that has pushed the
+     * bar onto the picture. A bar in the other fold pane does not reduce the picture.
+     */
+    private fun hostChromeCut(picture: PixelRect): Int {
+        val placed = hostBarRect()
+        return if (placed.overlaps(picture)) placed.bottom else picture.top
+    }
+
+    private fun clampPan(slot: PixelRect) {
+        val r = pictureFitRoom()
+        val f = fitted(r)
+        val bounds = if (keyboardCrop(slot, r)) r else slot.toRectF()
+        val w = f.width() * zoom; val h = f.height() * zoom
+        val maxX = max(0f, (w - bounds.width()) / 2); val maxY = max(0f, (h - bounds.height()) / 2)
+        val baseX = bounds.centerX() - f.centerX(); val baseY = bounds.centerY() - f.centerY()
+        panX = (panX - baseX).coerceIn(-maxX, maxX) + baseX
+        panY = (panY - baseY).coerceIn(-maxY, maxY) + baseY
+    }
+
+    private fun panPicture(dx: Float, dy: Float, slot: PixelRect = pictureSlot()) {
+        if (keyboardCrop(slot)) {
+            val automatic = projectPicture(slot, applyKeyboardPan = false)
+            val (x, y) = automatic.panOffset(slot, keyboardPanX, keyboardPanY)
+            val (movedX, movedY) = automatic.panOffset(slot, x + dx, y + dy)
+            keyboardPanX = movedX
+            keyboardPanY = movedY
+        } else {
+            panX += dx
+            panY += dy
+            clampPan(slot)
+        }
+        requestLayout()
+    }
+
+    private fun panShare(): PanShare? {
+        if (wholeHost || waiting || signInOpen) return null
+        val window = activeWindow() ?: return null
+        return PanShare(fieldStamp, hostList?.launchID, window.id)
+    }
+
+    private fun resetZoom() {
+        zoom = 1f; panX = 0f; panY = 0f
+        resetKeyboardPan()
+        requestLayout()
+    }
+
+    private fun resetKeyboardPan() {
+        keyboardPanX = 0f
+        keyboardPanY = 0f
+    }
+
+    private fun changeZoom(factor: Float) {
+        val room = displayedPicture.visible.toRectF()
+        val focalX = room.centerX()
+        val focalY = room.centerY()
+        zoomPicture(zoom * factor, focalX, focalY, focalX, focalY)
+    }
+
+    private fun zoomPicture(scale: Float, fromX: Float, fromY: Float, toX: Float, toY: Float) {
+        val slot = pictureSlot()
+        val before = projectPicture(slot).frame
+        if (before.width <= 0 || before.height <= 0) return
+        val x = (fromX - before.left) / before.width
+        val y = (fromY - before.top) / before.height
+        zoom = scale.coerceIn(1f, 5f)
+        val after = projectPicture(slot).frame
+        panPicture(toX - (after.left + after.width * x), toY - (after.top + after.height * y), slot)
+    }
+
+    private fun normalized(x: Float, y: Float, clamped: Boolean): Pair<Double, Double>? =
+        displayedPicture.point(x, y, clamped)
+
+    private fun useRelative(x: Float, y: Float): Boolean {
+        val band = displayedPad ?: return false
+        return x >= band.left && x < band.right && y >= band.top && y < band.bottom
+    }
+
+    private fun trackpadVisible() = trackpadMode && hasPicture() && !waiting
+
+    private fun toggleTrackpad() {
+        val before = if (width > 0) panelSizeDp() else null
+        trackpadMode = !trackpadMode
+        onTrackpadChange(trackpadMode)
+        if (!trackpadVisible()) clearLatches()
+        requestLayout()
+        invalidate()
+        if (before != null && panelSizeDp() != before) onViewportChanged()
+    }
+
+    /** The trackpad dot, or the dot under a mouse or stylus. A finger tap draws nothing. */
+    private fun showCursor() = !waiting && hasPicture() && (trackpadVisible() || precisePointer)
+
+    private fun preciseTool(e: MotionEvent): Boolean {
+        val index = e.actionIndex.coerceIn(0, (e.pointerCount - 1).coerceAtLeast(0))
+        val tool = e.getToolType(index)
+        if (tool == MotionEvent.TOOL_TYPE_MOUSE || tool == MotionEvent.TOOL_TYPE_STYLUS ||
+            tool == MotionEvent.TOOL_TYPE_ERASER) return true
+        val source = e.source
+        return source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE ||
+            source and InputDevice.SOURCE_STYLUS == InputDevice.SOURCE_STYLUS
+    }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (child !== surface) return super.drawChild(canvas, child, drawingTime)
+        // The decoder's SurfaceView is below the opaque window. Clip the hole it punches,
+        // including on Android versions where View.clipBounds does not crop the surface layer.
+        val clip = displayedPicture.visible
+        val save = canvas.save()
+        canvas.clipRect(clip.left, clip.top, clip.right, clip.bottom)
+        val more = super.drawChild(canvas, child, drawingTime)
+        canvas.restoreToCount(save)
+        return more
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (waiting) return
+        val v = videoRect()
+        if (v.width() <= 0f) return
+        val clip = displayedPicture.visible
+        if (showCursor()) {
+            val cx = (v.left + cursorModel.x.toFloat() * v.width()).coerceAtMost(v.right - 1f)
+            val cy = (v.top + cursorModel.y.toFloat() * v.height()).coerceAtMost(v.bottom - 1f)
+            if (displayedPicture.contains(cx, cy)) {
+                val scale = dp(20).toFloat() / 20f
+                cursorPath.reset()
+                cursorPath.moveTo(cx, cy)
+                cursorPath.lineTo(cx, cy + 16.5f * scale)
+                cursorPath.lineTo(cx + 4.2f * scale, cy + 12.6f * scale)
+                cursorPath.lineTo(cx + 7.4f * scale, cy + 19.2f * scale)
+                cursorPath.lineTo(cx + 9.8f * scale, cy + 18.0f * scale)
+                cursorPath.lineTo(cx + 6.6f * scale, cy + 11.4f * scale)
+                cursorPath.lineTo(cx + 12.2f * scale, cy + 11.4f * scale)
+                cursorPath.close()
+                val save = canvas.save()
+                canvas.clipRect(clip.left, clip.top, clip.right, clip.bottom)
+                canvas.drawPath(cursorPath, cursorFill)
+                canvas.drawPath(cursorPath, cursorStroke)
+                canvas.restoreToCount(save)
+            }
+        } else {
+            val flash = tapFlashPoint?.takeIf { SystemClock.uptimeMillis() < tapFlashUntil }
+            if (flash != null) {
+                val cx = (v.left + flash.first.toFloat() * v.width()).coerceAtMost(v.right - 1f)
+                val cy = (v.top + flash.second.toFloat() * v.height()).coerceAtMost(v.bottom - 1f)
+                if (displayedPicture.contains(cx, cy)) {
+                    val radius = dp(10).toFloat()
+                    val save = canvas.save()
+                    canvas.clipRect(clip.left, clip.top, clip.right, clip.bottom)
+                    canvas.drawCircle(cx, cy, radius + 1.5f * resources.displayMetrics.density, cursorStroke)
+                    canvas.drawCircle(cx, cy, radius, tapRingStroke)
+                    canvas.restoreToCount(save)
+                }
+            }
+        }
+    }
+
+    private fun flashTap(p: Pair<Double, Double>) {
+        cursorModel.place(p.first, p.second)
+        if (showCursor()) return
+        tapFlashPoint = p
+        tapFlashUntil = SystemClock.uptimeMillis() + 260L
+        main.removeCallbacks(clearTapFlash)
+        main.postDelayed(clearTapFlash, 260L)
+        invalidate()
+    }
+
+    private fun pointer(action: PointerAction, p: Pair<Double, Double>) = send(Input.pointer(action, p.first, p.second))
+
+    /** A view point inside the letterboxed, zoomed picture. The margin is not a window point. */
+    private fun scopedPicturePoint(x: Float, y: Float): Pair<Double, Double>? =
+        displayedPicture.point(x, y, clamp = false)
+
+    private fun park(p: Pair<Double, Double>) {
+        cursorModel.place(p.first, p.second)
+        invalidate()
+    }
+
+    /** One absolute leftUp. A terminal grant can open its composer without a field reply. */
+    private fun exactLeft(p: Pair<Double, Double>) {
+        val click = ScopedPointer.leftUp(p.first, p.second) ?: return
+        flashTap(p)
+        val list = hostList
+        val tap = expectInlineField(p, list)
+        if (list?.scopedFieldTap == ScopedFieldTap.GENERATION) {
+            val id = tap?.id
+            if (id != null && !onScopedFieldTap(fieldStamp, list, p.first, p.second, id)) inlineTap = null
+        } else send(click)
+        openTerminalKeyboard(soft = true)
+    }
+
+    private fun exactRight(p: Pair<Double, Double>) {
+        cancelFieldOpening()
+        ScopedPointer.rightUp(p.first, p.second)?.let { send(it) }
+    }
+
+    /** One vertical page at [p], or nothing when the drag was sideways. */
+    private fun exactPage(p: Pair<Double, Double>, dx: Double, dy: Double) {
+        val page = ScopedPointer.page(dx, dy) ?: return
+        ScopedPointer.verticalScroll(p.first, p.second, page)?.let { send(it) }
+    }
+
+    private fun scopedRight(p: Pair<Double, Double>) {
+        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        exactRight(p)
+    }
+
+    private fun withLatched(body: () -> Unit) {
+        val mods = latched.toList()
+        modifiersDown(mods)
+        body()
+        modifiersUp(mods)
+        clearLatches()
+    }
+
+    private fun modifiersDown(mods: List<Long>) {
+        var held = 0L
+        for (m in mods) { held = held or m; send(Input.key(modifierUsage(m), true, held)) }
+    }
+
+    private fun modifiersUp(mods: List<Long>) {
+        var held = mods.fold(0L) { a, m -> a or m }
+        for (m in mods.reversed()) { held = held and m.inv(); send(Input.key(modifierUsage(m), false, held)) }
+    }
+
+    private fun modifierUsage(m: Long) = when (m) {
+        Modifiers.COMMAND -> 0xE3; Modifiers.CONTROL -> 0xE0; Modifiers.OPTION -> 0xE2; else -> 0xE1
+    }
+
+    private fun latchedFlags() = latched.fold(0L) { a, m -> a or m }
+
+    private fun tapKey(usage: Int) = chord(usage, 0)
+
+    private fun chord(usage: Int, extra: Long) {
+        val mods = latchedFlags() or extra
+        val held = listOf(Modifiers.CONTROL, Modifiers.OPTION, Modifiers.SHIFT, Modifiers.COMMAND).filter { mods and it != 0L }
+        modifiersDown(held)
+        send(Input.key(usage, true, mods))
+        send(Input.key(usage, false, mods))
+        modifiersUp(held)
+        clearLatches()
+    }
+
+    private fun clearLatches() {
+        if (latched.isEmpty()) return
+        latched.clear()
+        latchButtons.values.forEach { styleKey(it, false) }
+    }
+
+    fun toggleKeyboard() {
+        if (canOpenTerminalKeyboard()) {
+            if (!terminalImeShowing() || !dismissTerminalKeyboard()) openTerminalKeyboard(soft = true)
+        } else if (PhoneText.route(hostList) == PhoneText.Route.INLINE) {
+            if ((!imeVisible && imeBottom <= 0) || !dismissInlineKeyboard()) openInlineKeyboard(soft = true)
+        } else if (PhoneText.route(hostList) == PhoneText.Route.FIELD) {
+            if ((!imeVisible && imeBottom <= systemBottom) || !dismissInlineKeyboard()) openFieldKeyboard(soft = true)
+        } else if (!dismissComposer()) focusComposer()
+    }
+
+    /**
+     * A granted field keeps hardware keys in the local editor. Enter does not insert and does not
+     * send Return. iTerm takes printable keys in its native input connection and shortcuts as HID.
+     */
+    fun hardwareKey(event: KeyEvent): Boolean {
+        if (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.target != null) {
+            if (inlineInput?.hasFocus() == true) return false
+            if (event.isPrintingKey || event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+                return !openInlineKeyboard(soft = false)
+            }
+        }
+        if (field.pin != null) {
+            if (event.keyCode == KeyEvent.KEYCODE_ENTER) return true
+            if (!event.isCtrlPressed && !event.isMetaPressed) {
+                val editKey = event.keyCode in listOf(KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)
+                if (event.isPrintingKey || editKey) {
+                    return fieldInput?.hasFocus() != true && !openFieldKeyboard(soft = false)
+                }
+            }
+            return true
+        }
+        val plainSpace = event.keyCode == KeyEvent.KEYCODE_SPACE &&
+            (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))
+        if (!wholeHost && !event.isCtrlPressed && !event.isMetaPressed && (event.isPrintingKey || plainSpace)) {
+            return !openTerminalKeyboard(soft = false)
+        }
+        if (terminalInput?.hasFocus() == true && event.hasNoModifiers() &&
+            (event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
+            return false
+        }
+        val usage = HidKeys.usage(event.keyCode) ?: return false
+        if (event.action == KeyEvent.ACTION_MULTIPLE) return false
+        if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) return true
+        val down = event.action == KeyEvent.ACTION_DOWN
+        send(Input.key(HidKeys.swapped(usage, macShortcuts), down, HidKeys.modifiers(event.metaState, macShortcuts)))
+        return true
+    }
+
+    private inner class TouchLayer(context: Context) : View(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        private val longPress = ViewConfiguration.getLongPressTimeout().toLong()
+
+        private var mode = Mode.NONE
+        private var downX = 0f; private var downY = 0f
+        private var lastX = 0f; private var lastY = 0f
+        private var downTime = 0L
+        private var twoStartSpan = 0f; private var twoStartZoom = 1f
+        private var twoLastCx = 0f; private var twoLastCy = 0f
+        private var twoMoved = false
+        private var twoDownTime = 0L
+        private val velocity = VelocityTracker()
+        private val momentum = Momentum()
+        private val stroke = PictureStroke()
+        private val divider = ScopedDividerDrag()
+        /** The rest of this finger follows a divider cancel, so it cannot also tap or scroll. */
+        private var swallowDivider = false
+        private var scrollOpen = false
+        private var scrollAnchor: Pair<Double, Double>? = null
+        private var scrollRejected = false
+        private var pinchTook = false
+        private var secondFinger = false
+        private var localNavigation = false
+        private var localRightTap = false
+        private var accessiblePan: AccessiblePan? = null
+        private var panActions = emptyMap<Int, PicturePanDirection>()
+
+        private fun currentAccessiblePan(): AccessiblePan? {
+            val share = panShare() ?: return null
+            val slot = displayedSlot
+            if (share != displayedPanShare || slot != pictureSlot()) return null
+            val directions = PicturePanDirection.entries.filter { it.available(displayedPicture, slot) }
+            return if (directions.isEmpty()) null else AccessiblePan(share, slot, directions)
+        }
+
+        fun updatePanActions() {
+            val current = currentAccessiblePan()
+            if (current == accessiblePan) return
+            accessiblePan = current
+            // Give each published set its own action IDs so cached nodes cannot pan a later share.
+            panActions = current?.directions?.associateBy { 0x7f000000 or generateViewId() }.orEmpty() // Android action ID. design-literal-ok
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            if (accessiblePan != currentAccessiblePan()) return
+            panActions.forEach { (id, direction) ->
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(id, direction.label))
+            }
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+            val direction = panActions[action] ?: return super.performAccessibilityAction(action, arguments)
+            if (!isShown || this@StreamView.isLayoutRequested) return false
+            val current = currentAccessiblePan() ?: return false
+            if (current != accessiblePan || !direction.available(projectPicture(current.slot), current.slot)) {
+                return false
+            }
+            val (dx, dy) = direction.step(current.slot)
+            panPicture(dx, dy, current.slot)
+            return true
+        }
+
+        private var gestureRelative = false
+        private var gestureAccepted = false
+        private var rel = Rel.NONE
+        private var relLastX = 0f; private var relLastY = 0f
+        private var relMoved = false
+        private var padW = 1.0; private var padH = 1.0
+        private var relScrolling = false
+
+        private val holdRunnable = Runnable {
+            if (mode == Mode.PENDING) {
+                mode = Mode.HELD
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+        private val relHold = Runnable {
+            if (rel == Rel.PENDING) {
+                rel = Rel.HELD
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                gestureRelative = !waiting && useRelative(e.x, e.y)
+                gestureAccepted = !waiting && (gestureRelative || displayedPicture.contains(e.x, e.y))
+            }
+            if (!gestureAccepted || waiting) return true
+            if (!gestureRelative && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+                !displayedPicture.contains(e.getX(e.actionIndex), e.getY(e.actionIndex))) {
+                val cancel = MotionEvent.obtain(e)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                onTouchEvent(cancel)
+                cancel.recycle()
+                gestureAccepted = false
+                return true
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    precisePointer = preciseTool(e)
+                    if (precisePointer) this@StreamView.invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (precisePointer) {
+                    precisePointer = false
+                    this@StreamView.invalidate()
+                }
+            }
+            if (hostList?.scopedWindow == true) {
+                if (gestureRelative) return scopedRelative(e)
+                if (navigatePicture(e)) return true
+                return scopedDirect(e)
+            }
+            if (gestureRelative) return relativeTouch(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    momentum.stop()
+                    if (drawMode) {
+                        mode = Mode.NONE
+                        lastX = e.x; lastY = e.y
+                        normalized(e.x, e.y, false)?.let { p ->
+                            mode = Mode.DRAG
+                            downLatched()
+                            pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_DOWN, p)
+                        }
+                        return true
+                    }
+                    mode = Mode.PENDING
+                    downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                    downTime = SystemClock.uptimeMillis()
+                    velocity.clear(); velocity.add(e.eventTime, e.x, e.y)
+                    main.postDelayed(holdRunnable, longPress)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    main.removeCallbacks(holdRunnable)
+                    when (mode) {
+                        Mode.SCROLL -> endScroll(coast = false)
+                        Mode.DRAG -> normalized(lastX, lastY, true)?.let { p -> pointer(PointerAction.LEFT_UP, p); upLatched() }
+                        else -> {}
+                    }
+                    if (e.pointerCount == 2) {
+                        mode = Mode.TWO
+                        startTwo(e)
+                    } else mode = Mode.NONE
+                }
+                MotionEvent.ACTION_MOVE -> move(e)
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (mode == Mode.TWO) {
+                        val quick = SystemClock.uptimeMillis() - twoDownTime < 300
+                        if (!twoMoved && quick) normalized(twoLastCx, twoLastCy, false)?.let { p -> rightClick(p) }
+                    }
+                    mode = Mode.NONE
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(holdRunnable)
+                    velocity.add(e.eventTime, e.x, e.y)
+                    when (mode) {
+                        Mode.PENDING -> normalized(e.x, e.y, false)?.let { p -> click(p) }
+                        Mode.HELD -> normalized(e.x, e.y, false)?.let { p -> rightClick(p) }
+                        Mode.SCROLL -> endScroll(coast = true)
+                        Mode.DRAG -> normalized(e.x, e.y, true)?.let { p ->
+                            pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_UP, p); upLatched()
+                        }
+                        else -> {}
+                    }
+                    mode = Mode.NONE
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(holdRunnable)
+                    if (mode == Mode.SCROLL) endScroll(coast = false)
+                    if (mode == Mode.DRAG) normalized(lastX, lastY, true)?.let { p -> pointer(PointerAction.LEFT_UP, p); upLatched() }
+                    mode = Mode.NONE
+                }
+            }
+            return true
+        }
+
+        private var scopedDx = 0.0
+        private var scopedDy = 0.0
+        private var relDx = 0.0
+        private var relDy = 0.0
+
+        /** Once claimed, the picture keeps the stroke even as the fingers lift one by one. */
+        private fun navigatePicture(e: MotionEvent): Boolean {
+            val action = e.actionMasked
+            if (!localNavigation) {
+                if (action != MotionEvent.ACTION_POINTER_DOWN || swallowDivider || divider.suppressClick ||
+                    !displayedPicture.canPan(displayedSlot)) return false
+                val couldTap = mode == Mode.PENDING || mode == Mode.HELD
+                stopInFlight(true)
+                localNavigation = true
+                localRightTap = e.pointerCount == 2 && couldTap
+                if (e.pointerCount == 2) startTwo(e)
+            }
+            when (action) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    for (i in 0 until e.pointerCount) {
+                        stroke.down(e.getPointerId(i), e.getX(i).toDouble(), e.getY(i).toDouble())
+                    }
+                    if (e.pointerCount >= 3) stroke.pan()
+                }
+                MotionEvent.ACTION_MOVE -> if (e.pointerCount >= 2) {
+                    trackPictureFingers(e)
+                    when (stroke.classify(slop.toDouble(), panTogether = true)) {
+                        PictureStroke.Owner.PAN -> {
+                            val (dx, dy) = stroke.takeDelta()
+                            panPicture(dx.toFloat(), dy.toFloat())
+                        }
+                        PictureStroke.Owner.PINCH -> pinchLocal(e)
+                        else -> {}
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    trackPictureFingers(e)
+                    if (localRightTap && stroke.classify(slop.toDouble(), panTogether = true) == PictureStroke.Owner.OPEN &&
+                        SystemClock.uptimeMillis() - twoDownTime < 300) {
+                        scopedRightAt(twoLastCx, twoLastCy)
+                    }
+                    localRightTap = false
+                    stroke.up(e.getPointerId(e.actionIndex))
+                    if (e.pointerCount == 2) stroke.silence()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stopInFlight(true)
+            }
+            return true
+        }
+
+        private fun trackPictureFingers(e: MotionEvent) {
+            for (i in 0 until e.pointerCount) {
+                stroke.move(e.getPointerId(i), e.getX(i).toDouble(), e.getY(i).toDouble())
+            }
+        }
+
+        private fun startTwo(e: MotionEvent) {
+            twoStartSpan = span(e)
+            twoStartZoom = zoom
+            twoLastCx = (e.getX(0) + e.getX(1)) / 2
+            twoLastCy = (e.getY(0) + e.getY(1)) / 2
+            twoMoved = false
+            twoDownTime = SystemClock.uptimeMillis()
+        }
+
+        /** Picture gestures for one window. Continuous when the host asks, otherwise one vertical page. */
+        private fun scopedDirect(e: MotionEvent): Boolean {
+            if (PictureScroll.offered(hostList)) return continuousDirect(e)
+            return legacyScopedDirect(e)
+        }
+
+        /**
+         * One finger, or two fingers moving together, scrolls the Mac at the picture point where
+         * the stroke began. A pinch zooms this phone only, and it cannot become a scroll.
+         */
+        private fun continuousDirect(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stopInFlight(true)
+                    secondFinger = false
+                    stroke.down(e.getPointerId(0), e.x.toDouble(), e.y.toDouble())
+                    mode = Mode.PENDING
+                    downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                    downTime = SystemClock.uptimeMillis()
+                    velocity.clear()
+                    main.postDelayed(holdRunnable, longPress)
+                    armDivider(e.x, e.y)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (dividerExtra()) return true
+                    main.removeCallbacks(holdRunnable)
+                    secondFinger = true
+                    val index = e.actionIndex
+                    val id = e.getPointerId(index)
+                    for (i in 0 until e.pointerCount) {
+                        val pointer = e.getPointerId(i)
+                        if (pointer != id) stroke.move(pointer, e.getX(i).toDouble(), e.getY(i).toDouble())
+                    }
+                    val beforeJoin = if (stroke.owner == PictureStroke.Owner.SCROLL) stroke.tracked() else null
+                    val third = stroke.down(id, e.getX(index).toDouble(), e.getY(index).toDouble())
+                    if (beforeJoin != null && stroke.owner == PictureStroke.Owner.SCROLL) {
+                        val after = stroke.tracked()
+                        velocity.shift(
+                            (after.first - beforeJoin.first).toFloat(),
+                            (after.second - beforeJoin.second).toFloat(),
+                        )
+                    }
+                    if (e.pointerCount == 2) startTwo(e)
+                    if (third) {
+                        stroke.silence()
+                        if (scrollOpen) endPictureScroll(coast = false)
+                        mode = Mode.NONE
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (followDivider(e.x, e.y)) return true
+                    if (stroke.owner == PictureStroke.Owner.SILENT) return true
+                    trackPictureFingers(e)
+                    when (stroke.classify(slop.toDouble())) {
+                        PictureStroke.Owner.SCROLL -> {
+                            main.removeCallbacks(holdRunnable)
+                            if (!scrollOpen && !scrollRejected) {
+                                val raw = stroke.anchorPoint()
+                                val anchor = scopedPicturePoint(raw.first.toFloat(), raw.second.toFloat())
+                                if (anchor == null) scrollRejected = true else {
+                                    openPictureScroll(anchor)
+                                    if (scrollOpen) mode = Mode.SCROLL
+                                }
+                            }
+                            if (scrollOpen) sendPictureStep(e.eventTime)
+                        }
+                        PictureStroke.Owner.PINCH -> {
+                            main.removeCallbacks(holdRunnable)
+                            if (!pinchTook) {
+                                pinchTook = true
+                                if (scrollOpen) endPictureScroll(coast = false)
+                                momentum.stop(true)
+                            }
+                            mode = Mode.TWO
+                            pinchLocal(e)
+                        }
+                        else -> {}
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val before = stroke.tracked()
+                    val lift = stroke.up(e.getPointerId(e.actionIndex))
+                    if (!lift.last && lift.owner == PictureStroke.Owner.SCROLL) {
+                        val after = stroke.tracked()
+                        velocity.shift((after.first - before.first).toFloat(), (after.second - before.second).toFloat())
+                    }
+                    if (!lift.last && lift.owner == PictureStroke.Owner.OPEN &&
+                        SystemClock.uptimeMillis() - twoDownTime < 300) {
+                        scopedRightAt(twoLastCx, twoLastCy)
+                        stroke.silence()
+                        mode = Mode.NONE
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (finishDivider(e.x, e.y)) return true
+                    main.removeCallbacks(holdRunnable)
+                    val index = e.actionIndex
+                    if (stroke.owner == PictureStroke.Owner.SCROLL) {
+                        stroke.move(e.getPointerId(index), e.getX(index).toDouble(), e.getY(index).toDouble())
+                        val tracked = stroke.tracked()
+                        velocity.add(e.eventTime, tracked.first.toFloat(), tracked.second.toFloat())
+                    }
+                    val lift = stroke.up(e.getPointerId(index))
+                    finishContinuous(lift.owner, e.getX(index), e.getY(index))
+                }
+                MotionEvent.ACTION_CANCEL -> stopInFlight(true)
+            }
+            return true
+        }
+
+        private fun openPictureScroll(anchor: Pair<Double, Double>) {
+            val point = ScopedPointer.inside(anchor.first, anchor.second) ?: return
+            momentum.stop()
+            scrollAnchor = point
+            scrollOpen = true
+            velocity.clear()
+            PictureScroll.phase(ScrollPhase.BEGAN, point.first, point.second)?.let { send(it) }
+        }
+
+        private fun finishPadScroll() {
+            if (PictureScroll.offered(hostList) && scrollOpen) {
+                val (vx, vy) = velocity.velocity()
+                endPictureScroll(true, vx, vy, padW, TrackpadMath.verticalSpan(padW, padH))
+            } else if (relMoved) exactPage(cursorModel.position, relDx, relDy)
+            else scopedRight(cursorModel.position)
+        }
+
+        private fun sendPictureStep(time: Long) {
+            val anchor = scrollAnchor ?: return
+            val (dx, dy) = stroke.takeDelta()
+            val visible = videoRect()
+            val step = PictureScroll.step(dx, dy, visible.width().toDouble(), visible.height().toDouble()) ?: return
+            PictureScroll.scroll(anchor.first, anchor.second, step.first, step.second)?.let { send(it) }
+            val tracked = stroke.tracked()
+            velocity.add(time, tracked.first.toFloat(), tracked.second.toFloat())
+        }
+
+        private fun finishContinuous(owner: PictureStroke.Owner, x: Float, y: Float) {
+            when (owner) {
+                PictureStroke.Owner.SCROLL -> {
+                    val (vx, vy) = velocity.velocity()
+                    val visible = videoRect()
+                    endPictureScroll(true, vx, vy, visible.width().toDouble(), visible.height().toDouble())
+                }
+                PictureStroke.Owner.OPEN, PictureStroke.Owner.NONE -> if (!secondFinger) when (mode) {
+                    Mode.PENDING -> scopedLeftAt(x, y)
+                    Mode.HELD -> scopedRightAt(x, y)
+                    else -> {}
+                }
+                else -> if (scrollOpen) endPictureScroll(coast = false)
+            }
+            mode = Mode.NONE
+            scrollRejected = false
+            pinchTook = false
+            secondFinger = false
+        }
+
+        private fun endPictureScroll(coast: Boolean, vx: Float = 0f, vy: Float = 0f, spanW: Double = 0.0, spanH: Double = 0.0) {
+            if (!scrollOpen) return
+            val anchor = scrollAnchor
+            scrollOpen = false
+            scrollAnchor = null
+            if (anchor != null) PictureScroll.phase(ScrollPhase.ENDED, anchor.first, anchor.second)?.let { send(it) }
+            if (coast && anchor != null && spanW > 0.0 && spanH > 0.0) momentum.start(vx, vy, anchor, spanW, spanH)
+        }
+
+        private fun armDivider(x: Float, y: Float) {
+            swallowDivider = false
+            divider.down(x.toDouble(), y.toDouble(), videoBox(), hostList, slop.toDouble())
+        }
+
+        /**
+         * Horizontal travel on the advertised seam. True when this sample belongs to that drag,
+         * so the caller does not also scroll or pinch.
+         */
+        private fun followDivider(x: Float, y: Float): Boolean {
+            if (swallowDivider) return true
+            when (val step = divider.move(x.toDouble(), y.toDouble(), videoBox())) {
+                DividerMotion.Waiting -> return true
+                DividerMotion.Open -> return false
+                is DividerMotion.Send -> {
+                    main.removeCallbacks(holdRunnable)
+                    if (scrollOpen) endPictureScroll(coast = false)
+                    send(step.body)
+                    stroke.silence()
+                    if (step.body["phase"] == "cancel") {
+                        swallowDivider = true
+                        mode = Mode.NONE
+                    } else mode = Mode.DRAG
+                    return true
+                }
+            }
+        }
+
+        /** End a divider drag. A finger that never passed the slop can still tap. */
+        private fun finishDivider(x: Float, y: Float): Boolean {
+            if (swallowDivider) {
+                swallowDivider = false
+                divider.drop()
+                stroke.reset()
+                mode = Mode.NONE
+                scrollRejected = false
+                pinchTook = false
+                secondFinger = false
+                return true
+            }
+            val skip = divider.suppressClick
+            val body = divider.up(x.toDouble(), y.toDouble(), videoBox())
+            if (!skip) return false
+            body?.let { send(it) }
+            if (scrollOpen) endPictureScroll(coast = false)
+            stroke.reset()
+            mode = Mode.NONE
+            scrollRejected = false
+            pinchTook = false
+            secondFinger = false
+            return true
+        }
+
+        /** A second finger cancels a drag that already began. Before that, pinch and scroll stay free. */
+        private fun dividerExtra(): Boolean {
+            val body = divider.extraFinger() ?: return false
+            main.removeCallbacks(holdRunnable)
+            send(body)
+            if (scrollOpen) endPictureScroll(coast = false)
+            swallowDivider = true
+            stroke.silence()
+            mode = Mode.NONE
+            return true
+        }
+
+        /** The divider grant changed. Do not write the old stroke onto the new window. */
+        fun dropDivider() {
+            val dragging = divider.suppressClick
+            divider.drop()
+            if (!dragging) return
+            swallowDivider = true
+            stroke.silence()
+            mode = Mode.NONE
+        }
+
+        /** The picture's frame changed under the finger. */
+        fun refitPicture() {
+            if (localNavigation) {
+                cancelGesture()
+                return
+            }
+            val body = divider.cancel() ?: return
+            send(body)
+            swallowDivider = true
+            stroke.silence()
+            mode = Mode.NONE
+        }
+
+        fun cancelGesture(notify: Boolean = true) {
+            stopInFlight(notify)
+            gestureAccepted = false
+            precisePointer = false
+        }
+
+        /**
+         * Closes a finger scroll and its coast. [notify] sends the closing phase. A grant change
+         * passes false so nothing queued here is written onto the new window.
+         */
+        private fun stopInFlight(notify: Boolean) {
+            main.removeCallbacks(holdRunnable)
+            main.removeCallbacks(relHold)
+            if (notify) divider.cancel()?.let { send(it) } else divider.drop()
+            swallowDivider = false
+            if (scrollOpen) {
+                if (notify) endPictureScroll(coast = false) else {
+                    scrollOpen = false
+                    scrollAnchor = null
+                }
+            } else if (mode == Mode.SCROLL) {
+                if (notify) endScroll(coast = false)
+            }
+            if (relScrolling) {
+                if (notify) endRelScroll() else relScrolling = false
+            }
+            momentum.stop(notify)
+            mode = Mode.NONE
+            rel = Rel.NONE
+            stroke.reset()
+            scrollRejected = false
+            pinchTook = false
+            secondFinger = false
+            localNavigation = false
+            localRightTap = false
+        }
+
+        /** Picture gestures for one window: a tap, a right-click, or one vertical page. Pinch stays local. */
+        private fun legacyScopedDirect(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    momentum.stop()
+                    mode = Mode.PENDING
+                    downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                    scopedDx = 0.0; scopedDy = 0.0
+                    main.postDelayed(holdRunnable, longPress)
+                    armDivider(e.x, e.y)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (dividerExtra()) return true
+                    main.removeCallbacks(holdRunnable)
+                    if (e.pointerCount == 2) {
+                        mode = Mode.TWO
+                        startTwo(e)
+                    } else mode = Mode.NONE
+                }
+                MotionEvent.ACTION_MOVE -> if (followDivider(e.x, e.y)) return true else when (mode) {
+                    Mode.PENDING -> if (hypot(e.x - downX, e.y - downY) > slop) {
+                        main.removeCallbacks(holdRunnable)
+                        mode = Mode.SCROLL
+                        lastX = downX; lastY = downY
+                        addScoped(e)
+                    }
+                    Mode.SCROLL, Mode.DRAG -> addScoped(e)
+                    Mode.HELD -> if (hypot(e.x - downX, e.y - downY) > slop) {
+                        mode = Mode.DRAG
+                        lastX = downX; lastY = downY
+                        addScoped(e)
+                    }
+                    Mode.TWO -> pinchLocal(e)
+                    else -> {}
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (mode == Mode.TWO && !twoMoved && SystemClock.uptimeMillis() - twoDownTime < 300) {
+                        scopedRightAt(twoLastCx, twoLastCy)
+                    }
+                    mode = Mode.NONE
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (finishDivider(e.x, e.y)) return true
+                    main.removeCallbacks(holdRunnable)
+                    when (mode) {
+                        Mode.PENDING -> scopedLeftAt(e.x, e.y)
+                        Mode.HELD -> scopedRightAt(e.x, e.y)
+                        Mode.SCROLL, Mode.DRAG -> scopedPicturePoint(downX, downY)?.let { exactPage(it, scopedDx, scopedDy) }
+                        else -> {}
+                    }
+                    mode = Mode.NONE
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(holdRunnable)
+                    divider.cancel()?.let { send(it) }
+                    swallowDivider = false
+                    mode = Mode.NONE
+                }
+            }
+            return true
+        }
+
+        private fun scopedRelative(e: MotionEvent): Boolean {
+            if (e.pointerCount >= 3) {
+                stopInFlight(true)
+                return true
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    momentum.stop()
+                    if (scrollOpen) endPictureScroll(coast = false)
+                    rel = Rel.PENDING
+                    relMoved = false
+                    relDx = 0.0; relDy = 0.0
+                    relLastX = e.x; relLastY = e.y
+                    rememberPad()
+                    velocity.clear()
+                    main.postDelayed(relHold, longPress)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    momentum.stop()
+                    main.removeCallbacks(relHold)
+                    rel = Rel.SCROLL
+                    relMoved = false
+                    relDx = 0.0; relDy = 0.0
+                    if (e.pointerCount >= 2) {
+                        relLastX = (e.getX(0) + e.getX(1)) / 2
+                        relLastY = (e.getY(0) + e.getY(1)) / 2
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> when (rel) {
+                    Rel.PENDING -> if (hypot(e.x - relLastX, e.y - relLastY) > slop) {
+                        main.removeCallbacks(relHold)
+                        rel = Rel.MOVE
+                        stepCursor(e.x, e.y, wire = false)
+                    }
+                    Rel.MOVE, Rel.DRAG -> stepCursor(e.x, e.y, wire = false)
+                    Rel.HELD -> if (hypot(e.x - relLastX, e.y - relLastY) > slop) {
+                        rel = Rel.DRAG
+                        stepCursor(e.x, e.y, wire = false)
+                    }
+                    Rel.SCROLL -> if (e.pointerCount >= 2) {
+                        val cx = (e.getX(0) + e.getX(1)) / 2
+                        val cy = (e.getY(0) + e.getY(1)) / 2
+                        val (dx, dy) = TrackpadMath.scrollDelta((cx - relLastX).toDouble(), (cy - relLastY).toDouble(), padW, padH)
+                        relLastX = cx; relLastY = cy
+                        if (dx != 0.0 || dy != 0.0) {
+                            relMoved = true
+                            if (PictureScroll.offered(hostList)) {
+                                if (!scrollOpen) openPictureScroll(cursorModel.position)
+                                val anchor = scrollAnchor
+                                if (anchor != null) {
+                                    PictureScroll.scroll(anchor.first, anchor.second, dx, dy)?.let { send(it) }
+                                    velocity.add(e.eventTime, cx, cy)
+                                }
+                            } else {
+                                relDx += dx
+                                relDy += dy
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (rel == Rel.SCROLL) finishPadScroll()
+                    rel = Rel.NONE
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(relHold)
+                    when (rel) {
+                        Rel.PENDING -> exactLeft(cursorModel.position)
+                        Rel.HELD -> scopedRight(cursorModel.position)
+                        Rel.SCROLL -> finishPadScroll()
+                        else -> {}
+                    }
+                    rel = Rel.NONE
+                }
+                MotionEvent.ACTION_CANCEL -> stopInFlight(true)
+            }
+            return true
+        }
+
+        private fun addScoped(e: MotionEvent) {
+            scopedDx += (e.x - lastX).toDouble()
+            scopedDy += (e.y - lastY).toDouble()
+            lastX = e.x
+            lastY = e.y
+        }
+
+        private fun pinchLocal(e: MotionEvent) {
+            if (e.pointerCount < 2) return
+            val cx = (e.getX(0) + e.getX(1)) / 2
+            val cy = (e.getY(0) + e.getY(1)) / 2
+            val s = span(e)
+            if (abs(s - twoStartSpan) > slop || hypot(cx - twoLastCx, cy - twoLastCy) > 2) twoMoved = true
+            if (twoMoved) {
+                zoomPicture(twoStartZoom * s / max(twoStartSpan, 1f), twoLastCx, twoLastCy, cx, cy)
+            }
+            twoLastCx = cx
+            twoLastCy = cy
+        }
+
+        private fun scopedLeftAt(x: Float, y: Float) {
+            val point = scopedPicturePoint(x, y) ?: return
+            if (precisePointer || trackpadVisible()) park(point)
+            exactLeft(point)
+        }
+
+        private fun scopedRightAt(x: Float, y: Float) {
+            val point = scopedPicturePoint(x, y) ?: return
+            if (precisePointer || trackpadVisible()) park(point)
+            scopedRight(point)
+        }
+
+        private fun relativeTouch(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    momentum.stop()
+                    rel = Rel.PENDING
+                    relMoved = false
+                    relLastX = e.x; relLastY = e.y
+                    rememberPad()
+                    main.postDelayed(relHold, longPress)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    main.removeCallbacks(relHold)
+                    if (rel == Rel.DRAG) {
+                        pointer(PointerAction.LEFT_UP, cursorModel.position)
+                        upLatched()
+                    }
+                    rel = Rel.SCROLL
+                    relMoved = false
+                    if (e.pointerCount >= 2) {
+                        relLastX = (e.getX(0) + e.getX(1)) / 2
+                        relLastY = (e.getY(0) + e.getY(1)) / 2
+                    }
+                    beginRelScroll()
+                }
+                MotionEvent.ACTION_MOVE -> moveRelative(e)
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (rel == Rel.SCROLL) {
+                        endRelScroll()
+                        if (!relMoved) rightClick(cursorModel.position)
+                    }
+                    rel = Rel.NONE
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(relHold)
+                    when (rel) {
+                        Rel.PENDING -> click(cursorModel.position)
+                        Rel.HELD -> rightClick(cursorModel.position)
+                        Rel.DRAG -> {
+                            pointer(PointerAction.MOVE, cursorModel.position)
+                            pointer(PointerAction.LEFT_UP, cursorModel.position)
+                            upLatched()
+                        }
+                        Rel.SCROLL -> endRelScroll()
+                        else -> {}
+                    }
+                    rel = Rel.NONE
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(relHold)
+                    if (rel == Rel.DRAG) {
+                        pointer(PointerAction.LEFT_UP, cursorModel.position)
+                        upLatched()
+                    }
+                    if (rel == Rel.SCROLL) endRelScroll()
+                    rel = Rel.NONE
+                }
+            }
+            return true
+        }
+
+        private fun moveRelative(e: MotionEvent) {
+            when (rel) {
+                Rel.PENDING -> if (hypot(e.x - relLastX, e.y - relLastY) > slop) {
+                    main.removeCallbacks(relHold)
+                    rel = Rel.MOVE
+                    stepCursor(e.x, e.y)
+                }
+                Rel.MOVE -> stepCursor(e.x, e.y)
+                Rel.HELD -> if (hypot(e.x - relLastX, e.y - relLastY) > slop) {
+                    rel = Rel.DRAG
+                    downLatched()
+                    pointer(PointerAction.MOVE, cursorModel.position)
+                    pointer(PointerAction.LEFT_DOWN, cursorModel.position)
+                    stepCursor(e.x, e.y)
+                }
+                Rel.DRAG -> stepCursor(e.x, e.y)
+                Rel.SCROLL -> if (e.pointerCount >= 2) {
+                    val cx = (e.getX(0) + e.getX(1)) / 2
+                    val cy = (e.getY(0) + e.getY(1)) / 2
+                    val (dx, dy) = TrackpadMath.scrollDelta((cx - relLastX).toDouble(), (cy - relLastY).toDouble(), padW, padH)
+                    relLastX = cx; relLastY = cy
+                    if (dx != 0.0 || dy != 0.0) {
+                        relMoved = true
+                        val p = cursorModel.position
+                        send(Input.scroll(p.first, p.second, dx, dy))
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        private fun stepCursor(x: Float, y: Float, wire: Boolean = true) {
+            val (dx, dy) = TrackpadMath.pointerDelta((x - relLastX).toDouble(), (y - relLastY).toDouble(), padW, padH)
+            relLastX = x; relLastY = y
+            if (dx == 0.0 && dy == 0.0) return
+            relMoved = true
+            cursorModel.move(dx, dy)
+            if (wire) pointer(PointerAction.MOVE, cursorModel.position)
+            this@StreamView.invalidate()
+        }
+
+        private fun rememberPad() {
+            val band = displayedPad ?: return
+            padW = band.width.toDouble().coerceAtLeast(1.0)
+            padH = band.height.toDouble().coerceAtLeast(1.0)
+        }
+
+        private fun beginRelScroll() {
+            if (relScrolling) return
+            relScrolling = true
+            val p = cursorModel.position
+            send(Input.scrollGesture(ScrollPhase.BEGAN, p.first, p.second))
+        }
+
+        private fun endRelScroll() {
+            if (!relScrolling) return
+            relScrolling = false
+            val p = cursorModel.position
+            send(Input.scrollGesture(ScrollPhase.ENDED, p.first, p.second))
+        }
+
+        private fun move(e: MotionEvent) {
+            when (mode) {
+                Mode.PENDING -> {
+                    velocity.add(e.eventTime, e.x, e.y)
+                    if (hypot(e.x - downX, e.y - downY) > slop) {
+                        main.removeCallbacks(holdRunnable)
+                        mode = Mode.SCROLL
+                        normalized(downX, downY, true)?.let { p -> send(Input.scrollGesture(ScrollPhase.BEGAN, p.first, p.second)) }
+                        lastX = downX; lastY = downY
+                        scrollTo(e.x, e.y)
+                    }
+                }
+                Mode.SCROLL -> { velocity.add(e.eventTime, e.x, e.y); scrollTo(e.x, e.y) }
+                Mode.HELD -> if (hypot(e.x - downX, e.y - downY) > slop) {
+                    mode = Mode.DRAG
+                    normalized(downX, downY, true)?.let { p ->
+                        downLatched()
+                        pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_DOWN, p)
+                    }
+                    normalized(e.x, e.y, true)?.let { p -> pointer(PointerAction.MOVE, p) }
+                    lastX = e.x; lastY = e.y
+                }
+                Mode.DRAG -> {
+                    normalized(e.x, e.y, true)?.let { p -> pointer(PointerAction.MOVE, p) }
+                    lastX = e.x; lastY = e.y
+                }
+                Mode.TWO -> pinchLocal(e)
+                else -> {}
+            }
+        }
+
+        private fun span(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+
+        private fun click(p: Pair<Double, Double>) = withLatched {
+            expectInlineField(p, hostList)
+            pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_DOWN, p); pointer(PointerAction.LEFT_UP, p)
+        }
+
+        private fun rightClick(p: Pair<Double, Double>) {
+            performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            withLatched { pointer(PointerAction.MOVE, p); pointer(PointerAction.RIGHT_DOWN, p); pointer(PointerAction.RIGHT_UP, p) }
+        }
+
+        private var dragMods: List<Long> = emptyList()
+        private fun downLatched() {
+            dragMods = latched.toList()
+            modifiersDown(dragMods)
+        }
+        private fun upLatched() {
+            modifiersUp(dragMods)
+            dragMods = emptyList()
+            clearLatches()
+        }
+
+        private fun scrollTo(x: Float, y: Float) {
+            val v = videoRect()
+            if (v.width() <= 0) return
+            val dx = (x - lastX) / v.width(); val dy = (y - lastY) / v.height()
+            lastX = x; lastY = y
+            if (dx == 0f && dy == 0f) return
+            normalized(x, y, true)?.let { p -> send(Input.scroll(p.first, p.second, dx.toDouble(), dy.toDouble())) }
+        }
+
+        private fun endScroll(coast: Boolean) {
+            val p = normalized(lastX, lastY, true) ?: (0.5 to 0.5)
+            send(Input.scrollGesture(ScrollPhase.ENDED, p.first, p.second))
+            if (!coast) return
+            val (vx, vy) = velocity.velocity()
+            momentum.start(vx, vy, p)
+        }
+    }
+
+    private class VelocityTracker {
+        private val t = LongArray(8); private val xs = FloatArray(8); private val ys = FloatArray(8)
+        private var n = 0
+        fun clear() { n = 0 }
+        /** Moves earlier samples with a tracked point so a finger leaving does not look like a flick. */
+        fun shift(dx: Float, dy: Float) {
+            if (dx == 0f && dy == 0f) return
+            for (i in 0 until n) { xs[i] += dx; ys[i] += dy }
+        }
+        fun add(time: Long, x: Float, y: Float) {
+            if (n == 8) { System.arraycopy(t, 1, t, 0, 7); System.arraycopy(xs, 1, xs, 0, 7); System.arraycopy(ys, 1, ys, 0, 7); n = 7 }
+            t[n] = time; xs[n] = x; ys[n] = y; n++
+        }
+        fun velocity(): Pair<Float, Float> {
+            if (n < 2) return 0f to 0f
+            var i = 0
+            while (i < n - 2 && t[n - 1] - t[i] > 100) i++
+            val dt = (t[n - 1] - t[i]) / 1000f
+            if (dt <= 0f) return 0f to 0f
+            return (xs[n - 1] - xs[i]) / dt to (ys[n - 1] - ys[i]) / dt
+        }
+    }
+
+    private inner class Momentum {
+        private var vx = 0.0; private var vy = 0.0
+        private var at: Pair<Double, Double> = 0.5 to 0.5
+        private var spanW = 0.0
+        private var spanH = 0.0
+        private var running = false
+        private var last = 0L
+        private val minimumSpeed = dp(150).toDouble()
+        private val tick = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val dt = min((now - last) / 1000.0, 0.1)
+                last = now
+                val decay = Math.pow(0.96, dt * 60)
+                vx *= decay; vy *= decay
+                val stepX = vx * dt; val stepY = vy * dt
+                if (hypot(stepX, stepY) < dp(1) * 0.3) { stop(); return }
+                step(stepX, stepY)
+                main.postDelayed(this, 16)
+            }
+        }
+
+        fun start(vx0: Float, vy0: Float, p: Pair<Double, Double>, spanW: Double = 0.0, spanH: Double = 0.0) {
+            stop()
+            if (hypot(vx0.toDouble(), vy0.toDouble()) < minimumSpeed) return
+            vx = vx0.toDouble(); vy = vy0.toDouble(); at = p
+            this.spanW = spanW
+            this.spanH = spanH
+            running = true
+            send(Input.scrollGesture(ScrollPhase.MOMENTUM_BEGAN, p.first, p.second))
+            step(vx / 60, vy / 60)
+            last = SystemClock.uptimeMillis()
+            main.postDelayed(tick, 16)
+        }
+
+        private fun step(dx: Double, dy: Double) {
+            if (spanW > 0.0 && spanH > 0.0) {
+                val step = PictureScroll.step(dx, dy, spanW, spanH) ?: return
+                PictureScroll.scroll(at.first, at.second, step.first, step.second)?.let { send(it) }
+                return
+            }
+            val v = videoRect()
+            if (v.width() <= 0) return
+            send(Input.scroll(at.first, at.second, dx / v.width(), dy / v.height()))
+        }
+
+        fun stop(notify: Boolean = true) {
+            if (!running) return
+            running = false
+            main.removeCallbacks(tick)
+            if (notify) send(Input.scrollGesture(ScrollPhase.MOMENTUM_ENDED, at.first, at.second))
+        }
+    }
+
+    private fun keyButton(label: String, accessibleLabel: String, row: LinearLayout = keyRow,
+                          gap: Int = DesignTokens.Space.SM_DP, flat: Boolean = false, action: () -> Unit): Button {
+        val b = Button(context)
+        b.text = label
+        b.contentDescription = accessibleLabel
+        b.isAllCaps = false
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        styleKey(b, false, flat)
+        val touchSize = dp(DesignTokens.MinTarget.ANDROID)
+        b.minWidth = touchSize; b.minimumWidth = touchSize
+        b.minHeight = touchSize; b.minimumHeight = touchSize
+        b.setPadding(dp(10), 0, dp(10), 0)
+        b.isFocusable = false
+        b.setOnClickListener { action() }
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.marginEnd = dp(gap)
+        row.addView(b, lp)
+        return b
+    }
+
+    private fun latchButton(label: String, accessibleLabel: String, flag: Long) {
+        val b = keyButton(label, accessibleLabel) {}
+        b.setOnClickListener {
+            if (latched.remove(flag)) styleKey(b, false) else { latched.add(flag); styleKey(b, true) }
+        }
+        latchButtons[flag] = b
+    }
+
+    private fun styleKey(b: Button, on: Boolean, flat: Boolean = false) {
+        b.isSelected = on && (b in latchButtons.values || b === terminalControl)
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+        val color = when {
+            on -> DesignTokens.Neutral.ACTION
+            flat -> DesignTokens.Neutral.SURFACE
+            else -> DesignTokens.Neutral.CONTROL
+        }
+        val ink = if (on) DesignTokens.Neutral.ON_ACTION else DesignTokens.Neutral.TEXT
+        val body = pill(color, dp(8).toFloat()).apply {
+            setColor(ColorStateList(states, intArrayOf(DesignTokens.Neutral.SURFACE, color)))
+        }
+        b.setTextColor(ColorStateList(states, intArrayOf(DesignTokens.Neutral.SUPPORTING, ink)))
+        val ripple = when {
+            on -> DesignTokens.withAlpha(DesignTokens.Neutral.ON_ACTION, 0.2f)
+            flat -> DesignTokens.State.PRESS_OVERLAY
+            else -> DesignTokens.withAlpha(DesignTokens.Neutral.TEXT, 0.22f)
+        }
+        b.background = RippleDrawable(ColorStateList.valueOf(ripple), body, null)
+    }
+
+    private fun pill(color: Int, radius: Float = dp(18).toFloat()) = GradientDrawable().apply {
+        setColor(color); cornerRadius = radius
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /**
+     * The usable picture in dp: below the app bar, inside the system insets, and off the hinge.
+     * The terminal reflows into its live slot, above the keyboard and the terminal keys. Other
+     * apps keep their keyboard-closed viewport. Local zoom never changes the viewport.
+     */
+    fun fitPicture(): ScopedFit.Picture? {
+        val density = resources.displayMetrics.density
+        if (density <= 0f || width <= 0 || height <= 0) return null
+        if (canOpenTerminalKeyboard()) {
+            if (!laidOutTerminalPicture || isLayoutRequested) return null
+            // The editor and keys can be retired before Android finishes hiding its IME. Keep
+            // the last fitted size until the closed insets arrive, then publish the full slot.
+            if (terminalImeShowing() && terminalInput?.hasFocus() != true) return null
+            return ScopedFit.pictureDp(displayedSlot, density)
+        }
+        return ScopedFit.pictureDp(fitPicturePixels(), density)
+    }
+
+    private fun fitPicturePixels(): PixelRect {
+        val picture = picturePane()
+        val pad = ScopedFit.hostTrackpadTop(trackpadBand(keyboardClosed = true), null, picture)
+        return ScopedFit.usablePixels(
+            width, streamWindowHeight, picture,
+            ScopedFit.Insets(safeLeft, safeTop, safeRight, systemBottom),
+            hostChromeCut(picture), pad,
+        )
+    }
+
+    /** The size the Mac takes as points. See [fitPicture]. */
+    fun panelSizeDp(): Pair<Double, Double> {
+        val picture = fitPicture() ?: return 1.0 to 1.0
+        return picture.widthDp to picture.heightDp
+    }
+
+    fun addSurfaceCallback(cb: SurfaceHolder.Callback) = surface.holder.addCallback(cb)
+}

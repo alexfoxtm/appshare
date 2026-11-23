@@ -1,0 +1,100 @@
+import Foundation
+
+/// The two completion-handler calls used by a scoped capture.
+protocol ScopedCaptureStream: AnyObject, Sendable {
+    func startCapture(completionHandler: (@Sendable (Error?) -> Void)?)
+    func stopCapture(completionHandler: (@Sendable (Error?) -> Void)?)
+}
+
+extension ScopedCaptureStream {
+    func startScopedCapture(until deadline: ContinuousClock.Instant) async throws {
+        do {
+            try await ScopedCaptureWait.run(until: deadline, begin: { completion in
+                if ContinuousClock.now < deadline { self.startCapture(completionHandler: completion) }
+            }, lateSuccess: { [weak self] in self?.retireScopedCapture() })
+        } catch let error as ScopedCaptureWait.TimedOut {
+            // Even if the framework never reports the result, try to stop this stream. A start
+            // that succeeds later gets another stop because the first can precede that success.
+            retireScopedCapture()
+            throw error
+        }
+    }
+
+    func stopScopedCapture(until deadline: ContinuousClock.Instant) async {
+        try? await ScopedCaptureWait.run(until: deadline, begin: { self.stopCapture(completionHandler: $0) })
+    }
+
+    private func retireScopedCapture() {
+        DispatchQueue.global().async { self.stopCapture(completionHandler: nil) }
+    }
+}
+
+private final class ScopedCaptureWait: @unchecked Sendable {
+    struct TimedOut: Error {}
+
+    private typealias Continuation = CheckedContinuation<Void, Error>
+    private enum State {
+        case pending(Continuation)
+        case expired
+        case finished
+    }
+
+    private let lock = NSLock()
+    private var state: State
+    private let deadline: ContinuousClock.Instant
+
+    private init(_ continuation: Continuation, deadline: ContinuousClock.Instant) {
+        state = .pending(continuation)
+        self.deadline = deadline
+    }
+
+    static func run(until deadline: ContinuousClock.Instant,
+                    begin: @escaping @Sendable (@escaping @Sendable (Error?) -> Void) -> Void,
+                    lateSuccess: @escaping @Sendable () -> Void = {}) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let wait = ScopedCaptureWait(continuation, deadline: deadline)
+            Task.detached {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                wait.expire()
+            }
+            // A slow framework entry point must also be unable to hold up the caller.
+            DispatchQueue.global(qos: .userInitiated).async {
+                begin { error in
+                    if wait.complete(error) { lateSuccess() }
+                }
+            }
+        }
+    }
+
+    private func expire() {
+        let continuation = lock.withLock { () -> Continuation? in
+            guard case .pending(let continuation) = state else { return nil }
+            state = .expired
+            return continuation
+        }
+        continuation?.resume(throwing: TimedOut())
+    }
+
+    private func complete(_ error: Error?) -> Bool {
+        let (continuation, expired) = lock.withLock { () -> (Continuation?, Bool) in
+            switch state {
+            case .pending(let continuation):
+                state = .finished
+                return (continuation, ContinuousClock.now >= deadline)
+            case .expired:
+                state = .finished
+                return (nil, true)
+            case .finished:
+                return (nil, false)
+            }
+        }
+        if expired {
+            continuation?.resume(throwing: TimedOut())
+        } else if let error {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume()
+        }
+        return expired && error == nil
+    }
+}

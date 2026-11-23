@@ -1,0 +1,3069 @@
+package sill.android
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputFilter
+import android.text.InputType
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
+import androidx.window.layout.FoldingFeature
+import sill.android.embedded.EmbeddedHub
+import sill.android.embedded.NetworkPairQr
+import sill.android.embedded.NetworkPairScanner
+import sill.android.embedded.parseLanPairQr
+import sill.android.embedded.resolveLanPairAddresses
+import sill.protocol.AccountSnapshot
+import sill.protocol.AppInfo
+import sill.protocol.AppShareRoute
+import sill.protocol.AudioPlaybackWire
+import sill.protocol.ClipboardClient
+import sill.protocol.ClipboardWire
+import sill.protocol.DesignTokens
+import sill.protocol.FoldPosture
+import sill.protocol.Goodbye
+import sill.protocol.EmbeddedIds
+import sill.protocol.HostScope
+import sill.protocol.InlineField
+import sill.protocol.Input
+import sill.protocol.Json
+import sill.protocol.LoopbackDial
+import sill.protocol.NetAddress
+import sill.protocol.NetPeer
+import sill.protocol.OfficialLogin
+import sill.protocol.Plan
+import sill.protocol.Kind
+import sill.protocol.MacMenuModel
+import sill.protocol.MacMenus
+import sill.protocol.MenuPress
+import sill.protocol.MenuRow
+import sill.protocol.MenuUpdate
+import sill.protocol.MicMessage
+import sill.protocol.Modifiers
+import sill.protocol.PairLink
+import sill.protocol.PairResult
+import sill.protocol.PairedMac
+import sill.protocol.Pairing
+import sill.protocol.PairingCode
+import sill.protocol.ParameterSets
+import sill.protocol.PasteResult
+import sill.protocol.Payloads
+import sill.protocol.RecognitionTag
+import sill.protocol.SafeText
+import sill.protocol.ScopedFit
+import sill.protocol.ScopedMicrophoneSetup
+import sill.protocol.ScreenSignInLink
+import sill.protocol.Session
+import sill.protocol.SessionListener
+import sill.protocol.Shortcuts
+import sill.protocol.Source
+import sill.protocol.Target
+import sill.protocol.Tls
+import sill.protocol.WindowChoice
+import sill.protocol.WindowList
+import sill.protocol.WindowPicker
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+
+/**
+ * One activity, two screens: the Macs on this network (and the ones paired before), and the
+ * stream. Everything that touches the network runs on [work]; the UI on the main thread.
+ */
+class MainActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var discovery: Discovery
+    private val main = Handler(Looper.getMainLooper())
+    private val work = Executors.newCachedThreadPool()
+
+    // Connect screen. The column is filled from Surfaces.CHOOSER by ChooserScreen.
+    private lateinit var connectRoot: DiscoveryScaffold
+    private var columnWidthPx = 0
+    private var chooserStacked = false
+    private var statusText: String? = null
+    private var searchingNearby = false
+    private var found: List<FoundMac> = emptyList()
+
+    // Stream screen.
+    private var streamView: StreamView? = null
+    private var signIn: ScreenSignInHost? = null
+    private var signInForeground = false
+    private val decoder = VideoDecoder(main) { w, h -> main.post { streamView?.setVideoSize(w, h) } }
+
+    // The session and what it has said.
+    @Volatile private var session: Session? = null
+    /** The session a field draft may write, and the stamp baked into that draft. */
+    private var fieldSession: Session? = null
+    private var fieldStamp = 0L
+    private var current: Connection? = null
+    private var windowList: WindowList? = null
+    /** True after this session's first viewport, which never asks the host to fit. */
+    private var sessionLive = false
+    /** The session [windowList] belongs to. A same-Mac switch can keep the previous list until the next one arrives. */
+    private var listedSession: Session? = null
+    /** Launch id from the list that first allowed a fit. A later list with another id is stale. */
+    private var fitLaunch: String? = null
+    private var fitSent = false
+    private var fitPicture: ScopedFit.Picture? = null
+    private var lastViewportWire: String? = null
+    private var sessionMac: String? = null
+    /** Show/Hide Trackpad during this session. Null until the person chooses, so a saved pad stays off for a shared window. */
+    private var trackpadExplicit: Boolean? = null
+    private val clipboard = ClipboardClient()
+    private val menus = MacMenuModel()
+    private var menuDialog: AlertDialog? = null
+    private var pasteV: Runnable? = null
+    @Volatile private var mic: MicUplink? = null
+    private var micRow: MicConsentRow? = null
+    private val audioDecoderName by lazy { EldAudioDecoder.supportedDecoder() }
+    @Volatile private var audio: ScopedAudioOutput? = null
+    private var audioForeground = false
+    private class MicPermission(
+        val bound: Session,
+        val uplink: MicUplink,
+        val scope: MicScope?,
+        val output: ScopedAudioOutput?,
+        var approved: Boolean,
+    ) {
+        @Volatile var revoked = false
+
+        fun matches(list: WindowList?): Boolean = !revoked &&
+            (scope?.matches(bound, list) ?: MicScopes.unscoped(list))
+    }
+    @Volatile private var micPermission: MicPermission? = null
+    private var micPermissionInFlight = false
+    private val voiceMicGate = Any()
+    /** The live scoped consent (standalone or combined voice), bound to session, launch, window and grants. */
+    @Volatile private var micScope: MicScope? = null
+    private var micNonce = 0L
+    private var foldWatch: FoldWatch? = null
+    private var foldFeature: FoldingFeature? = null
+    private val thumbnails = ConcurrentHashMap<Long, ByteArray>()
+    private val icons = ConcurrentHashMap<String, ByteArray>()
+    @Volatile private var apps: List<AppInfo> = emptyList()
+    private var busy = false
+
+    /** What the current or last session went to, for reconnecting. [nodeId] is an embedded peer, never a port. */
+    private data class Connection(val target: Target, val name: String, val mac: PairedMac?, val nodeId: String? = null)
+
+    private enum class Cover { NONE, AUTH }
+    private enum class Probe { MATCH, MISS, NONE }
+    private data class RouteLookup(val account: AccountSnapshot, val macIDs: Set<String>)
+
+    private lateinit var hub: EmbeddedHub
+    private var netSnap = AccountSnapshot("stopped", null, null, null, emptyList(), null, false)
+    private var loginCancelled = false
+    private var cover = Cover.NONE
+    private var inForeground = false
+    private var autoHold: Boolean
+        get() = store.autoConnectHeld
+        set(value) { store.autoConnectHeld = value }
+    private var autoTried: String? = null
+    private var pairTarget: String? = null
+    private var armedQr: NetworkPairQr? = null
+    private var armedNode: String? = null
+    private var offerExpiry = 0L
+    private var offerPrompted = false
+    private var offerDialog: AlertDialog? = null
+    private var addMacDialog: AlertDialog? = null
+    private val expireOffer = Runnable {
+        if (armedQr != null && System.currentTimeMillis() >= offerExpiry) {
+            clearOffer()
+            if (inForeground) setStatus("That pairing code expired. Scan it again.")
+        }
+    }
+    private var heldBridge: String? = null
+
+    private var reconnectAttempt = 0
+    private var reconnectRunnable: Runnable? = null
+    @Volatile private var connectionGeneration = 0L
+    private var connectPending = false
+    private var routeLookup: RouteLookup? = null
+    private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
+    private var userEnded = false
+    private val windowChoice = WindowChoice()
+    private val choiceDialog by lazy { WindowChoiceDialog(this) }
+    private var chooserOpen = false
+    private var queuedPickerRefresh: Pair<Session, String?>? = null
+    /** Offer already opened on its own because it was the only target. */
+    private var switchRetry: Runnable? = null
+    private val pickerClock = Runnable { onPickerClock() }
+    private var resumeOnStart = false
+    private var stopped = false
+    /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
+    private var waitingFor: Connection? = null
+    private var waitingTag: String? = null
+    private var lookingSince = 0L
+    private val debuggable get() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        hub = EmbeddedHub.get(this)
+        hub.attach(this, ::onAccount, ::openLogin)
+        discovery = Discovery(this) { macs -> found = macs; renderList(); reconnectIfRegistered() }
+        buildConnectScreen()
+        setContentView(connectRoot)
+        work.execute {
+            store.identity
+            for (mac in store.pairedMacs()) {
+                val host = mac.lastHost
+                if (host != null && !NetAddress.allowsDirect(host)) {
+                    mac.lastHost = null
+                    mac.lastPort = null
+                    store.save(mac)
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
+        }
+        handleLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        decoder.setForeground(true)
+        streamView?.setFieldForeground(true)
+        signInForeground = true
+        syncSignIn()
+        inForeground = true
+        audioForeground = true
+        audio?.setForeground(true)
+        val returning = cover
+        cover = Cover.NONE
+        mic?.setInForeground(true)
+        finishMicPermission()
+        renderMic()
+        hub.pollNow()
+        if (returning == Cover.AUTH) hub.browserReturned()
+        tryRedeem()
+        resumeEmbeddedIfReady()
+        considerAuto()
+    }
+
+    @Deprecated("Scanner result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_LAN_PAIR) {
+            if (resultCode != RESULT_OK) return
+            val link = NetworkPairScanner.takeLanResult(data) ?: return
+            addMacDialog?.dismiss()
+            addMacDialog = null
+            pairLanLink(link)
+            return
+        }
+        if (requestCode != REQUEST_NETWORK_PAIR) return
+        cover = Cover.NONE
+        if (resultCode != RESULT_OK) {
+            clearOffer()
+            return
+        }
+        val qr = NetworkPairScanner.takeResult(data)
+        if (qr == null) return
+        val selected = pairTarget
+        if (selected == null || qr.nodeID != selected) {
+            qr.close()
+            setStatus("That code is for a different Mac.")
+            return
+        }
+        // In memory only. The node was stopped with this activity; dial after it is running again.
+        holdOffer(qr, selected)
+        tryRedeem()
+    }
+
+    override fun onPause() {
+        decoder.setForeground(false)
+        queuedPickerRefresh = null
+        signInForeground = false
+        signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
+        syncSignIn()
+        streamView?.stopGestures()
+        audioForeground = false
+        audio?.setForeground(false)
+        // Background and lock end consent. Returning never resumes recording by itself.
+        revokeMicConsent()
+        mic?.setInForeground(false)
+        streamView?.setFieldForeground(false)
+        streamView?.dismissTerminalKeyboard()
+        super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopped = false
+        inForeground = true
+        lookingSince = System.currentTimeMillis()
+        main.postDelayed({ renderList() }, 3500)
+        discovery.start()
+        hub.foreground()
+        if (resumeOnStart) {
+            resumeOnStart = false
+            current?.let { c ->
+                if (c.nodeId == null) startSession(c)
+                else if (!autoHold) {
+                    userEnded = false
+                    reconnectAttempt = maxOf(1, reconnectAttempt)
+                }
+            }
+        }
+        resumeEmbeddedIfReady()
+        tryRedeem()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        micPermission = null
+        if (isChangingConfigurations) return
+        inForeground = false
+        if (cover == Cover.AUTH) {
+            // Browser sign-in only. The QR scanner is a normal stop: Home from it must not leave the node up.
+            mic?.setInForeground(false)
+            return
+        }
+        stopped = true
+        clearOffer()
+        discovery.stop()
+        if (session != null || connectPending) {
+            resumeOnStart = routeLookup == null
+            endSession(byUser = false, quiet = true)
+        }
+        cancelReconnect()
+        hub.background()
+        if (netSnap.failure != "logout-state") netSnap = netSnap.copy(state = "stopped", peers = emptyList())
+    }
+
+    override fun onDestroy() {
+        decoder.setForeground(false)
+        signInForeground = false
+        signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
+        invalidateConnection()
+        detachAudio()
+        if (!isChangingConfigurations) {
+            clearOffer()
+            releaseBridge()
+            foldWatch?.stop()
+            foldWatch = null
+            stopMic()
+            stopWindowSwitch()
+            session?.close()
+            decoder.shutdown()
+            work.shutdownNow()
+        }
+        hub.detach(this)
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MicUplink.PERMISSION_REQUEST) {
+            micPermissionInFlight = false
+            val pending = micPermission ?: return renderMic()
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                pending.approved = true
+                finishMicPermission()
+            } else {
+                micPermission = null
+                if (grantResults.isNotEmpty() && session === pending.bound) {
+                    tell("Allow AppShare to use the microphone in Android app permissions.")
+                }
+            }
+            renderMic()
+        }
+    }
+
+    // Android 11 and 12 only: from 13 the OnBackInvokedCallback registered in onCreate takes Back,
+    // and this is never called.
+    @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Deprecated("Below Android 13")
+    override fun onBackPressed() = back()
+
+    private fun back() {
+        if (signIn?.isOpen == true) {
+            signIn?.clear(ScreenSignInLink.Cause.CANCEL)
+            syncSignIn()
+            return
+        }
+        if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
+            streamView?.dismissComposer() == true) return
+        if (streamView != null) confirmDisconnect() else finish()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // A hardware keyboard while streaming goes to the Mac (Back stays Android's).
+        val sv = streamView
+        if (signIn?.isOpen == true) return super.dispatchKeyEvent(event)
+        if (sv != null && event.keyCode != KeyEvent.KEYCODE_BACK && event.device?.isVirtual == false &&
+            event.source and android.view.InputDevice.SOURCE_KEYBOARD == android.view.InputDevice.SOURCE_KEYBOARD &&
+            sv.hardwareKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    // ---------------------------------------------------------------- Connect screen
+
+    private fun buildConnectScreen() {
+        connectRoot = DiscoveryScaffold(this)
+        connectRoot.onConfigured = { renderList() }
+        connectRoot.onPlaced = onPlaced@{ placement ->
+            val stacked = stackActions(placement.columnWidth)
+            if (placement.columnWidth == columnWidthPx && stacked == chooserStacked) return@onPlaced
+            columnWidthPx = placement.columnWidth
+            chooserStacked = stacked
+            renderList()
+        }
+        if (lookingSince == 0L) lookingSince = System.currentTimeMillis()
+        renderList()
+    }
+
+    private fun renderList() {
+        if (!::connectRoot.isInitialized) return
+        val density = resources.displayMetrics.density
+        val widthPx = if (columnWidthPx > 0) columnWidthPx else {
+            DiscoveryStyle.column(resources.displayMetrics.widthPixels, density).first
+        }
+        chooserStacked = stackActions(widthPx)
+        ChooserScreen.populate(
+            connectRoot.column,
+            connectRoot.footer,
+            chooserModel(),
+            widthPx,
+            density,
+            resources.configuration.fontScale,
+            chooserStacked,
+        )
+    }
+
+    private fun chooserModel(): ChooserModel {
+        val paired = store.pairedMacs()
+        val face = ChooserContract.networkFace(netSnap, cover == Cover.AUTH, loginCancelled)
+        val caps = face.caps.toMutableSet()
+        val showNetworkPeers = "networkRunning" in caps && netSnap.state == "running"
+        val onlinePeers = if (showNetworkPeers) netSnap.peers.filter { it.online && EmbeddedIds.isStable(it.id) }
+            else emptyList()
+        val onlinePeerIDs = onlinePeers.map { it.id }.toSet()
+        val nearbyPaired = HashSet<String>()
+        val listed = found.filter { it.door != Door.PLAIN || debuggable }
+        val macs = ArrayList<ChooserEntry>()
+        for (m in listed) {
+            val mac = matchPaired(m, paired)
+            mac?.let { nearbyPaired.add(it.macID) }
+            val detail = when {
+                m.door == Door.PLAIN -> "Plain (test host)"
+                mac != null -> "Paired"
+                else -> "Not paired"
+            }
+            macs.add(ChooserEntry(
+                title = m.serviceName,
+                detail = detail,
+                onTap = { if (!busy) tapFound(m) },
+                onForget = mac?.let { saved -> { confirmForget(saved) } },
+            ))
+        }
+        for (mac in paired) {
+            if (mac.macID in nearbyPaired) continue
+            val onlineNode = mac.nodeID?.takeIf { it in onlinePeerIDs }
+            val unavailable = onlineNode == null && mac.lastHost == null && mac.nodeID != null
+            macs.add(ChooserEntry(
+                title = mac.name,
+                detail = when {
+                    onlineNode != null -> "Paired \u00b7 Tailscale"
+                    unavailable -> "Paired \u00b7 Unavailable"
+                    else -> "Paired"
+                },
+                available = !unavailable,
+                onTap = {
+                    if (!busy) {
+                        if (onlineNode != null) startEmbedded(mac, onlineNode, explicit = true) else tapPaired(mac)
+                    }
+                },
+                onForget = { confirmForget(mac) },
+            ))
+        }
+        if (macs.isNotEmpty()) caps.add("macs")
+        if (connectPending && (routeLookup != null || current?.nodeId != null)) caps.add("embeddedConnecting")
+        val status = statusText ?: discovery.failed
+        if (!status.isNullOrEmpty()) caps.add("statusLine")
+        val waited = lookingSince > 0L && System.currentTimeMillis() - lookingSince > 3000
+        if (macs.isEmpty() && (waited || searchingNearby)) caps.add("nearbyHint")
+        if (searchingNearby) caps.add("searchingNearby")
+        val peers = ArrayList<ChooserEntry>()
+        if (showNetworkPeers) {
+            val canCheckSaved = unlinkedPairings(paired).isNotEmpty()
+            for (peer in onlinePeers) {
+                if (paired.any { it.nodeID == peer.id }) continue
+                peers.add(ChooserEntry(
+                    title = peer.name.ifBlank { "Mac" },
+                    detail = if (canCheckSaved) "Check saved pairing" else "Pair this Mac",
+                    accessory = if (canCheckSaved) Accessory.CHEVRON else Accessory.PLUS,
+                    onTap = {
+                        if (busy) return@ChooserEntry
+                        if (armedNode != null && armedNode != peer.id) clearOffer()
+                        pairTarget = peer.id
+                        tapUnlinkedPeer(peer)
+                    },
+                ))
+            }
+            if (onlinePeers.isEmpty()) caps.add("networkPeersEmpty")
+            if (peers.isNotEmpty()) caps.add("networkPeers")
+        }
+        BuildInfo.version(this)
+        return ChooserModel(
+            caps = caps,
+            status = status ?: "",
+            looking = if (searchingNearby) DiscoveryStyle.Copy.LOOKING_NEARBY else DiscoveryStyle.Copy.LOOKING,
+            networkStatus = face.status,
+            networkAccount = face.account,
+            macs = macs,
+            peers = peers,
+            tiles = tilesShown(),
+            versionName = BuildInfo.VERSION,
+            versionCode = BuildInfo.BUILD,
+            onSignIn = { if (!busy) requestNetworkLogin() },
+            onSignOut = { if (!busy) confirmSignOut() },
+            onCancelConnection = { if (connectPending) endSession(byUser = true) },
+            onCancelAuth = {
+                cover = Cover.NONE
+                hub.browserReturned()
+            },
+            onSearchNearby = {
+                searchingNearby = true
+                discovery.restart()
+                renderList()
+            },
+            onAddMac = { showAddMac() },
+            onToggleStyle = { setTilesShown(!tilesShown()) },
+        )
+    }
+
+    private fun tilesShown(): Boolean =
+        getSharedPreferences("sill", MODE_PRIVATE).getString("connectionStyle", "list") == "tiles"
+
+    private fun setTilesShown(tiles: Boolean) {
+        getSharedPreferences("sill", MODE_PRIVATE).edit()
+            .putString("connectionStyle", if (tiles) "tiles" else "list")
+            .apply()
+        renderList()
+    }
+
+    /** The iPad card: one scan of the Mac's LAN code, Enter Code Instead, and Cancel. */
+    private fun showAddMac() = showAddMac(typed = false)
+
+    private fun showAddMac(typed: Boolean) {
+        addMacDialog?.dismiss()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val pad = dp(DesignTokens.Layout.GUTTER_DP)
+        box.setPadding(pad, pad, pad, pad)
+        val words = TextView(this)
+        words.text = if (typed) DiscoveryStyle.Copy.TYPE_PROMPT else DiscoveryStyle.Copy.SCAN_PROMPT
+        DiscoveryStyle.styleBody(words)
+        box.addView(words)
+        lateinit var dialog: AlertDialog
+        if (!typed) {
+            val scan = sheetButton(DiscoveryStyle.Copy.SCAN_THE_CODE, primary = true) {
+                if (inForeground) startActivityForResult(NetworkPairScanner.lanIntent(this), REQUEST_LAN_PAIR)
+            }
+            val type = sheetButton(DiscoveryStyle.Copy.ENTER_INSTEAD, primary = false) { showAddMac(typed = true) }
+            val cancel = sheetButton("Cancel", primary = false) { dialog.dismiss() }
+            box.addView(scan, lp(top = DesignTokens.Space.MD_DP))
+            box.addView(type, lp(top = DesignTokens.Space.XS_DP))
+            box.addView(cancel, lp(top = DesignTokens.Space.XS_DP))
+        } else {
+            val address = EditText(this)
+            address.hint = "Local IP address or .local name"
+            address.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            DiscoveryStyle.styleField(address)
+            val codeField = EditText(this)
+            codeField.inputType = InputType.TYPE_CLASS_NUMBER
+            codeField.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            codeField.filters = arrayOf(InputFilter.LengthFilter(14))
+            codeField.hint = "0000 0000 0000"
+            codeField.letterSpacing = 0.1f
+            DiscoveryStyle.styleField(codeField)
+            box.addView(address, lp(top = DesignTokens.Space.MD_DP))
+            box.addView(codeField, lp(top = DesignTokens.Space.SM_DP))
+            val pair = actionButton(DiscoveryStyle.Copy.PAIR, primary = true) {}
+            val scanInstead = sheetButton(DiscoveryStyle.Copy.SCAN_INSTEAD, primary = false) { showAddMac(typed = false) }
+            val cancel = sheetButton("Cancel", primary = false) { dialog.dismiss() }
+            box.addView(pair, lp(top = DesignTokens.Space.MD_DP))
+            box.addView(scanInstead, lp(top = DesignTokens.Space.XS_DP))
+            box.addView(cancel, lp(top = DesignTokens.Space.XS_DP))
+            pair.setOnClickListener {
+                if (busy) return@setOnClickListener
+                val raw = address.text.toString().trim()
+                if (raw.startsWith("appshare://", ignoreCase = true)) {
+                    val link = parseLanPairQr(raw)
+                    if (link == null) {
+                        address.error = "That pairing link isn't valid."
+                        return@setOnClickListener
+                    }
+                    dialog.dismiss()
+                    pairLanLink(link)
+                    return@setOnClickListener
+                }
+                val (code, problem) = PairingCode.check(codeField.text.toString())
+                if (code == null) {
+                    codeField.error = if (problem == PairingCode.Problem.CHECK) {
+                        "That isn't the code: check the digits."
+                    } else {
+                        "The code has 12 digits."
+                    }
+                    return@setOnClickListener
+                }
+                val endpoint = typedLanEndpoint(raw) ?: run {
+                    address.error = DiscoveryStyle.Copy.LOCAL_ONLY
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                pairTypedLan(endpoint, code)
+            }
+            codeField.setOnEditorActionListener { _, _, _ -> pair.performClick(); true }
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle(DiscoveryStyle.Copy.ADD_MAC)
+            .setView(box)
+            .create()
+        dialog.setOnDismissListener { if (addMacDialog === dialog) addMacDialog = null }
+        addMacDialog = dialog
+        dialog.show()
+    }
+
+    /** Account-style sheet control. The primary scan action is a capsule; the others are plain. */
+    private fun sheetButton(label: String, primary: Boolean, onTap: () -> Unit): Button {
+        val button = Button(this)
+        button.text = label
+        button.contentDescription = label
+        button.isAllCaps = false
+        if (primary) DiscoveryStyle.styleAction(button, primary = true, compact = true, capsule = true)
+        else DiscoveryStyle.stylePlain(button)
+        button.setOnClickListener { if (!busy) onTap() }
+        return button
+    }
+
+
+    /** A listed Mac's saved record: by its recognition tag (any Bonjour name), else none. */
+    private fun matchPaired(m: FoundMac, paired: List<PairedMac>): PairedMac? {
+        val tag = m.tag ?: return null
+        return paired.firstOrNull { p -> p.recognitionKey?.let { RecognitionTag.matches(tag, it) } == true }
+    }
+
+    private fun actionButton(label: String, primary: Boolean, onTap: () -> Unit): Button {
+        val button = Button(this)
+        button.text = label
+        DiscoveryStyle.styleAction(button, primary = primary, compact = true)
+        button.setOnClickListener { if (!busy) onTap() }
+        return button
+    }
+
+    /** Cover, a book page, and large text stack the account action under its label. */
+    private fun stackActions(widthPx: Int = columnWidthPx): Boolean {
+        val density = resources.displayMetrics.density
+        val widthDp = if (widthPx > 0 && density > 0f) widthPx / density
+            else resources.configuration.screenWidthDp.toFloat()
+        return widthDp < 480f || resources.configuration.fontScale >= 1.3f
+    }
+
+    private fun scopeMacName(): String? {
+        val id = selectedOnlineNode() ?: return null
+        store.pairedMacs().firstOrNull { it.nodeID == id }?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        return netSnap.peers.firstOrNull { it.id == id }?.name?.ifBlank { "Mac" } ?: "Mac"
+    }
+
+    private fun setStatus(text: String?) {
+        statusText = text?.takeIf { it.isNotEmpty() }
+        if (::connectRoot.isInitialized) renderList()
+    }
+
+    private fun tapFound(m: FoundMac) {
+        cancelReconnect()
+        waitingFor = null
+        val mac = matchPaired(m, store.pairedMacs())
+        when {
+            m.door == Door.PLAIN -> startSession(Connection(Target(m.host, m.port, null, plain = true), m.serviceName, null))
+            mac != null -> tapPaired(mac, m)
+            m.door == Door.OPEN -> startSession(Connection(Target(m.host, m.port, null), m.serviceName, null))
+            else -> pair(m.host, m.port, m.serviceName)
+        }
+    }
+
+    /** Asks the Mac to show its code, then takes the code typed here. */
+    private fun pair(host: String, port: Int, name: String) {
+        busy = true
+        setStatus("Asking $name for a code…")
+        work.execute {
+            try {
+                val asked = Pairing.ask(host, port, store.identity, store.deviceName, store.model)
+                main.post {
+                    busy = false
+                    when (asked.result.reason) {
+                        PairResult.SHOWN -> { setStatus(null); askCode(host, port, name, asked.macFingerprint, null) }
+                        PairResult.CLOSED -> {
+                            // The remote door never opens a window by itself: the person opens it on the Mac.
+                            setStatus(null)
+                            askCode(host, port, name, asked.macFingerprint,
+                                "On the Mac, choose Pair Device… in the AppShare menu, then type the code it shows.")
+                        }
+                        else -> setStatus(Pairing.describe(asked.result, name))
+                    }
+                }
+            } catch (e: javax.net.ssl.SSLException) {
+                // The remote door takes pairing connections only while the Mac shows its window.
+                Log.w(TAG, "ask: $e")
+                main.post {
+                    busy = false
+                    setStatus(null)
+                    askCode(host, port, name, null,
+                        "On the Mac, choose Pair Device… in the AppShare menu, then type the code it shows.")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "ask: $e")
+                main.post { busy = false; setStatus(networkWords(e, name)) }
+            }
+        }
+    }
+
+    private fun askCode(host: String, port: Int, name: String, macFp: ByteArray?, note: String?) {
+        // Back or a tap outside withdraws the ask too, so the Mac's window closes.
+        showCodeDialog("Enter the code from $name", note, onCancel = { cancelAsk(host, port, macFp) }) { code ->
+            pairWithCode(host, port, name, macFp, code)
+        }
+    }
+
+    /** Pair and Cancel share the field's width, so their centers line up. 48dp tall, like the field. */
+    private fun showCodeDialog(title: String, note: String?, onCancel: (() -> Unit)?, onCode: (String) -> Unit) {
+        val field = EditText(this)
+        field.inputType = InputType.TYPE_CLASS_NUMBER
+        field.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        field.filters = arrayOf(InputFilter.LengthFilter(14))
+        field.hint = "12 digits"
+        field.letterSpacing = 0.1f
+        DiscoveryStyle.styleField(field)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val pad = dp(DesignTokens.Layout.WINDOW_PADDING_DP)
+        box.setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, dp(DesignTokens.Space.SM_DP))
+        if (note != null) {
+            val noteView = TextView(this)
+            noteView.text = note
+            DiscoveryStyle.styleMuted(noteView)
+            box.addView(noteView, lp(bottom = DesignTokens.Space.SM_DP))
+        }
+        box.addView(field)
+        val pair = actionButton(DiscoveryStyle.Copy.PAIR, primary = true) {}
+        val cancel = actionButton("Cancel", primary = false) {}
+        box.addView(pair, lp(top = DesignTokens.Space.MD_DP))
+        box.addView(cancel, lp(top = DesignTokens.Space.SM_DP))
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(box).create()
+        if (onCancel != null) dialog.setOnCancelListener { onCancel() }
+        pair.setOnClickListener {
+            val (code, problem) = PairingCode.check(field.text.toString())
+            if (code == null) {
+                field.error = if (problem == PairingCode.Problem.CHECK) "That isn't the code: check the digits." else "The code has 12 digits."
+                return@setOnClickListener
+            }
+            dialog.setOnCancelListener(null)
+            dialog.dismiss()
+            onCode(code)
+        }
+        cancel.setOnClickListener { if (onCancel != null) dialog.cancel() else dialog.dismiss() }
+        field.setOnEditorActionListener { _, _, _ -> pair.performClick(); true }
+        dialog.setOnShowListener {
+            field.requestFocus()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        }
+        dialog.show()
+    }
+
+    private fun cancelAsk(host: String, port: Int, macFp: ByteArray?) {
+        if (macFp == null) return     // no ask was made (the Mac's own window)
+        work.execute { Pairing.cancel(host, port, store.identity, store.deviceName, store.model, macFp) }
+    }
+
+    private fun pairWithCode(host: String, port: Int, name: String, macFp: ByteArray?, code: String) {
+        busy = true
+        setStatus("Pairing with $name…")
+        work.execute {
+            try {
+                val (mac, result) = Pairing.pairWithCode(host, port, store.identity, store.deviceName, store.model, code, macFp)
+                main.post {
+                    busy = false
+                    if (mac != null) {
+                        mac.lastHost = host; mac.lastPort = port
+                        store.save(mac)
+                        setStatus(null)
+                        startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
+                    } else if ((result.reason == PairResult.CODE && (result.triesLeft ?: 0) > 0) || result.reason == PairResult.BUSY) {
+                        askCode(host, port, name, macFp, Pairing.describe(result, name))
+                    } else {
+                        setStatus(Pairing.describe(result, name))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "pair: $e")
+                main.post { busy = false; setStatus(networkWords(e, name)) }
+            }
+        }
+    }
+
+    /** An external `appshare://pair` link. `appshare://network-pair` is scanned in the app and is not accepted here. */
+    private fun handleLink(intent: Intent?) {
+        val data = intent?.data?.toString() ?: return
+        intent.data = null
+        if (data.trim().lowercase().startsWith("appshare://network-pair")) {
+            setStatus("Scan the Mac's code with Scan Mac QR.")
+            return
+        }
+        val link = PairLink.parse(data) ?: run { setStatus("That pairing link isn't valid."); return }
+        AlertDialog.Builder(this)
+            .setTitle("Pair with ${link.name}?")
+            .setMessage("Only pair with a Mac you own, from a code it is showing now.")
+            .setPositiveButton("Pair") { _, _ -> pairWithLink(link) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun pairWithLink(link: PairLink) {
+        busy = true
+        setStatus("Pairing with ${link.name}…")
+        work.execute {
+            // The link's own addresses at its port, then any Mac listed here (its home door): the
+            // pin makes a wrong one fail at once.
+            val tries = (link.addresses + found.filter { it.door != Door.PLAIN }.map { it.host to it.port })
+                .filter { (host, _) -> NetAddress.allowsDirect(host) }
+            var last: Exception? = null
+            for ((host, port) in tries) {
+                try {
+                    val (mac, result) = Pairing.pairWithLink(host, port, store.identity, store.deviceName, store.model, link)
+                    main.post {
+                        busy = false
+                        if (mac != null) {
+                            mac.lastHost = host; mac.lastPort = port
+                            store.save(mac)
+                            setStatus(null)
+                            startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
+                        } else setStatus(Pairing.describe(result, link.name))
+                    }
+                    return@execute
+                } catch (e: Exception) { last = e }
+            }
+            main.post { busy = false; setStatus(last?.let { networkWords(it, link.name) } ?: "Couldn't reach ${link.name}.") }
+        }
+    }
+
+    private fun onAccount(snap: AccountSnapshot) {
+        val previous = netSnap
+        loginCancelled = snap.failure == "login-unfinished"
+        val tried = autoTried
+        if (snap.state == "running" && tried != null && snap.peers.none { it.online && it.id == tried.substringAfter(':') }) autoTried = null
+        netSnap = snap
+        if (connectPending && (routeLookup != null || current?.nodeId != null) && !sameNetwork(previous, snap)) {
+            invalidateConnection()
+            setStatus(snap.banner(loginCancelled))
+        }
+        renderList()
+        tryRedeem()
+        if (inForeground && !stopped) {
+            resumeEmbeddedIfReady()
+            considerAuto()
+        }
+    }
+
+    private fun openLogin(url: String) {
+        if (!OfficialLogin.allows(url) || !inForeground) return
+        cover = Cover.AUTH
+        loginCancelled = false
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (_: Exception) {
+            cover = Cover.NONE
+            hub.browserReturned()
+            setStatus("Couldn't open the sign-in page.")
+        }
+    }
+
+    private fun requestNetworkLogin() {
+        loginCancelled = false
+        hub.requestLogin()
+    }
+
+    private fun confirmSignOut() {
+        AlertDialog.Builder(this)
+            .setTitle("Sign out of AppShare Network?")
+            .setMessage("This phone's saved sign-in is removed. Paired Macs stay on this phone.")
+            .setPositiveButton("Sign out") { _, _ ->
+                endSession(byUser = true)
+                autoTried = null
+                clearOffer()
+                hub.logout()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun selectedOnlineNode(): String? {
+        val online = netSnap.peers.filter { it.online }
+        pairTarget?.let { id -> if (online.any { it.id == id }) return id }
+        val selected = store.selectedMacID?.let { macId ->
+            store.pairedMacs().firstOrNull { it.macID == macId }?.nodeID
+        }
+        if (selected != null && online.any { it.id == selected }) return selected
+        return online.singleOrNull()?.id
+    }
+
+    /**
+     * Dials only the link's LAN candidates. The secret is wiped when the attempt ends, and if the
+     * handoff sits longer than the scanner's own hold.
+     */
+    private fun pairLanLink(link: PairLink) {
+        val takenAt = SystemClock.elapsedRealtime()
+        if (busy || stopped) {
+            link.secret.fill(0)
+            return
+        }
+        busy = true
+        val name = link.name
+        setStatus("Pairing with $name…")
+        try {
+            work.execute {
+                try {
+                    if (SystemClock.elapsedRealtime() - takenAt > LAN_HOLD_MS) {
+                        main.post { busy = false; setStatus(DiscoveryStyle.Copy.CODE_EXPIRED) }
+                        return@execute
+                    }
+                    val targets = resolveLanPairAddresses(link.addresses)
+                    if (targets.isEmpty()) {
+                        main.post { busy = false; setStatus(DiscoveryStyle.Copy.LOCAL_ONLY) }
+                        return@execute
+                    }
+                    var last: Exception? = null
+                    for ((host, port) in targets) {
+                        try {
+                            val (mac, result) = Pairing.pairWithLink(
+                                host, port, store.identity, store.deviceName, store.model, link,
+                            )
+                            main.post {
+                                busy = false
+                                if (mac != null) {
+                                    mac.lastHost = host
+                                    mac.lastPort = port
+                                    store.save(mac)
+                                    setStatus(null)
+                                    startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
+                                } else setStatus(Pairing.describe(result, name))
+                            }
+                            return@execute
+                        } catch (e: Exception) {
+                            last = e
+                        }
+                    }
+                    main.post {
+                        busy = false
+                        setStatus(last?.let { networkWords(it, name) } ?: DiscoveryStyle.Copy.LOCAL_ONLY)
+                    }
+                } finally {
+                    link.secret.fill(0)
+                }
+            }
+        } catch (e: Exception) {
+            link.secret.fill(0)
+            busy = false
+            setStatus(networkWords(e, name))
+        }
+    }
+
+    /** Typed Add a Mac path: one LAN address and the 12-digit code. No discovered or public host. */
+    private fun pairTypedLan(endpoint: Pair<String, Int>, code: String) {
+        if (busy || stopped) return
+        busy = true
+        val (host, port) = endpoint
+        setStatus("Pairing…")
+        work.execute {
+            val targets = resolveLanPairAddresses(listOf(host to port))
+            if (targets.isEmpty()) {
+                main.post { busy = false; setStatus(DiscoveryStyle.Copy.LOCAL_ONLY) }
+                return@execute
+            }
+            var last: Exception? = null
+            for ((dialHost, dialPort) in targets) {
+                try {
+                    val (mac, result) = Pairing.pairWithCode(
+                        dialHost, dialPort, store.identity, store.deviceName, store.model, code, null,
+                    )
+                    main.post {
+                        busy = false
+                        if (mac != null) {
+                            mac.lastHost = dialHost
+                            mac.lastPort = dialPort
+                            store.save(mac)
+                            setStatus(null)
+                            startSession(Connection(Target(dialHost, dialPort, mac.fingerprint), mac.name, mac))
+                        } else setStatus(Pairing.describe(result, host))
+                    }
+                    return@execute
+                } catch (e: Exception) {
+                    last = e
+                }
+            }
+            main.post {
+                busy = false
+                setStatus(last?.let { networkWords(it, host) } ?: DiscoveryStyle.Copy.LOCAL_ONLY)
+            }
+        }
+    }
+
+    /** `host`, `host:port`, or `[ipv6]:port`. The port defaults to the Mac's remote port, 7455. */
+    private fun typedLanEndpoint(raw: String): Pair<String, Int>? {
+        val text = raw.trim()
+        if (text.isEmpty() || "://" in text || '/' in text || '#' in text || text.any { it.isWhitespace() }) return null
+        val host: String
+        val port: Int
+        if (text.startsWith("[")) {
+            val end = text.indexOf(']')
+            if (end <= 1) return null
+            host = text.substring(1, end)
+            port = if (end + 1 == text.length) 7455 else {
+                if (text.getOrNull(end + 1) != ':') return null
+                text.substring(end + 2).toIntOrNull() ?: return null
+            }
+        } else if (text.count { it == ':' } == 1) {
+            val colon = text.indexOf(':')
+            host = text.substring(0, colon)
+            port = text.substring(colon + 1).toIntOrNull() ?: return null
+        } else {
+            host = text
+            port = 7455
+        }
+        if (host.isEmpty() || port !in 1..65535) return null
+        return host to port
+    }
+
+    private fun scanMacQr() {
+        if (!inForeground) return
+        val id = selectedOnlineNode() ?: run {
+            setStatus("Choose a Mac on AppShare Network, or wait until it is online.")
+            return
+        }
+        pairTarget = id
+        startActivityForResult(NetworkPairScanner.intent(this, id), REQUEST_NETWORK_PAIR)
+    }
+
+    private fun enterCode() {
+        val id = selectedOnlineNode() ?: run {
+            setStatus("No Mac is online on AppShare Network.")
+            return
+        }
+        val peer = netSnap.peers.firstOrNull { it.id == id && it.online } ?: return
+        pairTarget = id
+        pairEmbedded(peer)
+    }
+
+    private fun offerFirstPair(peer: NetPeer) {
+        val label = peer.name.ifBlank { "Mac" }
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setMessage("Scan the code on this Mac, or type the 12 digits it shows.")
+            .setPositiveButton("Scan") { _, _ -> pairTarget = peer.id; scanMacQr() }
+            .setNegativeButton("Enter a code") { _, _ -> pairTarget = peer.id; pairEmbedded(peer) }
+            .show()
+    }
+
+    private fun holdOffer(qr: NetworkPairQr, node: String) {
+        clearOffer()
+        armedQr = qr
+        armedNode = node
+        pairTarget = node
+        offerPrompted = false
+        offerExpiry = System.currentTimeMillis() + OFFER_MS
+        main.postDelayed(expireOffer, OFFER_MS)
+    }
+
+    private fun clearOffer() {
+        main.removeCallbacks(expireOffer)
+        val dialog = offerDialog
+        offerDialog = null
+        dialog?.setOnCancelListener(null)
+        dialog?.dismiss()
+        val qr = armedQr
+        armedQr = null
+        armedNode = null
+        offerPrompted = false
+        offerExpiry = 0L
+        qr?.close()
+    }
+
+    private fun tryRedeem() {
+        val qr = armedQr ?: return
+        val node = armedNode ?: return
+        if (!inForeground || stopped || busy || session != null) return
+        if (System.currentTimeMillis() >= offerExpiry) {
+            clearOffer()
+            return
+        }
+        if (qr.nodeID != node || pairTarget != node) {
+            clearOffer()
+            setStatus("That code is for a different Mac.")
+            return
+        }
+        if (netSnap.state != "running" || netSnap.peers.none { it.id == node && it.online }) return
+        if (offerPrompted) return
+        offerPrompted = true
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pair with this Mac?")
+            .setMessage("Only pair with a Mac you own, from a code it is showing now.")
+            .setPositiveButton("Pair") { _, _ -> redeemOffer(qr, node) }
+            .setNegativeButton("Cancel") { _, _ -> clearOffer() }
+            .setOnCancelListener { clearOffer() }
+            .create()
+        offerDialog = dialog
+        dialog.show()
+    }
+
+    private fun redeemOffer(qr: NetworkPairQr, node: String) {
+        if (armedQr !== qr) return
+        armedQr = null
+        armedNode = null
+        offerDialog = null
+        main.removeCallbacks(expireOffer)
+        if (!inForeground || stopped || netSnap.state != "running" || netSnap.peers.none { it.id == node && it.online }) {
+            qr.close()
+            setStatus("That Mac isn't online on AppShare Network.")
+            return
+        }
+        busy = true
+        setStatus("Pairing…")
+        work.execute {
+            try {
+                val (mac, result) = qr.pair(node, hub.controller, store.identity, store.deviceName, store.model)
+                main.post {
+                    busy = false
+                    if (mac == null) {
+                        if (inForeground) setStatus(Pairing.describe(result, "The Mac"))
+                        return@post
+                    }
+                    mac.nodeID = node
+                    mac.lastHost = null
+                    mac.lastPort = null
+                    store.save(mac, verifiedNode = true)
+                    store.selectedMacID = mac.macID
+                    autoHold = false
+                    if (!inForeground || stopped) return@post
+                    startEmbedded(mac, node, explicit = true)
+                }
+            } catch (_: Exception) {
+                qr.close()
+                main.post {
+                    busy = false
+                    if (inForeground) setStatus("No path to that Mac.")
+                }
+            }
+        }
+    }
+
+    private fun pairEmbedded(peer: NetPeer) {
+        if (!inForeground || stopped || !peer.online || netSnap.state != "running") return
+        val knownPin = store.pairedMacs().firstOrNull { it.nodeID == peer.id }?.fingerprint
+        askCodeEmbedded(peer, knownPin,
+            "Choose Pair Device on the Mac, then enter the code shown there.")
+    }
+
+    private fun askCodeEmbedded(peer: NetPeer, macFp: ByteArray?, note: String?) {
+        val label = peer.name.ifBlank { "Mac" }
+        showCodeDialog("Enter the code from $label", note, onCancel = null) { code ->
+            pairEmbeddedCode(peer, macFp, code)
+        }
+    }
+
+    private fun pairEmbeddedCode(peer: NetPeer, macFp: ByteArray?, code: String) {
+        val label = peer.name.ifBlank { "Mac" }
+        busy = true
+        setStatus("Pairing with $label…")
+        work.execute {
+            val bridge = hub.dial(peer.id)
+            if (bridge == null) {
+                main.post { busy = false; if (inForeground) setStatus("No path to $label.") }
+                return@execute
+            }
+            try {
+                val (mac, result) = Pairing.pairWithCode(bridge, store.identity, store.deviceName, store.model, code, macFp)
+                main.post {
+                    busy = false
+                    if (mac == null) {
+                        if (!inForeground) return@post
+                        if ((result.reason == PairResult.CODE && (result.triesLeft ?: 0) > 0) || result.reason == PairResult.BUSY) {
+                            askCodeEmbedded(peer, macFp, Pairing.describe(result, label))
+                        } else setStatus(Pairing.describe(result, label))
+                        return@post
+                    }
+                    mac.nodeID = peer.id
+                    mac.lastHost = null
+                    mac.lastPort = null
+                    store.save(mac, verifiedNode = true)
+                    store.selectedMacID = mac.macID
+                    autoHold = false
+                    if (inForeground && !stopped) startEmbedded(mac, peer.id, explicit = true)
+                }
+            } catch (_: Exception) {
+                main.post { busy = false; if (inForeground) setStatus("No path to $label.") }
+            } finally {
+                hub.release(bridge.handle)
+            }
+        }
+    }
+
+    private fun managePaired() {
+        val paired = store.pairedMacs()
+        if (paired.isEmpty()) { setStatus("No Macs paired yet."); return }
+        val names = paired.map { "${it.name}  (${it.macID.take(6)})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Forget a Mac")
+            .setItems(names) { _, i -> confirmForget(paired[i]) }
+            .setNegativeButton("Done", null)
+            .show()
+    }
+
+    private fun confirmForget(mac: PairedMac) {
+        AlertDialog.Builder(this)
+            .setTitle("Forget ${mac.name}?")
+            .setMessage("This phone will need its code again to connect. Remove the phone on the Mac too: AppShare › Settings › Devices.")
+            .setPositiveButton("Forget") { _, _ ->
+                val id = mac.macID
+                if (current?.mac?.macID == id || routeLookup?.macIDs?.contains(id) == true) {
+                    endSession(byUser = true, quiet = true)
+                }
+                if (waitingFor?.mac?.macID == id) waitingFor = null
+                if (store.selectedMacID == id) store.selectedMacID = null
+                autoHold = true
+                autoTried = null
+                if (armedNode != null && store.pairedMacs().any { it.macID == id && it.nodeID == armedNode }) clearOffer()
+                store.forget(id)
+                renderList()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun networkWords(e: Exception, name: String): String = when (e) {
+        is Tls.PinRefused -> "$name has a new key since this phone paired. Forget it (Paired Macs…), then tap it to pair again."
+        is Tls.AlpnRefused -> "AppShare on $name is incompatible with this version."
+        is java.net.SocketTimeoutException -> "$name didn't answer."
+        is java.net.ConnectException -> "$name refused the connection. Is AppShare open on it?"
+        is java.net.UnknownHostException -> "Couldn't find $name."
+        is javax.net.ssl.SSLHandshakeException -> "$name refused this phone. On the Mac, check AppShare › Settings › Devices; you may need to pair again."
+        else -> "Couldn't reach $name: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    // ---------------------------------------------------------------- The session
+
+    private fun tapPaired(mac: PairedMac, nearby: FoundMac? = null) {
+        if (!inForeground || stopped || busy || session != null) return
+        val saved = savedMac(mac) ?: return
+        clearOffer()
+        cancelReconnect()
+        reconnectAttempt = 0
+        waitingFor = null
+        store.selectedMacID = saved.macID
+        val host = nearby?.host ?: saved.lastHost
+        val port = nearby?.port ?: saved.lastPort ?: 7455
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val cellular = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        if (host == null || (nearby == null && cellular)) {
+            routeSaved(saved, reportUnavailable = true)
+        } else {
+            startSession(Connection(Target(host, port, saved.fingerprint), saved.name, saved), networkFallback = true)
+        }
+    }
+
+    private fun savedMac(mac: PairedMac) = store.pairedMacs().firstOrNull {
+        it.macID == mac.macID && it.fingerprint.contentEquals(mac.fingerprint)
+    }
+
+    private fun routeSaved(mac: PairedMac, reportUnavailable: Boolean): Boolean {
+        val plan = AppShareRoute.pairedNetwork(mac.nodeID, netSnap)
+        when (plan.plan) {
+            Plan.EMBEDDED -> plan.nodeId?.let { startEmbedded(mac, it, explicit = true) }
+            Plan.PIN -> {
+                val candidates = netSnap.peers.filter { it.online && EmbeddedIds.isStable(it.id) }.map { it.id to mac }
+                lookForSavedPin(candidates, "Looking for ${mac.name}…") { unavailable ->
+                    setStatus(if (unavailable) "Couldn't reach ${mac.name}. Try again."
+                        else "Couldn't find ${mac.name} on AppShare Network.")
+                }
+            }
+            Plan.SIGN_IN, Plan.REVOKED -> {
+                if (!reportUnavailable) return false
+                setStatus(netSnap.banner(loginCancelled))
+            }
+            Plan.DIRECT, Plan.NO_PATH -> {
+                if (!reportUnavailable) return false
+                setStatus("No path to ${mac.name}.")
+            }
+        }
+        return true
+    }
+
+    private fun unlinkedPairings(paired: List<PairedMac>) =
+        paired.filter {
+            AppShareRoute.pairedNetwork(it.nodeID, netSnap).plan == Plan.PIN
+        }
+
+    private fun tapUnlinkedPeer(peer: NetPeer) {
+        if (!AppShareRoute.embeddedReady(peer.id, netSnap) || !EmbeddedIds.isStable(peer.id)) return
+        val candidates = unlinkedPairings(store.pairedMacs()).map { peer.id to it }
+        if (candidates.isEmpty()) {
+            offerFirstPair(peer)
+            return
+        }
+        lookForSavedPin(candidates, "Checking saved pairing…") { unavailable ->
+            if (unavailable || !AppShareRoute.embeddedReady(peer.id, netSnap)) {
+                setStatus("Couldn't check the saved pairing. Try again.")
+            }
+            else {
+                setStatus(null)
+                offerFirstPair(peer)
+            }
+        }
+    }
+
+    private fun sameNetwork(expected: AccountSnapshot, actual: AccountSnapshot) =
+        actual.state == "running" && !actual.remoteRevoked &&
+            actual.account == expected.account && actual.tailnet == expected.tailnet
+
+    private fun networkCurrent(expected: AccountSnapshot): Boolean {
+        val actual = hub.controller.snapshot
+        return hub.controller.alive && sameNetwork(expected, actual)
+    }
+
+    private fun lookForSavedPin(candidates: List<Pair<String, PairedMac>>, status: String, onMiss: (Boolean) -> Unit) {
+        if (!inForeground || stopped || busy || session != null) return
+        val lookup = RouteLookup(netSnap, candidates.map { it.second.macID }.toSet())
+        if (!networkCurrent(lookup.account)) {
+            setStatus(hub.controller.snapshot.banner(loginCancelled))
+            return
+        }
+        cancelReconnect()
+        reconnectAttempt = 0
+        waitingFor = null
+        val ticket = ++connectionGeneration
+        routeLookup = lookup
+        connectPending = true
+        busy = true
+        setStatus(status)
+        work.execute {
+            var unavailable = false
+            var match: Pair<String, PairedMac>? = null
+            for ((node, mac) in candidates) {
+                if (ticket != connectionGeneration || !networkCurrent(lookup.account)) break
+                when (probePin(ticket, node, mac.fingerprint)) {
+                    Probe.MATCH -> {
+                        match = node to mac
+                        break
+                    }
+                    Probe.MISS -> {}
+                    Probe.NONE -> unavailable = true
+                }
+            }
+            main.post {
+                if (ticket != connectionGeneration) return@post
+                routeLookup = null
+                connectPending = false
+                busy = false
+                if (!inForeground || stopped) return@post
+                if (!networkCurrent(lookup.account)) {
+                    setStatus(hub.controller.snapshot.banner(loginCancelled))
+                    return@post
+                }
+                val found = match
+                if (found == null) {
+                    onMiss(unavailable)
+                } else {
+                    val (node, mac) = found
+                    if (!AppShareRoute.embeddedReady(node, hub.controller.snapshot)) {
+                        onMiss(true)
+                        return@post
+                    }
+                    savedMac(mac)?.let { startEmbedded(it, node, explicit = true) }
+                }
+            }
+        }
+    }
+
+    private fun considerAuto() {
+        if (!inForeground || stopped || busy || session != null || autoHold || streamView != null || armedQr != null) return
+        if (netSnap.state != "running" || reconnectAttempt > 0) return
+        val online = netSnap.peers.filter { it.online }
+        val paired = store.pairedMacs().filter { mac ->
+            val id = mac.nodeID
+            id != null && EmbeddedIds.isStable(id) && online.any { it.id == id }
+        }
+        val selected = store.selectedMacID
+        val chosen = if (selected != null) paired.firstOrNull { it.macID == selected } ?: return
+            else paired.singleOrNull() ?: return
+        val node = chosen.nodeID ?: return
+        val key = chosen.macID + ":" + node
+        if (autoTried == key) return
+        autoTried = key
+        // Session.connect authenticates the saved pin before sending AppShare traffic.
+        startEmbedded(chosen, node, explicit = false)
+    }
+
+    private fun probePin(ticket: Long, nodeId: String, pin: ByteArray): Probe {
+        val bridge = hub.dial(nodeId) ?: return Probe.NONE
+        pendingBridges.add(bridge.handle)
+        try {
+            if (ticket != connectionGeneration) return Probe.NONE
+            val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
+            val connection = Tls.handshake(raw, store.identity, Tls.SESSION_ALPN, pin, Tls.EMBEDDED_HANDSHAKE_MS)
+            return connection.socket.use {
+                if (connection.macFingerprint?.let { sill.protocol.Crypto.equal(it, pin) } == true) Probe.MATCH else Probe.NONE
+            }
+        } catch (_: Tls.PinRefused) {
+            return Probe.MISS
+        } catch (_: Exception) {
+            return Probe.NONE
+        } finally {
+            bridge.wipe()
+            pendingBridges.remove(bridge.handle)
+            hub.release(bridge.handle)
+        }
+    }
+
+    private fun startEmbedded(mac: PairedMac, nodeId: String, explicit: Boolean) {
+        if (!inForeground || stopped || busy || session != null) return
+        if (!explicit && userEnded) return
+        if (!explicit && autoHold && windowChoice.handoffPin == null) return
+        if (!EmbeddedIds.isStable(nodeId)) { setStatus("No path to ${mac.name}."); return }
+        if (explicit) {
+            autoHold = false
+            store.selectedMacID = mac.macID
+            autoTried = mac.macID + ":" + nodeId
+            reconnectAttempt = 0
+            waitingFor = null
+            userEnded = false
+            abandonHandoffForUserStart()
+        }
+        cancelReconnect()
+        val connection = Connection(Target("embedded", 1, mac.fingerprint), mac.name, mac, nodeId)
+        current = connection
+        if (!embeddedReady(connection)) {
+            if (windowChoice.handoffPin != null) return
+            reconnectAttempt = maxOf(1, reconnectAttempt)
+            setStatus(if (netSnap.state == "running") "Waiting for ${mac.name}…" else netSnap.banner(loginCancelled))
+            return
+        }
+        val account = netSnap
+        val ticket = ++connectionGeneration
+        connectPending = true
+        busy = true
+        setStatus(if (reconnectAttempt > 0) "Reconnecting to ${mac.name}…" else "Connecting to ${mac.name}…")
+        work.execute {
+            val bridge = hub.dial(nodeId)
+            if (bridge == null) {
+                main.post { embeddedFailed(ticket, connection, null) }
+                return@execute
+            }
+            pendingBridges.add(bridge.handle)
+            if (connectionGeneration != ticket) {
+                bridge.wipe()
+                pendingBridges.remove(bridge.handle)
+                hub.release(bridge.handle)
+                return@execute
+            }
+            try {
+                val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
+                lateinit var s: Session
+                s = Session(connection.target, store.identity, store.deviceName, BuildInfo.VERSION, BuildInfo.BUILD,
+                    listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null)
+                s.connect(raw)
+                main.post {
+                    pendingBridges.remove(bridge.handle)
+                    if (connectionGeneration != ticket || !inForeground || stopped || current !== connection || userEnded) {
+                        s.close()
+                        hub.release(bridge.handle)
+                        return@post
+                    }
+                    connectPending = false
+                    busy = false
+                    val saved = savedMac(mac)
+                    if (saved == null || !networkCurrent(account)) {
+                        s.close()
+                        hub.release(bridge.handle)
+                        setStatus(hub.controller.snapshot.banner(loginCancelled))
+                        return@post
+                    }
+                    heldBridge = bridge.handle
+                    noteSession(s)
+                    mac.nodeID = nodeId
+                    store.save(saved.copy(nodeID = nodeId), verifiedNode = true)
+                    bindFieldSession(s)
+                    attachMic(s)
+                    attachAudio(s)
+                    showStream()
+                    whenLaidOut(streamView!!) { beginStream(s) }
+                }
+            } catch (e: Exception) {
+                pendingBridges.remove(bridge.handle)
+                hub.release(bridge.handle)
+                main.post { embeddedFailed(ticket, connection, e) }
+            }
+        }
+    }
+
+    private fun embeddedReady(c: Connection) = AppShareRoute.embeddedReady(c.nodeId, netSnap)
+
+    private fun embeddedFailed(ticket: Long, c: Connection, error: Exception?) {
+        if (connectionGeneration != ticket || current !== c) return
+        connectPending = false
+        busy = false
+        if (windowChoice.handoffPin != null && !userEnded) {
+            if (error is Tls.PinRefused || error is Tls.AlpnRefused || error is javax.net.ssl.SSLHandshakeException) {
+                abortSwitch(networkWords(error, c.name))
+                holdReconnect()
+                return
+            }
+            if (!inForeground || stopped) return
+            continueSwitch()
+            return
+        }
+        if (!inForeground || stopped || userEnded || autoHold) return
+        if (error is Tls.PinRefused || error is Tls.AlpnRefused || error is javax.net.ssl.SSLHandshakeException) {
+            holdReconnect()
+            setStatus(networkWords(error, c.name))
+            return
+        }
+        reconnectAttempt = maxOf(1, reconnectAttempt)
+        scheduleReconnect()
+    }
+
+    private fun releaseBridge() {
+        val handle = heldBridge ?: return
+        heldBridge = null
+        hub.release(handle)
+    }
+
+    private fun startSession(c: Connection, retry: Boolean = false, networkFallback: Boolean = false) {
+        val node = c.nodeId
+        if (node != null) {
+            val mac = c.mac
+            if (mac == null) { setStatus("No path to ${c.name}."); return }
+            startEmbedded(mac, node, explicit = !retry)
+            return
+        }
+        cancelReconnect()
+        if (waitingFor?.mac?.macID != c.mac?.macID || c.mac == null) waitingFor = null
+        if (!inForeground || stopped || busy) return
+        if (retry && userEnded) return
+        if (!retry) {
+            reconnectAttempt = 0
+            if (c.mac != null) autoHold = false
+            userEnded = false
+            abandonHandoffForUserStart()
+        }
+        busy = true
+        connectPending = true
+        val ticket = ++connectionGeneration
+        current = c
+        setStatus(if (reconnectAttempt > 0) "Reconnecting to ${c.name}…" else "Connecting to ${c.name}…")
+        lateinit var s: Session
+        s = Session(c.target, store.identity, store.deviceName, BuildInfo.VERSION, BuildInfo.BUILD,
+            listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null)
+        work.execute {
+            try {
+                if (!c.target.plain && !NetAddress.allowsDirect(c.target.host, NetAddress.lookup(c.target.host))) {
+                    main.post {
+                        if (ticket != connectionGeneration) return@post
+                        connectPending = false
+                        busy = false
+                        if (windowChoice.handoffPin != null && !userEnded) {
+                            continueSwitch()
+                            return@post
+                        }
+                        val saved = c.mac?.let(::savedMac)
+                        if (!networkFallback || saved == null || !routeSaved(saved, reportUnavailable = true)) {
+                            setStatus("No path to ${c.name}.")
+                        }
+                    }
+                    return@execute
+                }
+                s.connect()
+                main.post {
+                    if (ticket != connectionGeneration || current !== c) { s.close(); return@post }
+                    connectPending = false
+                    busy = false
+                    if (stopped || !inForeground || userEnded) { s.close(); return@post }
+                    noteSession(s)
+                    bindFieldSession(s)
+                    attachMic(s)
+                    attachAudio(s)
+                    c.mac?.let { m ->
+                        if (NetAddress.allowsDirect(c.target.host) && (m.lastHost != c.target.host || m.lastPort != c.target.port)) {
+                            m.lastHost = c.target.host
+                            m.lastPort = c.target.port
+                            store.save(m)
+                        }
+                    }
+                    showStream()
+                    // The first viewport once the stream screen has its size. It does not ask the host to fit.
+                    whenLaidOut(streamView!!) { beginStream(s) }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "connect: $e")
+                main.post {
+                    if (ticket != connectionGeneration || current !== c) return@post
+                    connectPending = false
+                    busy = false
+                    if (windowChoice.handoffPin != null && !userEnded) {
+                        if (e is Tls.PinRefused || e is Tls.AlpnRefused || e is javax.net.ssl.SSLHandshakeException) {
+                            abortSwitch(networkWords(e, c.name))
+                            holdReconnect()
+                            return@post
+                        }
+                        continueSwitch()
+                        return@post
+                    }
+                    if (e is Tls.PinRefused || e is Tls.AlpnRefused || e is javax.net.ssl.SSLHandshakeException) {
+                        holdReconnect()
+                        setStatus(networkWords(e, c.name))
+                        return@post
+                    }
+                    if (networkFallback && e is IOException) {
+                        val saved = c.mac?.let(::savedMac)
+                        if (saved != null && routeSaved(saved, reportUnavailable = false)) return@post
+                    }
+                    if (reconnectAttempt > 0) scheduleReconnect() else setStatus(networkWords(e, c.name))
+                }
+            }
+        }
+    }
+
+    private fun whenLaidOut(v: View, body: () -> Unit) {
+        if (v.width > 0 && v.height > 0 && !v.isLayoutRequested) { body(); return }
+        v.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                if (view.width == 0 || view.height == 0) return
+                view.removeOnLayoutChangeListener(this)
+                body()
+            }
+        })
+    }
+
+    /** Binds [session] and drops fit state from the previous one, including a stale window list. */
+    private fun noteSession(next: Session?) {
+        if (next != null && session === next) return
+        if (session !== next) signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
+        session = next
+        decoder.bind(next)
+        sessionLive = false
+        listedSession = null
+        fitLaunch = null
+        fitSent = false
+        fitPicture = null
+        lastViewportWire = null
+        sessionMac = if (next != null) current?.mac?.macID else null
+        trackpadExplicit = null
+        if (next != null) streamView?.applyTrackpadMode(false)
+    }
+
+    private fun streamFps(): Int {
+        @Suppress("DEPRECATION")
+        val rate = (if (Build.VERSION.SDK_INT >= 30) display?.refreshRate else windowManager.defaultDisplay.refreshRate) ?: 60f
+        return when { rate >= 110 -> 120; rate >= 85 -> 90; else -> 60 }
+    }
+
+    /** [fit] is true only after this session's own list advertised `scopedViewport` 1. */
+    private fun viewport(picture: ScopedFit.Picture?, fit: Boolean): Map<String, Any?> {
+        val (w, h) = picture?.let { it.widthDp to it.heightDp } ?: (800.0 to 450.0)
+        return Payloads.viewport(w, h, streamFps(), fitSharedWindow = if (fit) true else null)
+    }
+
+    /** The connection's first viewport. The fit flag stays off until the host advertises it. */
+    private fun beginStream(s: Session) {
+        if (session !== s) return
+        val picture = streamView?.fitPicture()
+        val payload = viewport(picture, fit = false)
+        fitPicture = picture
+        lastViewportWire = Json.write(payload)
+        sessionLive = true
+        s.start(payload)
+        // A list may already be in hand if it arrived while the first layout was pending.
+        publishViewport()
+    }
+
+    /**
+     * A later viewport. Kind 9 carries `fitSharedWindow` only for the paired session whose list
+     * offered it, and only when the usable picture actually changed after that first fitted send.
+     * For iTerm the viewport follows the available space above the software keyboard. A local
+     * zoom, a different Mac, or a list from an earlier session does not get a fit.
+     */
+    private fun publishViewport() {
+        if (!sessionLive) return
+        val bound = session ?: return
+        val callbackMac = current?.mac?.macID
+        if (!sessionMac.isNullOrEmpty() && callbackMac != sessionMac) return
+        val picture = streamView?.fitPicture() ?: return
+        val list = if (listedSession === bound) windowList else null
+        val paired = bound.target.pin != null && !bound.target.plain
+        val fit = ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
+        if (fit && fitLaunch == null) fitLaunch = list?.launchID
+        if (fitPicture == picture && fit == fitSent) return
+        val payload = viewport(picture, fit)
+        val wire = Json.write(payload)
+        if (wire == lastViewportWire) return
+        lastViewportWire = wire
+        fitPicture = picture
+        fitSent = fit
+        bound.viewport(payload)
+    }
+
+    /** A session's events; its end counts only while it is still the current session. */
+    private fun listenerFor(connectingTicket: Long, self: () -> Session) = object : SessionListener {
+        private val signInSlots = Semaphore(4)
+        override fun onConnected(session: Session) {
+            if (session !== this@MainActivity.session) return
+            mic?.setSessionActive(true)
+            main.post { renderMic() }
+        }
+        override fun onWindowList(list: WindowList) {
+            val bound = self()
+            decoder.onWindowList(bound, list)
+            revokeMicScope(bound, list)
+            audio?.takeIf { it.session === bound }?.observe(list)
+            main.post {
+                if (session !== self()) return@post
+                val previous = windowList
+                listedSession = self()
+                windowList = list
+                if (previous != null && (previous.scopedWindow != list.scopedWindow || previous.active != list.active)) {
+                    menus.reset()
+                    streamView?.setRemoteMenusAvailable(false)
+                }
+                reconnectAttempt = 0
+                onList(list)
+                renderAudio()
+                publishViewport()
+            }
+        }
+        override fun onAudio(payload: ByteArray) {
+            audio?.takeIf { it.session === self() }?.receive(payload)
+        }
+        override fun onAudioFence() {
+            val bound = self()
+            revokeMicScope(bound, null)
+            audio?.takeIf { it.session === bound }?.fence()
+        }
+        override fun onHostSettings(state: Map<String, Any?>) {
+            if (session !== self()) return
+            mic?.onHostSettings(state)
+            main.post { renderMic() }
+        }
+        override fun onParameterSets(sets: ParameterSets) = decoder.onParameterSets(self(), sets)
+        override fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) = decoder.onFrame(self(), payload, keyframe)
+        override fun onThumbnail(windowID: Long, jpeg: ByteArray) { thumbnails[windowID] = jpeg }
+        override fun onAppIcon(bundleID: String, png: ByteArray) { icons[bundleID] = png }
+        override fun onAppList(apps: List<AppInfo>) { this@MainActivity.apps = apps }
+        override fun onClipboard(payload: ByteArray) {
+            val copy = payload.copyOf()
+            main.post { writeIncomingClipboard(copy) }
+        }
+        override fun onMacMenu(payload: ByteArray) {
+            val copy = payload.copyOf()
+            main.post { presentMenu(menus.receive(copy)) }
+        }
+        override fun onScopedFieldEdit(payload: ByteArray) {
+            val copy = payload.copyOf()
+            val stamp = fieldStamp
+            val bound = self()
+            main.post {
+                if (session !== bound || fieldStamp != stamp) return@post
+                streamView?.onFieldAck(stamp, copy)
+            }
+        }
+        override fun onInlineFieldEdit(ack: InlineField.Ack) {
+            val bound = self()
+            main.post {
+                if (session === bound && fieldSession === bound) {
+                    streamView?.onInlineFieldAck(fieldStamp, ack)
+                }
+            }
+        }
+        override fun onScreenSignIn(payload: ByteArray) {
+            val bound = self()
+            if (!signInSlots.tryAcquire()) {
+                Log.w("AppShareSignIn", "Sign-in connection ended: RECEIVE_CAPACITY")
+                bound.close()
+                return
+            }
+            val copy = payload.copyOf()
+            main.post {
+                try {
+                    if (session !== bound) return@post
+                    signIn?.onWire(bound, copy)
+                    syncSignIn()
+                } finally {
+                    signInSlots.release()
+                }
+            }
+        }
+        override fun onPong(payload: ByteArray) {
+            val copy = payload.copyOf()
+            main.post {
+                if (clipboard.onPong(copy, nowSeconds(), session?.worstRttMs ?: 0)) schedulePasteV()
+            }
+        }
+        override fun onEnded(goodbye: Goodbye?, error: Throwable?) {
+            val bound = self()
+            revokeMicScope(bound, null)
+            audio?.takeIf { it.session === bound }?.close()
+            main.post {
+                if (session === self()) {
+                    mic?.setSessionActive(false)
+                    sessionEnded(goodbye, error)
+                } else if (connectPending && connectingTicket == connectionGeneration) {
+                    invalidateConnection()
+                    sessionEnded(goodbye, error)
+                }
+            }
+        }
+    }
+
+    private fun sessionEnded(goodbye: Goodbye?, error: Throwable?) {
+        val now = SystemClock.uptimeMillis()
+        val ending = if (userEnded) WindowChoice.Ending.Stop
+            else if (goodbye != null) windowChoice.onGoodbye(goodbye.reason, now)
+            else windowChoice.onSocketFailure(now)
+        releaseBridge()
+        val c = current
+        noteSession(null)
+        bindFieldSession(null)
+        if (userEnded) return
+        when (ending) {
+            is WindowChoice.Ending.Switch -> {
+                clearLiveHandles()
+                beginSwitch(ending.pin, ending.untilMs)
+                return
+            }
+            is WindowChoice.Ending.RetrySame -> {
+                clearLiveHandles()
+                beginSwitch(ending.pin, ending.untilMs)
+                return
+            }
+            is WindowChoice.Ending.Stop -> {
+                closeChooser()
+                streamView?.showSwitching(false)
+                showConnect()
+                val name = c?.name ?: "The Mac"
+                if (error is Session.Refused) {
+                    holdReconnect()
+                    setStatus("$name refused this phone. Check Paired Devices on the Mac before trying again.")
+                    return
+                }
+                if (goodbye != null) {
+                    if (goodbye.reason == Goodbye.REMOVED || goodbye.reason == Goodbye.PAIRING_REQUIRED) c?.mac?.let {
+                        if (store.selectedMacID == it.macID) store.selectedMacID = null
+                        store.forget(it.macID)
+                        renderList()
+                    }
+                    holdReconnect()
+                    val words = if (goodbye.reason == Goodbye.WINDOW_SWITCH) "$name closed the connection."
+                        else goodbye.describe(name, "phone").first
+                    setStatus(words)
+                    return
+                }
+                holdReconnect()
+                setStatus("Lost the connection to $name.")
+                return
+            }
+            is WindowChoice.Ending.Continue -> Unit
+        }
+        showConnect()
+        val name = c?.name ?: "The Mac"
+        if (error is Session.Refused) {
+            holdReconnect()
+            setStatus("$name refused this phone. Check Paired Devices on the Mac before trying again.")
+            return
+        }
+        if (goodbye != null) {
+            val (words, again) = goodbye.describe(name, "phone")
+            if (goodbye.reason == Goodbye.REMOVED || goodbye.reason == Goodbye.PAIRING_REQUIRED) c?.mac?.let {
+                if (store.selectedMacID == it.macID) store.selectedMacID = null
+                store.forget(it.macID)
+                renderList()
+            }
+            val refused = goodbye.reason == Goodbye.BUSY && c?.nodeId != null
+            if (again && !refused && c != null) {
+                reconnectAttempt = maxOf(1, reconnectAttempt)
+                scheduleReconnect()
+            } else {
+                holdReconnect()
+                if (goodbye.reason == Goodbye.QUIT && c != null && c.nodeId == null) waitForRegistration(c)
+            }
+            setStatus(if (refused) "$name has too many devices connected. Try again later." else words)
+            return
+        }
+        Log.w(TAG, "session ended: $error")
+        if (c != null) {
+            reconnectAttempt = maxOf(1, reconnectAttempt)
+            setStatus("Lost the connection to $name. Reconnecting…")
+            scheduleReconnect()
+        }
+    }
+
+    /** Connects again when [c]'s Mac registers anew (Sill opened again: a new recognition tag). */
+    private fun waitForRegistration(c: Connection) {
+        if (c.mac == null) return
+        waitingFor = c
+        waitingTag = found.firstOrNull { matchPaired(it, listOf(c.mac)) != null }?.tag
+    }
+
+    private fun reconnectIfRegistered() {
+        val c = waitingFor ?: return
+        if (session != null || busy || stopped) return
+        val row = found.firstOrNull { matchPaired(it, listOf(c.mac!!)) != null } ?: return
+        if (row.tag == waitingTag) return
+        waitingFor = null
+        startSession(c.copy(target = Target(row.host, row.port, c.mac!!.fingerprint)))
+    }
+
+    private fun resumeEmbeddedIfReady() {
+        if (windowChoice.handoffPin != null) return
+        val c = current ?: return
+        if (reconnectAttempt > 0 && c.nodeId != null && embeddedReady(c)) scheduleReconnect()
+    }
+
+    /** Dial again after 1, 2, 4, 8, then every 15 s, ten times at most. */
+    private fun scheduleReconnect() {
+        if (windowChoice.handoffPin != null) return
+        val c = current ?: return
+        if (!inForeground || stopped || busy || session != null || userEnded || autoHold || reconnectRunnable != null) return
+        if (reconnectAttempt == 0) return
+        if (c.nodeId != null && !embeddedReady(c)) {
+            setStatus("Waiting for ${c.name}…")
+            return
+        }
+        val delay = AppShareRoute.reconnectDelay(reconnectAttempt)
+        if (delay == null) {
+            setStatus("Couldn't reach ${c.name}. Tap it to try again.")
+            reconnectAttempt = 0
+            if (c.nodeId == null) waitForRegistration(c)
+            return
+        }
+        setStatus("Reconnecting to ${c.name}…")
+        val r = Runnable {
+            reconnectRunnable = null
+            if (!inForeground || stopped || busy || session != null || userEnded || autoHold || current !== c) return@Runnable
+            if (c.nodeId != null && !embeddedReady(c)) return@Runnable
+            if (c.mac != null && store.pairedMacs().none { it.macID == c.mac.macID && it.fingerprint.contentEquals(c.mac.fingerprint) }) {
+                holdReconnect()
+                return@Runnable
+            }
+            reconnectAttempt++
+            // A Mac whose address changed: the listed row with its tag wins over the old address.
+            val listed = c.mac?.let { m -> found.firstOrNull { f -> matchPaired(f, listOf(m)) != null } }
+            val target = if (c.nodeId != null) c.target
+                else listed?.let { Target(it.host, it.port, c.mac.fingerprint) } ?: c.target
+            startSession(c.copy(target = target), retry = true)
+        }
+        reconnectRunnable = r
+        main.postDelayed(r, delay)
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let { main.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    private fun holdReconnect() {
+        autoHold = true
+        cancelReconnect()
+        reconnectAttempt = 0
+        resumeOnStart = false
+        waitingFor = null
+    }
+
+    private fun invalidateConnection() {
+        connectionGeneration++
+        routeLookup = null
+        if (connectPending) {
+            connectPending = false
+            busy = false
+        }
+        for (handle in pendingBridges) {
+            if (pendingBridges.remove(handle)) hub.release(handle)
+        }
+    }
+
+    private fun endSession(byUser: Boolean, quiet: Boolean = false) {
+        userEnded = true
+        stopWindowSwitch()
+        invalidateConnection()
+        cancelReconnect()
+        reconnectAttempt = 0
+        stopMic()
+        detachAudio()
+        releaseSignIn(ScreenSignInLink.Cause.CANCEL)
+        releaseBridge()
+        session?.close()
+        noteSession(null)
+        bindFieldSession(null)
+        showConnect()
+        if (byUser) {
+            holdReconnect()
+            autoTried = null
+            current = null
+            setStatus(null)
+        }
+        if (quiet) setStatus(null)
+    }
+
+    private fun confirmDisconnect() {
+        AlertDialog.Builder(this)
+            .setTitle("Disconnect from ${current?.name ?: "the Mac"}?")
+            .setPositiveButton("Disconnect") { _, _ -> endSession(byUser = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Screens
+
+    private fun showStream() {
+        if (streamView != null) return
+        val sv = StreamView(
+            this,
+            send = { e -> session?.input(e) },
+            onWindows = { pickWindow() },
+            onDisconnect = { confirmDisconnect() },
+            onMenus = { openMenus() },
+            onPaste = { pasteFromDevice() },
+            onClipboardOptions = { showClipboardDialog(thenPaste = false) },
+            onAppAudio = ::setAppAudio,
+            onVoiceChat = { grant, on -> if (on) startVoiceChat(grant) else stopVoiceChat() },
+            iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
+        )
+        val prefs = getSharedPreferences("sill", MODE_PRIVATE)
+        sv.drawMode = prefs.getBoolean("drawMode", false)
+        sv.onDrawModeChange = { on -> prefs.edit().putBoolean("drawMode", on).apply() }
+        sv.macShortcuts = store.macShortcuts
+        sv.onMacShortcutsChange = { on -> store.macShortcuts = on }
+        sv.trackpadMode = false
+        sv.onTrackpadChange = { on ->
+            trackpadExplicit = on
+            if (windowList?.scopedWindow != true) store.trackpadMode = on
+            applyFold()
+        }
+        windowList?.let { applyTrackpadFor(it) }
+        sv.onViewportChanged = { publishViewport() }
+        sv.onScopedFieldTap = { stamp, list, x, y, id ->
+            val bound = fieldSession
+            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedFieldTap(list, x, y, id)
+        }
+        sv.onTerminalInput = { stamp, list, events, stillAllowed ->
+            val bound = fieldSession
+            bound != null && stamp == fieldStamp && session === bound && bound.sendTerminalInput(list, events, stillAllowed)
+        }
+        sv.onFieldInsert = { stamp, payload, stillAllowed, onUnsent ->
+            val bound = fieldSession
+            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedField(payload, stillAllowed, onUnsent)
+        }
+        sv.onInlineEdit = { stamp, edit, stillAllowed, onUnsent ->
+            val bound = fieldSession
+            bound != null && stamp == fieldStamp && session === bound && bound.sendInlineField(edit, stillAllowed, onUnsent)
+        }
+        sv.onChooseWindow = { onChooseWindow() }
+        sv.onUnlockMac = {
+            val bound = session
+            val live = signInLive()
+            if (bound != null) signIn?.start(bound, if (listedSession === bound) windowList else null, live, live)
+            syncSignIn()
+        }
+        signIn = ScreenSignInHost(
+            this, main,
+            chrome = { on ->
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+                }
+            },
+            attach = { view -> if (view == null) sv.clearSignIn() else sv.showSignIn(view) },
+            changed = { syncSignIn() },
+        )
+        sv.clearEphemeral()
+        clipboard.disconnect()
+        clipboard.share = store.shareClipboard
+        clipboard.pasteRightAway = store.pasteRightAway
+        menus.reset()
+        sv.addSurfaceCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (streamView === sv) decoder.setSurface(holder.surface)
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (streamView === sv) decoder.setSurface(null)
+            }
+        })
+        var lastSize = 0 to 0
+        sv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val size = v.width to sv.streamWindowHeight
+            if (size != lastSize && v.width > 0) {
+                lastSize = size
+                applyFold()
+                publishViewport()
+            }
+        }
+        val row = MicConsentRow(
+            this,
+            onConsent = { on -> if (on) armStandaloneMic() else endStandaloneMic() },
+            onChooseApp = sv::chooseAppFromSettings,
+        )
+        micRow = row
+        sv.placeAccessory(row)
+        streamView = sv
+        setContentView(sv)
+        foldWatch?.stop()
+        foldWatch = FoldWatch(this) { feature ->
+            foldFeature = feature
+            applyFold()
+        }.also { it.start() }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.insetsController?.let {
+            it.hide(WindowInsets.Type.systemBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        renderMic()
+        ensurePickerClock()
+    }
+
+    private fun signInLive(): Boolean {
+        val bound = session ?: return false
+        return signInForeground && sessionLive && !bound.isEnded && listedSession === bound &&
+            bound.target.pin != null && !bound.target.plain
+    }
+
+    /** The lock flag on the live list is what shows Choose App again. Sign-in never does. */
+    private fun syncSignIn() {
+        val live = signInLive()
+        val list = if (listedSession === session) windowList else null
+        streamView?.setUnlockOffer(
+            signIn?.offered(list, live, live) != null,
+            interactive = signIn?.interactiveOffered(list, live, live) == true,
+            handoff = signIn?.handoffOffered(list, live, live) == true,
+        )
+        val notices = if (live) listOfNotNull(signIn?.notice, signIn?.feedback(list, live, live)) else emptyList()
+        streamView?.setSignInNotice(notices.takeIf { it.isNotEmpty() }?.joinToString("\n"))
+    }
+
+    private fun releaseSignIn(cause: ScreenSignInLink.Cause) {
+        val host = signIn
+        signIn = null
+        host?.clear(cause)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        streamView?.setUnlockOffer(false)
+        streamView?.setSignInNotice(null)
+        streamView?.clearSignIn()
+    }
+
+    private fun showConnect() {
+        main.removeCallbacks(pickerClock)
+        closeChooser()
+        releaseSignIn(ScreenSignInLink.Cause.DISCONNECT)
+        val sv = streamView ?: return
+        sv.setRemoteMenusAvailable(false)
+        streamView = null
+        foldWatch?.stop()
+        foldWatch = null
+        foldFeature = null
+        menuDialog?.dismiss()
+        menuDialog = null
+        pasteV?.let { main.removeCallbacks(it) }
+        pasteV = null
+        sv.clearEphemeral()
+        menus.reset()
+        clipboard.disconnect()
+        stopMic()
+        detachAudio()
+        micRow = null
+        decoder.shutdown()
+        thumbnails.clear()
+        windowList = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.insetsController?.show(WindowInsets.Type.systemBars())
+        (sv.parent as? ViewGroup)?.removeView(sv)
+        setContentView(connectRoot)
+        renderList()
+    }
+
+    /** The Mac's windows, the Desktop, and its apps. Hidden while the host chooses the window. */
+    private fun pickWindow() {
+        val s = session ?: return
+        if (windowList?.scopedWindow == true) {
+            AlertDialog.Builder(this).setMessage(HostScope.WAITING).setPositiveButton("OK", null).show()
+            return
+        }
+        val wl = windowList
+        val items = ArrayList<Triple<String, String?, () -> Unit>>()
+        items.add(Triple("Desktop", null) { s.select(Source.Desktop) })
+        wl?.windows?.forEach { w ->
+            val label = if (w.title.isBlank()) w.appName else "${w.appName} — ${w.title}"
+            items.add(Triple(label, w.bundleID) { s.select(Source.Window(w.id)) })
+        }
+        items.add(Triple("Open an app…", null) { pickApp() })
+
+        val listView = LinearLayout(this)
+        listView.orientation = LinearLayout.VERTICAL
+        val scroll = ScrollView(this)
+        scroll.addView(listView)
+        val dialog = AlertDialog.Builder(this).setTitle(wl?.macName ?: "Windows").setView(scroll).setNegativeButton("Close", null).create()
+        for ((i, item) in items.withIndex()) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.gravity = Gravity.CENTER_VERTICAL
+            r.setPadding(dp(20), dp(10), dp(20), dp(10))
+            val active = when {
+                i == 0 -> wl?.active == Source.Desktop
+                i <= (wl?.windows?.size ?: 0) -> wl?.active == Source.Window(wl!!.windows[i - 1].id)
+                else -> false
+            }
+            val img = ImageView(this)
+            val bytes = when {
+                i in 1..(wl?.windows?.size ?: 0) -> thumbnails[wl!!.windows[i - 1].id]
+                else -> null
+            } ?: item.second?.let { icons[it] }
+            bytes?.let { b -> BitmapFactory.decodeByteArray(b, 0, b.size)?.let { img.setImageBitmap(it) } }
+            img.scaleType = ImageView.ScaleType.FIT_CENTER
+            r.addView(img, LinearLayout.LayoutParams(dp(72), dp(48)))
+            val t = TextView(this)
+            t.text = item.first
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            if (active) t.typeface = Typeface.DEFAULT_BOLD
+            t.setPadding(dp(12), 0, 0, 0)
+            r.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            r.isClickable = true
+            r.setOnClickListener { dialog.dismiss(); item.third() }
+            listView.addView(r)
+        }
+        dialog.show()
+    }
+
+    private fun pickApp() {
+        if (windowList?.scopedWindow == true) return
+        val s = session ?: return
+        val list = apps.sortedBy { it.name.lowercase() }
+        if (list.isEmpty()) { AlertDialog.Builder(this).setMessage("The Mac hasn't sent its apps yet.").setPositiveButton("OK", null).show(); return }
+        AlertDialog.Builder(this)
+            .setTitle("Open an app")
+            .setItems(list.map { it.name }.toTypedArray()) { _, i -> s.launchApp(list[i].bundleID) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- Clipboard, menus, microphone, fold
+
+    private fun nowSeconds(): Double = System.nanoTime() / 1e9
+
+    /** Drops a field draft when the session object changes, including to none. */
+    private fun bindFieldSession(s: Session?) {
+        if (fieldSession === s) return
+        fieldSession = s
+        fieldStamp += 1
+        streamView?.onFieldSession(fieldStamp)
+    }
+
+    /** Drops the old picture, mic, and menus. The Surface and the stream view stay up. */
+    private fun clearLiveHandles() {
+        stopMic()
+        detachAudio()
+        menus.reset()
+        clipboard.disconnect()
+        thumbnails.clear()
+        decoder.reset()
+    }
+
+    private fun beginSwitch(pin: WindowChoice.Pin, untilMs: Long) {
+        if (userEnded || windowChoice.handoffPin?.macID != pin.macID) return
+        val mac = current?.mac
+        val saved = mac?.let { paired ->
+            store.pairedMacs().firstOrNull { it.macID == paired.macID && it.fingerprint.contentEquals(paired.fingerprint) }
+        }
+        if (mac == null || mac.macID != pin.macID || saved == null) {
+            abortSwitch("Couldn't stay with this Mac.")
+            return
+        }
+        closeChooser()
+        cancelReconnect()
+        streamView?.showSwitching(true)
+        refreshPickerOffer()
+        ensurePickerClock()
+        val run = switchRetry ?: Runnable { attemptSwitch(pin, untilMs) }.also { switchRetry = it }
+        main.removeCallbacks(run)
+        if (SystemClock.uptimeMillis() >= untilMs) {
+            abortSwitch("The window switch expired.")
+            return
+        }
+        main.postDelayed(run, 1_000L)
+    }
+
+    private fun attemptSwitch(pin: WindowChoice.Pin, untilMs: Long) {
+        val now = SystemClock.uptimeMillis()
+        if (userEnded) return
+        if (windowChoice.handoffPin?.macID != pin.macID || now >= untilMs) {
+            windowChoice.handoffExpired(now.coerceAtLeast(untilMs))
+            finishSwitchOverlay()
+            return
+        }
+        val c = current
+        val mac = c?.mac
+        val saved = mac?.let { paired ->
+            store.pairedMacs().firstOrNull { it.macID == paired.macID && it.fingerprint.contentEquals(paired.fingerprint) }
+        }
+        if (c == null || mac == null || mac.macID != pin.macID || saved == null) {
+            abortSwitch("Couldn't stay with this Mac.")
+            return
+        }
+        if (session != null || busy || connectPending) {
+            main.postDelayed(switchRetry ?: return, 1_000L)
+            return
+        }
+        val listed = if (c.nodeId == null) found.firstOrNull { matchPaired(it, listOf(saved)) != null } else null
+        val next = when {
+            c.nodeId != null -> c.copy(mac = saved)
+            listed != null -> c.copy(target = Target(listed.host, listed.port, saved.fingerprint), mac = saved)
+            else -> c.copy(mac = saved)
+        }
+        current = next
+        startSession(next, retry = true)
+        if (!userEnded && windowChoice.handoffPin != null && session == null && !connectPending && !busy) {
+            main.postDelayed(switchRetry ?: return, 1_000L)
+        }
+    }
+
+    private fun continueSwitch() {
+        val pin = windowChoice.handoffPin ?: return
+        beginSwitch(pin, windowChoice.switchingUntil)
+    }
+
+    private fun finishSwitchOverlay() {
+        switchRetry?.let { main.removeCallbacks(it) }
+        switchRetry = null
+        streamView?.showSwitching(false)
+        refreshPickerOffer()
+        if (session == null && !connectPending && !userEnded) showConnect()
+    }
+
+    private fun abortSwitch(status: String?) {
+        windowChoice.cancel()
+        switchRetry?.let { main.removeCallbacks(it) }
+        switchRetry = null
+        closeChooser()
+        streamView?.showSwitching(false)
+        if (session == null) showConnect()
+        refreshPickerOffer()
+        if (status != null) setStatus(status)
+    }
+
+    /** A deliberate connect replaces a window handoff. A retry must not call this. */
+    private fun abandonHandoffForUserStart() {
+        if (windowChoice.handoffPin == null) return
+        windowChoice.cancel()
+        switchRetry?.let { main.removeCallbacks(it) }
+        switchRetry = null
+        streamView?.showSwitching(false)
+        closeChooser()
+    }
+
+    private fun stopWindowSwitch() {
+        windowChoice.cancel()
+        switchRetry?.let { main.removeCallbacks(it) }
+        switchRetry = null
+        main.removeCallbacks(pickerClock)
+        closeChooser()
+        streamView?.showSwitching(false)
+    }
+
+    private fun ensurePickerClock() {
+        main.removeCallbacks(pickerClock)
+        main.postDelayed(pickerClock, 500)
+    }
+
+    private fun onPickerClock() {
+        if (streamView == null) return
+        val now = SystemClock.uptimeMillis()
+        if (chooserOpen && windowChoice.phase(now) == null) closeChooser()
+        if (windowChoice.grantExpired(now)) chooserOpen = true
+        queuedPickerRefresh?.let { (owner, launch) ->
+            val phase = windowChoice.phase(now)
+            when {
+                !chooserOpen || !inForeground || session !== owner || windowList?.launchID != launch ||
+                    windowList?.locked == true -> queuedPickerRefresh = null
+                phase == WindowPicker.Phase.AVAILABLE -> onChoiceRequest()
+                phase != WindowPicker.Phase.DENIED -> queuedPickerRefresh = null
+            }
+        }
+        syncPickerChrome()
+        if (chooserOpen) refreshChooser(now)
+        if (windowChoice.handoffExpired(now)) finishSwitchOverlay()
+        if (streamView != null) main.postDelayed(pickerClock, 500)
+    }
+
+    private fun refreshPickerOffer() {
+        streamView?.windowPickerOffered = windowChoice.offered
+    }
+
+    /** Opening, a phone-local refusal, or the Choose App button. Does not send. */
+    private fun syncPickerChrome() {
+        val view = streamView ?: return
+        val opening = windowChoice.opening
+        view.showOpening(opening)
+        view.pickerNotice = if (opening || windowChoice.handoffPin != null) null
+            else windowChoice.denialNote ?: windowChoice.localNote
+        refreshPickerOffer()
+    }
+
+    private fun onChooseWindow() {
+        if (session == null || streamView == null || windowChoice.handoffPin != null) return
+        val now = SystemClock.uptimeMillis()
+        if (windowChoice.phase(now) == null) return
+        windowChoice.acknowledgeNotice()
+        syncPickerChrome()
+        chooserOpen = true
+        if (windowChoice.phase(now) == WindowPicker.Phase.AVAILABLE) onChoiceRequest()
+        else refreshChooser(now)
+    }
+
+    private fun refreshChooser(now: Long) {
+        val phase = windowChoice.phase(now)
+        if (!chooserOpen || phase == null || session == null || streamView == null) {
+            closeChooser()
+            return
+        }
+        val choices = if (phase == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
+        choiceDialog.show(
+            if (queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED) WindowPicker.Phase.PENDING else phase,
+            choices,
+            windowChoice.page(now),
+            windowChoice.pageCount(now),
+            windowChoice.requestedPage,
+            windowChoice.offer(now),
+            windowChoice.denialNote ?: windowChoice.localNote,
+            onChoose = { id, offer -> onChoicePicked(id, offer) },
+            onRequest = { onChoiceRequest() },
+            onPage = { page, offer -> onChoicePage(page, offer) },
+            onCancel = ::closeChooser,
+        )
+    }
+
+    private fun onChoiceRequest() {
+        val now = SystemClock.uptimeMillis()
+        val bound = session ?: return
+        if (windowChoice.handoffPin != null) return
+        val phase = windowChoice.phase(now)
+        if (phase == WindowPicker.Phase.DENIED && chooserOpen) {
+            // The user asked for a fresh list. Keep that request on this session while the Mac's cooldown runs.
+            queuedPickerRefresh = bound to windowList?.launchID
+            refreshChooser(now)
+            return
+        }
+        if (phase != WindowPicker.Phase.AVAILABLE && phase != WindowPicker.Phase.READY) return
+        val body = windowChoice.request(now) ?: return
+        queuedPickerRefresh = null
+        if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
+        refreshPickerOffer()
+        chooserOpen = true
+        refreshChooser(SystemClock.uptimeMillis())
+    }
+
+    private fun onChoicePage(page: Int, offer: String) {
+        val now = SystemClock.uptimeMillis()
+        val bound = session ?: return
+        if (windowChoice.handoffPin != null) return
+        if (windowChoice.offer(now) != offer) {
+            refreshChooser(now)
+            return
+        }
+        val body = windowChoice.requestPage(page, offer, now) ?: return
+        if (!bound.sendWindowPicker(body)) windowChoice.abandonPage()
+        refreshChooser(SystemClock.uptimeMillis())
+    }
+
+    private fun onChoicePicked(id: String, offer: String) {
+        val now = SystemClock.uptimeMillis()
+        val bound = session ?: return
+        if (windowChoice.handoffPin != null) return
+        if (windowChoice.offer(now) != offer) {
+            refreshChooser(now)
+            return
+        }
+        if (windowChoice.phase(now) != WindowPicker.Phase.READY) return
+        if (windowChoice.choices(now).none { it.id == id }) return
+        val body = windowChoice.choose(id, now) ?: return
+        if (!bound.sendWindowPicker(body)) {
+            windowChoice.releaseUnsent()
+            chooserOpen = true
+            refreshChooser(SystemClock.uptimeMillis())
+            syncPickerChrome()
+            return
+        }
+        chooserOpen = false
+        choiceDialog.dismiss()
+        syncPickerChrome()
+    }
+
+    private fun closeChooser() {
+        queuedPickerRefresh = null
+        chooserOpen = false
+        choiceDialog.dismiss()
+    }
+
+    private fun onList(list: WindowList) {
+        val now = SystemClock.uptimeMillis()
+        val macId = current?.mac?.macID
+        val hadLocalFailure = windowChoice.localNote != null
+        windowChoice.observe(list, now, current?.mac != null, macId)
+        val arrival = windowChoice.noteStream(list, macId, now)
+        streamView?.onHostList(list, fieldStamp)
+        val live = signInLive()
+        signIn?.onList(list, live, live)
+        syncSignIn()
+        applyTrackpadFor(list)
+        applyFold()
+        syncPickerChrome()
+        if (arrival != WindowChoice.Arrival.IGNORED) {
+            switchRetry?.let { main.removeCallbacks(it) }
+            switchRetry = null
+            streamView?.showSwitching(false)
+        }
+        when {
+            arrival == WindowChoice.Arrival.CONFIRMED || arrival == WindowChoice.Arrival.FOREIGN -> closeChooser()
+            !windowChoice.offered -> closeChooser()
+            arrival == WindowChoice.Arrival.EXPIRED &&
+                (windowChoice.phase(now) == WindowPicker.Phase.DENIED || (!hadLocalFailure && windowChoice.localNote != null)) -> {
+                chooserOpen = true
+                refreshChooser(now)
+            }
+            chooserOpen -> refreshChooser(now)
+        }
+        clipboard.streaming = list.active != Source.None
+        val wire = clipboard.onList(list.clipboard, nowSeconds())
+        if (wire != null) session?.send(Kind.CLIPBOARD, wire)
+        menus.subscribe()?.let { session?.sendJson(Kind.FETCH_MENU, it) }
+        mic?.onWindowList(list)
+        renderMic()
+    }
+
+    /**
+     * A shared window starts on direct touch even when Trackpad was saved by an older build.
+     * Show Trackpad during this session is [trackpadExplicit] and is the only way the pad appears.
+     * A whole-host session still starts from the saved choice.
+     */
+    private fun applyTrackpadFor(list: WindowList) {
+        val sv = streamView ?: return
+        val on = ScopedFit.trackpadEnabled(store.trackpadMode, list.scopedWindow == true, trackpadExplicit)
+        sv.applyTrackpadMode(on)
+    }
+
+    private fun applyFold() {
+        val sv = streamView ?: return
+        if (sv.width <= 0 || sv.height <= 0) return
+        val direct = windowList?.scopedWindow == true && !sv.trackpadMode
+        sv.applyFold(FoldPosture.layout(sv.width, sv.streamWindowHeight, FoldWatch.hingeIn(sv, foldFeature), directTouch = direct))
+    }
+
+    private fun attachMic(s: Session) {
+        stopMic()
+        mic = MicUplink(this, send = { payload, timestamp, current ->
+            if (session === s) s.sendAt(Kind.MICROPHONE, payload, timestamp) {
+                val ending = payload.size == 1 && payload[0].toInt() == MicMessage.TYPE_END
+                current() && session === s && MicScopes.sendAllowed(micScope, s, s.windowList, ending)
+            }
+        }, onPermissionLost = {
+            revokeMicConsent()
+        })
+        mic?.setPermissionGranted(checkSelfPermission(MicUplink.PERMISSION) == PackageManager.PERMISSION_GRANTED)
+        mic?.setInForeground(audioForeground)
+    }
+
+    private fun stopMic() {
+        micPermission = null
+        val current = synchronized(voiceMicGate) {
+            mic?.setConsent(false)
+            micScope = null
+            mic.also { mic = null }
+        } ?: return
+        current.close()
+    }
+
+    private fun attachAudio(bound: Session) {
+        detachAudio()
+        val name = audioDecoderName ?: return
+        if (bound.target.pin == null || bound.target.plain) return
+        audio = ScopedAudioOutput(this, bound, name, changed = { main.post { renderAudio() } },
+            voiceEnded = ::onVoiceEnded).also {
+            it.setForeground(audioForeground)
+        }
+    }
+
+    private fun detachAudio() {
+        val output = audio
+        audio = null
+        if (output != null && micPermission?.output === output) micPermission = null
+        output?.close()
+    }
+
+    private fun renderAudio() {
+        val output = audio
+        val voiceId = output?.voiceId()
+        val voice = voiceId != null && micScope?.let { it.combined && it.nonce == voiceId } == true
+        streamView?.setAppAudio(VoiceUi(output?.currentGrant(), output?.isListening() == true, voice,
+            voice && output?.isMuted() == true))
+    }
+
+    private fun enableAudio(output: ScopedAudioOutput, grant: String, voice: Long? = null): Boolean {
+        if (audio !== output || session !== output.session || !audioForeground || output.currentGrant() != grant) return false
+        if (output.enable(grant, voice)) return true
+        tell(if (voice != null) "Voice chat is unavailable while a call or another app is using audio." else
+            "App audio is unavailable right now.")
+        return false
+    }
+
+    /** Hear/Mute. During voice chat this only mutes the speaker side; the microphone keeps going. */
+    private fun setAppAudio(grant: String, enable: Boolean) {
+        val output = audio ?: return
+        val scope = micScope
+        if (scope?.combined == true && output.voiceId() == scope.nonce) {
+            output.setMuted(grant, !enable)
+        } else if (enable) {
+            enableAudio(output, grant)
+        } else {
+            output.stop(grant)
+        }
+        renderAudio()
+    }
+
+    private fun startVoiceChat(grant: String) {
+        val output = audio ?: return
+        val bound = output.session
+        val uplink = mic ?: return
+        if (session !== bound || output.currentGrant() != grant || !audioForeground) return
+        val scope = MicScope.arm(bound, bound.windowList, grant, ++micNonce) ?: run {
+            tell("Voice chat needs the Mac to share this window's microphone and sound.")
+            return
+        }
+        requestMicPermission(bound, uplink, scope, output)
+    }
+
+    private fun requestMicPermission(bound: Session, uplink: MicUplink, scope: MicScope?, output: ScopedAudioOutput?) {
+        if (micPermission != null || micPermissionInFlight) return
+        val granted = checkSelfPermission(MicUplink.PERMISSION) == PackageManager.PERMISSION_GRANTED
+        micPermission = MicPermission(bound, uplink, scope, output, granted)
+        if (granted) {
+            finishMicPermission()
+        } else {
+            micPermissionInFlight = true
+            requestPermissions(arrayOf(MicUplink.PERMISSION), MicUplink.PERMISSION_REQUEST)
+        }
+        renderMic()
+    }
+
+    /** Permission only arms the same uplink and window that the user chose. */
+    private fun finishMicPermission() {
+        val pending = micPermission ?: return
+        if (!pending.approved || !audioForeground) return
+        try {
+            armMicAfterPermission(pending)
+        } finally {
+            micPermission = null
+        }
+    }
+
+    private fun armMicAfterPermission(pending: MicPermission) {
+        val bound = pending.bound
+        val scope = pending.scope
+        val output = pending.output
+        val grant = scope?.audioGrant
+        fun sameGrant(): Boolean = session === bound && mic === pending.uplink && pending.matches(bound.windowList)
+        if (!sameGrant() || checkSelfPermission(MicUplink.PERMISSION) != PackageManager.PERMISSION_GRANTED) return
+        if (output != null && scope != null && grant != null && !enableAudio(output, grant, voice = scope.nonce)) return
+        val armed = synchronized(voiceMicGate) {
+            if (!sameGrant()) false else {
+                // End any existing consent before arming the new scope.
+                pending.uplink.setConsent(false)
+                micScope = scope
+                pending.uplink.setPermissionGranted(true)
+                pending.uplink.setConsent(true)
+                true
+            }
+        }
+        if (!armed && grant != null) output?.stop(grant)
+        renderMic()
+        renderAudio()
+    }
+
+    /** Explicit Stop Voice Chat: both directions end; starting again needs fresh consent. */
+    private fun stopVoiceChat() {
+        if (micPermission?.output != null) micPermission = null
+        val ended = synchronized(voiceMicGate) {
+            val scope = micScope?.takeIf { it.combined }
+            if (scope != null) {
+                mic?.setConsent(false)
+                micScope = null
+            }
+            scope
+        }
+        audio?.let { output ->
+            if (output.voiceId() != null) output.currentGrant()?.let(output::stop)
+            ended?.audioGrant?.let(output::stop)
+        }
+        renderMic()
+        renderAudio()
+    }
+
+    /** Main thread. The voice-mode playback ended (focus, noisy, screen off, route, mode, grant, stop). */
+    private fun onVoiceEnded(id: Long) {
+        val ended = synchronized(voiceMicGate) {
+            val scope = micScope
+            if (scope?.combined == true && scope.nonce == id) {
+                mic?.setConsent(false)
+                micScope = null
+                true
+            } else false
+        }
+        if (ended) renderMic()
+        renderAudio()
+    }
+
+    private fun armStandaloneMic() {
+        val bound = session
+        val uplink = mic
+        if (bound == null || uplink == null || !audioForeground || listedSession !== bound) return renderMic()
+        val list = windowList
+        val scope = when {
+            MicScopes.unscoped(list) -> null
+            else -> MicScope.arm(bound, list, null, ++micNonce) ?: return renderMic()
+        }
+        val live = bound.windowList
+        if (!(scope?.matches(bound, live) ?: MicScopes.unscoped(live))) return renderMic()
+        requestMicPermission(bound, uplink, scope, output = null)
+    }
+
+    private fun endStandaloneMic() {
+        if (micPermission?.output == null) micPermission = null
+        if (micScope?.combined == true) return stopVoiceChat()
+        synchronized(voiceMicGate) {
+            mic?.setConsent(false)
+            micScope = null
+        }
+        renderMic()
+    }
+
+    /** Background, lock and a refused permission: every consent ends, voice chat included. */
+    private fun revokeMicConsent() {
+        val ended = synchronized(voiceMicGate) {
+            mic?.setConsent(false)
+            micScope.also { micScope = null }
+        }
+        if (ended?.combined == true) ended.audioGrant?.let { grant -> audio?.stop(grant) }
+        renderMic()
+        renderAudio()
+    }
+
+    /** Any thread. Ends a scoped consent whose session, launch, window or grants no longer hold. */
+    private fun revokeMicScope(bound: Session, list: WindowList?) {
+        val ended = synchronized(voiceMicGate) {
+            micPermission?.let { pending ->
+                if (pending.bound === bound && !pending.matches(list)) pending.revoked = true
+            }
+            val scope = micScope ?: return
+            if (session !== bound || scope.owner !== bound || scope.matches(bound, list)) return
+            mic?.setConsent(false)
+            micScope = null
+            scope
+        }
+        main.post {
+            if (ended.combined) ended.audioGrant?.let { grant -> audio?.takeIf { it.session === bound }?.stop(grant) }
+            renderMic()
+            renderAudio()
+        }
+    }
+
+    private fun renderMic() {
+        val row = micRow ?: return
+        val uplink = mic ?: return
+        val panel = uplink.panel()
+        val list = windowList
+        val grant = MicScopes.micGrant(list)
+        val chooseAgain = grant == null && list?.scopedMicSetup == ScopedMicrophoneSetup.RESELECT && windowChoice.offered
+        val shown = when {
+            list?.scopedWindow == true && grant == null -> {
+                val detail = when (list.scopedMicSetup) {
+                    ScopedMicrophoneSetup.OFF -> "On the Mac, open AppShare Settings → General and turn on Use device microphones."
+                    ScopedMicrophoneSetup.DRIVER_UNAVAILABLE -> "On the Mac, open AppShare Settings → General to check the AppShare Microphone driver."
+                    ScopedMicrophoneSetup.RESELECT -> if (chooseAgain) "The Mac microphone driver is ready. Choose this window again to use it."
+                        else "On the Mac, reopen Share Window and enable the device microphone."
+                    null -> "On the Mac, check Use device microphones in AppShare Settings, then share this window again with its microphone enabled."
+                }
+                panel.copy(title = "Device microphone", detail = detail,
+                    consent = false, enabled = false)
+            }
+            list?.scopedWindow == true -> {
+                val app = list.windows.firstOrNull { it.id == (list.active as? Source.Window)?.id }
+                    ?.appName?.let { SafeText.label(it, 48) }?.takeIf { it.isNotBlank() }
+                val action = if (app != null) "Use this device as $app’s microphone" else "Use this device as microphone"
+                panel.copy(title = action, enabled = panel.enabled && !micPermissionInFlight)
+            }
+            else -> panel
+        }
+        row.render(shown, chooseApp = chooseAgain)
+    }
+
+    private fun writeIncomingClipboard(payload: ByteArray) {
+        val text = clipboard.incoming(payload) ?: return
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = ClipData.newPlainText("Text from Mac", text)
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        cm.setPrimaryClip(clip)
+    }
+
+    private fun pasteFromDevice() {
+        if (!clipboard.share) {
+            showClipboardDialog(thenPaste = false)
+            return
+        }
+        if (!ClipboardWire.hostTakes(clipboard.hostLevel)) {
+            AlertDialog.Builder(this)
+                .setMessage(ClipboardWire.shareLabel(windowList?.scopedWindow == true, clipboard.hostLevel))
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val cm = getSystemService(ClipboardManager::class.java)
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        val token = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        when (val result = clipboard.paste(text, nowSeconds(), token)) {
+            is PasteResult.Send -> {
+                session?.send(Kind.CLIPBOARD, result.payload)
+                session?.send(Kind.PING, result.receipt)
+            }
+            PasteResult.OptIn -> showClipboardDialog(thenPaste = false)
+            PasteResult.Empty -> tell("Nothing to paste.")
+            PasteResult.TooLong -> tell("That clipboard text is too long.")
+            PasteResult.Rate -> tell("Wait a moment, then paste again.")
+            PasteResult.Unavailable -> tell(ClipboardWire.shareLabel(windowList?.scopedWindow == true, clipboard.hostLevel))
+        }
+    }
+
+    private fun showClipboardDialog(thenPaste: Boolean) {
+        val scoped = windowList?.scopedWindow == true
+        val takes = ClipboardWire.hostTakes(clipboard.hostLevel)
+        val label = ClipboardWire.shareLabel(scoped, clipboard.hostLevel)
+        if (!takes) {
+            tell(label)
+            return
+        }
+        val layout = LinearLayout(this)
+        layout.orientation = LinearLayout.VERTICAL
+        layout.setPadding(dp(20), dp(12), dp(20), 0)
+        val share = Switch(this)
+        share.text = label
+        share.isChecked = clipboard.share
+        val paste = Switch(this)
+        paste.text = "Paste on the Mac right away"
+        paste.isChecked = store.pasteRightAway
+        layout.addView(share)
+        layout.addView(paste)
+        AlertDialog.Builder(this)
+            .setTitle(if (scoped) "Clipboard for this window" else "Clipboard")
+            .setView(layout)
+            .setPositiveButton("Save") { _, _ ->
+                store.shareClipboard = share.isChecked
+                store.pasteRightAway = paste.isChecked
+                clipboard.pasteRightAway = paste.isChecked
+                val bytes = clipboard.setShare(share.isChecked, nowSeconds())
+                if (bytes != null) session?.send(Kind.CLIPBOARD, bytes)
+                if (thenPaste && share.isChecked) pasteFromDevice()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun schedulePasteV() {
+        pasteV?.let { main.removeCallbacks(it) }
+        val run = Runnable {
+            val s = session ?: return@Runnable
+            if (!clipboard.share || !clipboard.streaming) return@Runnable
+            val mods = Modifiers.COMMAND
+            s.input(Input.key(Shortcuts.HID_COMMAND_LEFT, true, mods))
+            s.input(Input.key(Shortcuts.HID_V, true, mods))
+            s.input(Input.key(Shortcuts.HID_V, false, mods))
+            s.input(Input.key(Shortcuts.HID_COMMAND_LEFT, false, 0))
+        }
+        pasteV = run
+        main.postDelayed(run, (ClipboardWire.PASTE_DELAY_S * 1000).toLong())
+    }
+
+    private fun openMenus() {
+        if (menus.rows.isEmpty()) {
+            tell(menus.note ?: "The Mac hasn't sent this app's menus.")
+            return
+        }
+        showMenu(menus.app ?: "Menus", menus.rows, top = true)
+    }
+
+    private fun presentMenu(update: MenuUpdate) {
+        when (update) {
+            is MenuUpdate.Top -> {
+                streamView?.setRemoteMenusAvailable(menus.rows.isNotEmpty())
+                if (menuDialog?.isShowing == true) showMenu(update.app ?: "Menus", update.rows, top = true)
+            }
+            is MenuUpdate.Items -> {
+                val title = menus.rows.firstOrNull { it.id == update.id }?.title ?: "Menu"
+                showMenu(title, update.rows, top = false)
+            }
+            is MenuUpdate.Message -> tell(update.text)
+            is MenuUpdate.Pressed -> if (!update.ok) tell(update.note ?: "That item did not run.")
+            MenuUpdate.Ignored -> {}
+        }
+    }
+
+    private fun showMenu(title: String, rows: List<MenuRow>, top: Boolean) {
+        menuDialog?.dismiss()
+        val listView = LinearLayout(this)
+        listView.orientation = LinearLayout.VERTICAL
+        val scroll = ScrollView(this)
+        scroll.addView(listView)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setNegativeButton(if (top) "Close" else "Back", null)
+            .create()
+        for (row in rows) {
+            if (row.separator) {
+                listView.addView(View(this).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)))
+                continue
+            }
+            val t = TextView(this)
+            t.text = when {
+                row.keyLabel != null -> "${row.title}    ${row.keyLabel}"
+                row.submenu -> "${row.title}  ›"
+                else -> row.title
+            }
+            t.setPaddingRelative(dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP),
+                dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP))
+            t.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+            t.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            t.isEnabled = row.enabled
+            if (!row.enabled) {
+                t.setTextColor(DesignTokens.Neutral.SUPPORTING)
+            } else {
+                t.setTextColor(DesignTokens.Neutral.TEXT)
+                t.background = DiscoveryStyle.rowChrome(false, resources.displayMetrics.density)
+                t.setOnClickListener {
+                    dialog.dismiss()
+                    if (row.submenu) {
+                        val fetch = menus.open(row)
+                        if (fetch == null) tell(menus.note ?: MacMenus.CHANGED)
+                        else session?.sendJson(Kind.FETCH_MENU, fetch)
+                    } else {
+                        when (val press = menus.choose(row)) {
+                            is MenuPress.Send -> session?.sendJson(Kind.PRESS_MENU_ITEM, press.body)
+                            is MenuPress.Refused -> tell(press.note)
+                        }
+                    }
+                }
+            }
+            listView.addView(t)
+        }
+        menuDialog = dialog
+        dialog.show()
+        if (!top) {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                dialog.dismiss()
+                openMenus()
+            }
+        }
+    }
+
+    private fun tell(message: String) {
+        AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show()
+    }
+
+    // ---------------------------------------------------------------- Helpers
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun lp(top: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(top); bottomMargin = dp(bottom)
+        }
+
+    companion object {
+        private const val TAG = "AppShare"
+        private const val REQUEST_NETWORK_PAIR = 0x4E50
+        private const val REQUEST_LAN_PAIR = 0x4C41
+        private const val LAN_HOLD_MS = 15_000L
+        private const val OFFER_MS = 90_000L
+    }
+}
+
+/** The version this app tells the Mac in its hello: the package's own. */
+object BuildInfo {
+    @Volatile var VERSION = BuildConfig.VERSION_NAME
+        private set
+    @Volatile var BUILD = BuildConfig.VERSION_CODE.toString()
+        private set
+
+    fun version(context: Context): String {
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            VERSION = info.versionName ?: VERSION
+            BUILD = info.longVersionCode.toString()
+        } catch (_: Exception) {}
+        return VERSION
+    }
+}
+
+@Suppress("unused")
+private fun Context.unused() = Unit

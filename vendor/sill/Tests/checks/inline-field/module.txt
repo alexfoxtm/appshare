@@ -1,0 +1,7 @@
+flags: -parse-as-library
+Sources/SillHost/InlineFieldEditor.swift
+Sources/StreamProtocol/InlineFieldEdit.swift
+Sources/StreamProtocol/ScopedFieldEdit.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift

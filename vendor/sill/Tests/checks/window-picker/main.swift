@@ -1,0 +1,461 @@
+import Foundation
+
+let a = ObjectIdentifier(NSObject.self), b = ObjectIdentifier(NSString.self), a2 = ObjectIdentifier(NSArray.self)
+let keyA = Data([1]), keyB = Data([2])
+var broker = WindowPickerBroker()
+let date = WindowOwnerLaunch.launchServices(Date(timeIntervalSince1970: 1))
+let one = WindowPickerBroker.Source(windowID: 11, pid: 7, launched: date, app: "Notes", title: "Synthetic one", bundleID: "x.notes")
+let two = WindowPickerBroker.Source(windowID: 12, pid: 8, launched: date,
+                                    app: String(repeating: "A", count: 400), title: "Synthetic\u{7}two", bundleID: "x.b")
+let home = "home|lan|", away = "remote|internet|over the internet"
+
+/// A request answered with the list at once: `lookup`, then the catalog fills it. No approval anywhere.
+func ready(_ session: ObjectIdentifier, _ key: Data, at now: TimeInterval,
+           sources: [WindowPickerBroker.Source] = [one, two]) -> WindowPickerState {
+    guard case .lookup(let lookup) = broker.request(from: session, key: key, now: now) else { fatalError("no lookup at \(now)") }
+    precondition(broker.state(for: session, key: key) == .init(state: .pending))
+    precondition(broker.fill(lookup, sources: sources, now: now) == session)
+    return broker.state(for: session, key: key)
+}
+func grant(_ outcome: WindowPickerBroker.ChooseOutcome) -> (WindowPickerBroker.Source, WindowPickerBroker.Ticket)? {
+    if case .grant(let s, let t) = outcome { return (s, t) }
+    return nil
+}
+
+// Gate: only a paired, pinned, unlocked, unrevoked session of Sill.app's one-window host is offered choice at all,
+// so an unknown, unpaired, revoked or locked session never gets a list (no request of its is ever answered).
+func gate(policy: Bool = true, unlocked: Bool = true, revoked: Bool = false, key: Data? = keyA, paired: Bool = true,
+          other: Bool = false, manual: Bool = false, reserved: Bool = false) -> Bool {
+    WindowPickerGate.offers(scopedMode: true, policy: policy, unlocked: unlocked, shuttingDown: false, revoked: revoked,
+                            key: key, paired: paired, otherRecipientLive: other, manualGrant: manual, reservedByOther: reserved)
+}
+precondition(gate())
+precondition(!gate(key: nil) && !gate(paired: false) && !gate(revoked: true) && !gate(unlocked: false))
+precondition(!gate(policy: false) && !gate(other: true) && !gate(manual: true) && !gate(reserved: true))
+precondition(!WindowPickerGate.offers(scopedMode: false, policy: true, unlocked: true, shuttingDown: false, revoked: false,
+                                      key: keyA, paired: true, otherRecipientLive: false, manualGrant: false,
+                                      reservedByOther: false))
+
+// No per-choice confirmation: a trusted request is a lookup at once, and its fill is the list. No sheet, no answer.
+precondition(broker.state(for: a, key: keyA).state == .available)
+let first = ready(a, keyA, at: 0)
+precondition(first.state == .ready && first.choices?.count == 2 && first.version == 1 && first.page == 0 && first.pageCount == 1)
+precondition(WindowPickerMessage.isLowercaseUUID(first.offer!))
+precondition(first.choices!.allSatisfy { WindowPickerMessage.isLowercaseUUID($0.id) && $0.id != "11" && $0.kind == "window" })
+precondition(first.choices![1].app.unicodeScalars.count == WindowPickerState.maxApp && !first.choices![1].title.contains("\u{7}"))
+precondition(first.choices![0].appID != first.choices![1].appID && first.choices![0].detail == nil)
+precondition(broker.state(for: b, key: keyB).state == .available)          // never another client's list
+precondition(broker.state(for: a, key: keyB).state == .available)          // never another key on that id
+precondition(broker.liveOffers == [a: UUID(uuidString: first.offer!)!])
+// A list is not a choice under way, and another device may list at the same time.
+precondition(!broker.inProgress && !broker.reserved(against: keyB))
+let otherList = ready(b, keyB, at: 0)
+precondition(otherList.state == .ready && otherList.offer != first.offer)
+broker.forget(b)
+// Spacing: a fresh list again right away is ignored; after it, a fresh offer replaces the old one.
+precondition(broker.request(from: a, key: keyA, now: 0.5) == .ignored)
+let again = ready(a, keyA, at: 2)
+precondition(again.offer != first.offer && broker.liveOffers == [a: UUID(uuidString: again.offer!)!])
+
+// Paging: a request naming the live offer pages the same snapshot (ids valid on every page); others refresh.
+let many = (0..<130).map {
+    WindowPickerBroker.Source(windowID: UInt32(100 + $0), pid: 9, launched: date, app: "Big", title: "W\($0)", bundleID: "x.big")
+}
+let page0 = ready(a, keyA, at: 10, sources: many)
+precondition(page0.pageCount == 3 && page0.page == 0 && page0.choices?.count == WindowPickerState.maxChoices)
+precondition(Set(page0.choices!.compactMap(\.appID)).count == 1)                     // one instance, one appID
+precondition(broker.request(from: a, key: keyA, page: 2, offer: page0.offer, now: 10.1) == .paged)
+let page2 = broker.state(for: a, key: keyA)
+precondition(page2.offer == page0.offer && page2.page == 2 && page2.choices?.count == 130 - 96)
+precondition(page2.choices![0].title == "W96" && page2.choices![0].appID == page0.choices![0].appID)
+precondition(broker.request(from: a, key: keyA, page: 9, offer: page0.offer, now: 10.2) == .paged)
+precondition(broker.state(for: a, key: keyA).page == 2)                               // clamped
+precondition(broker.request(from: b, key: keyB, page: 1, offer: page0.offer, now: 10.2) != .paged)   // not b's offer
+broker.forget(b)
+let late = grant(broker.choose(offer: page0.offer!, id: page2.choices![1].id, from: a, key: keyA, now: 11))!
+precondition(late.0 == many[97] && broker.isCurrent(late.1))                          // a later page's id picks exactly
+broker.finish(late.1)
+let capped = (0..<600).map {
+    WindowPickerBroker.Source(windowID: UInt32(1000 + $0), pid: 9, launched: date, app: "Big", title: "W\($0)", bundleID: "x.big")
+}
+let capState = ready(a, keyA, at: 20, sources: capped)
+precondition(capState.pageCount == WindowPickerState.maxPages)
+_ = broker.request(from: a, key: keyA, page: 50, offer: capState.offer, now: 20.1)
+precondition(broker.state(for: a, key: keyA).page == WindowPickerState.maxPages - 1)
+broker.forget(a)
+
+// Choose: another session or key is ignored; a wrong id is refused, consumes the offer and is terminal (denied).
+let third = ready(a2, keyA, at: 30)
+let offer = third.offer!, pick = third.choices![0].id
+precondition(broker.choose(offer: offer, id: pick, from: b, key: keyB, now: 31) == .ignored)
+precondition(broker.choose(offer: offer, id: pick, from: a2, key: keyB, now: 31) == .ignored)
+precondition(broker.choose(offer: offer, id: UUID().uuidString.lowercased(), from: a2, key: keyA, now: 31) == .refused)
+precondition(broker.state(for: a2, key: keyA).state == .denied && broker.liveOffers.isEmpty)
+precondition(broker.choose(offer: offer, id: pick, from: a2, key: keyA, now: 31) == .ignored)   // consumed
+// Cooldown follows the key across a reconnect, then lapses.
+precondition(broker.request(from: a, key: keyA, now: 32) == .ignored)
+precondition(broker.state(for: a, key: keyA).state == .denied)
+
+// A good choose grants exactly the one matched source under a ticket, at once: no Mac step in between.
+let fourth = ready(a2, keyA, at: 40)
+guard let (picked, ticket) = grant(broker.choose(offer: fourth.offer!, id: fourth.choices![1].id,
+                                                  from: a2, key: keyA, now: 41)) else { fatalError("no grant") }
+precondition(picked == two && ticket.key == keyA && broker.isCurrent(ticket) && broker.inProgress)
+precondition(broker.reserved(against: keyB) && broker.request(from: b, key: keyB, now: 50) == .ignored)
+precondition(broker.state(for: a2, key: keyA).state == .available)        // in flight: not an answer yet
+broker.finish(ticket)
+precondition(!broker.isCurrent(ticket) && !broker.inProgress && !broker.fail(ticket, now: 42))
+
+// A valid choose whose grant fails (an app with no window to share) is denied with its note.
+let fifth = ready(a2, keyA, at: 60)
+let t5 = grant(broker.choose(offer: fifth.offer!, id: fifth.choices![0].id, from: a2, key: keyA, now: 61))!.1
+precondition(broker.fail(t5, note: "Notes has no window that can be shared.", now: 62))
+let failed = broker.state(for: a2, key: keyA)
+precondition(failed.state == .denied && failed.note == "Notes has no window that can be shared." && failed.choices == nil)
+
+// Stop at the Mac (and lock, sleep, quit, a manual grant): every list, pick and handoff is voided; nothing resumes.
+let sixth = ready(b, keyB, at: 100)
+let listed = ready(a, keyA, at: 100)
+let t6 = grant(broker.choose(offer: sixth.offer!, id: sixth.choices![0].id, from: b, key: keyB, now: 101))!.1
+broker.cancelAll(now: 102)
+precondition(!broker.isCurrent(t6) && !broker.fail(t6, now: 103) && broker.state(for: b, key: keyB).state == .denied)
+precondition(broker.liveOffers.isEmpty && broker.choose(offer: listed.offer!, id: listed.choices![0].id, from: a, key: keyA,
+                                                         now: 103) == .ignored)
+broker.finish(t6)                                                          // a late success publishes nothing new
+precondition(!broker.inProgress && broker.state(for: a, key: keyA).state == .available)
+// A lookup under way when Stop came is gone: its fill lists nothing.
+guard case .lookup(let stopped) = broker.request(from: a, key: keyA, now: 110) else { fatalError() }
+broker.cancelAll(now: 110)
+precondition(broker.fill(stopped, sources: [one], now: 110) == nil && broker.liveOffers.isEmpty)
+
+// Revocation of a key (pairing removed, route cut) ends its lookup, list, pick and handoff, with no session at all.
+guard case .lookup(let revokedLookup) = broker.request(from: a, key: keyA, now: 200) else { fatalError() }
+broker.revoke(key: keyA)
+precondition(broker.fill(revokedLookup, sources: [one], now: 200) == nil && broker.state(for: a, key: keyA).state == .available)
+let seventh = ready(a, keyA, at: 210)
+let t7 = grant(broker.choose(offer: seventh.offer!, id: seventh.choices![0].id, from: a, key: keyA, now: 211))!.1
+precondition(broker.hold(t7, source: one, route: home, now: 212))
+broker.forget(a)
+precondition(broker.handoffKey == keyA && broker.keys == [keyA])
+broker.revoke(key: keyA)
+precondition(broker.handoffKey == nil && broker.takeHandoff(for: keyA, route: home, now: 213) == nil)
+
+// Expiry: an offer lapses; a lookup that hung ends quietly; a denial stops showing.
+let stale = ready(a, keyA, at: 300)
+precondition(broker.expire(now: 300 + WindowPickerBroker.offerLifetime))
+var lapsedBroker = broker
+_ = lapsedBroker.expire(now: 300 + WindowPickerBroker.offerLifetime + WindowPickerBroker.deniedShown)
+precondition(lapsedBroker.choose(offer: stale.offer!, id: stale.choices![0].id, from: a, key: keyA, now: 481) == .ignored)
+precondition(broker.state(for: a, key: keyA).state == .available && broker.liveOffers[a] == nil)
+precondition(broker.choose(offer: stale.offer!, id: stale.choices![0].id, from: b, key: keyB, now: 421) == .ignored)
+precondition(broker.choose(offer: stale.offer!, id: stale.choices![0].id, from: a, key: keyA, now: 421) == .refused)
+precondition(broker.state(for: a, key: keyA).note == "The app list expired. Open Choose App and try again.")
+precondition(broker.choose(offer: stale.offer!, id: stale.choices![0].id, from: a, key: keyA, now: 421) == .ignored)
+guard case .lookup(let delayed) = broker.request(from: b, key: keyB, now: 500) else { fatalError() }
+let deadline = 500 + WindowPickerBroker.lookupTimeout
+precondition(broker.isLookingUp(delayed, for: b, key: keyB, now: deadline - 1))
+precondition(broker.fill(delayed, sources: [one], now: deadline) == nil && broker.liveOffers.isEmpty)
+precondition(broker.expire(now: deadline) && broker.state(for: b, key: keyB).state == .available)
+_ = broker.expire(now: 10_000)
+precondition(broker.isIdle)
+
+// A pick that never finishes frees the slot (denied).
+let eighth = ready(a, keyA, at: 11_000)
+let t8 = grant(broker.choose(offer: eighth.offer!, id: eighth.choices![0].id, from: a, key: keyA, now: 11_001))!.1
+precondition(WindowPickerBroker.pickLifetime == 20)
+precondition(broker.canPublish(t8, now: 11_020) && !broker.canPublish(t8, now: 11_021))
+precondition(!broker.hold(t8, source: one, route: home, now: 11_021))
+_ = broker.expire(now: 11_001 + WindowPickerBroker.pickLifetime)
+precondition(!broker.isCurrent(t8) && broker.state(for: a, key: keyA).state == .denied && !broker.inProgress)
+
+// Bounded tables: many keys' denials keep at most maxKeys; the oldest goes first.
+for i in 0..<(WindowPickerBroker.maxKeys + 10) {
+    let key = Data([9, UInt8(i)])
+    let s = ready(a, key, at: 20_000 + Double(i) * 10, sources: [one])
+    let t = grant(broker.choose(offer: s.offer!, id: s.choices![0].id, from: a, key: key, now: 20_001 + Double(i) * 10))!.1
+    precondition(broker.fail(t, now: 20_002 + Double(i) * 10))
+}
+precondition(broker.state(for: a, key: Data([9, 0])).state == .available)
+precondition(broker.state(for: a, key: Data([9, UInt8(WindowPickerBroker.maxKeys + 9)])).state == .denied)
+_ = broker.expire(now: 1_000_000)
+precondition(broker.isIdle)
+
+// Handoff: one claim of the exact source, same key and same route only, within its lifetime, as a new pick.
+func held(at now: TimeInterval) {
+    let s = ready(a, keyA, at: now)
+    let t = grant(broker.choose(offer: s.offer!, id: s.choices![0].id, from: a, key: keyA, now: now))!.1
+    precondition(broker.hold(t, source: one, route: home, now: now))
+    precondition(broker.state(for: a2, key: keyA).state == .available)        // owned handoff: not terminal
+    precondition(broker.reserved(against: keyB))
+}
+held(at: 2_000_000)
+precondition(broker.takeHandoff(for: keyB, route: home, now: 2_000_001) == nil)
+let claimed = broker.takeHandoff(for: keyA, route: home, now: 2_000_001)!
+precondition(!broker.canPublish(claimed.1, now: 2_000_000 + WindowPickerBroker.pickLifetime))
+precondition(claimed.0 == one && broker.isCurrent(claimed.1))
+precondition(broker.takeHandoff(for: keyA, route: home, now: 2_000_001) == nil)
+broker.finish(claimed.1)
+held(at: 2_000_100)
+precondition(broker.takeHandoff(for: keyA, route: away, now: 2_000_101) == nil)   // another route: voided
+precondition(broker.state(for: a2, key: keyA).state == .denied && broker.handoffKey == nil)
+_ = broker.expire(now: 3_000_000)
+held(at: 3_000_100)
+precondition(broker.takeHandoff(for: keyA, route: home, now: 3_000_100 + WindowPickerBroker.handoffLifetime) == nil)
+held(at: 3_100_000)
+broker.cancelAll(now: 3_100_001)
+precondition(broker.takeHandoff(for: keyA, route: home, now: 3_100_001) == nil)
+// A voided pick cannot become a handoff.
+let s9 = ready(a, keyA, at: 4_000_000)
+let t9 = grant(broker.choose(offer: s9.offer!, id: s9.choices![0].id, from: a, key: keyA, now: 4_000_000))!.1
+broker.cancelAll(now: 4_000_001)
+precondition(!broker.hold(t9, source: one, route: home, now: 4_000_001) && broker.handoffKey == nil)
+_ = broker.expire(now: 5_000_000)
+
+// Catalog order and labels: apps with a window on screen first, then minimized-only, then app-only choices;
+// instances grouped by process and launch, a shared name numbered, a repeated title numbered, app rows labelled.
+let safariLaunch = WindowOwnerLaunch.kernel(seconds: 2, microseconds: 100)
+let laterSafariLaunch = WindowOwnerLaunch.kernel(seconds: 2, microseconds: 101)
+let arranged = WindowPickerCatalog.arrange([
+    .init(windowID: 0, pid: 30, launched: date, app: "Zed", title: "", bundleID: "x.z", kind: .app(hidden: true)),
+    .init(windowID: 21, pid: 20, launched: safariLaunch, app: "Safari", title: "Docs", bundleID: "x.s"),
+    .init(windowID: 0, pid: 31, launched: .kernel(seconds: 2, microseconds: 0), app: "Finder", title: "", bundleID: "x.f", kind: .app(hidden: false)),
+    .init(windowID: 41, pid: 40, launched: date, app: "Notes", title: "Draft", bundleID: "x.n", kind: .minimized),
+    .init(windowID: 22, pid: 20, launched: safariLaunch, app: "Safari", title: "Docs", bundleID: "x.s"),
+    .init(windowID: 51, pid: 20, launched: laterSafariLaunch, app: "Safari", title: "Other", bundleID: "x.s"),
+    .init(windowID: 23, pid: 20, launched: safariLaunch, app: "Safari", title: "Mail", bundleID: "x.s", kind: .minimized),
+    .init(windowID: 61, pid: 60, launched: date, app: "Code", title: "", bundleID: "x.c"),
+])
+precondition(arranged.map(\.windowID) == [61, 21, 22, 23, 51, 41, 0, 0] && arranged.map(\.pid).suffix(2) == [31, 30])
+precondition(arranged.map(\.app) == ["Code", "Safari", "Safari", "Safari", "Safari (2)", "Notes", "Finder", "Zed"])
+precondition(arranged.map(\.label) == ["Untitled window", "Docs", "Docs · 2", "Mail", "Other", "Draft", "", "Hidden app"])
+precondition(arranged[1].title == "Docs" && arranged[2].title == "Docs")    // the grant still checks the exact title
+let rows = ready(a, keyA, at: 6_000_000, sources: arranged).choices!
+precondition(rows.map(\.kind) == ["window", "window", "window", "window", "window", "window", "app", "app"])
+precondition(rows.map(\.detail) == [nil, nil, nil, "Minimized", nil, "Minimized", nil, "Hidden"])
+precondition(rows[6].title.isEmpty && rows[6].app == "Finder")
+precondition(rows[1].appID == rows[3].appID && rows[3].appID != rows[4].appID && rows[0].appID != rows[1].appID)
+broker.forget(a)
+_ = broker.expire(now: 7_000_000)
+
+// Stop while a grant awaits: the grant judges its ticket after each await and publishes nothing.
+@MainActor final class Host {
+    var broker = WindowPickerBroker()
+    let publication = ScopedPublication()
+    var gate: CheckedContinuation<Void, Never>?
+    var done = false
+    var now: TimeInterval = 0
+    let recipient = ObjectIdentifier(NSObject.self)
+    /// Mirrors StreamCoordinator.grantPicked: an await (the reveal, the window lookup, the capture's start), then
+    /// the ticket judged, then prepare and activate (the publication).
+    func grantPicked(_ ticket: WindowPickerBroker.Ticket, awaits: Int) async -> Bool {
+        defer { done = true }
+        let wanted = { self.broker.canPublish(ticket, now: self.now) }
+        let generation = UUID()
+        for step in 0..<awaits {
+            await withCheckedContinuation { gate = $0 }
+            guard wanted() else { _ = broker.fail(ticket, now: 1); return false }
+            if step == 0 { publication.prepare(.init(generation: generation, recipient: recipient, clipboard: false, microphone: false)) }
+        }
+        guard wanted(), publication.activate(generation) else { _ = broker.fail(ticket, now: 1); return false }
+        broker.finish(ticket)
+        return true
+    }
+    func step() async {
+        while gate == nil && !done { await Task.yield() }
+        if let g = gate { gate = nil; g.resume() }
+    }
+    func stop() { broker.cancelAll(now: 1); publication.revokeCurrent() }
+    func pick() -> WindowPickerBroker.Ticket {
+        guard case .lookup(let q) = broker.request(from: a, key: keyA, now: 0) else { fatalError() }
+        _ = broker.fill(q, sources: [one], now: 0)
+        let s = broker.state(for: a, key: keyA)
+        return grant(broker.choose(offer: s.offer!, id: s.choices![0].id, from: a, key: keyA, now: 0))!.1
+    }
+}
+@MainActor func pendingStop(stopAfter: Int, awaits: Int) async {
+    let host = Host()
+    let t = host.pick()
+    let run = Task { @MainActor in await host.grantPicked(t, awaits: awaits) }
+    for _ in 0..<stopAfter { await host.step() }
+    host.stop()                                  // Stop at the Mac (no active share yet when stopAfter is 0)
+    for _ in stopAfter..<awaits { await host.step() }
+    let granted = await run.value
+    precondition(!granted && host.publication.grant == nil, "Stop after \(stopAfter) awaits still published")
+    precondition(host.broker.state(for: a, key: keyA).state == .denied && !host.broker.inProgress)
+}
+@MainActor func pendingUntouched() async {
+    let host = Host()
+    let t = host.pick()
+    let run = Task { @MainActor in await host.grantPicked(t, awaits: 3) }
+    for _ in 0..<3 { await host.step() }
+    let granted = await run.value
+    precondition(granted && host.publication.grant != nil && !host.broker.inProgress)
+}
+for after in 0..<3 { await pendingStop(stopAfter: after, awaits: 3) }
+await pendingUntouched()
+
+// The clock expires while capture is starting. The waiting recipient can receive the failure
+// before the framework returns, and resuming it later cannot activate the prepared grant.
+@MainActor func timeoutDuringPreparation() async {
+    let host = Host()
+    let ticket = host.pick()
+    let run = Task { @MainActor in await host.grantPicked(ticket, awaits: 2) }
+    await host.step()
+    while host.gate == nil { await Task.yield() }
+    host.now = WindowPickerBroker.pickLifetime
+    precondition(host.broker.expire(now: host.now))
+    let waiting = host.broker.state(for: a, key: keyA)
+    precondition(waiting.state == .denied && waiting.note == "The Mac took too long to open this app. Choose it again to retry.")
+    precondition(host.publication.grant == nil && host.publication.admitsWaitingList(
+        offer: nil, to: a, sameConnection: true, revoked: false, locked: false))
+    await host.step()
+    let granted = await run.value
+    precondition(!granted && host.publication.grant == nil)
+}
+await timeoutDuringPreparation()
+
+// Privacy-safe labels: at most 128 / 256 code points, controls, separators and bidi overrides stripped,
+// legitimate Unicode (right-to-left text, combining marks, emoji sequences) kept whole.
+let family = "👨‍👩‍👧"                                       // 5 code points, one character
+let tricky = "a\u{202E}txt.exe\u{2066}b\u{2069}\u{2028}c\u{200F}"
+let label = WindowPickerState.Choice.bounded(id: UUID(), app: "\u{202D}App\u{0}", title: tricky)
+precondition(label.app == "App")
+precondition(label.title == "atxt.exebc\u{200F}")
+let arabic = "ملاحظات" + "é" + "\u{0301}"
+precondition(WindowPickerState.Choice.bounded(id: UUID(), app: arabic, title: family).title == family)
+precondition(WindowPickerState.Choice.bounded(id: UUID(), app: arabic, title: "").app == arabic)
+let long = WindowPickerState.Choice.bounded(id: UUID(), app: String(repeating: family, count: 40),
+                                            title: String(repeating: "e\u{0301}", count: 300))
+precondition(long.app.unicodeScalars.count <= WindowPickerState.maxApp && long.app.hasSuffix("…"))
+precondition(long.app.dropLast().allSatisfy { $0 == Character(family) })        // never a broken family
+precondition(long.title.unicodeScalars.count <= WindowPickerState.maxTitle && long.title.hasSuffix("…"))
+precondition(long.title.dropLast().allSatisfy { $0 == Character("e\u{0301}") })
+precondition(WindowPickerState.Choice.bounded(id: UUID(), app: "x", title: String(repeating: "y", count: 256)).title.count == 256)
+precondition(WindowPickerState.boundedNote(String(repeating: "n", count: 400)).unicodeScalars.count == WindowPickerState.maxNote)
+
+// Wire: bounded, two lowercase UUIDs for a choose, a page below the cap and a lowercase offer on a request; every
+// new field optional both ways.
+let u = UUID().uuidString.lowercased()
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request"}"#.utf8)) == .init(action: .request))
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","page":3,"offer":"\#(u)"}"#.utf8)) == .init(action: .request, offer: u, page: 3))
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","page":10}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","page":-1}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","offer":"\#(u.uppercased())"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)","id":"\#(u)"}"#.utf8)) != nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u.uppercased())","id":"\#(u)"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"open"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(repeating: 32, count: 513)) == nil)
+let old = #"{"macName":"M","windows":[],"active":{"none":{}}}"#
+precondition((try? JSONDecoder().decode(WindowList.self, from: Data(old.utf8)))?.windowPicker == nil)
+let olderState = #"{"version":1,"state":"ready","offer":"\#(u)","choices":[{"id":"\#(u)","app":"A","title":"T"}]}"#
+let decoded = try! JSONDecoder().decode(WindowPickerState.self, from: Data(olderState.utf8))
+precondition(decoded.page == nil && decoded.pageCount == nil && decoded.choices![0].kind == nil && decoded.choices![0].detail == nil)
+
+// A negotiated icon is scoped to the same offer and instance as its choice and present once per app per page.
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","icons":true}"#.utf8))?.icons == true)
+let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAADgAAAA4CAYAAACohjseAAAAWklEQVR4nO3PsQ0AMAjAMP5/mp6BUnnIHs/O7M/N9QAgIOD9BCAg4L8B1gOsB1gPsB5gPcB6gPUA6wHWA6wHWA+wHmA9wHqA9QDrAdYDrAdYD7AeYD3AeoD1HnXiaOk3zCixAAAAAElFTkSuQmCC")!
+let encodedIcon = WindowPickerIcon.encode(png)!
+precondition(WindowPickerIcon.png(encodedIcon) == png)
+var iconBroker = WindowPickerBroker()
+guard case .lookup(let legacyLookup) = iconBroker.request(from: b, key: keyB, now: 0),
+      case .lookup(let iconLookup) = iconBroker.request(from: a, key: keyA, includesIcons: true, now: 0) else {
+    fatalError("expected two independent picker lookups")
+}
+precondition(iconBroker.fill(legacyLookup, sources: many, iconsByPID: [9: png], now: 1) == b)
+precondition(iconBroker.fill(iconLookup, sources: many, iconsByPID: [9: png], now: 1) == a)
+precondition(iconBroker.state(for: b, key: keyB).choices?.allSatisfy { $0.iconPNG == nil } == true)
+precondition(iconBroker.state(for: a, key: keyB).choices == nil)
+let iconPage = iconBroker.state(for: a, key: keyA)
+precondition(iconPage == iconBroker.state(for: a, key: keyA))
+precondition(iconPage.choices?.compactMap(\.iconPNG) == [encodedIcon])
+precondition(iconBroker.request(from: a, key: keyA, page: 1, offer: iconPage.offer, now: 2) == .paged)
+let nextIconPage = iconBroker.state(for: a, key: keyA)
+precondition(iconPage.choices?.first?.appID == nextIconPage.choices?.first?.appID)
+precondition(nextIconPage.choices?.compactMap(\.iconPNG) == [encodedIcon])
+
+// Invalid icon types keep labels selectable. Bound a full page including worst-case JSON slash escaping.
+let badIcon = #"{"id":"\#(u)","app":"A","title":"T","iconPNG":42}"#
+let badChoice = Wire.decode(WindowPickerState.Choice.self, from: Data(badIcon.utf8))
+precondition(badChoice?.iconPNG == nil && badChoice?.title == "T")
+var largeDimensions = png
+largeDimensions[18] = 255
+precondition(WindowPickerIcon.png(largeDimensions.base64EncodedString()) == nil)
+let maxIcon = png + Data(repeating: 255, count: WindowPickerIcon.maxPNGBytes - png.count)
+precondition(WindowPickerIcon.encode(maxIcon + Data([255])) == nil)
+let maxSources = (0..<WindowPickerState.maxChoices).map { i in
+    WindowPickerBroker.Source(windowID: UInt32(i + 1), pid: Int32(i + 1), launched: date,
+                              app: String(repeating: "😀", count: WindowPickerState.maxApp),
+                              title: String(repeating: "😀", count: WindowPickerState.maxTitle), bundleID: "")
+}
+let maxIcons = Dictionary(uniqueKeysWithValues: maxSources.map { ($0.pid, maxIcon) })
+guard case .lookup(let maxLookup) = iconBroker.request(from: a, key: keyA, includesIcons: true, now: 3) else {
+    fatalError("expected fresh lookup")
+}
+precondition(iconBroker.fill(maxLookup, sources: maxSources, iconsByPID: maxIcons, now: 4) == a)
+var maxList = WindowList(macName: "M", windows: [], active: .none)
+maxList.windowPicker = iconBroker.state(for: a, key: keyA)
+precondition(maxList.windowPicker?.choices?.compactMap(\.iconPNG).count == WindowPickerState.maxChoices)
+let maxPageBytes = Wire.encode(maxList).count
+precondition(maxPageBytes < min(2 << 20, StreamMessage.maxOtherHostPayload))
+print("Window picker icons: full escaped JSON page \(maxPageBytes) bytes.")
+
+var list = WindowList(macName: "M", windows: [], active: .none)
+list.windowPicker = first
+let json = String(decoding: try! JSONEncoder().encode(list), as: UTF8.self)
+precondition(json.contains(#""windowPicker":{"#) && json.contains(#""state":"ready""#) && json.contains(#""pageCount":1"#))
+print("Window picker: no per-choice confirmation for a paired session, no picker for an unknown, unpaired, revoked or locked one, fixed pages of one snapshot, grouped app-instance catalog, per-key spacing and cooldown across reconnects, tickets voided by Stop and revocation during pending awaits, terminal denied with a note, bounded expiry, same-key same-route handoff, privacy-safe labels.")
+
+// Denial cooldown is its own clock. A request inside it is ignored and the note stays. The next lookup is
+// accepted at exactly the cooldown, after spacing has already elapsed. This broker is not the one above.
+var cooled = WindowPickerBroker()
+let openedAt = 1_700_000_000.0
+guard case .lookup(let cooledLookup) = cooled.request(from: a, key: keyA, now: openedAt) else { fatalError("cooldown lookup") }
+precondition(cooled.fill(cooledLookup, sources: [one], now: openedAt) == a)
+let cooledList = cooled.state(for: a, key: keyA)
+let cooledTicket = grant(cooled.choose(offer: cooledList.offer!, id: cooledList.choices![0].id, from: a, key: keyA, now: openedAt + 1))!.1
+let deniedAt = openedAt + 1
+precondition(cooled.fail(cooledTicket, note: ExactWindowGrant.staleNote, now: deniedAt))
+precondition(cooled.state(for: a, key: keyA).state == .denied && cooled.state(for: a, key: keyA).note == ExactWindowGrant.staleNote)
+precondition(deniedAt + WindowPickerBroker.requestSpacing - openedAt >= WindowPickerBroker.requestSpacing)
+precondition(cooled.request(from: a, key: keyA, now: deniedAt + WindowPickerBroker.requestSpacing) == .ignored)
+precondition(cooled.request(from: a, key: keyA, now: deniedAt + WindowPickerBroker.deniedCooldown - 0.001) == .ignored)
+let stillDenied = cooled.state(for: a, key: keyA)
+precondition(stillDenied.state == .denied && stillDenied.note == ExactWindowGrant.staleNote && stillDenied.choices == nil)
+guard case .lookup(let refreshed) = cooled.request(from: a, key: keyA, now: deniedAt + WindowPickerBroker.deniedCooldown) else {
+    fatalError("a fresh list is accepted at the denial cooldown")
+}
+precondition(cooled.state(for: a, key: keyA).state == .pending)
+precondition(cooled.fill(refreshed, sources: [one], now: deniedAt + WindowPickerBroker.deniedCooldown) == a)
+precondition(cooled.state(for: a, key: keyA).state == .ready && cooled.state(for: a, key: keyA).note == nil)
+
+func exactFacts(locked: Bool = false, routeCurrent: Bool = true, captureAllowed: Bool = true,
+                ownerTerminated: Bool = false, ownerHidden: Bool = false, launchMatches: Bool = true,
+                exactOnScreen: Bool = true, exactOffScreen: Bool = false, retitled: Bool = false,
+                replaced: Bool = false, boundsMatch: Bool = true) -> ExactWindowFacts {
+    ExactWindowFacts(locked: locked, routeCurrent: routeCurrent, captureAllowed: captureAllowed,
+                     ownerTerminated: ownerTerminated, ownerHidden: ownerHidden, launchMatches: launchMatches,
+                     exactOnScreen: exactOnScreen, exactOffScreen: exactOffScreen, retitled: retitled,
+                     replaced: replaced, boundsMatch: boundsMatch)
+}
+let sameWindow = exactFacts()
+precondition(ExactWindowGrant.decide(sameWindow, lastAttempt: false) == .grant)
+precondition(ExactWindowGrant.decide(sameWindow, lastAttempt: true) == .grant)
+precondition(ExactWindowGrant.decide(exactFacts(locked: true, routeCurrent: false, retitled: true, boundsMatch: false), lastAttempt: true) == .refuse(.lock))
+precondition(ExactWindowGrant.decide(exactFacts(routeCurrent: false, captureAllowed: false), lastAttempt: true) == .refuse(.route))
+precondition(ExactWindowGrant.decide(exactFacts(captureAllowed: false, retitled: true), lastAttempt: true) == .refuse(.access))
+precondition(ExactWindowGrant.decide(exactFacts(retitled: true), lastAttempt: false) == .refuse(.retitled))
+precondition(ExactWindowGrant.decide(exactFacts(replaced: true), lastAttempt: false) == .refuse(.vanished))
+precondition(ExactWindowGrant.decide(exactFacts(ownerTerminated: true), lastAttempt: false) == .refuse(.vanished))
+precondition(ExactWindowGrant.decide(exactFacts(launchMatches: false), lastAttempt: false) == .refuse(.vanished))
+precondition(ExactWindowGrant.decide(exactFacts(boundsMatch: false), lastAttempt: false) == .retrySame)
+precondition(ExactWindowGrant.decide(exactFacts(boundsMatch: false), lastAttempt: true) == .refuse(.bounds))
+precondition(ExactWindowGrant.decide(exactFacts(exactOnScreen: false, exactOffScreen: true, boundsMatch: false), lastAttempt: false) == .retrySame)
+precondition(ExactWindowGrant.decide(exactFacts(exactOnScreen: false, exactOffScreen: true, boundsMatch: false), lastAttempt: true) == .refuse(.vanished))
+precondition(ExactWindowGrant.decide(exactFacts(exactOnScreen: false, boundsMatch: false), lastAttempt: true) == .refuse(.vanished))
+precondition(ExactWindowGrant.decide(exactFacts(ownerHidden: true), lastAttempt: false) == .retrySame)
+precondition(ExactWindowGrant.decide(exactFacts(ownerHidden: true), lastAttempt: true) == .refuse(.vanished))
+precondition(ExactWindowGrant.staleNote == "That window is no longer available to share.")
+precondition([ExactWindowGrant.Reason.lock, .route, .access, .vanished, .retitled, .bounds].map(\.rawValue)
+    == ["lock", "route", "access", "vanished", "retitled", "bounds"])
+print("Window picker: exact grant retries only the same window, and a denial keeps its note through the cooldown.")

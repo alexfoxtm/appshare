@@ -1,0 +1,263 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "android.widget.FrameLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1733,
+          "y": 281,
+          "width": 314,
+          "height": 234
+        },
+        "visibleToUser": true,
+        "depth": 0,
+        "ref": "e1",
+        "kind": "group"
+      },
+      {
+        "index": 1,
+        "type": "android.widget.FrameLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1733,
+          "y": 281,
+          "width": 314,
+          "height": 234
+        },
+        "visibleToUser": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e2",
+        "kind": "group"
+      },
+      {
+        "index": 2,
+        "type": "android.widget.ListView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1733,
+          "y": 281,
+          "width": 314,
+          "height": 234
+        },
+        "focused": true,
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 2,
+        "parentIndex": 1,
+        "ref": "e3",
+        "kind": "list"
+      },
+      {
+        "index": 3,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1733,
+          "y": 281,
+          "width": 314,
+          "height": 117
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 3,
+        "parentIndex": 2,
+        "ref": "e4",
+        "kind": "group"
+      },
+      {
+        "index": 4,
+        "type": "android.widget.ImageView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/icon",
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1753,
+          "y": 310,
+          "width": 58,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 4,
+        "parentIndex": 3,
+        "ref": "e5",
+        "kind": "image"
+      },
+      {
+        "index": 5,
+        "type": "android.widget.TextView",
+        "label": "Settings",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1835,
+          "y": 314,
+          "width": 135,
+          "height": 51
+        },
+        "visibleToUser": true,
+        "depth": 4,
+        "parentIndex": 3,
+        "ref": "e6",
+        "kind": "text"
+      },
+      {
+        "index": 6,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1733,
+          "y": 398,
+          "width": 314,
+          "height": 117
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 3,
+        "parentIndex": 2,
+        "ref": "e7",
+        "kind": "group"
+      },
+      {
+        "index": 7,
+        "type": "android.widget.ImageView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/icon",
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1753,
+          "y": 427,
+          "width": 58,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 4,
+        "parentIndex": 6,
+        "ref": "e8",
+        "kind": "image"
+      },
+      {
+        "index": 8,
+        "type": "android.widget.TextView",
+        "label": "Disconnect",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 1835,
+          "y": 431,
+          "width": 183,
+          "height": 51
+        },
+        "visibleToUser": true,
+        "depth": 4,
+        "parentIndex": 6,
+        "ref": "e9",
+        "kind": "text"
+      }
+    ],
+    "truncated": false,
+    "appName": "dev.appshare.android.debug",
+    "appBundleId": "dev.appshare.android.debug",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 9,
+      "totalNodeCount": 9,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 2076,
+      "height": 2152
+    },
+    "androidSnapshot": {
+      "backend": "android-helper",
+      "pixelDensity": 2.4375,
+      "helperVersion": "0.21.41",
+      "helperApiVersion": "2",
+      "helperTransport": "persistent-session",
+      "helperSessionReused": true,
+      "installReason": "current",
+      "waitForIdleTimeoutMs": 500,
+      "waitForIdleQuietMs": 100,
+      "timeoutMs": 2000,
+      "maxDepth": 128,
+      "maxNodes": 5000,
+      "rootPresent": true,
+      "cacheInvalidated": true,
+      "captureMode": "interactive-windows",
+      "windowCount": 1,
+      "missingRootWindowTypes": [],
+      "nodeCount": 11,
+      "helperTruncated": false,
+      "elapsedMs": 7,
+      "foregroundWindowPackage": "dev.appshare.android.debug"
+    },
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "android-helper"
+    },
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 752,
+        "p50Ms": 18,
+        "p95Ms": 207,
+        "maxMs": 758,
+        "slowThresholdMs": 1500,
+        "platform": "android",
+        "backends": {
+          "android-uiautomator": 752
+        }
+      }
+    },
+    "refsGeneration": 915823
+  }
+}

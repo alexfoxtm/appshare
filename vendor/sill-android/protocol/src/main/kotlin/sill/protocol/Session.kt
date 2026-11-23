@@ -1,0 +1,829 @@
+package sill.protocol
+
+import java.io.IOException
+import java.io.OutputStream
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Where a session goes and how it is trusted. */
+data class Target(
+    val host: String,
+    val port: Int,
+    /** The Mac's key to pin, or null for a door that lets any device in (Require pairing off). */
+    val pin: ByteArray?,
+    /** A plain TCP door (SillHost without --pairing): no TLS at all. */
+    val plain: Boolean = false,
+) {
+    override fun equals(other: Any?) = other is Target && other.host == host && other.port == port &&
+        other.plain == plain && (other.pin?.contentEquals(pin ?: ByteArray(0)) ?: (pin == null))
+    override fun hashCode() = host.hashCode() * 31 + port
+}
+
+/** What a session tells its owner. Called on the session's reader thread unless noted. */
+interface SessionListener {
+    fun onConnected(session: Session) {}
+    fun onWindowList(list: WindowList) {}
+    fun onParameterSets(sets: ParameterSets) {}
+    fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) {}
+    fun onThumbnail(windowID: Long, jpeg: ByteArray) {}
+    fun onAppIcon(bundleID: String, png: ByteArray) {}
+    fun onAppList(apps: List<AppInfo>) {}
+    fun onHostSettings(state: Map<String, Any?>) {}
+    fun onAudio(payload: ByteArray) {}
+    fun onAudioFence() {}
+    /** Kind 32 from the Mac. The payload is only valid for this call. */
+    fun onClipboard(payload: ByteArray) {}
+    /** Kind 24, the streamed app's menus. */
+    fun onMacMenu(payload: ByteArray) {}
+    /**
+     * Kind 201 from the Mac, `{token, outcome}`. The payload is only valid for this call.
+     * A device → host insert is not delivered here.
+     */
+    fun onScopedFieldEdit(payload: ByteArray) {}
+    fun onInlineFieldEdit(ack: InlineField.Ack) {}
+    /** Every pong, including an 8-byte time ping and a Paste's 16-byte receipt. */
+    fun onPong(payload: ByteArray) {}
+    /**
+     * A host message this viewer does not handle (tick, cursor, pointer, and kinds added
+     * later). Called on the reader thread. The payload is only valid for this call.
+     */
+    fun onOther(kind: Int, payload: ByteArray) {}
+    /**
+     * Kind 206. The payload is only valid for this call. It is the sign-in frame, not a picture
+     * or an input event, and it does not mean the Mac is unlocked.
+     */
+    fun onScreenSignIn(payload: ByteArray) {}
+    /** Once, at the end. [goodbye] when the Mac said why; [error] for anything else. */
+    fun onEnded(goodbye: Goodbye?, error: Throwable?) {}
+}
+
+/**
+ * One session with a Mac (ALPN sill/1, or a plain door): the hello first, then a viewport that
+ * does not ask the host to fit the shared window. A later viewport sets `fitSharedWindow` only
+ * after this session's own list says `scopedViewport` 1. The Mac sends its window list and
+ * starts streaming once something is selected. Liveness is the
+ * device's: a ping every 0.25 s, and no byte for max(6 s, 4 × the worst round trip) ends it.
+ */
+class Session(
+    val target: Target,
+    private val identity: DeviceIdentity,
+    private val deviceName: String,
+    private val appVersion: String,
+    private val build: String,
+    private val listener: SessionListener,
+    private val scopedAudio: Boolean = false,
+) {
+    private val paired = target.pin != null && !target.plain
+    private val canListenForAudio = scopedAudio && paired
+    @Volatile var windowList: WindowList? = null
+        private set
+    @Volatile private var terminalGrantEpoch = 0L
+    @Volatile private var fieldTapEpoch = 0L
+    @Volatile private var terminalExtrasEpoch = 0L
+    @Volatile var rttMs: Int = -1
+        private set
+    /** The Mac's key this session saw (the pin, or the key an open door presented). */
+    @Volatile var macFingerprint: ByteArray? = null
+        private set
+
+    private var socket: Socket? = null
+    private var out: OutputStream? = null
+    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "sill-writer").apply { isDaemon = true } }
+    private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "sill-timers").apply { isDaemon = true } }
+    private val ended = AtomicBoolean(false)
+    private val signInInteractions = Semaphore(16)
+    private data class SignInGrant(val token: String, val launchID: String?)
+    private val interactiveSignInGrant = AtomicReference<SignInGrant?>()
+    private class SignInHandoff(val grant: SignInGrant) {
+        var received = false
+        var pictureAcknowledged = false
+        var unlocked = false
+        var revoked = false
+    }
+    private val signInHandoffLock = Any()
+    private var signInHandoff: SignInHandoff? = null
+    @Volatile private var lastReceived = System.nanoTime()
+    @Volatile private var goodbye: Goodbye? = null
+    @Volatile private var connectedAt = 0L
+
+    // Once-a-second measurements, for the Mac's log and its menu (kind 12).
+    private val statsLock = Any()
+    private var framesThisSecond = 0
+    private val frameAges = ArrayList<Int>()
+    private val rtts = ArrayList<Int>()
+    @Volatile private var worstRtt = 0
+    /** The slowest round trip seen on this connection, in milliseconds, or 0 before the first pong. */
+    val worstRttMs: Int get() = worstRtt
+    @Volatile var lastFps = 0
+        private set
+
+    // The Desktop when nothing streams (StreamClient's rule): at once, or 2 s after a watched window
+    // closed unless the person picked something meanwhile; at most every 10 s.
+    @Volatile private var lastAutoDesktop = 0L
+    @Volatile private var lastPick = 0L
+    @Volatile var autoDesktop = true
+
+    /**
+     * Dials and handshakes; blocks. Throws on failure (Tls.PinRefused among them).
+     * [prepared] is a loopback socket that already has the embedded preamble. LAN dials pass null.
+     */
+    fun connect(prepared: Socket? = null) {
+        val conn = when {
+            prepared != null -> Tls.handshake(prepared, identity, Tls.SESSION_ALPN, target.pin, Tls.EMBEDDED_HANDSHAKE_MS)
+            target.plain -> Tls.connectPlain(target.host, target.port)
+            else -> Tls.connect(target.host, target.port, identity, Tls.SESSION_ALPN, target.pin)
+        }
+        macFingerprint = conn.macFingerprint
+        connectedAt = System.nanoTime()
+        socket = conn.socket
+        out = conn.socket.getOutputStream()
+        // The hello is the first message of every session connection.
+        sendJson(Kind.HELLO, Payloads.hello(appVersion, build, deviceName, scopedAudio = canListenForAudio,
+            scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
+            terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
+            scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired))
+    }
+
+    /** Starts the reader and the timers; call after [connect], with the first viewport. */
+    fun start(viewport: Map<String, Any?>) {
+        if (ended.get()) return          // refused or closed already (the hello's write can end it)
+        sendJson(Kind.VIEWPORT, viewport)
+        lastReceived = System.nanoTime()
+        Thread({ readLoop() }, "sill-reader").apply { isDaemon = true }.start()
+        try {
+            timers.scheduleAtFixedRate({ ping() }, 0, 250, TimeUnit.MILLISECONDS)
+            timers.scheduleAtFixedRate({ stats() }, 1, 1, TimeUnit.SECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return                       // it ended meanwhile; onEnded has said why
+        }
+        listener.onConnected(this)
+    }
+
+    // --- Sending ---
+
+    fun send(kind: Int, payload: ByteArray = ByteArray(0), stillAllowed: () -> Boolean = { true }) {
+        val bytes = Wire.encode(kind, payload)
+        try {
+            writer.execute {
+                if (!stillAllowed()) return@execute
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Ended.
+        }
+    }
+
+    fun sendJson(kind: Int, value: Any?) = send(kind, Json.bytes(value))
+
+    /** Ask for a fresh picture on the same live source, including a window that has gone still. */
+    fun requestKeyframe(stillNeeded: () -> Boolean) {
+        val picture = windowList ?: return
+        if (picture.active == Source.None || picture.locked == true) return
+        send(Kind.KEYFRAME_REQUEST) {
+            val live = windowList
+            !ended.get() && live != null && live.active == picture.active && live.launchID == picture.launchID &&
+                live.locked != true && stillNeeded()
+        }
+    }
+
+    /**
+     * Writes [payload] with [timestamp] as the header time, and returns only after that write
+     * has finished or the session has ended. Kind 48 packets use the capture time of the first
+     * sample. The caller releases its send window from this return, so the window counts bytes
+     * that actually went out. [send] stays asynchronous and stamps [Wire.now].
+     */
+    fun sendAt(kind: Int, payload: ByteArray, timestamp: Double, stillAllowed: () -> Boolean = { true }): Boolean {
+        if (ended.get()) return false
+        val bytes = Wire.encode(kind, payload, timestamp = timestamp)
+        val done = CountDownLatch(1)
+        val wrote = AtomicBoolean(false)
+        try {
+            writer.execute {
+                try {
+                    val sink = out
+                    if (sink != null && !ended.get() && stillAllowed()) {
+                        sink.write(bytes)
+                        sink.flush()
+                        wrote.set(true)
+                    }
+                } catch (e: IOException) {
+                    end(null, e)
+                } finally {
+                    done.countDown()
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return false
+        }
+        try {
+            done.await()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return wrote.get()
+    }
+
+    fun select(source: Source) {
+        if (!HostScope.wholeHost(windowList)) return
+        if (source != Source.None) lastPick = System.currentTimeMillis()
+        sendJson(Kind.SELECT_SOURCE, source.toJson())
+    }
+
+    fun input(event: Map<String, Any?>) {
+        if (ScopedDivider.isDrag(event)) {
+            dispatchDivider(event)
+            return
+        }
+        val list = windowList ?: return
+        if (HostScope.isScoped(list) && (list.locked == true || list.active !is Source.Window)) return
+        if (!HostScope.acceptsRemoteInput(list, event)) return
+        if (PhoneText.openTerminalComposerOnTap(list) && (event.containsKey("key") || event.containsKey("text"))) {
+            sendTerminalInput(list, listOf(event)) { true }
+            return
+        }
+        // A scoped window drops motion and button-down. Older hosts also drop anything but a
+        // vertical page. scopedScroll 1 adds continuous steps and their phase brackets.
+        if (HostScope.isScoped(list) && !ScopedPointer.exactWindow(event) &&
+            !(PictureScroll.offered(list) && PictureScroll.allowed(event))) return
+        // A scroll queued under one grant must not land on the next window, lock, or field.
+        if (PictureScroll.traffic(event)) {
+            val queued = PictureScroll.grant(list)
+            val bytes = Wire.encode(Kind.INPUT, Json.bytes(event))
+            try {
+                writer.execute {
+                    if (ended.get() || PictureScroll.stale(queued, windowList)) return@execute
+                    try {
+                        out?.write(bytes)
+                        out?.flush()
+                    } catch (e: IOException) {
+                        end(null, e)
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                // Ended.
+            }
+            return
+        }
+        sendJson(Kind.INPUT, event)
+    }
+
+    /** Exactly one click, fenced to the same window and negotiated host at the writer. */
+    fun sendScopedFieldTap(expected: WindowList, x: Double, y: Double, tapId: String): Boolean {
+        val scope = ScopedFieldTap.scope(expected) ?: return false
+        val epoch = fieldTapEpoch
+        val expiresAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ScopedFieldTap.MAX_AGE_MS)
+        fun current(): Boolean {
+            val latest = windowList ?: return false
+            return !ended.get() && fieldTapEpoch == epoch && ScopedFieldTap.scope(latest) == scope && latest.active == expected.active &&
+                latest.launchID == expected.launchID && System.nanoTime() < expiresAt
+        }
+        if (!paired || !current()) return false
+        val event = ScopedPointer.leftUp(x, y, tapId, scope) ?: return false
+        val bytes = Wire.encode(Kind.INPUT, Json.bytes(event))
+        return try {
+            writer.execute {
+                if (!current()) return@execute
+                try {
+                    val sink = out ?: return@execute
+                    sink.write(bytes)
+                    sink.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    /**
+     * Kind 205 for the divider this session's latest list still grants. The write is dropped
+     * when that launch, window, token, or rectangle changed, so a queued stroke cannot land
+     * on the next grant. The host clamps the split on its own.
+     */
+    private fun dispatchDivider(event: Map<String, Any?>) {
+        val drag = ScopedDivider.parseDrag(event) ?: return
+        val grant = ScopedDivider.grant(windowList) ?: return
+        val token = drag["token"] as? String ?: return
+        val x = drag["x"] as? Double ?: return
+        val y = drag["y"] as? Double ?: return
+        if (token != grant.token || !grant.contains(x, y) || ended.get()) return
+        val bytes = Wire.encode(Kind.SCOPED_DIVIDER_DRAG, Json.bytes(drag))
+        try {
+            writer.execute {
+                if (ended.get() || ScopedDivider.grant(windowList) != grant) return@execute
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Ended.
+        }
+    }
+
+    /**
+     * Kind 202. Refused unless this list is a scoped, unlocked, non-desktop share that still
+     * advertises [WindowList.windowPicker]. A waiting window (`none`) may. Does not select a source.
+     */
+    fun sendWindowPicker(payload: ByteArray): Boolean {
+        if (WindowPicker.readCommand(payload) == null || ended.get()) return false
+        if (!WindowPicker.canSend(windowList)) return false
+        val bytes = Wire.encode(Kind.WINDOW_PICKER, payload)
+        return try {
+            writer.execute {
+                if (ended.get()) return@execute
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    /**
+     * Kind 206 device operations require the current pinned offer. A display OPEN admits bounded
+     * input writes until its token or display grant changes, or its CLOSE is enqueued.
+     */
+    fun sendScreenSignIn(payload: ByteArray, acceptedPicture: Boolean = false): ScreenSignIn.WriteResult {
+        val frame = ScreenSignIn.parse(payload) ?: return ScreenSignIn.WriteResult.STALE_SCOPE
+        if (frame.op == ScreenSignIn.RELEASE || frame.op == ScreenSignIn.RENEW) {
+            return enqueueSignInHandoff(frame, payload)
+        }
+        if (frame.op != ScreenSignIn.OPEN && frame.op != ScreenSignIn.DATA &&
+            frame.op != ScreenSignIn.CLOSE && frame.op != ScreenSignIn.ACK) return ScreenSignIn.WriteResult.STALE_SCOPE
+        return enqueueScreenSignIn(frame, payload, pictureAck = acceptedPicture && frame.op == ScreenSignIn.ACK)
+    }
+
+    /** Takes both parts of a click or keypress in one writer job. The callback runs after flush. */
+    fun sendScreenSignInInput(pair: List<ByteArray>, written: (Boolean) -> Unit): ScreenSignIn.WriteResult {
+        if (pair.size != 2) return ScreenSignIn.WriteResult.STALE_SCOPE
+        val down = ScreenSignIn.parse(pair[0]) ?: return ScreenSignIn.WriteResult.STALE_SCOPE
+        val up = ScreenSignIn.parse(pair[1]) ?: return ScreenSignIn.WriteResult.STALE_SCOPE
+        if (down.op != ScreenSignIn.INTERACTION || up.op != ScreenSignIn.INTERACTION || down.token != up.token ||
+            !ScreenSignIn.validInteractionPair(down.data, up.data)) return ScreenSignIn.WriteResult.STALE_SCOPE
+        return enqueueScreenSignIn(down, pair[0], pair[1], written)
+    }
+
+    private fun enqueueScreenSignIn(
+        frame: ScreenSignIn.Frame,
+        payload: ByteArray,
+        release: ByteArray? = null,
+        written: ((Boolean) -> Unit)? = null,
+        pictureAck: Boolean = false,
+    ): ScreenSignIn.WriteResult {
+        if (frame.op == ScreenSignIn.CLOSE) revokeSignInInput(frame.token)
+        if (target.pin == null || target.plain || ended.get()) return ScreenSignIn.WriteResult.STALE_SCOPE
+        val input = release != null
+        val opensDisplay = frame.op == ScreenSignIn.OPEN && frame.data.isNotEmpty()
+        val opensHandoff = opensDisplay && frame.data[0].toInt() == ScreenSignIn.OPEN_HANDOFF
+        val display = input || opensDisplay || pictureAck
+        val list = windowList
+        val grant = SignInGrant(frame.token, list?.launchID)
+        if (!matchesSignInGrant(list, grant, display)) return ScreenSignIn.WriteResult.STALE_SCOPE
+        if (opensHandoff && !ScreenSignIn.allowsHandoff(list)) return ScreenSignIn.WriteResult.STALE_SCOPE
+        if (input && interactiveSignInGrant.get() != grant) return ScreenSignIn.WriteResult.STALE_SCOPE
+        if (input && !signInInteractions.tryAcquire(2)) return ScreenSignIn.WriteResult.WRITER_CAPACITY
+        if (opensDisplay) {
+            if (!interactiveSignInGrant.compareAndSet(null, grant)) return ScreenSignIn.WriteResult.STALE_SCOPE
+            if (!matchesSignInGrant(windowList, grant, display)) {
+                interactiveSignInGrant.compareAndSet(grant, null)
+                return ScreenSignIn.WriteResult.STALE_SCOPE
+            }
+        }
+        val handoff = if (opensHandoff) synchronized(signInHandoffLock) {
+            if (signInHandoff != null) {
+                interactiveSignInGrant.compareAndSet(grant, null)
+                return ScreenSignIn.WriteResult.STALE_SCOPE
+            }
+            SignInHandoff(grant).also { signInHandoff = it }
+        } else synchronized(signInHandoffLock) { signInHandoff?.takeIf { it.grant == grant } }
+        val bytes = Wire.encode(Kind.SCREEN_SIGN_IN, payload)
+        val output = if (release == null) bytes else bytes + Wire.encode(Kind.SCREEN_SIGN_IN, release)
+        return try {
+            writer.execute {
+                var flushed = false
+                try {
+                    if (ended.get() || !matchesSignInGrant(windowList, grant, display)) return@execute
+                    if (display && interactiveSignInGrant.get() != grant) return@execute
+                    if (opensHandoff && !ScreenSignIn.allowsHandoff(windowList)) return@execute
+                    val socketOutput = out ?: return@execute
+                    if (handoff != null && !synchronized(signInHandoffLock) {
+                            if (signInHandoff !== handoff || handoff.received || handoff.revoked) false
+                            else {
+                                // A host reply can arrive as soon as these bytes enter the socket.
+                                if (pictureAck) handoff.pictureAcknowledged = true
+                                true
+                            }
+                        }) return@execute
+                    socketOutput.write(output)
+                    socketOutput.flush()
+                    flushed = true
+                } catch (e: IOException) {
+                    end(null, e)
+                } finally {
+                    if (opensDisplay && !flushed) interactiveSignInGrant.compareAndSet(grant, null)
+                    if (opensHandoff && handoff != null && !flushed) forgetSignInHandoff(handoff)
+                    if (input) signInInteractions.release(2)
+                    written?.invoke(flushed)
+                }
+            }
+            ScreenSignIn.WriteResult.QUEUED
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            if (input) signInInteractions.release(2)
+            if (opensDisplay) interactiveSignInGrant.compareAndSet(grant, null)
+            if (opensHandoff && handoff != null) forgetSignInHandoff(handoff)
+            if (ended.get()) ScreenSignIn.WriteResult.STALE_SCOPE else ScreenSignIn.WriteResult.WRITER_CAPACITY
+        }
+    }
+
+    private fun matchesSignInGrant(list: WindowList?, grant: SignInGrant, display: Boolean): Boolean =
+        list?.launchID == grant.launchID && ScreenSignIn.offer(list, paired = true, live = true) == grant.token &&
+            (!display || ScreenSignIn.allowsDisplay(list))
+
+    private fun revokeSignInInput(token: String) {
+        interactiveSignInGrant.updateAndGet { current -> current?.takeUnless { it.token == token } }
+    }
+
+    /** Outside the lock offer, this exact connection only has authority to renew or release. */
+    private fun enqueueSignInHandoff(frame: ScreenSignIn.Frame, payload: ByteArray): ScreenSignIn.WriteResult {
+        if (target.pin == null || target.plain || ended.get()) return ScreenSignIn.WriteResult.STALE_SCOPE
+        val releasing = frame.op == ScreenSignIn.RELEASE
+        val handoff = synchronized(signInHandoffLock) {
+            val current = signInHandoff ?: return ScreenSignIn.WriteResult.STALE_SCOPE
+            if (current.grant.token != frame.token) return ScreenSignIn.WriteResult.STALE_SCOPE
+            if (releasing) {
+                // Fence queued renewals and any outstanding portal input before queuing RELEASE.
+                signInHandoff = null
+                revokeSignInInput(frame.token)
+            } else if (!canRenewSignInHandoff(current)) {
+                return ScreenSignIn.WriteResult.STALE_SCOPE
+            }
+            current
+        }
+        val bytes = Wire.encode(Kind.SCREEN_SIGN_IN, payload)
+        return try {
+            writer.execute {
+                if (ended.get()) return@execute
+                if (!releasing && !synchronized(signInHandoffLock) {
+                        signInHandoff === handoff && canRenewSignInHandoff(handoff)
+                    }) return@execute
+                try {
+                    val socketOutput = out ?: return@execute
+                    socketOutput.write(bytes)
+                    socketOutput.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            ScreenSignIn.WriteResult.QUEUED
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            if (ended.get()) ScreenSignIn.WriteResult.STALE_SCOPE else ScreenSignIn.WriteResult.WRITER_CAPACITY
+        }
+    }
+
+    private fun canRenewSignInHandoff(handoff: SignInHandoff): Boolean =
+        goodbye == null && handoff.received && handoff.pictureAcknowledged && !handoff.revoked &&
+            ScreenSignIn.matchesHandoffScope(windowList, handoff.grant.launchID, handoff.grant.token, handoff.unlocked)
+
+    private fun forgetSignInHandoff(handoff: SignInHandoff) = synchronized(signInHandoffLock) {
+        if (signInHandoff === handoff) signInHandoff = null
+    }
+
+    private fun observeScreenSignIn(frame: ScreenSignIn.Frame) {
+        when (frame.op) {
+            ScreenSignIn.HANDOFF, ScreenSignIn.CLOSE, ScreenSignIn.ERROR -> {
+                revokeSignInInput(frame.token)
+                synchronized(signInHandoffLock) {
+                    val handoff = signInHandoff ?: return
+                    if (handoff.grant.token != frame.token) return
+                    if (frame.op == ScreenSignIn.HANDOFF) handoff.received = true else signInHandoff = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Kind 201 `{token, text}` for the field this session's latest list still grants.
+     * The write is dropped if that grant changed before the bytes go out. Returns false when
+     * nothing was queued. Does not send Return and does not retry.
+     */
+    fun sendScopedField(payload: ByteArray, stillAllowed: () -> Boolean, onUnsent: () -> Unit): Boolean {
+        val edit = ScopedField.parseRequest(payload) ?: return false
+        val list = windowList ?: return false
+        val grant = HostScope.fieldGrant(list) ?: return false
+        if (!paired || grant.token != edit.first || ended.get() || !stillAllowed()) return false
+        val windowId = grant.windowId
+        val bytes = Wire.encode(Kind.SCOPED_FIELD_EDIT, payload)
+        return try {
+            writer.execute {
+                if (ended.get()) return@execute
+                val latest = windowList
+                val still = HostScope.fieldGrant(latest)
+                if (still?.token != edit.first || still.windowId != windowId || latest?.launchID != list.launchID) return@execute
+                if (!stillAllowed()) return@execute onUnsent()
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    fun sendInlineField(edit: InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit): Boolean {
+        val list = windowList
+        val window = list?.active as? Source.Window ?: return false
+        val grant = HostScope.inlineGrant(list) ?: return false
+        val backspace = edit.backspace
+        if (backspace != null && (!paired ||
+                grant.backspace != InlineField.BACKSPACE_GENERATION || backspace !in 1..InlineField.MAX_BACKSPACE)) return false
+        val submit = edit.submit == true
+        if (submit && (!paired || grant.submit != InlineField.SUBMIT_GENERATION || grant.multiline)) return false
+        if (ended.get() || !stillAllowed() || grant.token != edit.token || grant.revision > edit.revision ||
+            edit.revision !in 0 until Long.MAX_VALUE || !InlineField.validText(edit.text)) return false
+        val bytes = Wire.encode(Kind.INLINE_FIELD_EDIT, edit.wire())
+        return try {
+            writer.execute {
+                val latest = windowList
+                val still = HostScope.inlineGrant(latest)
+                // The list can lag the applied ack. It may never be ahead of this request.
+                if (ended.get() || latest?.active != window || latest.launchID != list.launchID ||
+                    still == null || still.token != grant.token || still.revision > edit.revision ||
+                    (backspace != null && still.backspace != InlineField.BACKSPACE_GENERATION) ||
+                    (submit && (still.submit != InlineField.SUBMIT_GENERATION || still.multiline))) return@execute
+                if (!stillAllowed()) return@execute onUnsent()
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    /** Writes one terminal IME operation in order, only while its input and window grants live. */
+    fun sendTerminalInput(expected: WindowList, events: List<Map<String, Any?>>, stillAllowed: () -> Boolean): Boolean {
+        val epoch = terminalGrantEpoch
+        val extrasEpoch = terminalExtrasEpoch
+        val requiresExtras = events.any { it.containsKey("terminalShortcut") || TerminalShortcut.isExtraControlKey(it) }
+        fun current(): Boolean {
+            val live = windowList ?: return false
+            return !ended.get() && terminalGrantEpoch == epoch && live.active == expected.active &&
+                live.launchID == expected.launchID && PhoneText.openTerminalComposerOnTap(live) &&
+                (!requiresExtras || terminalExtrasEpoch == extrasEpoch) &&
+                events.all { HostScope.acceptsRemoteInput(live, it) } && stillAllowed()
+        }
+        if (!paired || !PhoneText.openTerminalComposerOnTap(expected) || events.isEmpty() ||
+            !events.all { HostScope.acceptsRemoteInput(expected, it) } || !current()) return false
+        val frames = events.map { Wire.encode(Kind.INPUT, Json.bytes(it)) }
+        return try {
+            writer.execute {
+                if (!current()) return@execute
+                try {
+                    val sink = out ?: return@execute
+                    frames.forEach { sink.write(it) }
+                    sink.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    fun listenForScopedAudio(grant: String, subscription: String, enabled: Boolean, stillEnabled: () -> Boolean = { true }): Boolean {
+        if (!canListenForAudio || ended.get() || !ScopedField.validToken(grant) || !ScopedField.validToken(subscription)) return false
+        if (enabled && AudioPlaybackWire.grant(windowList) != grant) return false
+        val payload = mapOf("grant" to grant, "listen" to enabled, "subscription" to subscription)
+        return try {
+            writer.execute {
+                if (ended.get() || (enabled && (AudioPlaybackWire.grant(windowList) != grant || !stillEnabled()))) return@execute
+                try {
+                    out?.write(Wire.encodeJson(Kind.SCOPED_AUDIO_LISTEN, payload))
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    fun viewport(v: Map<String, Any?>) = sendJson(Kind.VIEWPORT, v)
+
+    fun launchApp(bundleID: String) {
+        if (!HostScope.wholeHost(windowList)) return
+        lastPick = System.currentTimeMillis()
+        sendJson(Kind.LAUNCH_APP, Payloads.launchApp(bundleID))
+    }
+
+    fun windowCommand(id: Long, action: String) {
+        if (!HostScope.wholeHost(windowList)) return
+        sendJson(Kind.WINDOW_COMMAND, Payloads.windowCommand(id, action))
+    }
+
+    fun close() = end(null, null)
+
+    val isEnded get() = ended.get()
+
+    // --- Receiving ---
+
+    private fun readLoop() {
+        try {
+            val s = socket ?: return
+            val reader = MessageReader(s.getInputStream()) { lastReceived = System.nanoTime() }
+            while (!ended.get()) {
+                val m = reader.next() ?: break
+                handle(m)
+            }
+            end(goodbye, if (goodbye == null && !ended.get()) IOException("The Mac closed the connection.") else null)
+        } catch (e: Exception) {
+            end(goodbye, if (goodbye != null) null else e)
+        }
+    }
+
+    private fun handle(m: Message) {
+        when (m.kind) {
+            Kind.FRAME -> {
+                synchronized(statsLock) {
+                    framesThisSecond++
+                    val age = ((Wire.now() - m.timestamp) * 1000).toInt()
+                    if (age in 0..60_000) frameAges.add(age)
+                }
+                listener.onFrame(m.payload, m.isKeyframe, m.timestamp)
+            }
+            Kind.PARAMETER_SETS -> ParameterSets.decode(m.payload)?.let { listener.onParameterSets(it) }
+            Kind.WINDOW_LIST -> {
+                val list = WindowList.parse(m.payload)
+                val inline = list?.inlineField
+                if (list != null) {
+                    onWindowList(if (!paired && inline != null && (inline.backspace != null || inline.literalInput != null)) {
+                        list.copy(inlineField = inline.copy(backspace = null, replaces = null, literalInput = null))
+                    } else list)
+                } else listener.onAudioFence()
+            }
+            Kind.THUMBNAIL -> ImageBlob.thumbnail(m.payload)?.let { listener.onThumbnail(it.first, it.second) }
+            Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
+            Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->
+                listener.onAppList(l.mapNotNull { e ->
+                    @Suppress("UNCHECKED_CAST") val a = e as? Map<String, Any?> ?: return@mapNotNull null
+                    AppInfo(a.str("name") ?: return@mapNotNull null, a.str("bundleID") ?: return@mapNotNull null)
+                })
+            }
+            Kind.PONG -> {
+                if (m.payload.size == 8) {
+                    val sent = ByteBuffer.wrap(m.payload).double
+                    val rtt = ((System.nanoTime() / 1e9 - sent) * 1000).toInt()
+                    if (rtt in 0..60_000) synchronized(statsLock) { rtts.add(rtt); rttMs = rtt }
+                }
+                listener.onPong(m.payload)
+            }
+            Kind.HOST_SETTINGS -> Json.parseObject(m.payload)?.let { listener.onHostSettings(it) }
+            Kind.GOODBYE -> {
+                goodbye = Goodbye.parse(m.payload) ?: Goodbye("unknown", null, null, false)
+                listener.onAudioFence()
+            }
+            Kind.AUDIO -> if (canListenForAudio && goodbye == null) listener.onAudio(m.payload)
+            Kind.CLIPBOARD -> listener.onClipboard(m.payload)
+            Kind.MAC_MENU -> listener.onMacMenu(m.payload)
+            Kind.SCOPED_FIELD_EDIT -> listener.onScopedFieldEdit(m.payload)
+            Kind.INLINE_FIELD_EDIT -> InlineField.parseAck(m.payload)?.let(listener::onInlineFieldEdit)
+            Kind.SCREEN_SIGN_IN -> {
+                if (target.pin == null || target.plain) return
+                when (m.payload.firstOrNull()?.toInt()) {
+                    ScreenSignIn.HANDOFF, ScreenSignIn.CLOSE, ScreenSignIn.ERROR ->
+                        ScreenSignIn.parse(m.payload)?.let(::observeScreenSignIn)
+                }
+                listener.onScreenSignIn(m.payload)
+            }
+            else -> listener.onOther(m.kind, m.payload)
+        }
+    }
+
+    private fun onWindowList(received: WindowList) {
+        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null) else received
+        val previous = windowList
+        if (previous?.active != list.active || previous.launchID != list.launchID ||
+            ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
+        if (previous?.active != list.active || previous.launchID != list.launchID ||
+            PhoneText.openTerminalComposerOnTap(previous) != PhoneText.openTerminalComposerOnTap(list)) {
+            ++terminalGrantEpoch
+        }
+        if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) ++terminalExtrasEpoch
+        windowList = list
+        interactiveSignInGrant.updateAndGet { grant ->
+            grant?.takeIf { matchesSignInGrant(list, it, display = true) }
+        }
+        synchronized(signInHandoffLock) {
+            signInHandoff?.let { handoff ->
+                if (!ScreenSignIn.matchesHandoffScope(list, handoff.grant.launchID, handoff.grant.token, handoff.unlocked)) {
+                    handoff.revoked = true
+                } else if (list.locked != true) {
+                    handoff.unlocked = true
+                }
+            }
+        }
+        listener.onWindowList(list)
+        if (!HostScope.autoDesktop(list, autoDesktop)) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoDesktop < 10_000) return
+        if (previous?.active is Source.Window) {
+            // A watched window closed: give the person 2 s to pick something else.
+            val pickBefore = lastPick
+            if (!ended.get()) try { timers.schedule({
+                if (windowList?.active == Source.None && lastPick == pickBefore && !ended.get()) {
+                    lastAutoDesktop = System.currentTimeMillis()
+                    sendJson(Kind.SELECT_SOURCE, Source.Desktop.toJson())
+                }
+            }, 2, TimeUnit.SECONDS) } catch (_: java.util.concurrent.RejectedExecutionException) {}
+        } else {
+            lastAutoDesktop = now
+            sendJson(Kind.SELECT_SOURCE, Source.Desktop.toJson())
+        }
+    }
+
+    // --- Timers ---
+
+    private fun ping() {
+        if (ended.get()) return
+        val silentFor = (System.nanoTime() - lastReceived) / 1_000_000
+        val limit = maxOf(6000L, 4L * worstRtt)
+        if (silentFor > limit) {
+            end(null, IOException("The Mac stopped answering."))
+            return
+        }
+        val b = ByteBuffer.allocate(8).putDouble(System.nanoTime() / 1e9).array()
+        send(Kind.PING, b)
+    }
+
+    private fun stats() {
+        if (ended.get()) return
+        val fps: Int; val age: Int; val ageMax: Int; val rtt: Int; val rttMax: Int
+        synchronized(statsLock) {
+            fps = framesThisSecond
+            framesThisSecond = 0
+            age = median(frameAges); ageMax = frameAges.maxOrNull() ?: -1
+            rtt = median(rtts); rttMax = rtts.maxOrNull() ?: -1
+            if (rttMax > 0) worstRtt = rttMax
+            frameAges.clear(); rtts.clear()
+        }
+        lastFps = fps
+        sendJson(Kind.CLIENT_STATS, Payloads.clientStats(fps, age, rtt, deviceName, ageMax, rttMax))
+    }
+
+    private fun median(l: List<Int>): Int = if (l.isEmpty()) -1 else l.sorted()[l.size / 2]
+
+    private fun end(bye: Goodbye?, error: Throwable?) {
+        if (!ended.compareAndSet(false, true)) return
+        interactiveSignInGrant.set(null)
+        synchronized(signInHandoffLock) { signInHandoff = null }
+        timers.shutdownNow()
+        writer.shutdown()
+        try { socket?.close() } catch (_: Exception) {}
+        val said = bye ?: goodbye
+        // In TLS 1.3 the device's handshake completes before the Mac has judged its key, so a Mac
+        // that no longer trusts this device answers the first read with an alert. A pinned session
+        // that dies that way before its first window list was refused, not lost: never redial it.
+        // On the device's side that is a TLS alert, or a broken pipe or reset on the hello's write.
+        val early = (System.nanoTime() - connectedAt) < 3_000_000_000L
+        val refused = said == null && windowList == null && target.pin != null && !target.plain &&
+            (error is javax.net.ssl.SSLException || (early && error is IOException))
+        listener.onEnded(said, if (said != null) null else if (refused) Refused(error) else error)
+    }
+
+    /** The Mac refused this device's key (removed, or it was set up again): pair again. */
+    class Refused(cause: Throwable) : IOException("The Mac refused this device's key.", cause)
+}

@@ -1,0 +1,730 @@
+package sill.protocol
+
+import java.util.Base64
+
+/**
+ * Kind 202, device to host, and the phone's memory of one window choice.
+ *
+ * The Mac publishes [WindowList.windowPicker] only to a paired session. A paired device asks with
+ * `{"action":"request"}` and the host answers `ready` without another approval. A later page is
+ * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
+ * list on screen. A choose is `{"action":"choose","offer":…,"id":…}`. This phone does not pick a
+ * window with selectSource, and it does not reuse an offer after the list moves on. Success is a
+ * later scoped stream, not the choose itself.
+ *
+ * Kind 203 (inline text) is a different owner's messages. This type does not send it.
+ */
+object WindowPicker {
+    const val VERSION = 1
+    const val MAX_CHOICES = 48
+    /** A ready list may name this many pages. Page indexes are 0-based. */
+    const val MAX_PAGES = 32
+    const val MAX_APP = 128
+    const val MAX_TITLE = 256
+    /** Host cap for the optional choice detail (`WindowPickerState.maxDetail`). */
+    const val MAX_DETAIL = 32
+    const val MAX_PAYLOAD = 512
+    private const val ICON_VERSION = 1L
+    private const val ICON_PIXELS = 56
+    private const val MAX_ICON_BYTES = 13 * 1024
+    private const val MAX_ENCODED_ICON_BYTES = ((MAX_ICON_BYTES + 2) / 3) * 4
+    // PNG signature, IHDR length and chunk type, then width and height.
+    private val iconHeader = byteArrayOf(
+        -119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, ICON_PIXELS.toByte(), 0, 0, 0, ICON_PIXELS.toByte(),
+    )
+    const val APP_KIND = "app"
+    const val WINDOW_KIND = "window"
+    const val PENDING_MS = 60_000L
+    const val READY_MS = 120_000L
+    const val DENIED_MS = 3_000L
+    const val HANDOFF_MS = 20_000L
+    /** From the tap until the new window is granted, including any reconnect. */
+    const val GRANT_MS = 20_000L
+    const val REQUEST_SPACING_MS = 3_000L
+
+    const val SWITCHING = "Switching window…"
+    /** A waiting choose was queued. The picture is not up yet. */
+    const val OPENING = "Opening app…"
+    /** The choose never joined the send queue. The offer stays consumed; nothing is sent again. */
+    const val NOT_SENT = "That choice didn’t leave this phone."
+    /** A waiting choose got no window before the grant ran out. Nothing is sent again. */
+    const val TIMED_OUT = "The Mac didn’t open that app."
+    const val PENDING_TEXT = "Loading apps…"
+    const val DENIED_TEXT = "The Mac didn’t provide its app list. Try again."
+    const val EMPTY_TEXT = "Open an app window on the Mac, then try again."
+    const val BUSY_TEXT = "The connection is busy. Try again."
+
+    enum class Phase { AVAILABLE, PENDING, READY, DENIED }
+
+    data class Choice(
+        val id: String,
+        val app: String,
+        val title: String,
+        val appID: String? = null,
+        val kind: String? = null,
+        /** Optional host state. Absent on a name-only fallback and on a window that is on screen. */
+        val detail: String? = null,
+        /** One icon on the first choice of the app on this page. */
+        val iconPNG: String? = null,
+    ) {
+        /** The native row. The id stays off the screen; it is not a window id. */
+        fun row(): String = when {
+            app.isEmpty() && title.isEmpty() -> "Window"
+            title.isEmpty() || title == app -> app.ifEmpty { title }
+            app.isEmpty() -> title
+            else -> "$app — $title"
+        }
+
+        /**
+         * Title of one window inside an app. A real window keeps the host title, including a document
+         * literally named "No open window". An app-only row has no window title: the legacy fallback
+         * labels are not documents.
+         */
+        fun rowTitle(): String = when {
+            kind == APP_KIND && (title.isEmpty() || title == NO_WINDOW || title == HIDDEN_LABEL) ->
+                app.ifEmpty { "Open App" }
+            title.isEmpty() -> UNTITLED
+            else -> title
+        }
+
+        /**
+         * Second line under an app name for this one choice.
+         *
+         * A name-only row (`kind` app, no truthful detail) gets nothing: not "Untitled Window" and not
+         * the legacy "No open window" label. Hidden stays "Hidden", because that does not depend on
+         * window inventory. A window keeps its exact title when that title adds something to the app name.
+         */
+        fun controlDetail(appName: String): String? {
+            if (kind == APP_KIND) {
+                if (detail == HIDDEN_DETAIL || title == HIDDEN_LABEL) {
+                    return HIDDEN_DETAIL.takeUnless { it == appName }
+                }
+                return null
+            }
+            if (title.isEmpty()) {
+                if (detail == MINIMIZED) return MINIMIZED
+                return UNTITLED.takeUnless { appName == "Mac App" }
+            }
+            if (title == appName) {
+                return detail?.takeUnless { it.isEmpty() || it == title || it == NO_WINDOW }
+            }
+            return title
+        }
+    }
+
+    /** One running app. [key] is the process id when the host sent one, otherwise the app name. */
+    data class AppGroup(val key: String, val name: String, val windows: List<Choice>) {
+        val iconPNG: String? get() = windows.firstNotNullOfOrNull(Choice::iconPNG)
+    }
+
+    data class Advertised(
+        val phase: Phase,
+        val offer: String?,
+        val choices: List<Choice>,
+        val page: Int = 0,
+        val pageCount: Int = 1,
+        val note: String? = null,
+        val supportsIcons: Boolean = false,
+    )
+
+    /** A version-1 advertisement, or null when the key is absent or not this version. */
+    fun parse(raw: Map<String, Any?>?): Advertised? {
+        if (raw == null) return null
+        if (raw.long("version")?.toInt() != VERSION) return null
+        val phase = when (raw.str("state")) {
+            "available" -> Phase.AVAILABLE
+            "pending" -> Phase.PENDING
+            "ready" -> Phase.READY
+            "denied" -> Phase.DENIED
+            else -> return null
+        }
+        val supportsIcons = raw["icons"] == ICON_VERSION
+        if (phase != Phase.READY) {
+            val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
+            return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons)
+        }
+        return ready(raw, supportsIcons) ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons)
+    }
+
+    fun requestBody(icons: Boolean = false): ByteArray {
+        val body = linkedMapOf<String, Any?>("action" to "request")
+        if (icons) body["icons"] = true
+        return Json.bytes(body)
+    }
+
+    /**
+     * A different page of the list still on screen. [offer] is that list's token, not a saved one.
+     * Page is 0-based. The first request uses [requestBody] and carries neither field.
+     */
+    fun requestPageBody(page: Int, offer: String): ByteArray? {
+        if (page < 0 || page >= MAX_PAGES || !ScopedField.validToken(offer)) return null
+        val bytes = Json.bytes(linkedMapOf("action" to "request", "page" to page, "offer" to offer))
+        return if (bytes.size <= MAX_PAYLOAD) bytes else null
+    }
+
+    fun chooseBody(offer: String, id: String): ByteArray? {
+        if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) return null
+        val bytes = Json.bytes(linkedMapOf("action" to "choose", "offer" to offer, "id" to id))
+        return if (bytes.size <= MAX_PAYLOAD) bytes else null
+    }
+
+    /** The command this phone is about to send, or null when the bytes are not a kind 202 body. */
+    fun readCommand(payload: ByteArray): String? {
+        if (payload.size > MAX_PAYLOAD) return null
+        val m = Json.parseObject(payload) ?: return null
+        return when (m.str("action")) {
+            "request" -> when {
+                "icons" in m && m.bool("icons") == null -> null
+                "page" !in m && "offer" !in m -> "request"
+                "page" in m && "offer" in m -> {
+                    val page = intField(m, "page") ?: return null
+                    val offer = m.str("offer") ?: return null
+                    if (page < 0 || page >= MAX_PAGES || !ScopedField.validToken(offer)) null else "request"
+                }
+                else -> null
+            }
+            "choose" -> {
+                val offer = m.str("offer") ?: return null
+                val id = m.str("id") ?: return null
+                if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
+            }
+            else -> null
+        }
+    }
+
+    private fun ready(raw: Map<String, Any?>, supportsIcons: Boolean): Advertised? {
+        val offer = raw.str("offer") ?: return null
+        if (!ScopedField.validToken(offer)) return null
+        val listed = raw.list("choices") ?: return null
+        if (listed.size > MAX_CHOICES) return null
+        val choices = ArrayList<Choice>(listed.size)
+        for (entry in listed) {
+            @Suppress("UNCHECKED_CAST") val row = entry as? Map<String, Any?> ?: return null
+            val id = row.str("id") ?: return null
+            val app = row.str("app") ?: return null
+            val title = row.str("title") ?: return null
+            val cleanApp = cleanLabel(app, MAX_APP) ?: return null
+            val cleanTitle = cleanLabel(title, MAX_TITLE) ?: return null
+            if (!ScopedField.validToken(id) || choices.any { it.id == id }) return null
+            choices.add(Choice(
+                id, cleanApp, cleanTitle,
+                marker(row.str("appID"), 256),
+                marker(row.str("kind"), 64),
+                detail = row.str("detail")?.let { cleanLabel(it, MAX_DETAIL) }?.takeIf { it.isNotEmpty() },
+                iconPNG = row.str("iconPNG")?.takeIf {
+                    supportsIcons && it.length <= MAX_ENCODED_ICON_BYTES
+                },
+            ))
+        }
+        val page = if ("page" in raw) intField(raw, "page") ?: return null else 0
+        val pageCount = if ("pageCount" in raw) intField(raw, "pageCount") ?: return null else 1
+        if (page < 0 || pageCount < 1 || page >= pageCount || pageCount > MAX_PAGES) return null
+        return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons)
+    }
+
+    /** Refuse oversized or differently sized images before handing bytes to the bitmap decoder. */
+    fun iconPng(encoded: String?): ByteArray? {
+        if (encoded == null || encoded.length > MAX_ENCODED_ICON_BYTES) return null
+        val bytes = try {
+            Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (bytes.size !in iconHeader.size..MAX_ICON_BYTES || iconHeader.indices.any { bytes[it] != iconHeader[it] }) {
+            return null
+        }
+        return bytes
+    }
+
+    /**
+     * Running apps. A host that sends [Choice.appID] is grouped by that process. Rows without one,
+     * and a whole list from an older host, group by the app name.
+     */
+    fun groups(choices: List<Choice>): List<AppGroup> {
+        val byProcess = choices.any { !it.appID.isNullOrEmpty() }
+        val ordered = LinkedHashMap<String, MutableList<Choice>>()
+        for (choice in choices) {
+            val key = if (byProcess && !choice.appID.isNullOrEmpty()) "id:${choice.appID}" else "name:${choice.app}"
+            ordered.getOrPut(key) { ArrayList() }.add(choice)
+        }
+        return ordered.map { (key, windows) ->
+            val name = windows.firstNotNullOfOrNull { it.app.takeIf { app -> app.isNotEmpty() } } ?: "Mac App"
+            AppGroup(key, name, windows)
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+
+    /**
+     * Subtitle of one app row. Several windows stay a count. One window uses [Choice.controlDetail].
+     * The row title is the app name; this never replaces it.
+     */
+    fun rowDetail(group: AppGroup): String? = when (group.windows.size) {
+        1 -> group.windows[0].controlDetail(group.name)
+        else -> "${group.windows.size} windows"
+    }
+
+    private fun intField(raw: Map<String, Any?>, key: String): Int? = when (val v = raw[key]) {
+        is Long -> v.takeIf { it in 0..MAX_PAGES.toLong() }?.toInt()
+        is Double -> v.takeIf { v >= 0 && v <= MAX_PAGES && v % 1.0 == 0.0 }?.toInt()
+        else -> null
+    }
+
+    /** A process id or kind. Whitespace and control characters drop the marker, not the row. */
+    private fun marker(raw: String?, max: Int): String? {
+        if (raw.isNullOrEmpty() || raw.codePointCount(0, raw.length) > max) return null
+        var i = 0
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            if (dropped(cp) || Character.isWhitespace(cp)) return null
+            i += Character.charCount(cp)
+        }
+        return raw
+    }
+
+    /**
+     * A window label the host capped by Unicode scalar, not UTF-16 unit. Bidirectional and other
+     * line-breaking controls are removed so the row cannot be reordered. Too many scalars is not a
+     * label: the ready list is dropped rather than cut in the phone.
+     */
+    internal fun cleanLabel(raw: String, max: Int): String? {
+        if (raw.codePointCount(0, raw.length) > max) return null
+        val kept = StringBuilder()
+        var i = 0
+        var space = false
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            i += Character.charCount(cp)
+            if (cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x2028 || cp == 0x2029 ||
+                Character.isWhitespace(cp)) {
+                space = kept.isNotEmpty()
+                continue
+            }
+            if (dropped(cp)) continue
+            if (space) {
+                kept.append(' ')
+                space = false
+            }
+            kept.appendCodePoint(cp)
+        }
+        var end = kept.length
+        while (end > 0 && kept[end - 1] == ' ') end--
+        return kept.substring(0, end)
+    }
+
+    private const val HIDDEN_DETAIL = "Hidden"
+    private const val HIDDEN_LABEL = "Hidden app"
+    private const val NO_WINDOW = "No open window"
+    private const val MINIMIZED = "Minimized"
+    private const val UNTITLED = "Untitled Window"
+
+    private fun dropped(cp: Int): Boolean = cp < 0x20 || cp == 0x7F || cp in 0x80..0x9F ||
+        cp in 0x200B..0x200C || cp == 0x200E || cp == 0x200F || cp == 0xFEFF ||
+        cp in 0x202A..0x202E || cp in 0x2060..0x2064 || cp in 0x2066..0x2069
+
+    /** Kind 202 is only for a scoped, unlocked share that is not the Desktop. A waiting `.none` counts. */
+    fun canSend(list: WindowList?): Boolean = list != null && list.windowPicker != null && list.locked != true &&
+        list.scopedWindow == true && list.active !is Source.Desktop
+}
+
+/**
+ * What this phone remembers between window lists.
+ *
+ * Times are supplied by the caller. Pending lasts 60s, a ready list 120s, a denial 10s, and the
+ * reserved window 20s after the Mac says `windowSwitch`. Any other goodbye, a dropped socket
+ * before that goodbye, or [cancel] leaves nothing to reconnect for.
+ */
+class WindowChoice {
+    data class Pin(val macID: String, val launchID: String?)
+
+    sealed class Ending {
+        data class Switch(val pin: Pin, val untilMs: Long) : Ending()
+        data class RetrySame(val pin: Pin, val untilMs: Long) : Ending()
+        object Stop : Ending()
+        object Continue : Ending()
+    }
+
+    enum class Arrival { IGNORED, CONFIRMED, FOREIGN, EXPIRED }
+
+    var handoffPin: Pin? = null
+        private set
+    var switchingUntil: Long = 0L
+        private set
+    /** True only after a scoped window is confirmed for this choose. The choose itself does not set it. */
+    var succeeded: Boolean = false
+        private set
+
+    private var advertised: WindowPicker.Advertised? = null
+    private var paired = false
+    private var locked = false
+    private var macID: String? = null
+    private var launchID: String? = null
+    private var activeWindow = false
+    private var phaseAt = 0L
+    private var deniedUntil = 0L
+    private var requestHoldUntil = 0L
+    private var seenOffer: String? = null
+    private var sent: Sent? = null
+    private var latched = Arrival.IGNORED
+
+    private data class Sent(val pin: Pin, val offer: String, val id: String, val waiting: Boolean, val at: Long)
+
+    val offered: Boolean
+        get() = paired && !locked && advertised != null && sent == null && handoffPin == null
+
+    /** A choice was queued on this socket and the Mac has yet to act on it. */
+    val opening: Boolean
+        get() = sent != null
+
+    /**
+     * Phone-local text for a choose that never left, or that waited out its grant.
+     * The host's [denialNote] is a different string and is not stored here.
+     */
+    var localNote: String? = null
+        private set
+
+    val denialNote: String? get() = advertised?.note
+
+    /** The waiting screen has been seen. Does not request or choose again. */
+    fun acknowledgeNotice() {
+        localNote = null
+    }
+
+    fun phase(now: Long): WindowPicker.Phase? {
+        if (!offered) return null
+        val ad = advertised ?: return null
+        if (now < deniedUntil && ad.phase != WindowPicker.Phase.READY && ad.phase != WindowPicker.Phase.PENDING) {
+            return WindowPicker.Phase.DENIED
+        }
+        return when (ad.phase) {
+            WindowPicker.Phase.PENDING -> when {
+                now - phaseAt >= WindowPicker.PENDING_MS + WindowPicker.DENIED_MS -> WindowPicker.Phase.AVAILABLE
+                now - phaseAt >= WindowPicker.PENDING_MS -> WindowPicker.Phase.DENIED
+                else -> WindowPicker.Phase.PENDING
+            }
+            WindowPicker.Phase.READY ->
+                if (now - phaseAt >= WindowPicker.READY_MS) WindowPicker.Phase.AVAILABLE else WindowPicker.Phase.READY
+            WindowPicker.Phase.DENIED ->
+                if (now < deniedUntil) WindowPicker.Phase.DENIED else WindowPicker.Phase.AVAILABLE
+            WindowPicker.Phase.AVAILABLE -> WindowPicker.Phase.AVAILABLE
+        }
+    }
+
+    fun choices(now: Long): List<WindowPicker.Choice> =
+        if (phase(now) == WindowPicker.Phase.READY) advertised?.choices.orEmpty() else emptyList()
+
+    fun page(now: Long): Int = if (phase(now) == WindowPicker.Phase.READY) advertised?.page ?: 0 else 0
+
+    fun pageCount(now: Long): Int = if (phase(now) == WindowPicker.Phase.READY) advertised?.pageCount ?: 1 else 1
+
+    /** The offer on screen now. A page request has to echo this token, not an older one. */
+    fun offer(now: Long): String? = if (phase(now) == WindowPicker.Phase.READY) advertised?.offer else null
+
+    var requestedPage: Int? = null
+        private set
+
+    /**
+     * Takes the latest list. Returns true when an open choice list must close.
+     *
+     * A choose made while a window is already up ignores later ready lists on that socket: the Mac
+     * retires it. A choose made from the waiting `.none` list stays on the socket. Denial, or the
+     * picker key disappearing, ends either one immediately. An active window on that same list
+     * confirms it. `available` and `pending` on a waiting list do not.
+     */
+    fun observe(list: WindowList?, now: Long, isPaired: Boolean, id: String?): Boolean {
+        paired = isPaired && !id.isNullOrBlank()
+        locked = list?.locked == true
+        if (paired) macID = id
+        if (list == null) return advertised != null || sent != null
+        val eligible = pickerEligible(list)
+        val choice = sent
+        if (choice != null && choice.waiting && !sameStream(list, choice.pin, id)) {
+            endSelection(list, now)
+            return true
+        }
+        if (choice != null && choice.waiting && eligible && list.active is Source.Window &&
+            sameStream(list, choice.pin, id)) {
+            sent = null
+            succeeded = true
+            localNote = null
+            activeWindow = true
+            launchID = list.launchID
+            if (list.windowPicker != null) applyIncoming(list.windowPicker, now) else {
+                advertised = null
+                seenOffer = null
+            }
+            latched = Arrival.CONFIRMED
+            return true
+        }
+        if (choice != null && selectionEnded(list, eligible)) {
+            endSelection(list, now)
+            return true
+        }
+        if (choice != null) {
+            if (grantExpired(now) && eligible && list.windowPicker != null) applyIncoming(list.windowPicker, now)
+            return true
+        }
+        launchID = list.launchID
+        activeWindow = eligible && list.active is Source.Window
+        if (!eligible) {
+            val close = advertised != null || locked
+            advertised = null
+            seenOffer = null
+            return close
+        }
+        if (list.windowPicker == null &&
+            (advertised?.phase == WindowPicker.Phase.PENDING || advertised?.phase == WindowPicker.Phase.READY)) {
+            advertised = null
+            seenOffer = null
+            latched = Arrival.EXPIRED
+            return true
+        }
+        return applyIncoming(list.windowPicker, now)
+    }
+
+    fun request(now: Long): ByteArray? {
+        val current = phase(now) ?: return null
+        val reload = current == WindowPicker.Phase.AVAILABLE ||
+            (current == WindowPicker.Phase.READY && choices(now).isEmpty())
+        if (!reload || now < requestHoldUntil) return null
+        localNote = null
+        requestHoldUntil = now + WindowPicker.REQUEST_SPACING_MS
+        val supportsIcons = advertised?.supportsIcons == true
+        advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(), supportsIcons = supportsIcons)
+        seenOffer = null
+        phaseAt = now
+        requestedPage = null
+        return WindowPicker.requestBody(icons = supportsIcons)
+    }
+
+    /**
+     * Asks for another page of the list still on screen. Refuses a token that is not the current
+     * offer, a page outside that list, and the page already shown.
+     */
+    fun requestPage(page: Int, offer: String, now: Long): ByteArray? {
+        if (phase(now) != WindowPicker.Phase.READY) return null
+        val current = advertised?.offer ?: return null
+        if (offer != current || !ScopedField.validToken(current)) return null
+        val count = advertised?.pageCount ?: return null
+        val showing = advertised?.page ?: return null
+        if (page < 0 || page >= count || page == showing) return null
+        if (requestedPage != null) return null
+        val body = WindowPicker.requestPageBody(page, current) ?: return null
+        requestedPage = page
+        return body
+    }
+
+    /** The page request never left the phone. The list on screen stays. */
+    fun abandonPage() {
+        requestedPage = null
+    }
+
+    /** Consumes the offer. Null when [id] is not one of the current exact choices. */
+    fun choose(id: String, now: Long): ByteArray? {
+        if (phase(now) != WindowPicker.Phase.READY) return null
+        val offer = advertised?.offer ?: return null
+        if (choices(now).none { it.id == id }) return null
+        val mac = macID ?: return null
+        val body = WindowPicker.chooseBody(offer, id) ?: return null
+        localNote = null
+        sent = Sent(Pin(mac, launchID), offer, id, waiting = !activeWindow, at = now)
+        advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
+            supportsIcons = advertised?.supportsIcons == true)
+        seenOffer = null
+        requestedPage = null
+        succeeded = false
+        return body
+    }
+
+    /** The local pending request never left the phone. The spacing hold stays. */
+    fun abandonRequest() {
+        if (sent != null || advertised?.phase != WindowPicker.Phase.PENDING) return
+        advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
+            supportsIcons = advertised?.supportsIcons == true)
+        phaseAt = 0L
+    }
+
+    /** The choose never left the phone. The offer stays consumed until the next list. Nothing is sent again. */
+    fun releaseUnsent() {
+        if (sent == null) return
+        sent = null
+        succeeded = false
+        localNote = WindowPicker.NOT_SENT
+    }
+
+    fun onGoodbye(reason: String?, now: Long): Ending {
+        if (reason == Goodbye.WINDOW_SWITCH && sent != null) {
+            val choice = sent ?: return Ending.Stop
+            val deadline = choice.at + WindowPicker.GRANT_MS
+            if (now >= deadline) {
+                cancel()
+                return Ending.Stop
+            }
+            val pin = choice.pin
+            sent = null
+            handoffPin = pin
+            switchingUntil = minOf(deadline, now + WindowPicker.HANDOFF_MS)
+            succeeded = false
+            return Ending.Switch(pin, switchingUntil)
+        }
+        if (sent != null || handoffPin != null || reason == Goodbye.WINDOW_SWITCH) {
+            cancel()
+            return Ending.Stop
+        }
+        return Ending.Continue
+    }
+
+    /**
+     * A socket that closed with no goodbye. A choose still waiting for `windowSwitch` stops.
+     * A handoff already under way may dial the same Mac again until its 20s run out.
+     */
+    fun onSocketFailure(now: Long): Ending {
+        if (sent != null) {
+            cancel()
+            return Ending.Stop
+        }
+        val pin = handoffPin ?: return Ending.Continue
+        if (now >= switchingUntil) {
+            cancel()
+            return Ending.Stop
+        }
+        return Ending.RetrySame(pin, switchingUntil)
+    }
+
+    fun noteStream(list: WindowList, macID: String?, now: Long): Arrival {
+        val choice = sent?.takeIf { it.waiting }
+        if (choice != null && pickerEligible(list) && list.active is Source.Window &&
+            sameStream(list, choice.pin, macID)) {
+            sent = null
+            succeeded = true
+            localNote = null
+            activeWindow = true
+            launchID = list.launchID
+            if (list.windowPicker != null) applyIncoming(list.windowPicker, now)
+            return Arrival.CONFIRMED
+        }
+        if (latched == Arrival.CONFIRMED || latched == Arrival.EXPIRED) {
+            val arrived = latched
+            latched = Arrival.IGNORED
+            return arrived
+        }
+        val pin = handoffPin ?: return Arrival.IGNORED
+        if (now >= switchingUntil || macID == null || macID != pin.macID || list.launchID != pin.launchID ||
+            list.scopedWindow != true || list.locked == true || list.active is Source.Desktop) {
+            handoffPin = null
+            switchingUntil = 0L
+            return Arrival.FOREIGN
+        }
+        if (list.active is Source.Window) {
+            handoffPin = null
+            switchingUntil = 0L
+            succeeded = true
+            activeWindow = true
+            return Arrival.CONFIRMED
+        }
+        if (list.windowPicker == null || list.windowPicker.phase == WindowPicker.Phase.DENIED) {
+            handoffPin = null
+            switchingUntil = 0L
+            succeeded = false
+            applyIncoming(list.windowPicker, now)
+            return Arrival.EXPIRED
+        }
+        return Arrival.IGNORED
+    }
+
+    /** The Mac did not grant the first window or begin a switch before the deadline. */
+    fun grantExpired(now: Long): Boolean {
+        val choice = sent ?: return false
+        if (now - choice.at < WindowPicker.GRANT_MS) return false
+        sent = null
+        succeeded = false
+        localNote = WindowPicker.TIMED_OUT
+        latched = Arrival.EXPIRED
+        return true
+    }
+
+    fun handoffExpired(now: Long): Boolean {
+        if (handoffPin == null || now < switchingUntil) return false
+        handoffPin = null
+        switchingUntil = 0L
+        return true
+    }
+
+    fun cancel() {
+        sent = null
+        handoffPin = null
+        switchingUntil = 0L
+        advertised = null
+        seenOffer = null
+        paired = false
+        locked = false
+        activeWindow = false
+        succeeded = false
+        localNote = null
+        deniedUntil = 0L
+        requestHoldUntil = 0L
+        requestedPage = null
+        latched = Arrival.IGNORED
+    }
+
+    /** A missing launch id matches. Two different ids do not. */
+    private fun sameStream(list: WindowList, pin: Pin, id: String?): Boolean {
+        if (id != null && id != pin.macID) return false
+        val pinned = pin.launchID
+        val current = list.launchID
+        return pinned == null || current == null || pinned == current
+    }
+
+    /** Scoped, unlocked, and not the Desktop. The waiting `none` source still qualifies. */
+    private fun pickerEligible(list: WindowList?): Boolean =
+        paired && list != null && list.locked != true && list.scopedWindow == true && list.active !is Source.Desktop
+
+    /** Denial, a missing picker, or a list that is no longer this share. A present available/pending is not. */
+    private fun selectionEnded(list: WindowList, eligible: Boolean): Boolean {
+        if (!eligible) return true
+        val incoming = list.windowPicker ?: return true
+        return incoming.phase == WindowPicker.Phase.DENIED
+    }
+
+    private fun endSelection(list: WindowList, now: Long) {
+        sent = null
+        succeeded = false
+        localNote = null
+        activeWindow = pickerEligible(list) && list.active is Source.Window
+        latched = Arrival.EXPIRED
+        if (pickerEligible(list) && list.windowPicker != null) applyIncoming(list.windowPicker, now)
+        else {
+            advertised = null
+            seenOffer = null
+        }
+    }
+
+    private fun applyIncoming(incoming: WindowPicker.Advertised?, now: Long): Boolean {
+        if (incoming?.phase == WindowPicker.Phase.DENIED && incoming.note != null && localNote != null) {
+            localNote = null
+            latched = Arrival.EXPIRED
+        }
+        val previousPhase = advertised?.phase
+        val previousOffer = seenOffer
+        val nextOffer = incoming?.offer?.takeIf { incoming.phase == WindowPicker.Phase.READY }
+        when {
+            incoming?.phase == WindowPicker.Phase.PENDING && previousPhase == WindowPicker.Phase.PENDING -> Unit
+            incoming?.phase == WindowPicker.Phase.PENDING -> phaseAt = now
+            incoming?.phase == WindowPicker.Phase.READY && previousPhase == WindowPicker.Phase.READY && nextOffer == previousOffer -> Unit
+            incoming?.phase == WindowPicker.Phase.READY -> phaseAt = now
+            incoming?.phase == WindowPicker.Phase.DENIED && previousPhase != WindowPicker.Phase.DENIED -> {
+                phaseAt = now
+                deniedUntil = now + WindowPicker.DENIED_MS
+            }
+        }
+        val close = incoming?.phase == WindowPicker.Phase.DENIED ||
+            (previousPhase == WindowPicker.Phase.READY &&
+                (incoming?.phase != WindowPicker.Phase.READY || nextOffer != previousOffer)) ||
+            (incoming == null &&
+                (previousPhase == WindowPicker.Phase.PENDING || previousPhase == WindowPicker.Phase.READY))
+        advertised = incoming
+        seenOffer = nextOffer
+        requestedPage = null
+        return close
+    }
+
+}

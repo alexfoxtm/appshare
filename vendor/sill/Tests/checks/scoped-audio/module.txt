@@ -1,0 +1,7 @@
+Sources/SillHost/ScopedPublication.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Audio.swift
+Sources/SillHost/AudioSourceRule.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/Compatibility.swift

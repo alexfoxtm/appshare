@@ -1,0 +1,116 @@
+plugins {
+    id("com.android.application")
+}
+
+val appVersion = (findProperty("versionName") as String?) ?: rootProject.file("../../VERSION").readText().trim()
+// Increase the install sequence independently of the marketing version.
+val appVersionCode = (findProperty("versionCode") as String?)?.toInt() ?: 130
+
+// Release signing from the environment (scripts/release.sh reads the password from the macOS
+// keychain). Without it a release build is unsigned, as on CI.
+val keystorePath: String? = System.getenv("SILL_KEYSTORE")
+val keystorePassword: String? = System.getenv("SILL_KEYSTORE_PASSWORD")
+val embeddedNdkVersion = "29.0.14206865"
+val embeddedNetwork = rootProject.file("../../network")
+val generatedNetwork = layout.buildDirectory.dir("generated/appshareNetwork")
+val signInAssets = layout.buildDirectory.dir("generated/appleSignIn/assets")
+val packageSignIn = tasks.register<Sync>("packageSignIn") {
+    from(embeddedNetwork.resolve("signin")) {
+        include("index.html", "THIRD_PARTY_NOTICES.txt")
+        into("signin")
+    }
+    into(signInAssets)
+}
+val upstreamNotices = listOf(rootProject.file("LICENSE"), rootProject.file("NOTICE"))
+
+android {
+    namespace = "sill.android"
+    compileSdk = 36
+    ndkVersion = embeddedNdkVersion
+    buildFeatures.buildConfig = true
+    sourceSets["main"].jniLibs.directories.add(generatedNetwork.get().dir("jniLibs").asFile.path)
+    sourceSets["main"].assets.directories.add(generatedNetwork.get().dir("assets").asFile.path)
+    sourceSets["main"].assets.directories.add(signInAssets.get().asFile.path)
+    sourceSets["debug"].java.directories.add("src/debug/kotlin")
+
+    defaultConfig {
+        applicationId = "dev.appshare.android"
+        minSdk = 30          // TLS 1.3 and ALPN on SSLSocket; WindowInsets.Type and insetsController
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = appVersion
+        ndk {
+            abiFilters += setOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    signingConfigs {
+        if (keystorePath != null && keystorePassword != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = System.getenv("SILL_KEY_ALIAS") ?: "upload"
+                keyPassword = keystorePassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+    }
+}
+
+val embeddedSdk = androidComponents.sdkComponents.sdkDirectory
+val buildEmbeddedNetwork = tasks.register<Exec>("buildEmbeddedNetwork") {
+    inputs.dir(embeddedNetwork)
+    inputs.files(upstreamNotices)
+    outputs.dir(generatedNetwork)
+    // The builder checks its content-addressed cache against the installed Go and NDK toolchains.
+    outputs.upToDateWhen { false }
+    environment("ANDROID_NDK_HOME", embeddedSdk.get().dir("ndk/$embeddedNdkVersion").asFile)
+    commandLine(embeddedNetwork.resolve("build.sh"), "android", generatedNetwork.get().asFile)
+    doLast {
+        val notices = generatedNetwork.get().dir("assets/ThirdPartyNotices").asFile
+        for (source in upstreamNotices) {
+            source.copyTo(notices.resolve(source.name), overwrite = true)
+        }
+    }
+}
+tasks.named("preBuild") {
+    dependsOn(buildEmbeddedNetwork, packageSignIn)
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    implementation("androidx.core:core:1.15.0")
+    implementation(project(":protocol"))
+    implementation("androidx.window:window:1.3.0")
+    implementation("androidx.window:window-java:1.3.0")
+    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.camera:camera-camera2:1.6.2")
+    implementation("androidx.camera:camera-lifecycle:1.6.2")
+    implementation("androidx.camera:camera-view:1.6.2")
+    implementation("com.google.zxing:core:3.5.4")
+}

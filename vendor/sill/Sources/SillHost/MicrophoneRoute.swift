@@ -1,0 +1,210 @@
+import Foundation
+
+/// The optional, Mac-wide, temporary default-input route of one scoped share (mic/README.md): while the
+/// person at the Mac opted in for this share, AppShare Microphone is the Mac's default input, so an app that
+/// records from "the default microphone" (a voice chat button, for example) gets the device's voice. Pure: Core
+/// Audio and the recovery file come through `MicrophoneRouteSystem` and `MicrophoneRouteJournal`.
+///
+/// Rules, in order:
+/// - Never silently: only `begin` changes the default, and only the share's explicit opt-in calls it.
+/// - Not over a live local call: when the current default input is running for some app (device-level, no
+///   process is named), `begin` refuses and changes nothing.
+/// - The journal is written before the switch, so a crash or a kill leaves enough to restore at next launch.
+/// - The person's own choice wins: if the default input changes away from AppShare Microphone during the
+///   share, the route yields and leaves that choice alone at the end.
+/// - Restored on every exit (`end`) and at launch (`recover`): to the input in use before, or, when that is gone,
+///   to the fallback (the built-in input), and the driver is made non-routable again either way.
+/// All calls on one thread (the coordinator's main actor).
+final class MicrophoneRoute {
+    struct Record: Codable, Equatable {
+        let previousUID: String
+        let routedAt: Double
+    }
+
+    enum State: Equatable {
+        case idle
+        case routed(previousUID: String)
+    }
+
+    enum BeginResult: Equatable {
+        case routed
+        /// Already routed for this share (an authorized handoff keeps it).
+        case kept
+        /// Core Audio could not confirm the current default. Keep the recovery record.
+        case pendingVerification
+        /// The person chose another input during the share; it is not taken back.
+        case userChose
+        /// AppShare Microphone isn't installed or the host isn't its signed writer.
+        case unavailable
+        /// The current default input is in use by an app: a live call or recording.
+        case busy
+        case failed
+    }
+
+    enum EndResult: Equatable {
+        case nothing
+        case restored(String)
+        /// The person chose another input during the share; it is left alone.
+        case keptUserChoice
+        /// The previous input is gone and there is no fallback; AppShare Microphone stays default but silent.
+        case noTarget
+        case failed
+    }
+
+    private let system: MicrophoneRouteSystem
+    private let journal: MicrophoneRouteJournal
+    private let clock: () -> Double
+    private(set) var state: State = .idle
+    /// Lines for the host log and the share's note.
+    var onChange: ((State) -> Void)?
+
+    init(system: MicrophoneRouteSystem, journal: MicrophoneRouteJournal, clock: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
+        self.system = system
+        self.journal = journal
+        self.clock = clock
+    }
+
+    var isRouted: Bool { if case .routed = state { return true } else { return false } }
+
+    func begin() -> BeginResult {
+        if isRouted {
+            guard let current = system.defaultInputUID() else { return .pendingVerification }
+            if current == system.appShareUID { return .kept }
+            // The person moved off it since: their choice stands, even across a handoff.
+            yield()
+            return .userChose
+        }
+        guard system.deviceExists(system.appShareUID), system.setRoutable(true) else {
+            _ = system.setRoutable(false)
+            return .unavailable
+        }
+        guard let previous = system.defaultInputUID(), previous != system.appShareUID else {
+            // AppShare Microphone already default with no journal is a state this code never makes; leave it.
+            _ = system.setRoutable(false)
+            return .failed
+        }
+        if system.isRunningSomewhere(previous) {
+            _ = system.setRoutable(false)
+            return .busy
+        }
+        guard journal.save(Record(previousUID: previous, routedAt: clock())) else {
+            _ = system.setRoutable(false)
+            return .failed
+        }
+        _ = system.setDefaultInput(system.appShareUID)
+        let current = system.defaultInputUID()
+        guard current == nil || current == system.appShareUID else {
+            _ = system.setRoutable(false)
+            journal.clear()
+            return .failed
+        }
+        state = .routed(previousUID: previous)
+        onChange?(state)
+        return current == nil ? .pendingVerification : .routed
+    }
+
+    /// The default input changed (a Core Audio listener) or a periodic look: a move away during the share is
+    /// the person's choice.
+    func observe() {
+        guard isRouted, let current = system.defaultInputUID(), current != system.appShareUID else { return }
+        yield()
+    }
+
+    private func yield() {
+        state = .idle
+        journal.clear()
+        _ = system.setRoutable(false)
+        onChange?(state)
+    }
+
+    @discardableResult
+    func end() -> EndResult {
+        guard case .routed(let previous) = state else { return .nothing }
+        state = .idle
+        defer { onChange?(state) }
+        return restore(previous: previous)
+    }
+
+    /// At launch: a journal left by a crash, a kill or a power loss during a share.
+    @discardableResult
+    func recover() -> EndResult {
+        guard state == .idle else { return .nothing }
+        guard let record = journal.load() else {
+            // Never leave the driver routable without a share (a crash between the switch and the journal's
+            // clear cannot happen, but a crash after setRoutable(true) and before the journal can).
+            if system.deviceExists(system.appShareUID), system.defaultInputUID() != system.appShareUID {
+                _ = system.setRoutable(false)
+            }
+            return .nothing
+        }
+        return restore(previous: record.previousUID)
+    }
+
+    private func restore(previous: String) -> EndResult {
+        guard let current = system.defaultInputUID() else { return .failed }
+        guard current == system.appShareUID else {
+            journal.clear()
+            _ = system.setRoutable(false)
+            return .keptUserChoice
+        }
+        let target = system.deviceExists(previous) ? previous : system.fallbackInputUID()
+        guard let target, target != system.appShareUID else {
+            // Keep the journal so the next launch (or the device's return) can finish the job.
+            return .noTarget
+        }
+        guard system.setDefaultInput(target), system.defaultInputUID() == target else { return .failed }
+        journal.clear()
+        _ = system.setRoutable(false)
+        return .restored(target)
+    }
+}
+
+/// Core Audio, as the route needs it. `appShareUID` is the driver's device UID.
+protocol MicrophoneRouteSystem: AnyObject {
+    var appShareUID: String { get }
+    func defaultInputUID() -> String?
+    func setDefaultInput(_ uid: String) -> Bool
+    func deviceExists(_ uid: String) -> Bool
+    /// The device runs IO for some client (kAudioDevicePropertyDeviceIsRunningSomewhere): no process is named.
+    func isRunningSomewhere(_ uid: String) -> Bool
+    /// The driver's host-only 'slmd': whether it may be a default input at all.
+    func setRoutable(_ on: Bool) -> Bool
+    /// The built-in input, or the first other input device; never AppShare Microphone.
+    func fallbackInputUID() -> String?
+}
+
+protocol MicrophoneRouteJournal: AnyObject {
+    func load() -> MicrophoneRoute.Record?
+    func save(_ record: MicrophoneRoute.Record) -> Bool
+    func clear()
+}
+
+/// The journal as a small file (`~/Library/Application Support/AppShare/microphone-route.json`), written
+/// atomically before the switch and removed after the restore.
+final class FileMicrophoneRouteJournal: MicrophoneRouteJournal {
+    let url: URL
+    init(url: URL) { self.url = url }
+
+    static func standard() -> FileMicrophoneRouteJournal {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return FileMicrophoneRouteJournal(url: base.appendingPathComponent("AppShare/microphone-route.json"))
+    }
+
+    func load() -> MicrophoneRoute.Record? {
+        guard let data = try? Data(contentsOf: url), data.count < 4096 else { return nil }
+        return try? JSONDecoder().decode(MicrophoneRoute.Record.self, from: data)
+    }
+
+    func save(_ record: MicrophoneRoute.Record) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(record).write(to: url, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func clear() { try? FileManager.default.removeItem(at: url) }
+}

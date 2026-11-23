@@ -1,0 +1,12 @@
+# Source tracking and attribution
+
+AppShare is developed and shipped under its own product identities. The reference revisions below record where development started. Developers can inspect later upstream changes for features and fixes. The app never fetches or installs code from these comparisons.
+
+| Reference | Baseline | Upstream | Notices retained with source |
+|---|---|---|---|
+| Mac host and Apple viewer | c33d1057bd8886fe088741b557dfcaa4a1d194b6 | [Saffsanity/sill](https://github.com/Saffsanity/sill) | [Apache-2.0](vendor/sill/LICENSE) |
+| Android viewer | 1c415deb1d4c3cd702283b97eef83bd68f2a40f9 | [rahimnathwani/sill-android](https://github.com/rahimnathwani/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
+| Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
+| Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
+
+Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.

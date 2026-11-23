@@ -1,0 +1,530 @@
+import AppKit
+import ApplicationServices
+import StreamProtocol
+
+/// Only actions exposed by an AX element proved to descend from the selected window are used.
+/// Pointer motion is local on the viewer. Raw events, drag, global gestures and menu commands
+/// would need a different target guarantee, so they do not enter this adapter.
+@MainActor
+final class ScopedAXActions {
+    private let window: AXUIElement
+    private let app: AXUIElement
+    private let pid: pid_t
+    /// The window's frame the viewer's points map into: rebound when AppShare refits the window
+    /// (StreamCoordinator.refitScopedShare) to the bounds read back from the window server.
+    var frame: CGRect
+    let fieldEditor: ScopedFieldEditor<AXUIElement>?
+    /// Kind 203's inline edits for the field `fieldEditor` binds (InlineFieldEditor).
+    let inlineEditor: InlineFieldEditor<AXUIElement>?
+
+    init(window: AXUIElement, pid: pid_t, frame: CGRect) {
+        self.window = window
+        self.pid = pid
+        self.frame = frame
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        self.app = app
+        fieldEditor = .observing(window: window, app: app, pid: pid)
+        if let fieldEditor, let process = NSRunningApplication(processIdentifier: pid) {
+            let inline = InlineFieldEditor<AXUIElement>.accessibility(process: process, fieldEditor: fieldEditor)
+            fieldEditor.onBound = { [weak inline] field, epoch, fieldTap in inline?.bind(field, epoch: epoch, fieldTap: fieldTap) }
+            fieldEditor.onCleared = { [weak inline] in inline?.revoke() }
+            inlineEditor = inline
+        } else {
+            inlineEditor = nil
+        }
+    }
+
+    private static let enhancedUIBundles: Set<String> = [
+        "com.google.Chrome",
+        "com.google.Chrome.canary",
+        "com.google.Chrome.beta",
+        "com.brave.Browser",
+        "com.microsoft.edgemac",
+        "company.thebrowser.Browser",
+        "org.chromium.Chromium",
+        "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera",
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "com.apple.mail",
+    ]
+
+    static func enableManualAccessibility(for process: NSRunningApplication, allowsAction: () -> Bool) {
+        guard allowsAction() else { return }
+        let bundle = process.bundleURL
+        let hasElectron = bundle.map {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent(
+                "Contents/Frameworks/Electron Framework.framework"
+            ).path)
+        } == true
+        let hasChromium = bundle.map {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent(
+                "Contents/Frameworks/Chromium Embedded Framework.framework"
+            ).path) || FileManager.default.fileExists(atPath: $0.appendingPathComponent(
+                "Contents/Frameworks/Google Chrome Framework.framework"
+            ).path)
+        } == true
+        let isWebHost = hasElectron || hasChromium ||
+            process.bundleIdentifier.map { enhancedUIBundles.contains($0) } == true
+        guard isWebHost else { return }
+        let app = AXUIElementCreateApplication(process.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        if hasElectron {
+            // Electron documents a direct AX setter and does not require the attribute to be listed.
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+        // Chrome, Chromium, WebKit/Safari and Electron materialize web-content accessibility trees
+        // when AXEnhancedUserInterface is enabled.
+        AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+
+    func apply(_ event: InputEvent, fieldTap: String? = nil, allowsAction: @escaping () -> Bool) {
+        let x: Double, y: Double, action: String
+        var scroll: Double?
+        var selectsField = false
+        switch event {
+        case .pointer(.leftUp, let px, let py):
+            (x, y, action) = (px, py, kAXPressAction)
+            selectsField = true
+        case .pointer(.rightUp, let px, let py):
+            (x, y, action) = (px, py, kAXShowMenuAction)
+        case .scroll(let px, let py, let dx, let dy):
+            guard dx.isFinite, dy.isFinite, abs(dx) <= 1, abs(dy) <= 1,
+                  abs(dy) >= abs(dx), dy != 0 else { return }
+            (x, y, action) = (px, py, dy > 0 ? "AXScrollUpByPage" : "AXScrollDownByPage")
+            scroll = dy > 0 ? -0.12 : 0.12
+        default:
+            return
+        }
+        guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        if selectsField, allowsAction(), !WindowSizer.isFocused(window, pid: pid),
+           let process = NSRunningApplication(processIdentifier: pid) {
+            WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
+        }
+        guard allowsAction() else { return }
+        let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
+        let access = ScopedAXAccess()
+        var hit: AXUIElement?
+        guard access.prepare(app),
+              AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, let path = access.path(from: hit, through: window, pid: pid) else {
+            if selectsField { fieldEditor?.clear() }
+            return
+        }
+        let candidates = path.dropLast()
+        let previousFocused = selectsField ? access.element(app, kAXFocusedUIElementAttribute) : nil
+        if selectsField {
+            for field in candidates {
+                guard let isEditor = ScopedAXAccess.textEditor(field, prepare: access.prepare), access.hasTime else {
+                    fieldEditor?.clear()
+                    return
+                }
+                if isEditor {
+                    fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+                    return
+                }
+            }
+            fieldEditor?.clear()
+        }
+
+        if let target = candidates.first(where: { access.supports(action, on: $0) }) {
+            guard allowsAction(), access.prepare(target) else { return }
+            let status = AXUIElementPerformAction(target, action as CFString)
+            if selectsField, status == .success {
+                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+            }
+            return
+        }
+        if scroll == nil, access.hasTime,
+           let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
+                                                allowEditor: selectsField) {
+            if selectsField, ScopedAXAccess.textEditor(fallback, prepare: access.prepare) == true {
+                fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
+                return
+            }
+            guard allowsAction(), access.prepare(fallback) else { return }
+            let status = AXUIElementPerformAction(fallback, action as CFString)
+            if selectsField, status == .success {
+                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+            }
+            return
+        }
+        guard let scroll, access.hasTime else { return }
+        for candidate in candidates {
+            guard access.hasTime else { return }
+            guard let bar = access.element(candidate, kAXVerticalScrollBarAttribute) else { continue }
+            // A referenced scrollbar need not be on the hit path. Prove that it belongs to
+            // the same branch by checking its path to this already validated ancestor.
+            guard access.path(from: bar, through: candidate, pid: pid) != nil else { return }
+            access.scroll(bar, by: scroll, allowsAction: allowsAction)
+            return
+        }
+    }
+
+    // MARK: Continuous scrolling (`Hello.scopedScroll` 1, ScopedScroll)
+
+    /// How one axis of a stroke moves its content: a scroll bar with the area's extent (proportional, in points), a
+    /// scroll bar without one (one bounded step), the area's page actions (one page), or, vertically and only when the
+    /// path offers none of these, reveals of content out of view in the anchor's region (ScopedRevealScroller). Each element was proved to
+    /// descend from the shared window when the stroke began, and is proved again every `reverify` seconds.
+    private enum ScrollTarget {
+        case proportional(bar: AXUIElement, visible: Double, document: Double)
+        case step(bar: AXUIElement)
+        case page(area: AXUIElement)
+        case reveal(ScopedRevealScroller)
+
+        var element: AXUIElement {
+            switch self {
+            case .proportional(let bar, _, _), .step(let bar): return bar
+            case .page(let area): return area
+            case .reveal(let scroller): return scroller.region
+            }
+        }
+    }
+
+    private static let reverify: TimeInterval = 0.5
+    private var stroke: ScopedScroll.Stroke?
+    private var horizontalTarget: ScrollTarget?
+    private var verticalTarget: ScrollTarget?
+    private var verifiedAt: TimeInterval = 0
+
+    /// A stroke's boundary from the device: `began` makes the next delta hit-test again under its anchor;
+    /// `momentumEnded` ends the stroke. `ended` keeps it for the inertia that may follow.
+    func scrollBoundary(_ phase: ScrollPhase) {
+        if phase == .began || phase == .momentumEnded { endStroke() }
+    }
+
+    func endStroke() {
+        stroke = nil
+        horizontalTarget = nil
+        verticalTarget = nil
+    }
+
+    /// One continuous delta: the content under the stroke's anchor moves `dx`, `dy` of the frame, natural sign, through
+    /// the nearest scroll area on the anchor's path to the shared window, per axis. Nothing outside that window moves,
+    /// and no event is posted.
+    func scrollContinuously(x: Double, y: Double, dx: Double, dy: Double, allowsAction: @escaping () -> Bool) {
+        guard ScopedScroll.accepts(dx: dx, dy: dy), x.isFinite, y.isFinite,
+              (0..<1).contains(x), (0..<1).contains(y), frame.width > 0, frame.height > 0, allowsAction() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let access = ScopedAXAccess()
+        if stroke?.continues(x: x, y: y, frame: frame, now: now) != true {
+            endStroke()
+            stroke = ScopedScroll.Stroke(x: x, y: y, frame: frame, last: now)
+            resolveTargets(x: x, y: y, access: access)
+            verifiedAt = now
+        } else if now - verifiedAt >= Self.reverify {
+            // A view replaced mid-stroke: its element no longer reaches the window, and the stroke stops acting.
+            for target in [horizontalTarget, verticalTarget].compactMap({ $0 }) {
+                guard access.path(from: target.element, through: window, pid: pid) != nil else {
+                    horizontalTarget = nil
+                    verticalTarget = nil
+                    break
+                }
+            }
+            verifiedAt = now
+        }
+        guard var current = stroke else { return }
+        current.last = now
+        if dy != 0, let target = verticalTarget {
+            move(target, axis: &current.vertical, fraction: dy, extent: frame.height, vertical: true,
+                 access: access, allowsAction: allowsAction)
+        }
+        if dx != 0, let target = horizontalTarget {
+            move(target, axis: &current.horizontal, fraction: dx, extent: frame.width, vertical: false,
+                 access: access, allowsAction: allowsAction)
+        }
+        stroke = current
+    }
+
+    /// The anchor's hit, its path to the window, and per axis the nearest ancestor that can move content that way.
+    private func resolveTargets(x: Double, y: Double, access: ScopedAXAccess) {
+        var hit: AXUIElement?
+        guard access.prepare(app),
+              AXUIElementCopyElementAtPosition(app, Float(frame.minX + x * frame.width),
+                                               Float(frame.minY + y * frame.height), &hit) == .success,
+              let hit, let path = access.path(from: hit, through: window, pid: pid) else { return }
+        for candidate in path.dropLast() {
+            guard access.hasTime, verticalTarget == nil || horizontalTarget == nil else { return }
+            if verticalTarget == nil { verticalTarget = target(in: candidate, vertical: true, access: access) }
+            if horizontalTarget == nil { horizontalTarget = target(in: candidate, vertical: false, access: access) }
+        }
+        // No scroll bar and no page action anywhere on the path (Chromium, Electron): reveal content out of view.
+        if verticalTarget == nil, access.hasTime,
+           let scroller = ScopedRevealScroller(path: path, window: window, pid: pid, anchorX: frame.minX + x * frame.width, anchorY: frame.minY + y * frame.height,
+                                               windowFrame: frame, access: access) {
+            verticalTarget = .reveal(scroller)
+        }
+    }
+
+    private func target(in area: AXUIElement, vertical: Bool, access: ScopedAXAccess) -> ScrollTarget? {
+        let attribute = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
+        if let bar = access.element(area, attribute), access.path(from: bar, through: area, pid: pid) != nil,
+           access.isScrollBar(bar) {
+            guard let visible = access.size(of: area) else { return .step(bar: bar) }
+            let shown = vertical ? visible.height : visible.width
+            let whole: CGFloat
+            if let contents = access.firstContents(of: area), access.path(from: contents, through: area, pid: pid) != nil,
+               let document = access.size(of: contents), (vertical ? document.height : document.width) > shown {
+                whole = vertical ? document.height : document.width
+            } else if let ratio = access.scrollThumbRatio(bar, vertical: vertical) {
+                whole = shown / ratio
+            } else {
+                return .step(bar: bar)
+            }
+            // A known extent with nothing to scroll this way: the next area out may scroll.
+            guard ScopedScroll.valueStep(contentPoints: 1, visible: shown, document: whole) != nil else { return nil }
+            return .proportional(bar: bar, visible: shown, document: whole)
+        }
+        let probe = vertical ? "AXScrollDownByPage" : "AXScrollRightByPage"
+        return access.supports(probe, on: area) ? .page(area: area) : nil
+    }
+
+    private func move(_ target: ScrollTarget, axis: inout ScopedScroll.Axis, fraction: Double, extent: Double,
+                      vertical: Bool, access: ScopedAXAccess, allowsAction: () -> Bool) {
+        switch target {
+        case .proportional(let bar, let visible, let document):
+            guard let points = axis.proportional(fraction, extent: extent),
+                  let step = ScopedScroll.valueStep(contentPoints: points, visible: visible, document: document) else { return }
+            access.scroll(bar, by: step, allowsAction: allowsAction)
+        case .step(let bar):
+            guard let direction = axis.page(fraction) else { return }
+            access.scroll(bar, by: direction > 0 ? -0.12 : 0.12, allowsAction: allowsAction)
+        case .page(let area):
+            guard let direction = axis.page(fraction), allowsAction(), access.prepare(area) else { return }
+            AXUIElementPerformAction(area, ScopedScroll.pageAction(vertical: vertical, delta: direction) as CFString)
+        case .reveal(let scroller):
+            guard vertical else { return }
+            scroller.move(fraction: fraction, extent: extent, allowsAction: allowsAction)
+        }
+    }
+}
+
+/// One time budget for the complete pointer action. Set a short timeout on the exact element
+/// before each AX call, including the final write, and cap that timeout at the remaining budget.
+struct ScopedAXAccess {
+    private let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+
+    var hasTime: Bool { ProcessInfo.processInfo.systemUptime < deadline }
+
+    func prepare(_ element: AXUIElement) -> Bool {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return false }
+        return AXUIElementSetMessagingTimeout(element, Float(min(0.025, remaining))) == .success
+    }
+
+    func path(from leaf: AXUIElement, through root: AXUIElement, pid: pid_t) -> [AXUIElement]? {
+        ScopedAXPath.resolve(from: leaf, through: root, withinBudget: { hasTime }, allowed: { node in
+            var owner: pid_t = 0
+            return prepare(node) && AXUIElementGetPid(node, &owner) == .success && owner == pid
+                && Self.unprotected(node, prepare: prepare)
+        }, parent: { element($0, kAXParentAttribute) })
+    }
+
+    static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+        for attribute in [kAXRoleAttribute, kAXSubroleAttribute] {
+            guard prepare(element) else { return false }
+            var value: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+            if attribute == kAXSubroleAttribute, result == .attributeUnsupported || result == .noValue { continue }
+            guard result == .success, let name = value as? String else { return false }
+            let normalized = name.lowercased()
+            if normalized.contains("secure") || normalized.contains("password") || normalized.contains("protected") { return false }
+        }
+        guard prepare(element) else { return false }
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, "AXProtectedContent" as CFString, &value)
+        if result == .success, let value, CFGetTypeID(value) == CFBooleanGetTypeID() {
+            return (value as? Bool) == false
+        }
+        return result == .attributeUnsupported || result == .noValue
+    }
+
+    func element(_ node: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let value = read(node, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(value, to: AXUIElement.self)
+    }
+
+    static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
+        var value: CFTypeRef?
+        guard prepare(element),
+              AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
+              let role = value as? String else { return nil }
+        guard role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole else { return false }
+        value = nil
+        guard prepare(element) else { return nil }
+        switch AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) {
+        case .success:
+            guard let value, CFGetTypeID(value) == CFBooleanGetTypeID(), (value as? Bool) == true else { return nil }
+        case .attributeUnsupported, .noValue:
+            // Some text views omit AXEnabled. A writable text attribute is still required.
+            break
+        default:
+            return nil
+        }
+        guard let selection = settable(element, kAXSelectedTextAttribute, prepare: prepare) else { return nil }
+        if selection { return true }
+        guard let writableValue = settable(element, kAXValueAttribute, prepare: prepare) else { return nil }
+        if writableValue { return true }
+        // Rich web/Electron editors (CodeMirror, Monaco, Tiptap, ProseMirror) may expose a settable
+        // selection range and focus without making AXValue or AXSelectedText directly settable.
+        guard let rangeSettable = settable(element, kAXSelectedTextRangeAttribute, prepare: prepare) else { return nil }
+        guard rangeSettable else { return false }
+        return settable(element, kAXFocusedAttribute, prepare: prepare)
+    }
+
+    /// Chrome exposes the native omnibox and the built-in New Tab search as plain text controls.
+    /// Verify the toolbar is outside web content or the nearest web root is Chrome's New Tab page.
+    static func chromeSearchControl(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+        func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
+            guard prepare(node) else { return nil }
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success ? value : nil
+        }
+        guard let identifier = read(element, "AXDOMIdentifier") as? String,
+              identifier == "input" || identifier == "view_1012" else { return false }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success,
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.google.Chrome" else { return false }
+        var node = element
+        var inToolbar = false
+        for _ in 0..<24 {
+            guard let raw = read(node, kAXParentAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
+            node = unsafeBitCast(raw, to: AXUIElement.self)
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
+                  let role = read(node, kAXRoleAttribute) as? String else { return false }
+            if role == kAXWindowRole { return identifier == "view_1012" && inToolbar }
+            if role == kAXToolbarRole { inToolbar = true }
+            if role == "AXWebArea" {
+                return identifier == "input" && (read(node, kAXURLAttribute) as? URL)?.absoluteString == "chrome://new-tab-page/"
+            }
+        }
+        return false
+    }
+
+    func supports(_ action: String, on node: AXUIElement) -> Bool {
+        var names: CFArray?
+        guard prepare(node), AXUIElementCopyActionNames(node, &names) == .success,
+              let names = names as? [String] else { return false }
+        return names.contains(action)
+    }
+
+    /// Geometry-pruned fallback inside the verified window when AXUIElementCopyElementAtPosition
+    /// lands on an unactionable container (such as Chrome's tab strip groups over a tab Close button).
+    func findActionable(at point: CGPoint, action: String, in window: AXUIElement, pid: pid_t,
+                        allowEditor: Bool) -> AXUIElement? {
+        var best: (element: AXUIElement, area: CGFloat)?
+        var visited = 0
+        func frame(of node: AXUIElement) -> CGRect? {
+            guard let posVal = read(node, kAXPositionAttribute), CFGetTypeID(posVal) == AXValueGetTypeID(),
+                  let sizeVal = read(node, kAXSizeAttribute), CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &origin),
+                  AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &size),
+                  size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+            return CGRect(origin: origin, size: size)
+        }
+        func walk(_ node: AXUIElement, depth: Int) {
+            guard hasTime, depth <= 16, visited < 300 else { return }
+            visited += 1
+            var owner: pid_t = 0
+            guard prepare(node), AXUIElementGetPid(node, &owner) == .success, owner == pid,
+                  Self.unprotected(node, prepare: prepare) else { return }
+            if let rect = frame(of: node) {
+                guard rect.insetBy(dx: -2, dy: -2).contains(point) else { return }
+                if depth > 0 {
+                    let actionable = supports(action, on: node) ||
+                        (allowEditor && Self.textEditor(node, prepare: prepare) == true)
+                    if actionable {
+                        let area = rect.width * rect.height
+                        if best == nil || area < best!.area {
+                            best = (node, area)
+                        }
+                    }
+                }
+            }
+            guard prepare(node) else { return }
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &raw) == .success,
+                  let children = raw as? [AXUIElement] else { return }
+            for child in children {
+                guard hasTime, visited < 300 else { return }
+                walk(child, depth: depth + 1)
+            }
+        }
+        walk(window, depth: 0)
+        guard let candidate = best?.element, path(from: candidate, through: window, pid: pid) != nil else { return nil }
+        return candidate
+    }
+
+    func scroll(_ bar: AXUIElement, by step: Double, allowsAction: () -> Bool) {
+        guard step.isFinite, read(bar, kAXRoleAttribute) as? String == kAXScrollBarRole, canSet(bar, kAXValueAttribute),
+              let position = (read(bar, kAXValueAttribute) as? NSNumber)?.doubleValue, (0...1).contains(position) else { return }
+        let updated = min(1, max(0, position + step))
+        // At the end already: nothing to write (and no write the app could turn into a jump).
+        guard updated != position, allowsAction(), prepare(bar) else { return }
+        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: updated))
+    }
+
+    func isScrollBar(_ bar: AXUIElement) -> Bool {
+        read(bar, kAXRoleAttribute) as? String == kAXScrollBarRole && canSet(bar, kAXValueAttribute)
+    }
+
+    /// AppKit document views can omit AXContents but still expose a proportional scrollbar thumb.
+    func scrollThumbRatio(_ bar: AXUIElement, vertical: Bool) -> CGFloat? {
+        guard let track = size(of: bar), prepare(bar) else { return nil }
+        var count = 0
+        guard AXUIElementGetAttributeValueCount(bar, kAXChildrenAttribute as CFString, &count) == .success,
+              (1...16).contains(count), prepare(bar) else { return nil }
+        var children: CFArray?
+        guard AXUIElementCopyAttributeValues(bar, kAXChildrenAttribute as CFString, 0, count, &children) == .success,
+              let children = children as? [AXUIElement] else { return nil }
+        let length = vertical ? track.height : track.width
+        for child in children where read(child, kAXRoleAttribute) as? String == kAXValueIndicatorRole {
+            guard let size = size(of: child) else { return nil }
+            let thumb = vertical ? size.height : size.width
+            // A minimum-size thumb provides no reliable estimate of document length.
+            if thumb >= 24, thumb < length { return thumb / length }
+        }
+        return nil
+    }
+
+    func size(of node: AXUIElement) -> CGSize? {
+        guard let value = read(node, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var size = CGSize.zero
+        guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgSize, &size),
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        return size
+    }
+
+    /// A scroll area's document view (`AXContents`, the first): its size is the scrollable extent.
+    func firstContents(of area: AXUIElement) -> AXUIElement? {
+        guard let value = read(area, kAXContentsAttribute), CFGetTypeID(value) == CFArrayGetTypeID(),
+              let items = value as? [AnyObject], let first = items.first,
+              CFGetTypeID(first) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(first, to: AXUIElement.self)
+    }
+
+    private func canSet(_ node: AXUIElement, _ attribute: String) -> Bool {
+        Self.settable(node, attribute, prepare: prepare) == true
+    }
+
+    static func settable(_ node: AXUIElement, _ attribute: String, prepare: (AXUIElement) -> Bool) -> Bool? {
+        guard prepare(node) else { return nil }
+        var settable = DarwinBoolean(false)
+        switch AXUIElementIsAttributeSettable(node, attribute as CFString, &settable) {
+        case .success: return settable.boolValue
+        case .attributeUnsupported, .noValue: return false
+        default: return nil
+        }
+    }
+
+    private func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard prepare(node), AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
+        return value
+    }
+}
