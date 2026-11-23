@@ -25,7 +25,19 @@ enum ScopedPopupClick {
         "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuItemRadio",
         "AXMenuItemCheckbox", "AXRadioButton", "AXCheckBox", "AXSwitch", "AXTab",
     ]
-    static let webMenuContainers: Set<String> = ["AXMenu", "AXList", "AXPopover"]
+    static let webMenuContainers: Set<String> = [
+        "AXMenu", "AXList", "AXPopover", "AXDialog", "AXApplicationDialog", "AXSheet", "AXListBox",
+    ]
+
+    /// Refusals that can occur transiently while a backgrounded app is activating and raising.
+    static func isTransientActivationRefusal(_ refusal: Refusal) -> Bool {
+        switch refusal {
+        case .notFrontmost, .unfocused, .occluded, .foreign:
+            return true
+        default:
+            return false
+        }
+    }
 
     static func admit(depth: Int, visited: Int, hasTime: Bool) -> Bool {
         hasTime && depth >= 0 && depth <= maxDepth && visited >= 0 && visited < maxNodes
@@ -228,16 +240,24 @@ enum ScopedPopupClickPoster {
         let source = CGEventSource(stateID: .privateState)
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(1)
-        func send(_ type: CGEventType) -> Bool {
+        func send(_ type: CGEventType, clickState: Int64? = nil) -> Bool {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                       mouseCursorPosition: point, mouseButton: .left) else { return false }
-            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            if let clickState {
+                event.setIntegerValueField(.mouseEventClickState, value: clickState)
+            }
             event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
             event.post(tap: .cgSessionEventTap)
             return true
         }
-        guard send(.leftMouseDown) else { return false }
-        return send(.leftMouseUp)
+        // Deliver mouseMoved first so Chromium/Electron updates hit-test & hover state on the
+        // target control, then space down/up slightly so Radix pointerdown/click handlers fire
+        // reliably on the very first tap.
+        _ = send(.mouseMoved)
+        Thread.sleep(forTimeInterval: 0.012)
+        guard send(.leftMouseDown, clickState: 1) else { return false }
+        Thread.sleep(forTimeInterval: 0.018)
+        return send(.leftMouseUp, clickState: 1)
     }
 }

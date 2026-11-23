@@ -207,4 +207,14 @@ let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinato
 check(coordinator.contains("windowID: share.window.windowID"), "the share passes its window id")
 check(coordinator.contains("launched: share.launched"), "the share passes the process launch")
 
+check(ScopedPopupClick.webMenuContainers.contains("AXApplicationDialog"), "Radix dialog popovers count as web menu containers")
+check(ScopedPopupClick.webMenuContainers.contains("AXDialog"), "dialog popovers count as web menu containers")
+check(ScopedPopupClick.isTransientActivationRefusal(.notFrontmost), "notFrontmost is a transient activation refusal")
+check(ScopedPopupClick.isTransientActivationRefusal(.unfocused), "unfocused is a transient activation refusal")
+check(ScopedPopupClick.isTransientActivationRefusal(.occluded), "occluded is a transient activation refusal")
+check(ScopedPopupClick.isTransientActivationRefusal(.foreign), "foreign is a transient activation refusal")
+check(!ScopedPopupClick.isTransientActivationRefusal(.protectedContent), "protectedContent is never retried")
+check(!ScopedPopupClick.isTransientActivationRefusal(.outside), "outside is never retried")
+check(!ScopedPopupClick.isTransientActivationRefusal(.denied), "denied is never retried")
+
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")

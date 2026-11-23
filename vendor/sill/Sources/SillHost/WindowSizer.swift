@@ -80,17 +80,41 @@ final class WindowSizer {
 
     /// WindowRestore's reads and writes through Accessibility (a fit, a fitted window's way back),
     /// on the element a placement holds. The window server says whether the window is still listed.
+    ///
+    /// Always re-arms the element's messaging timeout before each read/write: `ScopedAXAccess.prepare`
+    /// shares the same matched `AXUIElement` reference during a scoped session and shortens its
+    /// timeout to <= 25 ms, which would otherwise time out Electron/Chromium restore calls.
     @MainActor struct AXWindows: @MainActor WindowRestore.Access {
         let sizer: WindowSizer
-        func frame(_ p: Placement) -> CGRect? { WindowSizer.frame(of: p.element) }
-        func isFullScreen(_ p: Placement) -> Bool { WindowSizer.isFullScreen(p.element) }
+        func frame(_ p: Placement) -> CGRect? {
+            AXUIElementSetMessagingTimeout(p.element, WindowSizer.restoreTimeout)
+            if let f = WindowSizer.frame(of: p.element) { return f }
+            guard let live = WindowSizer.liveBounds(of: p.windowID) else { return nil }
+            if let fresh = WindowSizer.axWindow(pid: p.pid, frame: live) {
+                AXUIElementSetMessagingTimeout(fresh, WindowSizer.restoreTimeout)
+                if let f = WindowSizer.frame(of: fresh) { return f }
+            }
+            return live
+        }
+        func isFullScreen(_ p: Placement) -> Bool {
+            AXUIElementSetMessagingTimeout(p.element, WindowSizer.restoreTimeout)
+            return WindowSizer.isFullScreen(p.element)
+        }
         func isListed(_ p: Placement) -> Bool { WindowSizer.liveBounds(of: p.windowID) != nil }
         func visibleArea(around r: CGRect) -> CGRect? { WindowSizer.visibleArea(around: r) }
-        func setPosition(_ p: Placement, _ origin: CGPoint) -> WindowRestore.Write { WindowSizer.write(WindowSizer.set(p.element, position: origin)) }
-        func setSize(_ p: Placement, _ size: CGSize) -> WindowRestore.Write { WindowSizer.write(WindowSizer.set(p.element, size: size)) }
+        func setPosition(_ p: Placement, _ origin: CGPoint) -> WindowRestore.Write {
+            AXUIElementSetMessagingTimeout(p.element, WindowSizer.restoreTimeout)
+            return WindowSizer.write(WindowSizer.set(p.element, position: origin))
+        }
+        func setSize(_ p: Placement, _ size: CGSize) -> WindowRestore.Write {
+            AXUIElementSetMessagingTimeout(p.element, WindowSizer.restoreTimeout)
+            return WindowSizer.write(WindowSizer.set(p.element, size: size))
+        }
         func put(_ p: Placement, at frame: CGRect) -> Bool { sizer.restore(p.homed(at: frame)) }
         func name(_ p: Placement) -> String { WindowRestore.name(app: p.appName, title: p.title) }
     }
+
+    private static let restoreTimeout: Float = 1.5
 
     /// An Accessibility write's answer as WindowRestore takes it: cannotComplete is what a messaging
     /// timeout returns (a busy app, which may still apply the write).
@@ -240,10 +264,15 @@ final class WindowSizer {
               owner == app.processIdentifier else { return }
         if !app.isActive {
             let target = AXUIElementCreateApplication(owner)
-            guard AXUIElementSetMessagingTimeout(target, 0.12) == .success, canFocus(),
-                  AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success else { return }
+            let axOK = AXUIElementSetMessagingTimeout(target, 0.12) == .success && canFocus()
+                && AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
+            if !axOK || !app.isActive {
+                guard canFocus() else { return }
+                _ = app.activate()
+            }
         }
         guard canFocus() else { return }
+        AXUIElementSetMessagingTimeout(element, 0.12)
         _ = raise(element)
         makeKey(element, allowsAction: canFocus)
     }
@@ -432,6 +461,7 @@ final class WindowSizer {
     /// clamps the size may shift the origin (the probe's order). Returns the first AX error.
     @discardableResult
     func move(_ p: Placement, to frame: CGRect) -> AXError {
+        AXUIElementSetMessagingTimeout(p.element, Self.restoreTimeout)
         var first = AXError.success
         func note(_ e: AXError) { if first == .success, e != .success { first = e } }
         note(Self.set(p.element, position: frame.origin))
@@ -445,19 +475,30 @@ final class WindowSizer {
     /// real display: if its original display has gone meanwhile, it is nudged onto the main one.
     @discardableResult
     func restore(_ p: Placement) -> Bool {
-        var err = move(p, to: p.originalFrame)
-        if err == .invalidUIElement { return true }   // gone: nothing to restore
-        if err == .cannotComplete {
-            // Also what a messaging timeout returns, so ask the window server whether the window
-            // still exists before treating it as gone; a busy app gets one more try.
-            guard Self.liveBounds(of: p.windowID) != nil else { return true }
-            err = move(p, to: p.originalFrame)
+        var active = p
+        var err = move(active, to: active.originalFrame)
+        if err == .invalidUIElement || err == .cannotComplete {
+            guard let live = Self.liveBounds(of: p.windowID) else { return true }
+            if let fresh = Self.axWindow(pid: p.pid, frame: live) {
+                active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
+                                   originalFrame: p.originalFrame, appName: p.appName, title: p.title)
+            }
+            err = move(active, to: active.originalFrame)
+        }
+        // Electron/Chromium windows can clamp an expanding size against the current origin on the
+        // first pass or apply size asynchronously; verify read-back and apply one clean follow-up.
+        if err == .success,
+           let after = Self.frame(of: active.element),
+           !WindowRestore.same(after, active.originalFrame) {
+            _ = Self.set(active.element, position: active.originalFrame.origin)
+            _ = Self.set(active.element, size: active.originalFrame.size)
+            _ = Self.set(active.element, position: active.originalFrame.origin)
         }
         if let live = Self.liveBounds(of: p.windowID), !Self.onAnyScreen(live),
            let area = Self.visibleArea(around: CGDisplayBounds(CGMainDisplayID())) {
             // The original display was unplugged while the window was away: keep it reachable.
             let origin = WindowRestore.keep(live, in: area)
-            _ = Self.set(p.element, position: origin)
+            _ = Self.set(active.element, position: origin)
             print("Window placement: \(p.appName)'s original display is gone; moved it onto the main display at \(Int(origin.x)),\(Int(origin.y)).")
         }
         return err == .success

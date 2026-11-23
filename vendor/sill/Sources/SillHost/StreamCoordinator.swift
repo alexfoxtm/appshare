@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Network
+import os
 import ScreenCaptureKit
 import StreamProtocol
 
@@ -50,6 +51,7 @@ package final class StreamCoordinator {
 
     let server: StreamServer
     package let scopedWindowMode: Bool
+    private let sessionLog = Logger(subsystem: "dev.appshare.mac", category: "session")
     private var scopedShare: ScopedWindowShare?
     private struct ScopedBackgroundHold {
         static let duration: TimeInterval = 300
@@ -65,6 +67,7 @@ package final class StreamCoordinator {
         let microphone: Bool
         let appAudio: Bool
         let defaultInput: Bool
+        let viewport: Viewport?
         let expiresAt: TimeInterval
     }
     private var backgroundHold: ScopedBackgroundHold?
@@ -809,7 +812,6 @@ package final class StreamCoordinator {
                 self.gestureArrivals[id] = nil
                 self.keyframeRequestAt[id] = nil
                 self.viewportRefusedLineAt[id] = nil
-                self.routes[id] = nil
                 if self.scopedLockedRecipient === connection { self.scopedLockedRecipient = nil }
                 self.scopedMenuSubscribers.remove(id)
                 self.forgetPicker(id)
@@ -825,26 +827,34 @@ package final class StreamCoordinator {
                 self.scopedFieldTapHellos[id] = nil
                 self.scopedFieldContinuationHellos[id] = nil
                 self.screenSignInGone(id)
-                self.scopedViewports[id] = nil
                 let manualDisconnect = self.explicitDisconnects.remove(id) != nil || self.server.takeExplicitDisconnect(id)
+                let savedViewport = self.scopedViewports[id]?.viewport
                 if let share = self.scopedShare, share.publication.recipient == id {
+                    let route = self.routes[id]
+                    let paired = self.sessionPaired(id)
                     if !manualDisconnect,
-                       let route = self.routes[id],
+                       let route,
                        let fp = route.fingerprint,
-                       self.sessionPaired(id),
+                       paired,
                        !self.revoked.contains(id),
                        self.lockReading == .unlocked,
                        !self.shuttingDown,
                        !share.process.isTerminated,
                        share.liveBounds() != nil {
                         let remaining = self.backgroundHold?.expiresAt
-                        self.startBackgroundHold(for: share, fingerprint: fp, route: route, preserveExpiry: remaining)
+                        self.sessionLog.notice("disconnect.hold win=\(share.window.windowID) paused=\(share.backgroundPaused) hasViewport=\(savedViewport != nil)")
+                        self.startBackgroundHold(for: share, fingerprint: fp, route: route,
+                                                 viewport: savedViewport ?? self.backgroundHold?.viewport,
+                                                 preserveExpiry: remaining)
                         self.stopScopedShare(windowSwitch: false, keepFittedFrame: true)
                     } else {
+                        self.sessionLog.notice("disconnect.stop win=\(share.window.windowID) manual=\(manualDisconnect) hasRoute=\(route != nil) paired=\(paired)")
                         self.cancelBackgroundHold(restore: false)
                         self.stopScopedShare()
                     }
                 }
+                self.routes[id] = nil
+                self.scopedViewports[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.appsAndIconsSent.remove(id)
@@ -3651,14 +3661,20 @@ package final class StreamCoordinator {
     /// went through), for Aa's Off, after which the stream restarts at the window's own size.
     @discardableResult
     private func restoreFits(keeping keep: CGWindowID?) -> Bool {
+        let entryCount = fits.entries.count
         var windows = WindowSizer.AXWindows(sizer: sizer)
         var putBack = false
-        for s in fits.restore(keeping: keep, staged: stage.placement?.windowID, on: &windows) {
+        let results = fits.restore(keeping: keep, staged: stage.placement?.windowID, on: &windows)
+        for s in results {
             if case .restore = s.decision {
                 Stats.shared.bump(s.done ? "win.restored" : "win.restoreFailed")
                 putBack = putBack || s.done
             }
             if let line = s.line { print(line) }
+            sessionLog.notice("restoreFits.item win=\(s.id) decision=\(String(describing: s.decision), privacy: .public) done=\(s.done)")
+        }
+        if entryCount > 0 || !results.isEmpty {
+            sessionLog.notice("restoreFits.done entries=\(entryCount) restored=\(putBack)")
         }
         return putBack
     }
@@ -4932,7 +4948,7 @@ extension StreamCoordinator {
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
-                                     preserveExpiry: TimeInterval? = nil) {
+                                     viewport: Viewport?, preserveExpiry: TimeInterval? = nil) {
         cancelBackgroundHold(restore: false)
         let now = ProcessInfo.processInfo.systemUptime
         let expiresAt = preserveExpiry ?? (now + ScopedBackgroundHold.duration)
@@ -4950,13 +4966,16 @@ extension StreamCoordinator {
             microphone: share.publication.microphone,
             appAudio: share.publication.appAudio,
             defaultInput: windowPickerPolicy?.routeDefaultInput ?? false,
+            viewport: viewport,
             expiresAt: expiresAt
         )
         backgroundHold = hold
+        sessionLog.notice("bg.holdStart win=\(hold.windowID) remaining=\(Int(remaining))s hasViewport=\(viewport != nil)")
         backgroundHoldTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(remaining))
             guard !Task.isCancelled, let self, self.backgroundHold?.windowID == hold.windowID,
                   self.backgroundHold?.fingerprint == hold.fingerprint else { return }
+            self.sessionLog.notice("bg.holdExpired win=\(hold.windowID)")
             if let live = self.scopedShare, live.backgroundPaused {
                 self.cancelBackgroundHold(restore: false)
                 self.stopScopedShare(windowSwitch: false)
@@ -4969,6 +4988,7 @@ extension StreamCoordinator {
     private func pauseScopedShareForBackground(_ share: ScopedWindowShare, id: ObjectIdentifier) {
         guard !share.backgroundPaused, let route = routes[id], let fp = route.fingerprint,
               sessionPaired(id), !revoked.contains(id) else { return }
+        sessionLog.notice("bg.pause win=\(share.window.windowID)")
         share.backgroundPaused = true
         server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
@@ -4983,7 +5003,7 @@ extension StreamCoordinator {
         encoder = nil
         lastParameterSets = nil
         server.resetForNewStream()
-        startBackgroundHold(for: share, fingerprint: fp, route: route)
+        startBackgroundHold(for: share, fingerprint: fp, route: route, viewport: scopedViewports[id]?.viewport)
         Task { @MainActor [weak self, weak share] in
             guard let self, let share, self.scopedShare === share, share.backgroundPaused else { return }
             await self.capture.stop()
@@ -4992,6 +5012,7 @@ extension StreamCoordinator {
 
     private func resumeScopedShareFromBackground(_ share: ScopedWindowShare) {
         guard share.backgroundPaused else { return }
+        sessionLog.notice("bg.resume win=\(share.window.windowID)")
         share.backgroundPaused = false
         server.setBackgroundPaused(false, for: share.connection)
         cancelBackgroundHold(restore: false)
@@ -5045,6 +5066,10 @@ extension StreamCoordinator {
             return
         }
         cancelBackgroundHold(restore: false)
+        if scopedViewports[id] == nil, let viewport = hold.viewport {
+            scopedViewports[id] = (connection, viewport)
+        }
+        sessionLog.notice("bg.holdClaim win=\(hold.windowID) hasViewport=\(hold.viewport != nil)")
         let recipient = ScopedRecipientChoice(connection: connection, fingerprint: fp,
                                               label: route.pairedName ?? deviceName(connection))
         let epoch = grantEpoch
@@ -5057,6 +5082,7 @@ extension StreamCoordinator {
             guard let liveWindow = content?.windows.first(where: {
                 $0.windowID == hold.windowID && $0.owningApplication?.processID == liveApp.processIdentifier
             }) else {
+                self.sessionLog.notice("bg.holdClaim.missingWindow win=\(hold.windowID)")
                 self.restoreFits(keeping: nil)
                 return
             }
@@ -5077,6 +5103,7 @@ extension StreamCoordinator {
                 keepConnectionOnAbort: true, focusPickedWindow: true,
                 stillWanted: { [weak self] in self?.grantEpoch == epoch }
             )
+            self.sessionLog.notice("bg.holdClaim.done win=\(hold.windowID) ok=\(ok)")
             if !ok, self.scopedShare == nil {
                 self.restoreFits(keeping: nil)
             }
@@ -5982,6 +6009,7 @@ extension StreamCoordinator {
               connections[id] === connection else { return }
         if message.kind == .goodbye {
             if let goodbye = Wire.decode(Goodbye.self, from: message.payload) {
+                sessionLog.notice("goodbye.recv reason=\(goodbye.reason, privacy: .public) hasShare=\(self.scopedShare != nil)")
                 switch goodbye.reason {
                 case "disconnect":
                     explicitDisconnects.insert(id)

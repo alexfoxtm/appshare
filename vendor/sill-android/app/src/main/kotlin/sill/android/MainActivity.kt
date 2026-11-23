@@ -223,6 +223,7 @@ class MainActivity : Activity() {
     private var resumeOnStart = false
     private var backgroundHoldSince = 0L
     private var resumeGraceUntil = 0L
+    private var resumeOverlayClear: Runnable? = null
     private var backgroundHoldTimeout: Runnable? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
@@ -332,6 +333,8 @@ class MainActivity : Activity() {
     private fun cancelBackgroundHold() {
         backgroundHoldTimeout?.let { main.removeCallbacks(it) }
         backgroundHoldTimeout = null
+        resumeOverlayClear?.let { main.removeCallbacks(it) }
+        resumeOverlayClear = null
         backgroundHoldSince = 0L
     }
 
@@ -358,6 +361,7 @@ class MainActivity : Activity() {
                 resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
                 live.setBackgroundPaused(false)
                 live.sendGoodbye("foreground")
+                if (audio == null) attachAudio(live)
             }
             decoder.setForeground(true)
             streamView?.setFieldForeground(true)
@@ -2653,6 +2657,23 @@ class MainActivity : Activity() {
             switchRetry?.let { main.removeCallbacks(it) }
             switchRetry = null
             streamView?.showSwitching(false)
+        }
+        val waitingForHold = inForeground && SystemClock.elapsedRealtime() < resumeGraceUntil &&
+            list.scopedWindow == true && list.active == Source.None && list.locked != true
+        if (waitingForHold) {
+            streamView?.showSwitching(true)
+            resumeOverlayClear?.let { main.removeCallbacks(it) }
+            val clear = Runnable {
+                resumeOverlayClear = null
+                if (windowChoice.handoffPin == null) streamView?.showSwitching(false)
+            }
+            resumeOverlayClear = clear
+            main.postDelayed(clear, 2_000L)
+        } else if (list.active != Source.None) {
+            resumeGraceUntil = 0L
+            resumeOverlayClear?.let { main.removeCallbacks(it) }
+            resumeOverlayClear = null
+            if (windowChoice.handoffPin == null) streamView?.showSwitching(false)
         }
         when {
             arrival == WindowChoice.Arrival.CONFIRMED || arrival == WindowChoice.Arrival.FOREIGN -> closeChooser()
