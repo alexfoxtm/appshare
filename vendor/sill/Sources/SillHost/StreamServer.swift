@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import StreamProtocol
 
 /// Advertises _appshare._tcp over Bonjour and pushes messages to every connected client.
@@ -162,6 +163,13 @@ final class StreamServer {
     /// The network queue: both doors, their connections, the verify blocks and the timers.
     let queue: DispatchQueue
     private var clients: [ObjectIdentifier: Client] = [:]
+    /// Connections that sent an explicit client `Goodbye("disconnect")` before closing, recorded
+    /// synchronously on the network queue so disconnect handling never races `onMessage`.
+    private let explicitDisconnects = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
+    func takeExplicitDisconnect(_ id: ObjectIdentifier) -> Bool {
+        explicitDisconnects.withLock { $0.remove(id) != nil }
+    }
     private var lastParameterSets: Data?
     // Set once, before opening listeners.
     var scopedPublication: ScopedPublication?
@@ -1703,6 +1711,9 @@ final class StreamServer {
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                     } else if header.kind == .goodbye, client.route.fingerprint != nil, payload.count <= 1024 {
                         // Explicit manual disconnect from a paired viewer ends any background hold immediately.
+                        if let bye = Wire.decode(Goodbye.self, from: payload), bye.reason == "disconnect" {
+                            self.explicitDisconnects.withLock { _ = $0.insert(id) }
+                        }
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                     }

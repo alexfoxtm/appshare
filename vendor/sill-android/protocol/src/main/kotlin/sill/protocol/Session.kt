@@ -679,8 +679,13 @@ class Session(
                     try {
                         out?.write(bytes)
                         out?.flush()
-                    } catch (_: IOException) {}
-                }.get(250, TimeUnit.MILLISECONDS)
+                        // Half-close write side first so the OS sends a clean FIN after the goodbye
+                        // packet rather than a TCP RST (which would discard unread video frames and
+                        // drop our goodbye packet in flight).
+                        try { socket?.shutdownOutput() } catch (_: Exception) {}
+                        Thread.sleep(150)
+                    } catch (_: Exception) {}
+                }.get(400, TimeUnit.MILLISECONDS)
             } catch (_: Exception) {}
         }
         end(null, null)

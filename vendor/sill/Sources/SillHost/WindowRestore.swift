@@ -325,6 +325,7 @@ enum WindowRestore {
             guard var entry = entries[id] else { return }
             entry.record.set = frame
             entry.record.asked = frame.size
+            entry.record.moved = false
             entries[id] = entry
         }
 

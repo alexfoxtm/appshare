@@ -826,7 +826,7 @@ package final class StreamCoordinator {
                 self.scopedFieldContinuationHellos[id] = nil
                 self.screenSignInGone(id)
                 self.scopedViewports[id] = nil
-                let manualDisconnect = self.explicitDisconnects.remove(id) != nil
+                let manualDisconnect = self.explicitDisconnects.remove(id) != nil || self.server.takeExplicitDisconnect(id)
                 if let share = self.scopedShare, share.publication.recipient == id {
                     if !manualDisconnect,
                        let route = self.routes[id],

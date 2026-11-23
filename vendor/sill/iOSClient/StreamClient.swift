@@ -3994,7 +3994,9 @@ final class StreamClient: ObservableObject {
         if let c, hostScopedWindow {
             let goodbye = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970,
                                         isKeyframe: false, payload: Wire.encode(Goodbye(reason: "disconnect")))
-            c.send(content: goodbye.serialized(), completion: .contentProcessed { _ in c.cancel() })
+            c.send(content: goodbye.serialized(), completion: .contentProcessed { _ in
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) { c.cancel() }
+            })
         } else {
             c?.cancel()
         }
