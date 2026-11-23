@@ -47,7 +47,7 @@ for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do
 done
 plutil -replace CFBundleIdentifier -string "$bundle_id" "$plist"
 plutil -replace CFBundleShortVersionString -string "$(cat "$root/VERSION")" "$plist"
-plutil -replace CFBundleVersion -string 38 "$plist"
+plutil -replace CFBundleVersion -string 39 "$plist"
 plutil -replace NSHumanReadableCopyright -string "AppShare is free and open source." "$plist"
 plutil -replace CFBundleIconFile -string AppIcon.icns "$plist"
 plutil -remove CFBundleIconName "$plist"

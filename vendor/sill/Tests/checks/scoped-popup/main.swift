@@ -201,6 +201,8 @@ check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable reject
 check(actions.contains("ScopedPopupClickPoster.click"), "the click posts through the shared down/up pair")
 check(actions.contains("ScopedPopupClick.prefersPointer"), "web popup controls take the pointer path")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
+check(actions.contains("access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole"),
+      "innermost pointerRole wins over a distant ancestor that exposes AXPress")
 check(!actions.contains("depth <= 16"), "the depth-16 cap is gone")
 check(!actions.contains("visited < 300"), "the node cap is the shared budget, not a second literal")
 let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)

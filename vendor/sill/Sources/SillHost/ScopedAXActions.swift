@@ -182,6 +182,9 @@ final class ScopedAXActions {
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
+            if press {
+                popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
+            }
             if selectsField, status == .success {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
@@ -211,8 +214,9 @@ final class ScopedAXActions {
             fieldEditor?.clear()
         }
 
-        if let target = candidates.first(where: { access.supports(action, on: $0) })
-            ?? (press ? candidates.first(where: { ScopedAXAccess.pointerRole($0, prepare: access.prepare) }) : nil) {
+        if let target = candidates.first(where: {
+            access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole($0, prepare: access.prepare))
+        }) {
             pressTarget(target, along: Array(path))
             return
         }
@@ -513,7 +517,7 @@ final class ScopedAXActions {
 /// One time budget for the complete pointer action. Set a short timeout on the exact element
 /// before each AX call, including the final write, and cap that timeout at the remaining budget.
 struct ScopedAXAccess {
-    private let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+    private let deadline = ProcessInfo.processInfo.systemUptime + 0.25
 
     var hasTime: Bool { ProcessInfo.processInfo.systemUptime < deadline }
 
