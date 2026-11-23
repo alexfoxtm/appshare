@@ -219,4 +219,38 @@ check(!ScopedPopupClick.isTransientActivationRefusal(.protectedContent), "protec
 check(!ScopedPopupClick.isTransientActivationRefusal(.outside), "outside is never retried")
 check(!ScopedPopupClick.isTransientActivationRefusal(.denied), "denied is never retried")
 
+check(ScopedPopupClick.isWebMenuOrItemAncestor(role: "AXMenuItem", subrole: nil), "AXMenuItem ancestor marks an inner group as menu/item")
+check(ScopedPopupClick.isWebMenuOrItemAncestor(role: "AXRadioGroup", subrole: nil), "AXRadioGroup ancestor marks an inner group as menu/item")
+check(!ScopedPopupClick.isWebMenuOrItemAncestor(role: "AXGroup", subrole: nil), "plain AXGroup ancestor does not mark menu/item")
+
+check(ScopedPopupClick.prefersPointer(.init(role: "AXGroup", subrole: nil, hasPopup: false, inWebTree: true, inWebMenu: false, inOpenPopup: true)),
+      "AXGroup inside an open web popup takes a pointer click")
+check(!ScopedPopupClick.prefersPointer(.init(role: "AXGroup", subrole: nil, hasPopup: false, inWebTree: false, inWebMenu: false, inOpenPopup: true)),
+      "native AXGroup stays on AXPress even when inOpenPopup is true")
+check(!ScopedPopupClick.prefersPointer(.init(role: "AXGroup", subrole: nil, hasPopup: false, inWebTree: true, inWebMenu: false, inOpenPopup: false)),
+      "ordinary web AXGroup outside a menu/popup stays on AXPress")
+
+var openState = ScopedPopupClick.OpenPopup(openedAt: 100)
+check(openState.evaluate(now: 105, triggerInWindow: true, expanded: true) == .init(active: true, keepArmed: true),
+      "expanded trigger keeps popup armed")
+check(openState.evaluate(now: 106, triggerInWindow: true, expanded: false) == .init(active: false, keepArmed: false),
+      "collapsed trigger disarms popup")
+check(openState.evaluate(now: 106, triggerInWindow: false, expanded: true) == .init(active: false, keepArmed: false),
+      "missing trigger disarms popup")
+check(openState.evaluate(now: 161, triggerInWindow: true, expanded: true) == .init(active: false, keepArmed: false),
+      "past maxAge disarms popup")
+var fallbackState = ScopedPopupClick.OpenPopup(openedAt: 100)
+check(fallbackState.evaluate(now: 105, triggerInWindow: true, expanded: nil) == .init(active: true, keepArmed: false),
+      "absent AXExpanded allows one tap within TTL then disarms")
+check(fallbackState.evaluate(now: 106, triggerInWindow: true, expanded: nil) == .init(active: false, keepArmed: false),
+      "second tap with absent AXExpanded is disarmed")
+var staleFallback = ScopedPopupClick.OpenPopup(openedAt: 100)
+check(staleFallback.evaluate(now: 120, triggerInWindow: true, expanded: nil) == .init(active: false, keepArmed: false),
+      "absent AXExpanded past unexpandedTTL is disarmed")
+
+check(actions.contains("inOpenPopup"), "ScopedAXActions tracks open web popup state")
+check(actions.contains("ancestors=\\(trail"), "ax.press logs ancestor summary")
+check(actions.components(separatedBy: "ScopedPopupClickPoster.click").count == 2,
+      "ScopedPopupClickPoster.click is called from a single gated site")
+
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")

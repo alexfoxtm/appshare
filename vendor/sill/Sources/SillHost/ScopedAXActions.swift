@@ -23,6 +23,7 @@ final class ScopedAXActions {
     /// Kind 203's inline edits for the field `fieldEditor` binds (InlineFieldEditor).
     let inlineEditor: InlineFieldEditor<AXUIElement>?
     private var pendingPopupRetry: Task<Void, Never>?
+    private var openPopup: (trigger: AXUIElement, state: ScopedPopupClick.OpenPopup)?
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
 
     init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
@@ -129,7 +130,25 @@ final class ScopedAXActions {
         let candidates = path.dropLast()
         let previousFocused = selectsField ? access.element(app, kAXFocusedUIElementAttribute) : nil
         let press = action == (kAXPressAction as String)
-        func schedulePointerRetry(for target: AXUIElement, activatedNow: Bool) {
+        func notePopupClickOutcome(target: AXUIElement, control: ScopedPopupClick.Control) {
+            if ScopedPopupClick.isPopupTrigger(control) {
+                if control.expandedBefore == true {
+                    openPopup = nil
+                } else {
+                    openPopup = (trigger: target, state: ScopedPopupClick.OpenPopup(openedAt: ProcessInfo.processInfo.systemUptime))
+                }
+            }
+        }
+        func evaluateOpenPopup(using access: ScopedAXAccess) -> Bool {
+            guard var current = openPopup else { return false }
+            let inWindow = access.path(from: current.trigger, through: window, pid: pid) != nil
+            let expanded = inWindow ? access.flag(current.trigger, "AXExpanded") : nil
+            let verdict = current.state.evaluate(now: ProcessInfo.processInfo.systemUptime,
+                                                 triggerInWindow: inWindow, expanded: expanded)
+            openPopup = verdict.keepArmed ? (trigger: current.trigger, state: current.state) : nil
+            return verdict.active
+        }
+        func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control, activatedNow: Bool) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -150,8 +169,11 @@ final class ScopedAXActions {
                         try? await Task.sleep(for: .milliseconds(45))
                         guard !Task.isCancelled, allowsAction() else { return }
                     }
-                    let refusal = self.pointerClick(target, at: point, allowsAction: allowsAction)
-                    if refusal == nil { return }
+                    let refusal = self.pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+                    if refusal == nil {
+                        notePopupClickOutcome(target: target, control: control)
+                        return
+                    }
                     if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
@@ -164,26 +186,35 @@ final class ScopedAXActions {
             }
         }
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement]) {
-            let control = access.popupControl(target, along: chain)
+            var control = access.popupControl(target, along: chain)
+            if press, control.inWebTree, !ScopedPopupClick.prefersPointer(control) {
+                control.inOpenPopup = evaluateOpenPopup(using: access)
+            } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
+                _ = evaluateOpenPopup(using: access)
+            }
             if press, ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
-                    schedulePointerRetry(for: target, activatedNow: true)
+                    schedulePointerRetry(for: target, control: control, activatedNow: true)
                     return
                 }
-                let refusal = pointerClick(target, at: point, allowsAction: allowsAction)
-                if refusal == nil { return }
+                let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+                if refusal == nil {
+                    notePopupClickOutcome(target: target, control: control)
+                    return
+                }
                 if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal) {
                     if let process = NSRunningApplication(processIdentifier: pid) {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
-                    schedulePointerRetry(for: target, activatedNow: true)
+                    schedulePointerRetry(for: target, control: control, activatedNow: true)
                     return
                 }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
             if press {
-                popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
+                let trail = access.ancestorSummary(target, along: chain, limit: 6)
+                popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) open=\(control.inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y))) ancestors=\(trail, privacy: .public)")
             }
             if selectsField, status == .success {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
@@ -191,13 +222,21 @@ final class ScopedAXActions {
             guard press else { return }
             var after = control
             after.expandedAfter = access.flag(target, "AXExpanded")
+            if after.expandedAfter == true, ScopedPopupClick.isPopupTrigger(control) {
+                openPopup = (trigger: target, state: ScopedPopupClick.OpenPopup(openedAt: ProcessInfo.processInfo.systemUptime))
+                return
+            }
             guard ScopedPopupClick.pressWasNoOp(after) else { return }
-            if let refusal = pointerClick(target, at: point, allowsAction: allowsAction),
-               ScopedPopupClick.isTransientActivationRefusal(refusal) {
+            let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+            if refusal == nil {
+                notePopupClickOutcome(target: target, control: control)
+                return
+            }
+            if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal) {
                 if let process = NSRunningApplication(processIdentifier: pid) {
                     WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                 }
-                schedulePointerRetry(for: target, activatedNow: true)
+                schedulePointerRetry(for: target, control: control, activatedNow: true)
             }
         }
         if selectsField {
@@ -247,7 +286,7 @@ final class ScopedAXActions {
     /// is the unprotected element under `point`. An in-window menu portal stays inside this
     /// window, so the same check accepts its items. A separate popup window does not.
     /// Returns `nil` when posted, or the gate refusal reason.
-    private func pointerClick(_ target: AXUIElement, at point: CGPoint, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+    private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
         guard allowsAction() else { return .denied }
         let access = ScopedAXAccess()
         var gate = ScopedPopupClick.Gate(
@@ -290,7 +329,7 @@ final class ScopedAXActions {
         let role = access.readString(target, kAXRoleAttribute) ?? "?"
         let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point)
-        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) pt=(\(Int(point.x)),\(Int(point.y)))")
+        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
         return posted ? nil : .denied
     }
 
@@ -756,13 +795,18 @@ struct ScopedAXAccess {
     func popupControl(_ node: AXUIElement, along path: [AXUIElement]) -> ScopedPopupClick.Control {
         let ancestors = chain(node, path)
         let inWeb = webTree(ancestors)
-        let inMenu = inWeb && ancestors.dropFirst().contains { candidate in
-            guard hasTime else { return false }
-            if let role = read(candidate, kAXRoleAttribute) as? String,
-               ScopedPopupClick.webMenuContainers.contains(role) { return true }
-            if let subrole = read(candidate, kAXSubroleAttribute) as? String,
-               ScopedPopupClick.webMenuContainers.contains(subrole) { return true }
-            return false
+        var inMenu = false
+        if inWeb {
+            for candidate in ancestors.dropFirst() {
+                guard hasTime else { break }
+                let role = read(candidate, kAXRoleAttribute) as? String
+                if role == "AXWebArea" { break }
+                let subrole = read(candidate, kAXSubroleAttribute) as? String
+                if ScopedPopupClick.isWebMenuOrItemAncestor(role: role, subrole: subrole) {
+                    inMenu = true
+                    break
+                }
+            }
         }
         return ScopedPopupClick.Control(
             role: (read(node, kAXRoleAttribute) as? String) ?? "",
@@ -773,6 +817,18 @@ struct ScopedAXAccess {
             expandedBefore: flag(node, "AXExpanded"),
             expandedAfter: nil
         )
+    }
+
+    func ancestorSummary(_ node: AXUIElement, along path: [AXUIElement], limit: Int) -> String {
+        var parts: [String] = []
+        for candidate in chain(node, path).dropFirst().prefix(limit) {
+            guard hasTime else { parts.append("…"); break }
+            let r = (read(candidate, kAXRoleAttribute) as? String) ?? "?"
+            let s = read(candidate, kAXSubroleAttribute) as? String
+            parts.append(s.map { "\(r)/\($0)" } ?? r)
+            if r == "AXWebArea" { break }
+        }
+        return parts.joined(separator: ">")
     }
 
     /// A Chromium or Electron document: an `AXWebArea` ancestor, or a DOM attribute on the leaf side of the path.

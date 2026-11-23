@@ -27,7 +27,49 @@ enum ScopedPopupClick {
     ]
     static let webMenuContainers: Set<String> = [
         "AXMenu", "AXList", "AXPopover", "AXDialog", "AXApplicationDialog", "AXSheet", "AXListBox",
+        "AXRadioGroup", "AXComboBox",
     ]
+
+    /// Whether an ancestor role or subrole marks a web menu, popup, or pointer-driven option item
+    /// (so an inner clickable `AXGroup` inside an `AXMenuItem` still routes through `pointerClick`).
+    static func isWebMenuOrItemAncestor(role: String?, subrole: String?) -> Bool {
+        for value in [role, subrole] {
+            guard let value else { continue }
+            if webMenuContainers.contains(value) || pointerRoles.contains(value) { return true }
+        }
+        return false
+    }
+
+    /// Pure state machine tracking a web popup trigger opened by this session.
+    /// While the trigger stays inside the verified shared window and reports `AXExpanded == true`
+    /// (within `maxAge`), taps inside the web document use the full 12-gate `pointerClick` so
+    /// generic portal `AXGroup` rows (Base UI / Floating UI / Radix) select on the first tap.
+    struct OpenPopup: Equatable {
+        static let maxAge: TimeInterval = 60
+        static let unexpandedTTL: TimeInterval = 12
+
+        var openedAt: TimeInterval
+        var consumedUnexpanded: Bool = false
+
+        struct Verdict: Equatable {
+            var active: Bool
+            var keepArmed: Bool
+        }
+
+        mutating func evaluate(now: TimeInterval, triggerInWindow: Bool, expanded: Bool?) -> Verdict {
+            guard triggerInWindow, now >= openedAt, now - openedAt <= Self.maxAge else {
+                return Verdict(active: false, keepArmed: false)
+            }
+            if let expanded {
+                return expanded ? Verdict(active: true, keepArmed: true) : Verdict(active: false, keepArmed: false)
+            }
+            if !consumedUnexpanded && now - openedAt <= Self.unexpandedTTL {
+                consumedUnexpanded = true
+                return Verdict(active: true, keepArmed: false)
+            }
+            return Verdict(active: false, keepArmed: false)
+        }
+    }
 
     /// Refusals that can occur transiently while a backgrounded app is activating and raising.
     static func isTransientActivationRefusal(_ refusal: Refusal) -> Bool {
@@ -65,14 +107,21 @@ enum ScopedPopupClick {
         var hasPopup: Bool
         var inWebTree: Bool
         var inWebMenu: Bool = false
+        var inOpenPopup: Bool = false
         var expandedBefore: Bool?
         var expandedAfter: Bool?
+    }
+
+    static func isPopupTrigger(_ control: Control) -> Bool {
+        control.role == "AXPopUpButton" || control.subrole == "AXPopUpButton"
+            || control.role == "AXMenuButton" || control.subrole == "AXMenuButton"
+            || control.hasPopup
     }
 
     /// Web and Electron controls that ignore `AXPress` and follow a real pointer click.
     static func prefersPointer(_ control: Control) -> Bool {
         guard control.inWebTree else { return false }
-        if control.inWebMenu { return true }
+        if control.inWebMenu || control.inOpenPopup { return true }
         if pointerRoles.contains(control.role) { return true }
         if let subrole = control.subrole, pointerRoles.contains(subrole) { return true }
         return control.hasPopup
@@ -245,6 +294,7 @@ enum ScopedPopupClickPoster {
                                       mouseCursorPosition: pos, mouseButton: .left) else { return false }
             // Clear modifier flags so Radix (which ignores ctrlKey/metaKey clicks) never rejects it.
             event.flags = []
+            event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
             if let clickState {
                 event.setIntegerValueField(.mouseEventClickState, value: clickState)
             }
