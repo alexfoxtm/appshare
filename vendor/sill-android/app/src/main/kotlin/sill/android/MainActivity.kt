@@ -222,6 +222,7 @@ class MainActivity : Activity() {
     private val pickerClock = Runnable { onPickerClock() }
     private var resumeOnStart = false
     private var backgroundHoldSince = 0L
+    private var resumeGraceUntil = 0L
     private var backgroundHoldTimeout: Runnable? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
@@ -349,17 +350,23 @@ class MainActivity : Activity() {
         val live = session
         if (hadBackgroundHold && !holdValid) {
             resumeOnStart = false
+            resumeGraceUntil = 0L
             if (live != null || connectPending) endSession(byUser = false, quiet = true, notifyHost = true)
         } else if (live != null && !live.isEnded) {
             resumeOnStart = false
+            if (hadBackgroundHold) {
+                resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
+                live.setBackgroundPaused(false)
+                live.sendGoodbye("foreground")
+            }
             decoder.setForeground(true)
             streamView?.setFieldForeground(true)
-            if (hadBackgroundHold) live.sendGoodbye("foreground")
             live.requestKeyframe { session === live && !live.isEnded }
             publishViewport()
         } else if (resumeOnStart) {
             resumeOnStart = false
             if (holdValid || heldFor == 0L) {
+                if (hadBackgroundHold) resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
                 current?.let { c ->
                     if (c.nodeId == null) startSession(c)
                     else if (!autoHold) {
@@ -388,8 +395,9 @@ class MainActivity : Activity() {
         discovery.stop()
         if ((session != null || connectPending) && !userEnded) {
             // Keep the shared app held for 5 minutes while the user switches to another Android app,
-            // pausing live video/mic/audio/input immediately. Tell the Mac to pause capture so its
-            // 4-second frame-drain watchdog does not cut the socket while this app is backgrounded.
+            // pausing live video/mic/audio/input immediately. Pause liveness timeout before Android's
+            // cgroup freezer freezes this process, and tell the Mac to pause capture.
+            session?.setBackgroundPaused(true)
             session?.sendGoodbye("background")
             decoder.setForeground(false)
             streamView?.setFieldForeground(false)
@@ -1926,12 +1934,25 @@ class MainActivity : Activity() {
         noteSession(null)
         bindFieldSession(null)
         if (userEnded) return
-        // If Android froze or dropped the socket while we are inside the 5-minute background hold,
-        // keep `resumeOnStart` intact instead of calling `holdReconnect()`, so returning within
-        // 5 minutes automatically reconnects and resumes the same shared Mac app.
-        if (!inForeground && backgroundHoldSince > 0L && error !is Session.Refused &&
+        // If Android froze or dropped the socket during the 5-minute background hold (or EOF arrived
+        // right as we unfroze on foreground return), keep the stream screen and seamlessly reconnect
+        // so the Mac's 5-minute background hold resumes the exact same shared app.
+        val inBgHold = !inForeground && backgroundHoldSince > 0L
+        val inResumeGrace = inForeground && SystemClock.elapsedRealtime() < resumeGraceUntil
+        if ((inBgHold || inResumeGrace) && error !is Session.Refused &&
             (goodbye == null || (goodbye.reason != Goodbye.REMOVED && goodbye.reason != Goodbye.PAIRING_REQUIRED))) {
-            resumeOnStart = routeLookup == null
+            if (inBgHold) {
+                resumeOnStart = routeLookup == null
+            } else {
+                resumeGraceUntil = 0L
+                c?.let { conn ->
+                    if (conn.nodeId == null) startSession(conn)
+                    else if (!autoHold) {
+                        reconnectAttempt = maxOf(1, reconnectAttempt)
+                        resumeEmbeddedIfReady()
+                    }
+                }
+            }
             return
         }
         when (ending) {

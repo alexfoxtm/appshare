@@ -3920,12 +3920,15 @@ final class StreamClient: ObservableObject {
     private static let scopedBackgroundHoldSeconds: TimeInterval = 300
     private var scopedBackgroundHoldTimer: DispatchWorkItem?
     private var scopedBackgroundHoldUntil: Date?
+    /// On `queue`: pause client-side liveness timeout while suspended in background hold.
+    private var backgroundLivenessPaused = false
 
     /// Hold a scoped share across a short app switch on iPad/iPhone for up to 5 minutes.
     /// Tells the Mac to pause capture immediately (avoiding the 4 s frame-drain drop), and
     /// disconnects cleanly after 5 minutes if the user does not return.
     func enterScopedBackgroundHold() {
         guard hostScopedWindow, connected || connection != nil else { return }
+        queue.async { [weak self] in self?.backgroundLivenessPaused = true }
         if connected {
             send(.goodbye, payload: Wire.encode(Goodbye(reason: "background")))
         }
@@ -3946,6 +3949,8 @@ final class StreamClient: ObservableObject {
         scopedBackgroundHoldTimer = nil
         let until = scopedBackgroundHoldUntil
         scopedBackgroundHoldUntil = nil
+        resetLiveness()
+        queue.async { [weak self] in self?.backgroundLivenessPaused = false }
         if let until, Date() >= until {
             if connected || connection != nil { disconnect() }
             return
@@ -5599,6 +5604,7 @@ final class StreamClient: ObservableObject {
     /// worst recent round trip on a slow link, and the connection is gone; a remote path that has
     /// not been viable for `viabilityLimit` seconds too. Checked at each ping. On `queue`.
     private func checkLiveness(_ c: NWConnection) -> Bool {
+        if backgroundLivenessPaused { return true }
         let now = CACurrentMediaTime()
         let limit = max(Self.livenessFloor, 4 * (worstRecentRttMs ?? 0) / 1000)
         let silent = now - lastReceivedAt > limit

@@ -83,6 +83,8 @@ final class StreamServer {
         var link: ClientLink.Route?
         /// The last header received from it (remote clients: silence eviction).
         var lastHeardAt = Date().timeIntervalSince1970
+        /// Viewer is in a 5-minute background hold (capture paused; coordinator owns expiry).
+        var backgroundPaused = false
         /// No keyframe has reached it since it was admitted or the stream changed: a remote client's
         /// next one goes out whatever its queue holds, and no client's skipped frames count against
         /// its link meanwhile (LinkJudge: that wait is the connect or a restart, not the link).
@@ -1396,6 +1398,7 @@ final class StreamServer {
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
             guard client.route.isRemote else { continue }
+            if client.backgroundPaused { continue }
             let silent = now - client.lastHeardAt
             if now - client.connectedAt >= Self.remoteSilence, silent > Self.remoteSilence {
                 print("Client silent for \(Int(silent)) s, dropping: \(client.connection.endpoint)")
@@ -1454,6 +1457,15 @@ final class StreamServer {
     /// The source is changing: forget the old parameter sets and make every client wait for
     /// the next keyframe, so nobody decodes frames of the new window with the old format. Each
     /// client's link keeps its judgement (`resetLinks` is the coordinator's to call).
+    func setBackgroundPaused(_ paused: Bool, for connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        queue.async { [weak self] in
+            guard let client = self?.clients[id] else { return }
+            client.backgroundPaused = paused
+            if !paused { client.lastHeardAt = Date().timeIntervalSince1970 }
+        }
+    }
+
     func resetForNewStream() {
         queue.async { [self] in
             lastParameterSets = nil

@@ -4970,6 +4970,7 @@ extension StreamCoordinator {
         guard !share.backgroundPaused, let route = routes[id], let fp = route.fingerprint,
               sessionPaired(id), !revoked.contains(id) else { return }
         share.backgroundPaused = true
+        server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
@@ -4992,6 +4993,7 @@ extension StreamCoordinator {
     private func resumeScopedShareFromBackground(_ share: ScopedWindowShare) {
         guard share.backgroundPaused else { return }
         share.backgroundPaused = false
+        server.setBackgroundPaused(false, for: share.connection)
         cancelBackgroundHold(restore: false)
         guard lockReading == .unlocked, captureAllowed(),
               let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {

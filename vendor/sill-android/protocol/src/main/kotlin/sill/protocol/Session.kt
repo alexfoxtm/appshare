@@ -110,6 +110,7 @@ class Session(
     private val signInHandoffLock = Any()
     private var signInHandoff: SignInHandoff? = null
     @Volatile private var lastReceived = System.nanoTime()
+    @Volatile private var backgroundPaused = false
     @Volatile private var goodbye: Goodbye? = null
     @Volatile private var connectedAt = 0L
 
@@ -663,6 +664,12 @@ class Session(
         sendJson(Kind.GOODBYE, mapOf("reason" to reason))
     }
 
+    /** Pause liveness timeout while backgrounded so OS cgroup freezing cannot suicide a live socket on return. */
+    fun setBackgroundPaused(paused: Boolean) {
+        backgroundPaused = paused
+        if (!paused) lastReceived = System.nanoTime()
+    }
+
     /** Best-effort explicit disconnect notice so the Mac ends any background hold immediately. */
     fun closeWithGoodbye(reason: String) {
         if (!ended.get()) {
@@ -800,7 +807,7 @@ class Session(
     // --- Timers ---
 
     private fun ping() {
-        if (ended.get()) return
+        if (ended.get() || backgroundPaused) return
         val silentFor = (System.nanoTime() - lastReceived) / 1_000_000
         val limit = maxOf(6000L, 4L * worstRtt)
         if (silentFor > limit) {
