@@ -319,6 +319,15 @@ enum WindowRestore {
                                 handle: old?.handle ?? handle)
         }
 
+        /// Keeps the original pre-share frame while updating the last observed fitted frame after
+        /// the window finishes settling or resizes itself during an active share.
+        mutating func updateSettled(_ id: CGWindowID, to frame: CGRect) {
+            guard var entry = entries[id] else { return }
+            entry.record.set = frame
+            entry.record.asked = frame.size
+            entries[id] = entry
+        }
+
         /// The windows that stop streaming when `keep` streams next (nil: none streams), taken out
         /// in window ID order, for the coordinator to put back.
         mutating func stopping(keeping keep: CGWindowID?) -> [(id: CGWindowID, entry: Entry)] {

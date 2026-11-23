@@ -1685,8 +1685,12 @@ final class StreamServer {
                             self.onMessage?(message, c, lockAtArrival)
                         }
                     } else if header.kind == .fetchMenu, client.route.fingerprint != nil, payload.count <= 4096 {
-                        // Sill asks to subscribe before the Mac's approval. The coordinator only
+                        // AppShare asks to subscribe before the Mac's approval. The coordinator only
                         // remembers supported clients here; it cannot look up or publish menu data yet.
+                        self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                      isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                    } else if header.kind == .goodbye, client.route.fingerprint != nil, payload.count <= 1024 {
+                        // Explicit manual disconnect from a paired viewer ends any background hold immediately.
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                     }

@@ -51,6 +51,25 @@ package final class StreamCoordinator {
     let server: StreamServer
     package let scopedWindowMode: Bool
     private var scopedShare: ScopedWindowShare?
+    private struct ScopedBackgroundHold {
+        static let duration: TimeInterval = 300
+        let fingerprint: Data
+        let route: ClientRoute
+        let windowID: CGWindowID
+        let owner: NSRunningApplication
+        let launched: WindowOwnerLaunch
+        let info: WindowInfo
+        let pointer: Bool
+        let terminal: Bool
+        let clipboard: Bool
+        let microphone: Bool
+        let appAudio: Bool
+        let defaultInput: Bool
+        let expiresAt: TimeInterval
+    }
+    private var backgroundHold: ScopedBackgroundHold?
+    private var backgroundHoldTask: Task<Void, Never>?
+    private var explicitDisconnects = Set<ObjectIdentifier>()
     private weak var scopedLockedRecipient: NWConnection?
     private var scopedCleanup = false
     /// The owner of a suspended setup, even after Stop removes its share. Its capture must drain
@@ -807,7 +826,24 @@ package final class StreamCoordinator {
                 self.scopedFieldContinuationHellos[id] = nil
                 self.screenSignInGone(id)
                 self.scopedViewports[id] = nil
-                if self.scopedShare?.publication.recipient == id { self.stopScopedShare() }
+                let manualDisconnect = self.explicitDisconnects.remove(id) != nil
+                if let share = self.scopedShare, share.publication.recipient == id {
+                    if !manualDisconnect,
+                       let route = self.routes[id],
+                       let fp = route.fingerprint,
+                       self.sessionPaired(id),
+                       !self.revoked.contains(id),
+                       self.lockReading == .unlocked,
+                       !self.shuttingDown,
+                       !share.process.isTerminated,
+                       share.liveBounds() != nil {
+                        self.startBackgroundHold(for: share, fingerprint: fp, route: route)
+                        self.stopScopedShare(windowSwitch: false, keepFittedFrame: true)
+                    } else {
+                        self.cancelBackgroundHold(restore: false)
+                        self.stopScopedShare()
+                    }
+                }
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.appsAndIconsSent.remove(id)
@@ -1849,6 +1885,7 @@ package final class StreamCoordinator {
             if now.locked || change?.to.locked == true {
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
+                cancelBackgroundHold(restore: true)
                 stopScopedShare(windowSwitch: false, preserveOnScreenLock: keepRecipient)
                 cancelPicker(resetForLock: true)
             } else {
@@ -2964,6 +3001,7 @@ package final class StreamCoordinator {
         // of it is connected now (the handoff's own route is judged as well).
         var keys = Set(routes.values.filter(matching).compactMap(\.fingerprint))
         if let held = pickerHandoffRoute, matching(held.route) { keys.insert(held.key); pickerHandoffRoute = nil }
+        if let hold = backgroundHold, matching(hold.route) { cancelBackgroundHold(restore: true) }
         for (id, route) in routes where matching(route) { markRevoked(id) }
         revokePickerKeys(keys)
     }
@@ -4117,6 +4155,7 @@ package final class StreamCoordinator {
             sendScopedList(to: connection)
             if let info = remote?.macInfoMessage() { server.send(info, to: connection) }
             claimPickerHandoff(connection)
+            claimBackgroundHold(connection)
             return
         }
         let now = Date().timeIntervalSince1970
@@ -4477,6 +4516,7 @@ extension StreamCoordinator {
                                    microphone shareMicrophone: Bool, appAudio shareAppAudio: Bool = false,
                                    defaultInput: Bool = false) async -> Bool {
         guard !sharingOneWindow else { return false }
+        cancelBackgroundHold(restore: backgroundHold?.windowID != choice.id)
         manualGrantsInFlight += 1          // first, so the lists cancelPicker republishes carry no picker
         cancelPicker()
         let epoch = grantEpoch
@@ -4883,10 +4923,102 @@ extension StreamCoordinator {
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac() {
+        cancelBackgroundHold(restore: true)
         screenSignInStopAll()
         closeScopedLockedRecipient()
         cancelPicker()
         stopScopedShare(windowSwitch: false)
+    }
+
+    private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute) {
+        cancelBackgroundHold(restore: false)
+        let hold = ScopedBackgroundHold(
+            fingerprint: fingerprint,
+            route: route,
+            windowID: share.window.windowID,
+            owner: share.process,
+            launched: share.launched,
+            info: share.info,
+            pointer: share.publication.control,
+            terminal: share.terminalRequested,
+            clipboard: share.publication.clipboard,
+            microphone: share.publication.microphone,
+            appAudio: share.publication.appAudio,
+            defaultInput: windowPickerPolicy?.routeDefaultInput ?? false,
+            expiresAt: ProcessInfo.processInfo.systemUptime + ScopedBackgroundHold.duration
+        )
+        backgroundHold = hold
+        backgroundHoldTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(ScopedBackgroundHold.duration))
+            guard !Task.isCancelled, let self, self.backgroundHold?.windowID == hold.windowID,
+                  self.backgroundHold?.fingerprint == hold.fingerprint else { return }
+            self.cancelBackgroundHold(restore: true)
+        }
+    }
+
+    private func cancelBackgroundHold(restore: Bool) {
+        backgroundHoldTask?.cancel()
+        backgroundHoldTask = nil
+        let had = backgroundHold != nil
+        backgroundHold = nil
+        if restore && had && scopedShare == nil {
+            restoreFits(keeping: nil)
+        }
+    }
+
+    private func claimBackgroundHold(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard scopedWindowMode, scopedShare == nil, !sharingOneWindow, !shuttingDown,
+              lockReading == .unlocked, !revoked.contains(id), sessionPaired(id),
+              let route = routes[id], let fp = route.fingerprint,
+              let hold = backgroundHold, hold.fingerprint == fp else { return }
+        guard ProcessInfo.processInfo.systemUptime < hold.expiresAt else {
+            cancelBackgroundHold(restore: true)
+            return
+        }
+        guard !hold.owner.isTerminated,
+              let liveApp = NSRunningApplication(processIdentifier: hold.owner.processIdentifier),
+              hold.launched.matches(liveApp) else {
+            cancelBackgroundHold(restore: true)
+            return
+        }
+        cancelBackgroundHold(restore: false)
+        let recipient = ScopedRecipientChoice(connection: connection, fingerprint: fp,
+                                              label: route.pairedName ?? deviceName(connection))
+        let epoch = grantEpoch
+        Task { @MainActor [weak self] in
+            guard let self, self.scopedShare == nil, !self.sharingOneWindow,
+                  self.grantEpoch == epoch, self.scopedRecipientIsCurrent(recipient) else { return }
+            let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: {
+                self.grantEpoch == epoch && self.scopedRecipientIsCurrent(recipient)
+            })
+            guard let liveWindow = content?.windows.first(where: {
+                $0.windowID == hold.windowID && $0.owningApplication?.processID == liveApp.processIdentifier
+            }) else {
+                self.restoreFits(keeping: nil)
+                return
+            }
+            let updatedInfo = WindowInfo(
+                id: liveWindow.windowID,
+                title: liveWindow.title ?? hold.info.title,
+                appName: liveWindow.owningApplication?.applicationName ?? hold.info.appName,
+                bundleID: liveWindow.owningApplication?.bundleIdentifier ?? hold.info.bundleID,
+                width: Int(liveWindow.frame.width.rounded()),
+                height: Int(liveWindow.frame.height.rounded())
+            )
+            let choice = ScopedWindowChoice(info: updatedInfo, owner: liveApp, launched: hold.launched)
+            let ok = await self.performScopedGrant(
+                choice, to: recipient,
+                pointer: hold.pointer, terminal: hold.terminal,
+                clipboard: hold.clipboard, microphone: hold.microphone,
+                appAudio: hold.appAudio, defaultInput: hold.defaultInput,
+                keepConnectionOnAbort: true, focusPickedWindow: true,
+                stillWanted: { [weak self] in self?.grantEpoch == epoch }
+            )
+            if !ok, self.scopedShare == nil {
+                self.restoreFits(keeping: nil)
+            }
+        }
     }
 
     private func closeScopedLockedRecipient() {
@@ -4900,7 +5032,8 @@ extension StreamCoordinator {
     /// retired (StreamServer.retireForWindowSwitch) instead of cut, after the grant is already revoked.
     /// `keepConnection`: a device's own pick that failed before its publication; its session stays open
     /// as a waiting one, whose list then says `denied`.
-    private func stopScopedShare(windowSwitch: Bool, keepConnection: Bool = false, preserveOnScreenLock: Bool = false) {
+    private func stopScopedShare(windowSwitch: Bool, keepConnection: Bool = false, preserveOnScreenLock: Bool = false,
+                                 keepFittedFrame: Bool = false) {
         guard let share = scopedShare else { return }
         let id = share.publication.recipient
         let retain = preserveOnScreenLock && connections[id] === share.connection && share.connection.state == .ready
@@ -4918,11 +5051,16 @@ extension StreamCoordinator {
         if retain { scopedLockedRecipient = share.connection }
         share.terminal?.revoke()
         share.divider?.stop()   // a held button is released before anything else of the share goes
-        restoreStoppedITermStyle(share)
+        if !keepFittedFrame { restoreStoppedITermStyle(share) }
         scopedShare = nil
-        // A window AppShare fitted goes back to its own frame on stop or switch, unless it was moved, resized
-        // or made full screen at the Mac meanwhile (WindowRestore.stop decides).
-        restoreFits(keeping: nil)
+        if !keepFittedFrame {
+            // Always restore the shared window back to its pre-share original frame when sharing ends,
+            // including after asynchronous settle or in-session self-resizes (such as sidebar toggles).
+            if let live = share.liveBounds() {
+                fits.updateSettled(share.window.windowID, to: live)
+            }
+            restoreFits(keeping: nil)
+        }
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
         scopedWatch?.cancel()
@@ -5523,7 +5661,10 @@ extension StreamCoordinator {
             if now == last { break }
             last = now
         }
-        if let last { logScopedFit(last, reported: reportedFit) }
+        if let last {
+            fits.updateSettled(windowID, to: last)
+            logScopedFit(last, reported: reportedFit)
+        }
         return last
     }
 
@@ -5736,6 +5877,7 @@ extension StreamCoordinator {
         }
         let before = share.frame
         share.frame = bounds
+        fits.updateSettled(share.window.windowID, to: bounds)
         share.actions?.frame = bounds
         share.divider?.rebind(frame: bounds)
         guard bounds.size != before.size else {
@@ -5776,7 +5918,18 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard !arrived.locked, !lockReading.locked, !revoked.contains(id), sessionPaired(id),
               connections[id] === connection else { return }
+        if message.kind == .goodbye {
+            if let goodbye = Wire.decode(Goodbye.self, from: message.payload), goodbye.reason == "disconnect" {
+                explicitDisconnects.insert(id)
+                cancelBackgroundHold(restore: true)
+                if scopedShare?.publication.recipient == id {
+                    stopScopedShare(windowSwitch: false)
+                }
+            }
+            return
+        }
         if message.kind == .windowPicker {
+            cancelBackgroundHold(restore: true)
             handlePicker(message, from: connection)
             return
         }

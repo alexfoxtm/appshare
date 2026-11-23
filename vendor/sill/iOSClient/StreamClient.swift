@@ -3917,7 +3917,48 @@ final class StreamClient: ObservableObject {
     /// the session ends when it comes or after 300 ms, whichever is first (ConnectionList.freshPicture);
     /// meanwhile the stream screen stays, and a second tap does nothing. A Mac from before kind 44 skips
     /// the ask: its picture is the keyframe kept, 300 ms later.
+    private static let scopedBackgroundHoldSeconds: TimeInterval = 300
+    private var scopedBackgroundHoldTimer: DispatchWorkItem?
+    private var scopedBackgroundHoldUntil: Date?
+
+    /// Hold a scoped share across a short app switch on iPad/iPhone for up to 5 minutes.
+    /// Explicit Disconnect ends immediately; after 5 minutes in the background we disconnect cleanly.
+    func enterScopedBackgroundHold() {
+        guard hostScopedWindow, connected || connection != nil else { return }
+        scopedBackgroundHoldTimer?.cancel()
+        scopedBackgroundHoldUntil = Date().addingTimeInterval(Self.scopedBackgroundHoldSeconds)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.scopedBackgroundHoldUntil != nil else { return }
+            self.disconnect()
+        }
+        scopedBackgroundHoldTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.scopedBackgroundHoldSeconds, execute: work)
+    }
+
+    /// Returned to the foreground: keep the live socket or reconnect within the 5-minute window
+    /// so the Mac's matching background hold automatically resumes the same shared app.
+    func leaveScopedBackgroundHold() {
+        scopedBackgroundHoldTimer?.cancel()
+        scopedBackgroundHoldTimer = nil
+        let until = scopedBackgroundHoldUntil
+        scopedBackgroundHoldUntil = nil
+        if let until, Date() >= until {
+            if connected || connection != nil { disconnect() }
+            return
+        }
+        if connected {
+            send(.keyframeRequest, payload: Data())
+            return
+        }
+        if until != nil {
+            _ = reconnectIfListed()
+        }
+    }
+
     func disconnect() {
+        scopedBackgroundHoldTimer?.cancel()
+        scopedBackgroundHoldTimer = nil
+        scopedBackgroundHoldUntil = nil
         guard freshPictureWait == nil else { return }
         clearMacSignIn()
         if session?.embeddedPeerID != nil { EmbeddedNetwork.shared.suppressAutomaticSelection() }
@@ -3932,12 +3973,21 @@ final class StreamClient: ObservableObject {
     }
 
     func finishDisconnect(status: String = StreamClient.lookingOnNetwork) {
+        scopedBackgroundHoldTimer?.cancel()
+        scopedBackgroundHoldTimer = nil
+        scopedBackgroundHoldUntil = nil
         freshPictureWait = nil
         reconnect = nil
         cancelRemoteDial()
         let c = connection
         connection = nil
-        c?.cancel()
+        if let c, hostScopedWindow {
+            let goodbye = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: Wire.encode(Goodbye(reason: "disconnect")))
+            c.send(content: goodbye.serialized(), completion: .contentProcessed { _ in c.cancel() })
+        } else {
+            c?.cancel()
+        }
         tearDown(status: status)
         updateDiscovery()
     }

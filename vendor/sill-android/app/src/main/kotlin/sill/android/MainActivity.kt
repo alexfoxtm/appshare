@@ -221,6 +221,8 @@ class MainActivity : Activity() {
     private var switchRetry: Runnable? = null
     private val pickerClock = Runnable { onPickerClock() }
     private var resumeOnStart = false
+    private var backgroundHoldSince = 0L
+    private var backgroundHoldTimeout: Runnable? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
     private var waitingFor: Connection? = null
@@ -326,21 +328,43 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    private fun cancelBackgroundHold() {
+        backgroundHoldTimeout?.let { main.removeCallbacks(it) }
+        backgroundHoldTimeout = null
+        backgroundHoldSince = 0L
+    }
+
     override fun onStart() {
         super.onStart()
+        val hadBackgroundHold = backgroundHoldSince > 0L
+        val heldFor = if (hadBackgroundHold) SystemClock.elapsedRealtime() - backgroundHoldSince else 0L
+        val holdValid = hadBackgroundHold && heldFor < BACKGROUND_HOLD_MS
+        cancelBackgroundHold()
         stopped = false
         inForeground = true
         lookingSince = System.currentTimeMillis()
         main.postDelayed({ renderList() }, 3500)
         discovery.start()
         hub.foreground()
-        if (resumeOnStart) {
+        val live = session
+        if (hadBackgroundHold && !holdValid) {
             resumeOnStart = false
-            current?.let { c ->
-                if (c.nodeId == null) startSession(c)
-                else if (!autoHold) {
-                    userEnded = false
-                    reconnectAttempt = maxOf(1, reconnectAttempt)
+            if (live != null || connectPending) endSession(byUser = false, quiet = true, notifyHost = true)
+        } else if (live != null && !live.isEnded) {
+            resumeOnStart = false
+            decoder.setForeground(true)
+            streamView?.setFieldForeground(true)
+            live.requestKeyframe { session === live && !live.isEnded }
+            publishViewport()
+        } else if (resumeOnStart) {
+            resumeOnStart = false
+            if (holdValid || heldFor == 0L) {
+                current?.let { c ->
+                    if (c.nodeId == null) startSession(c)
+                    else if (!autoHold) {
+                        userEnded = false
+                        reconnectAttempt = maxOf(1, reconnectAttempt)
+                    }
                 }
             }
         }
@@ -361,16 +385,40 @@ class MainActivity : Activity() {
         stopped = true
         clearOffer()
         discovery.stop()
-        if (session != null || connectPending) {
+        if ((session != null || connectPending) && !userEnded) {
+            // Keep the shared app held for 5 minutes while the user switches to another Android app,
+            // pausing live video/mic/audio/input immediately. Explicit Disconnect ends right away.
+            decoder.setForeground(false)
+            streamView?.setFieldForeground(false)
+            mic?.setInForeground(false)
+            detachAudio()
+            releaseSignIn(ScreenSignInLink.Cause.FOREGROUND)
             resumeOnStart = routeLookup == null
-            endSession(byUser = false, quiet = true)
+            backgroundHoldSince = SystemClock.elapsedRealtime()
+            cancelReconnect()
+            backgroundHoldTimeout?.let { main.removeCallbacks(it) }
+            val timeout = Runnable {
+                backgroundHoldTimeout = null
+                if (!inForeground && !userEnded) {
+                    resumeOnStart = false
+                    backgroundHoldSince = 0L
+                    endSession(byUser = false, quiet = true, notifyHost = true)
+                    hub.background()
+                    if (netSnap.failure != "logout-state") netSnap = netSnap.copy(state = "stopped", peers = emptyList())
+                }
+            }
+            backgroundHoldTimeout = timeout
+            main.postDelayed(timeout, BACKGROUND_HOLD_MS)
+            return
         }
+        cancelBackgroundHold()
         cancelReconnect()
         hub.background()
         if (netSnap.failure != "logout-state") netSnap = netSnap.copy(state = "stopped", peers = emptyList())
     }
 
     override fun onDestroy() {
+        cancelBackgroundHold()
         decoder.setForeground(false)
         signInForeground = false
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
@@ -2031,7 +2079,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun endSession(byUser: Boolean, quiet: Boolean = false) {
+    private fun endSession(byUser: Boolean, quiet: Boolean = false, notifyHost: Boolean = byUser) {
+        cancelBackgroundHold()
+        if (byUser) resumeOnStart = false
         userEnded = true
         stopWindowSwitch()
         invalidateConnection()
@@ -2041,7 +2091,7 @@ class MainActivity : Activity() {
         detachAudio()
         releaseSignIn(ScreenSignInLink.Cause.CANCEL)
         releaseBridge()
-        session?.close()
+        if (notifyHost) session?.closeWithGoodbye("disconnect") else session?.close()
         noteSession(null)
         bindFieldSession(null)
         showConnect()
@@ -3045,6 +3095,7 @@ class MainActivity : Activity() {
         private const val REQUEST_LAN_PAIR = 0x4C41
         private const val LAN_HOLD_MS = 15_000L
         private const val OFFER_MS = 90_000L
+        private const val BACKGROUND_HOLD_MS = 300_000L
     }
 }
 

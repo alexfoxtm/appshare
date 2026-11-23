@@ -657,6 +657,22 @@ class Session(
 
     fun close() = end(null, null)
 
+    /** Best-effort explicit disconnect notice so the Mac ends any background hold immediately. */
+    fun closeWithGoodbye(reason: String) {
+        if (!ended.get()) {
+            val bytes = Wire.encode(Kind.GOODBYE, Json.bytes(mapOf("reason" to reason)))
+            try {
+                writer.submit {
+                    try {
+                        out?.write(bytes)
+                        out?.flush()
+                    } catch (_: IOException) {}
+                }.get(250, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {}
+        }
+        end(null, null)
+    }
+
     val isEnded get() = ended.get()
 
     // --- Receiving ---

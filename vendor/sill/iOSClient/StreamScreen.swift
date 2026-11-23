@@ -666,9 +666,12 @@ struct StreamScreen: View {
             if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false }
             if phase == .background {
                 composerTarget = nil
-                if client.hostScopedWindow { client.disconnect() }
+                if client.hostScopedWindow { client.enterScopedBackgroundHold() }
             }
-            if phase == .active, usesScopedViewer { sendViewport() }
+            if phase == .active {
+                if client.hostScopedWindow { client.leaveScopedBackgroundHold() }
+                if usesScopedViewer { sendViewport() }
+            }
         }
         // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
         // panel away. (Opening the panel closes them, the drawer and the keyboard.)
