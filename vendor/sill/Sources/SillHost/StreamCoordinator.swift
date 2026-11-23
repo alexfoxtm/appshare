@@ -837,7 +837,8 @@ package final class StreamCoordinator {
                        !self.shuttingDown,
                        !share.process.isTerminated,
                        share.liveBounds() != nil {
-                        self.startBackgroundHold(for: share, fingerprint: fp, route: route)
+                        let remaining = self.backgroundHold?.expiresAt
+                        self.startBackgroundHold(for: share, fingerprint: fp, route: route, preserveExpiry: remaining)
                         self.stopScopedShare(windowSwitch: false, keepFittedFrame: true)
                     } else {
                         self.cancelBackgroundHold(restore: false)
@@ -4845,7 +4846,7 @@ extension StreamCoordinator {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self, let share, self.scopedShare === share else { return }
-                if share.refitting { continue }
+                if share.refitting || share.backgroundPaused { continue }
                 guard self.lockReading == .unlocked, self.scopedCaptureStillAllowed(),
                       self.scopedRecipientIsCurrent(recipient),
                       let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
@@ -4930,8 +4931,12 @@ extension StreamCoordinator {
         stopScopedShare(windowSwitch: false)
     }
 
-    private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute) {
+    private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
+                                     preserveExpiry: TimeInterval? = nil) {
         cancelBackgroundHold(restore: false)
+        let now = ProcessInfo.processInfo.systemUptime
+        let expiresAt = preserveExpiry ?? (now + ScopedBackgroundHold.duration)
+        let remaining = max(1, expiresAt - now)
         let hold = ScopedBackgroundHold(
             fingerprint: fingerprint,
             route: route,
@@ -4945,14 +4950,69 @@ extension StreamCoordinator {
             microphone: share.publication.microphone,
             appAudio: share.publication.appAudio,
             defaultInput: windowPickerPolicy?.routeDefaultInput ?? false,
-            expiresAt: ProcessInfo.processInfo.systemUptime + ScopedBackgroundHold.duration
+            expiresAt: expiresAt
         )
         backgroundHold = hold
         backgroundHoldTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(ScopedBackgroundHold.duration))
+            try? await Task.sleep(for: .seconds(remaining))
             guard !Task.isCancelled, let self, self.backgroundHold?.windowID == hold.windowID,
                   self.backgroundHold?.fingerprint == hold.fingerprint else { return }
-            self.cancelBackgroundHold(restore: true)
+            if let live = self.scopedShare, live.backgroundPaused {
+                self.cancelBackgroundHold(restore: false)
+                self.stopScopedShare(windowSwitch: false)
+            } else {
+                self.cancelBackgroundHold(restore: true)
+            }
+        }
+    }
+
+    private func pauseScopedShareForBackground(_ share: ScopedWindowShare, id: ObjectIdentifier) {
+        guard !share.backgroundPaused, let route = routes[id], let fp = route.fingerprint,
+              sessionPaired(id), !revoked.contains(id) else { return }
+        share.backgroundPaused = true
+        share.divider?.stop()
+        share.actions?.endStroke()
+        share.actions?.fieldEditor?.clear()
+        share.actions?.inlineEditor?.revoke()
+        clipboard.setEnabled(false)
+        microphone?.fence()
+        microphone?.bind(.none)
+        endMicrophoneRoute()
+        audioFollow()
+        encoder = nil
+        lastParameterSets = nil
+        server.resetForNewStream()
+        startBackgroundHold(for: share, fingerprint: fp, route: route)
+        Task { @MainActor [weak self, weak share] in
+            guard let self, let share, self.scopedShare === share, share.backgroundPaused else { return }
+            await self.capture.stop()
+        }
+    }
+
+    private func resumeScopedShareFromBackground(_ share: ScopedWindowShare) {
+        guard share.backgroundPaused else { return }
+        share.backgroundPaused = false
+        cancelBackgroundHold(restore: false)
+        guard lockReading == .unlocked, captureAllowed(),
+              let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
+            stopScopedShare(windowSwitch: false)
+            return
+        }
+        share.frame = bounds
+        fits.updateSettled(share.window.windowID, to: bounds)
+        share.actions?.frame = bounds
+        share.divider?.rebind(frame: bounds)
+        clipboard.setEnabled(share.publication.clipboard)
+        startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
+        audioFollow()
+        Task { @MainActor [weak self, weak share] in
+            guard let self, let share, self.scopedShare === share, !share.backgroundPaused else { return }
+            _ = await self.restartScopedCapture(for: share, bounds: bounds, current: {
+                self.scopedShare === share && self.publication.grant == share.publication
+                    && self.lockReading == .unlocked && !self.shuttingDown && !Task.isCancelled
+                    && !self.switching && share.connection.state == .ready && self.captureAllowed()
+                    && !share.backgroundPaused
+            })
         }
     }
 
@@ -5919,11 +5979,24 @@ extension StreamCoordinator {
         guard !arrived.locked, !lockReading.locked, !revoked.contains(id), sessionPaired(id),
               connections[id] === connection else { return }
         if message.kind == .goodbye {
-            if let goodbye = Wire.decode(Goodbye.self, from: message.payload), goodbye.reason == "disconnect" {
-                explicitDisconnects.insert(id)
-                cancelBackgroundHold(restore: true)
-                if scopedShare?.publication.recipient == id {
-                    stopScopedShare(windowSwitch: false)
+            if let goodbye = Wire.decode(Goodbye.self, from: message.payload) {
+                switch goodbye.reason {
+                case "disconnect":
+                    explicitDisconnects.insert(id)
+                    cancelBackgroundHold(restore: true)
+                    if scopedShare?.publication.recipient == id {
+                        stopScopedShare(windowSwitch: false)
+                    }
+                case "background":
+                    if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
+                        pauseScopedShareForBackground(share, id: id)
+                    }
+                case "foreground":
+                    if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
+                        resumeScopedShareFromBackground(share)
+                    }
+                default:
+                    break
                 }
             }
             return
@@ -5982,8 +6055,8 @@ extension StreamCoordinator {
                 }
             }
         }
-        if share.refitting {
-            if let event, let terminal = share.terminal {
+        if share.refitting || share.backgroundPaused {
+            if let event, !share.backgroundPaused, let terminal = share.terminal {
                 ITermSessionInput.routeDuringRefit(event, windowIsLive: captureAllowed() && share.liveBounds() != nil,
                                                    apply: { _ = terminal.apply($0, keyExtras: keyExtras) }, invalidate: terminal.invalidateInput)
             }

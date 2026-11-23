@@ -3922,9 +3922,13 @@ final class StreamClient: ObservableObject {
     private var scopedBackgroundHoldUntil: Date?
 
     /// Hold a scoped share across a short app switch on iPad/iPhone for up to 5 minutes.
-    /// Explicit Disconnect ends immediately; after 5 minutes in the background we disconnect cleanly.
+    /// Tells the Mac to pause capture immediately (avoiding the 4 s frame-drain drop), and
+    /// disconnects cleanly after 5 minutes if the user does not return.
     func enterScopedBackgroundHold() {
         guard hostScopedWindow, connected || connection != nil else { return }
+        if connected {
+            send(.goodbye, payload: Wire.encode(Goodbye(reason: "background")))
+        }
         scopedBackgroundHoldTimer?.cancel()
         scopedBackgroundHoldUntil = Date().addingTimeInterval(Self.scopedBackgroundHoldSeconds)
         let work = DispatchWorkItem { [weak self] in
@@ -3935,8 +3939,8 @@ final class StreamClient: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scopedBackgroundHoldSeconds, execute: work)
     }
 
-    /// Returned to the foreground: keep the live socket or reconnect within the 5-minute window
-    /// so the Mac's matching background hold automatically resumes the same shared app.
+    /// Returned to the foreground: resume capture on the live socket or reconnect within the 5-minute
+    /// window so the Mac's matching background hold automatically resumes the same shared app.
     func leaveScopedBackgroundHold() {
         scopedBackgroundHoldTimer?.cancel()
         scopedBackgroundHoldTimer = nil
@@ -3947,6 +3951,7 @@ final class StreamClient: ObservableObject {
             return
         }
         if connected {
+            send(.goodbye, payload: Wire.encode(Goodbye(reason: "foreground")))
             send(.keyframeRequest, payload: Data())
             return
         }

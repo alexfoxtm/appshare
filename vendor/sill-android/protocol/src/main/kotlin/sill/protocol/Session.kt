@@ -657,6 +657,12 @@ class Session(
 
     fun close() = end(null, null)
 
+    /** Best-effort lifecycle signal (e.g. "background" / "foreground") without closing the socket. */
+    fun sendGoodbye(reason: String) {
+        if (ended.get()) return
+        sendJson(Kind.GOODBYE, mapOf("reason" to reason))
+    }
+
     /** Best-effort explicit disconnect notice so the Mac ends any background hold immediately. */
     fun closeWithGoodbye(reason: String) {
         if (!ended.get()) {

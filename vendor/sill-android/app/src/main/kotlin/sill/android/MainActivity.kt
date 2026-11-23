@@ -354,6 +354,7 @@ class MainActivity : Activity() {
             resumeOnStart = false
             decoder.setForeground(true)
             streamView?.setFieldForeground(true)
+            if (hadBackgroundHold) live.sendGoodbye("foreground")
             live.requestKeyframe { session === live && !live.isEnded }
             publishViewport()
         } else if (resumeOnStart) {
@@ -387,7 +388,9 @@ class MainActivity : Activity() {
         discovery.stop()
         if ((session != null || connectPending) && !userEnded) {
             // Keep the shared app held for 5 minutes while the user switches to another Android app,
-            // pausing live video/mic/audio/input immediately. Explicit Disconnect ends right away.
+            // pausing live video/mic/audio/input immediately. Tell the Mac to pause capture so its
+            // 4-second frame-drain watchdog does not cut the socket while this app is backgrounded.
+            session?.sendGoodbye("background")
             decoder.setForeground(false)
             streamView?.setFieldForeground(false)
             mic?.setInForeground(false)
@@ -1923,6 +1926,14 @@ class MainActivity : Activity() {
         noteSession(null)
         bindFieldSession(null)
         if (userEnded) return
+        // If Android froze or dropped the socket while we are inside the 5-minute background hold,
+        // keep `resumeOnStart` intact instead of calling `holdReconnect()`, so returning within
+        // 5 minutes automatically reconnects and resumes the same shared Mac app.
+        if (!inForeground && backgroundHoldSince > 0L && error !is Session.Refused &&
+            (goodbye == null || (goodbye.reason != Goodbye.REMOVED && goodbye.reason != Goodbye.PAIRING_REQUIRED))) {
+            resumeOnStart = routeLookup == null
+            return
+        }
         when (ending) {
             is WindowChoice.Ending.Switch -> {
                 clearLiveHandles()

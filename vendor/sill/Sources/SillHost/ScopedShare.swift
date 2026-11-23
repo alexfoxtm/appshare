@@ -31,6 +31,8 @@ final class ScopedWindowShare {
     var refitting = false
     /// Another viewport came while a refit ran: one more refit follows it, to the newest.
     var refitAgain = false
+    /// Viewer switched to another mobile app: capture, mic, audio and input are paused for up to 5 min.
+    var backgroundPaused = false
     let audioDisplay: SCDisplay?
     var actions: ScopedAXActions?
     /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
