@@ -1374,9 +1374,9 @@ final class StreamServer {
     private var sweepTimer: DispatchSourceTimer?
     /// When the sweep last closed the clients' seconds: a client heard since then was heard in it.
     private var lastSweepAt: TimeInterval = 0
-    static let remoteSilence: TimeInterval = 8
-    static let remoteDeadAfter: TimeInterval = 15
-    static let remoteGrace: TimeInterval = 15
+    static let remoteSilence: TimeInterval = 18
+    static let remoteDeadAfter: TimeInterval = 25
+    static let remoteGrace: TimeInterval = 25
 
     /// On `queue`: a 1 s sweep while any client exists.
     private func updateSweep() {
@@ -2070,7 +2070,7 @@ final class StreamServer {
     private var lastRemoteKeyframeRequest: TimeInterval = 0
     /// When the last keyframe went out, of any kind (the encoder's own, or one asked for).
     private var lastKeyframeAt: TimeInterval = 0
-    static let remoteKeyframeSpacing: TimeInterval = 2
+    static let remoteKeyframeSpacing: TimeInterval = 1.0
     /// The encoder's own keyframe interval: HEVCEncoder's `fps * 4` frames.
     static let remoteKeyframeSpacingBesideHome: TimeInterval = 4
 

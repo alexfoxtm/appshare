@@ -477,6 +477,10 @@ package final class StreamCoordinator {
     /// The quality the devices' links are judged at: the running stream's (`select`'s commit), nil
     /// while nothing streams. A restart that keeps it keeps their judgement (LinkJudge.judgedAfresh).
     private var judgedQuality: LinkJudge.Quality?
+    /// Live adaptive bitrate for a remote (5G/Tailscale) scoped stream: drops cleanly on
+    /// congestion without restarting capture, then steps back up once the link stays fine.
+    private var adaptiveRemoteBitrate: Int?
+    private var adaptiveRecoveryTask: Task<Void, Never>?
     /// When each connection last asked for a pairing code (kind 21): once per 30 s.
     private var lastPairingWanted: [ObjectIdentifier: CFAbsoluteTime] = [:]
     /// The streamed app's menus, for the devices that asked for them (kinds 24, 25 and 27,
@@ -821,6 +825,7 @@ package final class StreamCoordinator {
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
                 self.terminalKeyExtrasHellos[id] = nil
+                let supportsExplicitDisconnect = self.inlineSubmitHellos[id] === connection
                 self.inlineBackspaceHellos[id] = nil
                 self.inlineLiteralInputHellos[id] = nil
                 self.inlineSubmitHellos[id] = nil
@@ -832,8 +837,9 @@ package final class StreamCoordinator {
                 if let share = self.scopedShare, share.publication.recipient == id {
                     let route = self.routes[id]
                     let paired = self.sessionPaired(id)
+                    let remoteDropHold = route?.isRemote == true && supportsExplicitDisconnect
                     if !manualDisconnect,
-                       share.backgroundPaused,
+                       (share.backgroundPaused || remoteDropHold),
                        let route,
                        let fp = route.fingerprint,
                        paired,
@@ -842,8 +848,10 @@ package final class StreamCoordinator {
                        !self.shuttingDown,
                        !share.process.isTerminated,
                        share.liveBounds() != nil {
-                        let remaining = self.backgroundHold?.expiresAt
-                        self.sessionLog.notice("disconnect.hold win=\(share.window.windowID) paused=\(share.backgroundPaused) hasViewport=\(savedViewport != nil)")
+                        let remaining = share.backgroundPaused
+                            ? self.backgroundHold?.expiresAt
+                            : (ProcessInfo.processInfo.systemUptime + 60)
+                        self.sessionLog.notice("disconnect.hold win=\(share.window.windowID) paused=\(share.backgroundPaused) remoteDrop=\(remoteDropHold) hasViewport=\(savedViewport != nil)")
                         self.startBackgroundHold(for: share, fingerprint: fp, route: route,
                                                  viewport: savedViewport ?? self.backgroundHold?.viewport,
                                                  preserveExpiry: remaining)
@@ -1496,8 +1504,65 @@ package final class StreamCoordinator {
     /// prints nothing, and changes nothing unless it changes the suggestion; fine clears it, with
     /// "keeping up again" only for a judged recovery, never for a restart's reset. The snapshot
     /// change publishes, and each connection's state carries its own.
+    private func resetAdaptiveRemoteBitrate() {
+        adaptiveRecoveryTask?.cancel()
+        adaptiveRecoveryTask = nil
+        adaptiveRemoteBitrate = nil
+    }
+
+    private func adaptRemoteBitrate(for id: ObjectIdentifier, verdict v: LinkJudge.Verdict) {
+        guard scopedWindowMode, let share = scopedShare, share.publication.recipient == id,
+              !share.backgroundPaused, routes[id]?.isRemote == true, let enc = encoder else { return }
+        let ceiling = streamBitrate
+        let floor = 1_200_000
+        let current = adaptiveRemoteBitrate ?? ceiling
+        switch v.state {
+        case .behind, .stalled:
+            adaptiveRecoveryTask?.cancel()
+            adaptiveRecoveryTask = nil
+            let proposed: Int
+            if let carried = v.carriedKbps, carried > 0 {
+                // Keep 28% headroom for pings, input, inline typing, audio, and TCP ACKs on 5G.
+                proposed = Int(Double(carried) * 1000.0 * 0.72)
+            } else {
+                proposed = current / 2
+            }
+            let next = min(current, max(floor, min(ceiling, proposed)))
+            guard next < current else { return }
+            adaptiveRemoteBitrate = next
+            enc.updateBitrate(next)
+            sessionLog.notice("net.adapt down \(current / 1000)k -> \(next / 1000)k carried=\(v.carriedKbps ?? -1)k")
+        case .fine:
+            guard !v.reset, adaptiveRemoteBitrate != nil else { return }
+            scheduleAdaptiveRecovery(for: share)
+        }
+    }
+
+    private func scheduleAdaptiveRecovery(for share: ScopedWindowShare) {
+        adaptiveRecoveryTask?.cancel()
+        adaptiveRecoveryTask = Task { @MainActor [weak self, weak share] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, let share, self.scopedShare === share,
+                      !share.backgroundPaused, self.linkReports[share.publication.recipient] == nil,
+                      let enc = self.encoder, let current = self.adaptiveRemoteBitrate else { return }
+                let ceiling = self.streamBitrate
+                let next = min(ceiling, max(current + 500_000, Int(Double(current) * 1.35)))
+                self.sessionLog.notice("net.adapt up \(current / 1000)k -> \(next / 1000)k")
+                if next >= ceiling {
+                    self.adaptiveRemoteBitrate = nil
+                    enc.updateBitrate(ceiling)
+                    return
+                }
+                self.adaptiveRemoteBitrate = next
+                enc.updateBitrate(next)
+            }
+        }
+    }
+
     private func linkChanged(_ id: ObjectIdentifier, _ v: LinkJudge.Verdict) {
         guard routes[id] != nil else { return }       // gone meanwhile
+        adaptRemoteBitrate(for: id, verdict: v)
         let device = status.snapshot.devices.first { $0.id == id }
         let who = device?.name ?? device?.endpoint ?? "a device"
         switch v.state {
@@ -2895,6 +2960,7 @@ package final class StreamCoordinator {
             syntheticCapture.start(width: width, height: height, fps: fps)
         }
         encoder = enc
+        resetAdaptiveRemoteBitrate()
         placeholderStreams = picture == .placeholder
         active = source
         streamDisplayScale = displayScale
@@ -5163,6 +5229,7 @@ extension StreamCoordinator {
         share.terminal?.revoke()
         share.divider?.stop()   // a held button is released before anything else of the share goes
         if !keepFittedFrame { restoreStoppedITermStyle(share) }
+        resetAdaptiveRemoteBitrate()
         scopedShare = nil
         if !keepFittedFrame {
             // Always restore the shared window back to its pre-share original frame when sharing ends,

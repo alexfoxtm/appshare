@@ -470,11 +470,12 @@ struct StreamScreen: View {
             }
             .onChange(of: client.terminalInputAvailable) { _, available in
                 latched = []
-                if available {
+                if !available {
                     overlay.setKeyboard(shown: false)
-                } else if case .terminal = composerTarget {
-                    AccessibilityNotification.Announcement("Terminal input is no longer available.").post()
-                    composerTarget = nil
+                    if case .terminal = composerTarget {
+                        AccessibilityNotification.Announcement("Terminal input is no longer available.").post()
+                        composerTarget = nil
+                    }
                 }
             }
     }
@@ -1259,9 +1260,9 @@ struct StreamScreen: View {
             fieldInsertionMessage = nil
             overlay.setKeyboard(shown: false)
             composerTarget = .field(field)
-        } else if client.terminalInputAvailable, let startedAt = client.connectedAt {
-            overlay.setKeyboard(shown: false)
-            composerTarget = .terminal(client.active, startedAt)
+        } else if client.terminalInputAvailable {
+            composerTarget = nil
+            overlay.toggleKeyboard()
         } else if !client.hostScopedWindow {
             overlay.toggleKeyboard()
         }
@@ -2090,12 +2091,14 @@ struct StreamScreen: View {
     }
 
     private func scopedKeyboardInset(in picture: CGRect) -> CGFloat {
-        guard inlineFieldKeyboard, let screenKeyboard = inlineKeyboardFrame.frame,
+        guard (inlineFieldKeyboard || (keyboardShown && client.terminalInputAvailable)),
+              let screenKeyboard = inlineKeyboardFrame.frame,
               let window = MacMenuHub.shared.window(for: client), let scene = window.windowScene else { return 0 }
         let keyboard = window.convert(screenKeyboard, from: scene.screen.coordinateSpace)
         guard keyboard.minX <= picture.minX + 1, keyboard.maxX >= picture.maxX - 1,
               keyboard.maxY >= picture.maxY else { return 0 }
-        return max(0, min(picture.height - 1, picture.maxY - keyboard.minY))
+        let extraBar: CGFloat = (keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard) ? 46 : 0
+        return max(0, min(picture.height - 1, picture.maxY - keyboard.minY + extraBar))
     }
 
     private func measureScopedFit(_ size: CGSize) {
@@ -2164,6 +2167,19 @@ struct StreamScreen: View {
                         .tourTarget(.stream)
                         .clipped()
                         .padding(.bottom, scopedKeyboardInset(in: picture.frame(in: .global)))
+                        .overlay(alignment: .bottom) {
+                            if keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard {
+                                let kbHeight = max(0, scopedKeyboardInset(in: picture.frame(in: .global)) - 46)
+                                ScopedTerminalKeyBar(
+                                    sendKey: { usage, mods in
+                                        guard let startedAt = client.connectedAt else { return }
+                                        client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
+                                    },
+                                    hideKeyboard: { overlay.setKeyboard(shown: false) }
+                                )
+                                .padding(.bottom, kbHeight)
+                            }
+                        }
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { measureScopedFit($0) }
                 .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
@@ -4097,6 +4113,58 @@ private struct DraftComposer: View {
                 .frame(minWidth: 30, minHeight: 32)
         }
         .buttonStyle(.bordered)
+        .accessibilityLabel(name)
+    }
+}
+
+/// Compact terminal key bar docked directly above the iPad keyboard for iTerm2 sessions,
+/// replacing the blocking modal sheet so the live terminal remains fully visible while typing.
+private struct ScopedTerminalKeyBar: View {
+    let sendKey: (UInt16, KeyModifiers) -> Void
+    let hideKeyboard: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            textKey("Esc") { sendKey(HIDKey.escape, []) }
+            textKey("Tab") { sendKey(HIDKey.tab, []) }
+            textKey("Ctrl-C") {
+                if let c = HIDKey.usage(for: "c") { sendKey(c, .control) }
+            }
+            Spacer(minLength: 4)
+            iconKey("Left arrow", symbol: "arrow.left") { sendKey(HIDKey.leftArrow, []) }
+            iconKey("Down arrow", symbol: "arrow.down") { sendKey(HIDKey.downArrow, []) }
+            iconKey("Up arrow", symbol: "arrow.up") { sendKey(HIDKey.upArrow, []) }
+            iconKey("Right arrow", symbol: "arrow.right") { sendKey(HIDKey.rightArrow, []) }
+            iconKey("Hide keyboard", symbol: "keyboard.chevron.compact.down") { hideKeyboard() }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 46)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+        .overlay(alignment: .top) { WorkspacePalette.rowSeparator }
+    }
+
+    private func textKey(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(WorkspacePalette.text)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background(WorkspacePalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func iconKey(_ name: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(WorkspacePalette.text)
+                .frame(minWidth: 36, minHeight: 34)
+                .background(WorkspacePalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
         .accessibilityLabel(name)
     }
 }

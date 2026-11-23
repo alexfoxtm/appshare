@@ -4531,10 +4531,42 @@ final class StreamClient: ObservableObject {
 
     func sendInput(_ event: InputEvent) {
         if hostScopedWindow {
-            if case .text = event { return }
+            if case .text(let s) = event {
+                if terminalInputAvailable, let startedAt = connectedAt {
+                    sendTerminalStreamText(s, to: active, sessionStartedAt: startedAt)
+                }
+                return
+            }
             if case .key = event, scopedFieldTarget != nil || inlineFieldTarget != nil { return }
         }
         sendInput(event, byPerson: true)
+    }
+
+    /// Routes direct iPad software keyboard typing (including Backspace, Return, Tab, and dictation)
+    /// into an approved iTerm2 session without a blocking modal sheet.
+    private func sendTerminalStreamText(_ text: String, to source: StreamSource, sessionStartedAt: Date) {
+        var chunk = ""
+        func flushChunk() {
+            guard !chunk.isEmpty else { return }
+            _ = sendTerminalText(chunk, to: source, sessionStartedAt: sessionStartedAt)
+            chunk = ""
+        }
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x08, 0x7F:
+                flushChunk()
+                sendTerminalKey(HIDKey.deleteBackward, modifiers: [], to: source, sessionStartedAt: sessionStartedAt)
+            case 0x0A, 0x0D:
+                flushChunk()
+                sendTerminalKey(HIDKey.returnOrEnter, modifiers: [], to: source, sessionStartedAt: sessionStartedAt)
+            case 0x09:
+                flushChunk()
+                sendTerminalKey(HIDKey.tab, modifiers: [], to: source, sessionStartedAt: sessionStartedAt)
+            default:
+                chunk.unicodeScalars.append(scalar)
+            }
+        }
+        flushChunk()
     }
 
     func makeScopedScrollInput() -> ScopedScrollInput? {
@@ -5620,11 +5652,13 @@ final class StreamClient: ObservableObject {
     private func checkLiveness(_ c: NWConnection) -> Bool {
         if backgroundLivenessPaused { return true }
         let now = CACurrentMediaTime()
-        let limit = max(Self.livenessFloor, 4 * (worstRecentRttMs ?? 0) / 1000)
+        let floor = remoteOnQueue ? 16.0 : Self.livenessFloor
+        let mult = remoteOnQueue ? 6.0 : 4.0
+        let limit = max(floor, mult * (worstRecentRttMs ?? 0) / 1000)
         let silent = now - lastReceivedAt > limit
-        let unviable = remoteOnQueue && unviableSince.map { now - $0 > Self.viabilityLimit } == true
+        let unviable = remoteOnQueue && unviableSince.map { now - $0 > max(Self.viabilityLimit, 8.0) } == true
         guard silent || unviable else { return true }
-        print(silent ? "connection silent for \(Int(now - lastReceivedAt)) s: lost" : "connection not viable for 3 s: lost")
+        print(silent ? "connection silent for \(Int(now - lastReceivedAt)) s: lost" : "connection not viable for 8 s: lost")
         connectionLost(c)
         c.cancel()
         return false

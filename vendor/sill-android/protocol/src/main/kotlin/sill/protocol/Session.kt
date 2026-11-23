@@ -814,7 +814,8 @@ class Session(
     private fun ping() {
         if (ended.get() || backgroundPaused) return
         val silentFor = (System.nanoTime() - lastReceived) / 1_000_000
-        val limit = maxOf(6000L, 4L * worstRtt)
+        val isEmbedded = target.host == "embedded"
+        val limit = if (isEmbedded) maxOf(16_000L, 6L * worstRtt) else maxOf(6_000L, 4L * worstRtt)
         if (silentFor > limit) {
             end(null, IOException("The Mac stopped answering."))
             return

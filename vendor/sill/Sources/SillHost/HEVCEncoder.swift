@@ -55,7 +55,7 @@ final class HEVCEncoder {
     /// before some moment from one made after it (`latestSerial` then).
     let serial: Int
     private let fps: Int
-    private let bitrate: Int
+    private var bitrate: Int
     private let prioritizeSpeed: Bool
     /// The session frames go into. It changes only in `submit`, on `encodeQueue`, when a new one
     /// replaces it; read there and in `deinit`.
@@ -174,6 +174,26 @@ final class HEVCEncoder {
         }
         VTCompressionSessionPrepareToEncodeFrames(session)
         return session
+    }
+
+    /// Dynamically adjusts the live HEVC encoder's target bitrate without restarting capture or
+    /// tearing down VideoToolbox (used for smooth 5G / Tailscale congestion adaptation).
+    func updateBitrate(_ newBitrate: Int) {
+        let clamped = min(max(newBitrate, 1_000_000), 200_000_000)
+        encodeQueue.async { [weak self] in
+            guard let self, clamped != self.bitrate else { return }
+            self.bitrate = clamped
+            func apply(to s: VTCompressionSession?) {
+                guard let s else { return }
+                VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: clamped as CFNumber)
+                VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: [clamped / 8, 1] as CFArray)
+            }
+            apply(to: self.session)
+            self.lock.lock()
+            let spare = self.replacement
+            self.lock.unlock()
+            apply(to: spare)
+        }
     }
 
     /// The watchdog gave up on this session. The owner checks this after installing an encoder,
