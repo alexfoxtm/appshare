@@ -1,0 +1,7 @@
+Sources/SillHost/CatalogWindows.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/StreamMessage.swift

@@ -177,7 +177,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   and macOS's native tab switches, #366: a window gone and a new one of its
   app at its frame, ±2 pt, `tabSwaps`, the new tab in its tile's slot,
   `orderedIDs`, and the switches still to follow, `mergedSwaps`;
-  pure, `Tests/checks/catalog-windows`), `AgentAppReveal` (explicit app pick
+  pure, `Tests/checks/catalog-windows`). Same-launch sibling eligibility, visibility and
+  return history, with the scoped live-switch wire and publication fence, are held by
+  `Tests/checks/scoped-window-switch`. `AgentAppReveal` (explicit app pick
   reveal order, status-menu command selection and final picker notes; pure,
   `Tests/checks/agent-app-reveal`), `InstalledApps`
   (where those are found: each applications folder and the folders inside it,

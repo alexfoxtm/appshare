@@ -696,6 +696,10 @@ struct StreamScreen: View {
             #endif
         }
         .onChange(of: client.active) { _, source in
+            if client.scopedWindowSwitch != nil, menusOpen {
+                keyboardAfterMenus = false
+                menusClosed()
+            }
             switch composerTarget {
             case .terminal(let target, _) where target != source:
                 composerTarget = nil
@@ -2560,6 +2564,20 @@ struct ScopedWindowHeader: View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
         let fitAndZoom = slots.filter { ["fitWindow", "zoomIn", "zoomOut"].contains($0.id) }
         return Menu {
+            if client.canSwitchScopedWindow {
+                Menu("Switch Window", systemImage: "macwindow.on.rectangle") {
+                    ForEach(client.windows) { window in
+                        let current = client.active == .window(window.id)
+                        Button {
+                            client.selectScopedWindow(window.id)
+                        } label: {
+                            Label(window.title.isEmpty ? "Untitled Window" : window.title,
+                                  systemImage: current ? "checkmark" : "macwindow")
+                        }
+                        .disabled(current)
+                    }
+                }
+            }
             if let chooser = slots.first(where: { $0.id == "chooseWindow" }) {
                 sessionAction(chooser)
             }

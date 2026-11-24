@@ -1966,6 +1966,7 @@ class MainActivity : Activity() {
                 windowList = list
                 if (previous != null && (previous.scopedWindow != list.scopedWindow || previous.active != list.active)) {
                     menus.reset()
+                    menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
                 reconnectAttempt = 0
@@ -2285,7 +2286,7 @@ class MainActivity : Activity() {
         if (streamView != null) return
         val sv = StreamView(
             this,
-            send = { e -> session?.input(e) },
+            send = { e -> session?.input(e, windowList?.scopedWindowSwitch) },
             onWindows = { pickWindow() },
             onDisconnect = { confirmDisconnect() },
             onMenus = { openMenus() },
@@ -2295,6 +2296,10 @@ class MainActivity : Activity() {
             onVoiceChat = { grant, on -> if (on) startVoiceChat(grant) else stopVoiceChat() },
             iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
         )
+        sv.onSwitchWindow = { expected, id ->
+            val bound = session
+            if (inForeground && bound != null && listedSession === bound) bound.selectScopedWindow(expected, id)
+        }
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
         sv.drawMode = prefs.getBoolean("drawMode", false)
         sv.onDrawModeChange = { on -> prefs.edit().putBoolean("drawMode", on).apply() }
@@ -3201,6 +3206,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu(title: String, rows: List<MenuRow>, top: Boolean) {
+        val menuScope = windowList?.scopedWindowSwitch
         menuDialog?.dismiss()
         val listView = LinearLayout(this)
         listView.orientation = LinearLayout.VERTICAL
@@ -3239,10 +3245,10 @@ class MainActivity : Activity() {
                     if (row.submenu) {
                         val fetch = menus.open(row)
                         if (fetch == null) tell(menus.note ?: MacMenus.CHANGED)
-                        else session?.sendJson(Kind.FETCH_MENU, fetch)
+                        else session?.sendJson(Kind.FETCH_MENU, WindowPicker.scopedPayload(fetch, menuScope))
                     } else {
                         when (val press = menus.choose(row)) {
-                            is MenuPress.Send -> session?.sendJson(Kind.PRESS_MENU_ITEM, press.body)
+                            is MenuPress.Send -> session?.sendJson(Kind.PRESS_MENU_ITEM, WindowPicker.scopedPayload(press.body, menuScope))
                             is MenuPress.Refused -> tell(press.note)
                         }
                     }

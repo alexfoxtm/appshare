@@ -980,6 +980,22 @@ final class StreamClient: ObservableObject {
             if hostScopedWindow != oldValue { PictureInPictureHub.shared.update() }
         }
     }
+    @Published private(set) var scopedWindowSwitch: String?
+    private var scopedPictureScope: String?
+    private var incomingPictureScope: String?
+    private var listedPictureScope: String?
+
+    var canSwitchScopedWindow: Bool {
+        scopedWindowSwitch != nil && sceneInFront && !switchingWindow && lockWhy == nil && windows.count > 1
+    }
+
+    func selectScopedWindow(_ id: UInt32) {
+        guard canSwitchScopedWindow, let scope = scopedWindowSwitch, active != .window(id),
+              windows.contains(where: { $0.id == id }) else { return }
+        let payload = ScopedWindowSwitch.encode(Wire.encode(StreamSource.window(id)), scope: scope)
+        sendAfterInput(.selectSource, payload)
+    }
+
     @Published private(set) var windowPicker: WindowPickerState? {
         didSet { if windowPicker == nil { clearWindowPickerPages() } }
     }
@@ -2589,6 +2605,7 @@ final class StreamClient: ObservableObject {
         hello.scopedScroll = 1
         if paired {
             hello.scopedSiblingFollow = 1
+            hello.scopedWindowSwitch = ScopedWindowSwitch.generation
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration
@@ -3219,6 +3236,8 @@ final class StreamClient: ObservableObject {
         settingsExpiry = nil
         lastRttMaxMs = nil
         connectedAt = Date()
+        scopedWindowSwitch = nil
+        scopedPictureScope = nil
         windowPicker = nil
         windowSelection = nil
         lastAutoDesktop = .distantPast
@@ -4248,6 +4267,8 @@ final class StreamClient: ObservableObject {
         queue.async {
             self.lastParameterSets = nil; self.lastKeyframe = nil; self.keyframeWanted = nil
             self.scopedFrameAdmission = nil
+            self.incomingPictureScope = nil
+            self.listedPictureScope = nil
             self.pendingMove = nil; self.stopMeasuring()
         }
         firstListDeadline?.cancel()
@@ -4258,6 +4279,8 @@ final class StreamClient: ObservableObject {
         notice = nil
         hostVersion = nil
         hostProtocol = nil
+        scopedWindowSwitch = nil
+        scopedPictureScope = nil
         windowPicker = nil
         windowPickerProblem = nil
         windowSelection = nil
@@ -4587,11 +4610,12 @@ final class StreamClient: ObservableObject {
         guard let owner = connection, let startedAt = connectedAt, case .window = active,
               acceptsScopedScroll else { return nil }
         let source = active
+        let scope = scopedWindowSwitch
         let continuous = scopedScrollConnection === owner
         var valid = true
         return ScopedScrollInput(continuous: continuous) { [weak self, weak owner] event in
             guard valid, let self, let owner, self.connection === owner,
-                  owner.state == .ready, self.active == source, self.connectedAt == startedAt,
+                  owner.state == .ready, self.active == source, self.scopedWindowSwitch == scope, self.connectedAt == startedAt,
                   self.acceptsScopedScroll, (self.scopedScrollConnection === owner) == continuous else {
                 valid = false
                 return false
@@ -4799,6 +4823,8 @@ final class StreamClient: ObservableObject {
         if hostScopedWindow {
             guard case .window = active, sceneInFront, lockWhy == nil, !switchingWindow else { return }
         }
+        let scope = scopedWindowSwitch
+        guard scope == nil || scopedPictureScope == scope else { return }
         // Every input passes here, a hover and a flick's coast included: the tour's rule counts it
         // as something happening (StreamScreen.considerTour).
         lastInputAt = ProcessInfo.processInfo.systemUptime
@@ -4824,7 +4850,7 @@ final class StreamClient: ObservableObject {
             self.pointerNoteSent(event)
             guard case .pointer(.move, _, _) = event else {
                 self.flushPendingMove()
-                let payload = Wire.encode(event)
+                let payload = ScopedWindowSwitch.encode(Wire.encode(event), scope: scope)
                 if let owner = scopedScrollOwner {
                     let message = StreamMessage(kind: .input, timestamp: Date().timeIntervalSince1970,
                                                 isKeyframe: false, payload: payload)
@@ -5227,9 +5253,28 @@ final class StreamClient: ObservableObject {
             }
             frameForSound(header)
             onFrame?(data, header.isKeyframe)
+            if header.isKeyframe, lastParameterSets != nil, let scope = incomingPictureScope {
+                incomingPictureScope = nil
+                DispatchQueue.main.async {
+                    guard self.connection === receivedOn, self.scopedWindowSwitch == scope else { return }
+                    self.scopedPictureScope = scope
+                }
+            }
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = receivedOn
+            let switchScope: String?
+            if list.scopedWindow == true, list.locked != true, case .window = list.active,
+               let scope = list.scopedWindowSwitch, WindowPickerMessage.isLowercaseUUID(scope) {
+                switchScope = scope
+            } else { switchScope = nil }
+            if switchScope != listedPictureScope {
+                listedPictureScope = switchScope
+                incomingPictureScope = switchScope
+                lastParameterSets = nil
+                lastKeyframe = nil
+                if switchScope != nil { send(.keyframeRequest, Data()) }
+            }
             let signInList = MacSignInList(list)
             macSignInScopeLock.withLock {
                 guard connection === from else { return }
@@ -5383,6 +5428,11 @@ final class StreamClient: ObservableObject {
                 }
                 if self.macName != list.macName { self.macName = list.macName; self.loadWindowOrder() }
                 let previous = self.active
+                if self.scopedWindowSwitch != switchScope {
+                    if previous != list.active { self.resetMenus() }
+                    self.scopedPictureScope = nil
+                    self.scopedWindowSwitch = switchScope
+                }
                 self.windows = list.windows
                 self.active = list.active
                 let paired: Bool
@@ -5975,7 +6025,7 @@ extension StreamClient {
             #if DEBUG
             menuAsked[key] = (title, id, now)
             #endif
-            send(.fetchMenu, payload: Wire.encode(request))
+            send(.fetchMenu, payload: ScopedWindowSwitch.encode(Wire.encode(request), scope: scopedWindowSwitch))
             scheduleMenusExpiry()
             #if DEBUG
             if connection == nil { mockAnswer(request) }
@@ -5997,7 +6047,7 @@ extension StreamClient {
         case .send(let request)?:
             menuToken += 1
             onCaretMayMove?()
-            sendAfterInput(.pressMenuItem, Wire.encode(request))
+            sendAfterInput(.pressMenuItem, ScopedWindowSwitch.encode(Wire.encode(request), scope: scopedWindowSwitch))
             #if DEBUG
             print("menus: chose \(row.title) (\(request.id ?? ""))")
             if connection == nil { mockAnswer(request) }

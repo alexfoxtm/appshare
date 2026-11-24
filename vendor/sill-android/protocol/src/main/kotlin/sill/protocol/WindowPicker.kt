@@ -8,14 +8,29 @@ import java.util.Base64
  * The Mac publishes [WindowList.windowPicker] only to a paired session. A paired device asks with
  * `{"action":"request"}` and the host answers `ready` without another approval. A later page is
  * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
- * list on screen. A choose is `{"action":"choose","offer":…,"id":…}`. This phone does not pick a
- * window with selectSource, and it does not reuse an offer after the list moves on. Success is a
- * later scoped stream, not the choose itself.
+ * list on screen. A choose is `{"action":"choose","offer":…,"id":…}`. These offers select apps
+ * independently of the scoped, same-connection window list below.
  *
  * Kind 203 (inline text) is a different owner's messages. This type does not send it.
  */
 object WindowPicker {
     const val VERSION = 1
+    const val SCOPED_SWITCH_GENERATION = 1
+    const val SCOPED_SWITCH_KEY = "scopedWindowSwitch"
+
+    fun scopedWindows(list: WindowList?): List<WindowInfo> =
+        if (list?.scopedWindow == true && list.locked != true && list.active is Source.Window &&
+            list.scopedWindowSwitch != null) list.windows else emptyList()
+
+    fun scopedSelection(list: WindowList?, id: Long): Map<String, Any?>? {
+        val source = Source.Window(id)
+        if (list?.active == source || scopedWindows(list).none { it.id == id }) return null
+        return scopedPayload(source.toJson(), list?.scopedWindowSwitch)
+    }
+
+    fun scopedPayload(payload: Map<String, Any?>, scope: String?): Map<String, Any?> =
+        if (scope == null) payload else payload + (SCOPED_SWITCH_KEY to scope)
+
     const val MAX_CHOICES = 48
     /** A ready list may name this many pages. Page indexes are 0-based. */
     const val MAX_PAGES = 32

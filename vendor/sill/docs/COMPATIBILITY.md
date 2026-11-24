@@ -10,6 +10,19 @@ Galaxy 123 uses the existing scoped viewport offer to report the visible picture
 
 The Galaxy opts in to additional terminal keys with `Hello.terminalKeyExtras = 1`. The Mac echoes `terminalKeyExtras = 1` on the live iTerm2 grant for that authenticated viewer. Additional Ctrl chords use kind 8 key events. The named `terminalShortcut` operations `tmuxSplitHorizontal`, `tmuxSplitVertical` and `tmuxNextPane` use kind 8, and each sends its tmux prefix and suffix in one terminal write. An editable-field selection suspends these extended actions. Earlier peers use their existing terminal keys.
 
+## AppShare scoped window switching
+
+A paired device sends `Hello.scopedWindowSwitch = 1`. Only its live scoped grant can
+echo an opaque `WindowList.scopedWindowSwitch` token. A kind 6 window pick adds that token
+to the existing `StreamSource.window` JSON and names a listed sibling of the same Mac process
+launch. The replacement window list's `active` is the result and its new scope precedes
+the replacement keyframe. During this negotiation the viewer stamps kind 8 input and
+menu item requests with that scope. The Mac refuses requests under a previous scope.
+
+A device that receives no token keeps Choose App and the existing reconnect flow. A Mac
+keeps the earlier `Hello.scopedSiblingFollow` path for a viewer that requests only that
+capability.
+
 ## AppShare scoped field typing
 
 A focused `scopedField` grant permits one kind 201 committed insert. On connections that advertise `Hello.scopedFieldContinuation = 1`, an `inserted` receipt may also carry `nextToken` for the same verified field. The Galaxy continues typing only after the scoped window list publishes that token for the same host session, window and launch identifier. With an older peer, tap the field again to continue typing. The viewer discards pending text when the grant changes without a matching receipt.

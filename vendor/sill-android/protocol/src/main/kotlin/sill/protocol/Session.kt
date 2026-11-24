@@ -84,6 +84,7 @@ class Session(
     private val canListenForAudio = scopedAudio && paired
     @Volatile var windowList: WindowList? = null
         private set
+    @Volatile private var scopedPictureScope: String? = null
     @Volatile private var terminalGrantEpoch = 0L
     @Volatile private var fieldTapEpoch = 0L
     @Volatile private var terminalExtrasEpoch = 0L
@@ -150,7 +151,7 @@ class Session(
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
-            scopedSiblingFollow = paired))
+            scopedSiblingFollow = paired, scopedWindowSwitch = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -243,12 +244,24 @@ class Session(
         sendJson(Kind.SELECT_SOURCE, source.toJson())
     }
 
-    fun input(event: Map<String, Any?>) {
+    fun selectScopedWindow(expected: WindowList, id: Long): Boolean {
+        val list = windowList ?: return false
+        if (!paired || ended.get() || expected.scopedWindowSwitch != list.scopedWindowSwitch) return false
+        val payload = WindowPicker.scopedSelection(list, id) ?: return false
+        send(Kind.SELECT_SOURCE, Json.bytes(payload)) { windowList?.scopedWindowSwitch == list.scopedWindowSwitch }
+        return true
+    }
+
+    private fun pictureInputCurrent(scope: String?): Boolean =
+        windowList?.scopedWindowSwitch == scope && (scope == null || scopedPictureScope == scope)
+
+    fun input(event: Map<String, Any?>, expectedScope: String? = windowList?.scopedWindowSwitch) {
         if (ScopedDivider.isDrag(event)) {
             dispatchDivider(event)
             return
         }
         val list = windowList ?: return
+        if (list.scopedWindowSwitch != expectedScope || !pictureInputCurrent(expectedScope)) return
         if (HostScope.isScoped(list) && (list.locked == true || list.active !is Source.Window)) return
         if (!HostScope.acceptsRemoteInput(list, event)) return
         if (PhoneText.openTerminalComposerOnTap(list) && (event.containsKey("key") || event.containsKey("text"))) {
@@ -259,10 +272,11 @@ class Session(
         // vertical page. scopedScroll 1 adds continuous steps and their phase brackets.
         if (HostScope.isScoped(list) && !ScopedPointer.exactWindow(event) &&
             !(PictureScroll.offered(list) && PictureScroll.allowed(event))) return
+        val scopedEvent = WindowPicker.scopedPayload(event, expectedScope)
         // A scroll queued under one grant must not land on the next window, lock, or field.
         if (PictureScroll.traffic(event)) {
             val queued = PictureScroll.grant(list)
-            val bytes = Wire.encode(Kind.INPUT, Json.bytes(event))
+            val bytes = Wire.encode(Kind.INPUT, Json.bytes(scopedEvent))
             try {
                 writer.execute {
                     if (ended.get() || PictureScroll.stale(queued, windowList)) return@execute
@@ -278,7 +292,7 @@ class Session(
             }
             return
         }
-        sendJson(Kind.INPUT, event)
+        sendJson(Kind.INPUT, scopedEvent)
     }
 
     /** Exactly one click, fenced to the same window and negotiated host at the writer. */
@@ -289,11 +303,12 @@ class Session(
         fun current(): Boolean {
             val latest = windowList ?: return false
             return !ended.get() && fieldTapEpoch == epoch && ScopedFieldTap.scope(latest) == scope && latest.active == expected.active &&
-                latest.launchID == expected.launchID && System.nanoTime() < expiresAt
+                latest.launchID == expected.launchID && pictureInputCurrent(expected.scopedWindowSwitch) &&
+                System.nanoTime() < expiresAt
         }
         if (!paired || !current()) return false
         val event = ScopedPointer.leftUp(x, y, tapId, scope) ?: return false
-        val bytes = Wire.encode(Kind.INPUT, Json.bytes(event))
+        val bytes = Wire.encode(Kind.INPUT, Json.bytes(WindowPicker.scopedPayload(event, expected.scopedWindowSwitch)))
         return try {
             writer.execute {
                 if (!current()) return@execute
@@ -600,13 +615,16 @@ class Session(
         fun current(): Boolean {
             val live = windowList ?: return false
             return !ended.get() && terminalGrantEpoch == epoch && live.active == expected.active &&
-                live.launchID == expected.launchID && PhoneText.openTerminalComposerOnTap(live) &&
+                live.launchID == expected.launchID && pictureInputCurrent(expected.scopedWindowSwitch) &&
+                PhoneText.openTerminalComposerOnTap(live) &&
                 (!requiresExtras || terminalExtrasEpoch == extrasEpoch) &&
                 events.all { HostScope.acceptsRemoteInput(live, it) } && stillAllowed()
         }
         if (!paired || !PhoneText.openTerminalComposerOnTap(expected) || events.isEmpty() ||
             !events.all { HostScope.acceptsRemoteInput(expected, it) } || !current()) return false
-        val frames = events.map { Wire.encode(Kind.INPUT, Json.bytes(it)) }
+        val frames = events.map {
+            Wire.encode(Kind.INPUT, Json.bytes(WindowPicker.scopedPayload(it, expected.scopedWindowSwitch)))
+        }
         return try {
             writer.execute {
                 if (!current()) return@execute
@@ -719,6 +737,7 @@ class Session(
                     if (age in 0..60_000) frameAges.add(age)
                 }
                 listener.onFrame(m.payload, m.isKeyframe, m.timestamp)
+                if (m.isKeyframe) scopedPictureScope = windowList?.scopedWindowSwitch
             }
             Kind.PARAMETER_SETS -> ParameterSets.decode(m.payload)?.let { listener.onParameterSets(it) }
             Kind.WINDOW_LIST -> {
@@ -769,7 +788,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null) else received
+        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null) else received
         val previous = windowList
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
@@ -778,6 +797,7 @@ class Session(
             ++terminalGrantEpoch
         }
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) ++terminalExtrasEpoch
+        if (previous?.scopedWindowSwitch != list.scopedWindowSwitch) scopedPictureScope = null
         windowList = list
         interactiveSignInGrant.updateAndGet { grant ->
             grant?.takeIf { matchesSignInGrant(list, it, display = true) }

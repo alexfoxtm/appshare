@@ -323,9 +323,11 @@ package struct WindowPickerBroker {
         return .grant(pick.source, ticket)
     }
 
-    /// Reserve an exact sibling handoff without replacing an explicit chooser or pick.
-    package mutating func beginFollow(from session: ObjectIdentifier, key: Data, now: TimeInterval) -> Ticket? {
-        if let entry = entries[session] {
+    /// An automatic follow defers to a chooser. A new explicit sibling pick or a close fallback
+    /// can consume its own unused offer. An accepted pick still holds the slot.
+    package mutating func beginFollow(from session: ObjectIdentifier, key: Data, now: TimeInterval,
+                                      supersedingOffer: Bool = false) -> Ticket? {
+        if !supersedingOffer, let entry = entries[session] {
             switch entry.phase {
             case .pending(_, let asked, _, _) where now - asked < Self.lookupTimeout: return nil
             case .ready(let offer) where now < offer.expires: return nil
@@ -333,6 +335,7 @@ package struct WindowPickerBroker {
             }
         }
         guard !reserved(against: key), picks[key] == nil, handoff == nil else { return nil }
+        if supersedingOffer { entries[session] = nil }
         let ticket = Ticket(id: UUID(), key: key)
         picks[key] = (ticket.id, now + Self.pickLifetime)
         return ticket

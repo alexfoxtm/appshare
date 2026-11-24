@@ -379,13 +379,14 @@ final class ScopedAXActions {
         return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
     }
 
-    static func usesPanelPointer(process: NSRunningApplication, window: AXUIElement?) -> Bool {
+    static func usesPanelPointer(process: NSRunningApplication, window: AXUIElement?, noAXWindows: Bool) -> Bool {
         let agent = process.bundleURL.flatMap { Bundle(url: $0) }?
             .object(forInfoDictionaryKey: "LSUIElement")
         let floating = window.map { ScopedAXAccess().readString($0, kAXSubroleAttribute) == "AXFloatingWindow" } ?? false
         return ScopedPopupClick.permitsPanelRouting(bundleID: process.bundleIdentifier,
                                                    accessory: process.activationPolicy == .accessory,
-                                                   agent: ScopedPopupClick.isAgent(from: agent), floatingWindow: floating)
+                                                   agent: ScopedPopupClick.isAgent(from: agent), floatingWindow: floating,
+                                                   noAXWindows: noAXWindows)
     }
 
     static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
@@ -442,7 +443,7 @@ final class ScopedAXActions {
             window = matched
         }
         guard let process = NSRunningApplication(processIdentifier: pid), share.launched.matches(process),
-              usesPanelPointer(process: process, window: window) else { return }
+              usesPanelPointer(process: process, window: window, noAXWindows: window == nil) else { return }
         let root = AXUIElementCreateApplication(pid)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)

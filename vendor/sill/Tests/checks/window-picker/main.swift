@@ -486,6 +486,10 @@ precondition(explicit.fill(openRequest, sources: [one, sibling], now: 1) == a)
 precondition(explicit.state(for: a, key: keyA).state == .ready)
 let offerDeadline = 1 + WindowPickerBroker.offerLifetime
 precondition(explicit.beginFollow(from: a, key: keyA, now: offerDeadline - 0.01) == nil)
+var supersededOffer = explicit
+let siblingPick = supersededOffer.beginFollow(from: a, key: keyA, now: 2, supersedingOffer: true)
+precondition(siblingPick != nil && supersededOffer.liveOffers[a] == nil)
+precondition(supersededOffer.beginFollow(from: a, key: keyA, now: 2, supersedingOffer: true) == nil)
 var elapsedOffer = explicit
 precondition(elapsedOffer.beginFollow(from: a, key: keyA, now: offerDeadline) != nil)
 precondition(explicit.expire(now: offerDeadline))

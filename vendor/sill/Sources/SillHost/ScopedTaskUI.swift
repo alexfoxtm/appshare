@@ -61,6 +61,11 @@ final class ScopedTaskSurface<Element: Equatable> {
         return top()
     }
 
+    var hasAttachedDialog: Bool {
+        if case .dialog = currentAttachment(before: Self.deadline()) { return true }
+        return false
+    }
+
     func refresh() -> MacMenu? {
         guard subscribed else { return nil }
         let current = currentAttachment(before: Self.deadline())

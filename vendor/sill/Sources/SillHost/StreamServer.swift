@@ -90,6 +90,7 @@ final class StreamServer {
         /// next one goes out whatever its queue holds, and no client's skipped frames count against
         /// its link meanwhile (LinkJudge: that wait is the connect or a restart, not the link).
         var awaitingFirstKeyframe = true
+        var scopedPictureGeneration: UUID?
         /// Remote clients: a frame was dropped for it and a keyframe should be asked for, when
         /// `remoteKeyframeDue` (at most every 2 s across all remote clients, later beside a home one).
         var keyframeWanted = false
@@ -1596,6 +1597,7 @@ final class StreamServer {
                 return
             }
             send(data, to: client)
+            if message.kind == .windowList { client.scopedPictureGeneration = generation }
         }
     }
 
@@ -1677,7 +1679,13 @@ final class StreamServer {
                    header.kind != .ping, header.kind != .clientStats, header.kind != .hello,
                    header.kind != .pairingWanted {
                     let id = ObjectIdentifier(c)
-                    if header.kind == .windowPicker || header.kind == .viewport {
+                    if header.kind == .selectSource {
+                        if !arrived.locked, client.route.fingerprint != nil, let grant = publication.grant,
+                           grant.recipient == id, payload.count <= 512 {
+                            self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                        }
+                    } else if header.kind == .windowPicker || header.kind == .viewport {
                         // AppShare's device-side pick, and a device's usable area for the shared window's fit
                         // (`Viewport.fitSharedWindow`, waiting or active): only a pinned session, never while
                         // locked; the coordinator checks pairing, the advertisement and the Mac's consent.
@@ -1833,6 +1841,7 @@ final class StreamServer {
             for client in clients.values where client.connection.state == .ready {
                 if message.kind == .macInfo, client.route.tailscaleIngress != nil { continue }
                 if let restricted, (client.revoked || ObjectIdentifier(client.connection) != restricted.recipient
+                                     || client.scopedPictureGeneration != restricted.generation
                                      || scopedPublication?.grant != restricted) { continue }
                 if message.kind == .frame, client.route.isRemote {
                     if paceRemote(client, message: message, data: data) { wantKeyframe = true }

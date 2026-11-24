@@ -7,6 +7,30 @@ public enum StreamSource: Codable, Hashable {
     case desktop          // one of the Mac's displays: the main one unless a device stepped to another (kind 47)
 }
 
+/// Kind 6 uses the existing StreamSource object, with the current scoped grant alongside it.
+public enum ScopedWindowSwitch {
+    public static let generation = 1
+    public static let scopeKey = "scopedWindowSwitch"
+
+    public static func encode(_ payload: Data, scope: String?) -> Data {
+        guard let scope else { return payload }
+        guard var object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return Data() }
+        object[scopeKey] = scope
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+
+    public static func matches(_ payload: Data, scope: String) -> Bool {
+        struct Stamp: Decodable { let scopedWindowSwitch: String }
+        return Wire.decode(Stamp.self, from: payload)?.scopedWindowSwitch == scope
+    }
+
+    public static func selection(_ payload: Data, scope: String) -> UInt32? {
+        guard payload.count <= 512, matches(payload, scope: scope),
+              case .window(let id)? = Wire.decode(StreamSource.self, from: payload) else { return nil }
+        return id
+    }
+}
+
 /// One on-screen Mac window, as the client sees it. WindowList order is stable: first seen first.
 public struct WindowInfo: Codable, Hashable, Identifiable {
     public var id: UInt32
@@ -78,6 +102,8 @@ public struct WindowList: Codable {
     public var active: StreamSource
     /// The host selects exactly one window locally; the viewer cannot choose sources.
     public var scopedWindow: Bool?
+    /// The permission to switch within this share and the scope of its window input.
+    public var scopedWindowSwitch: String?
     /// 1 grants literal terminal input for this approved window. 0 reports an unavailable iTerm2
     /// keyboard when requested, and only to a viewer that advertised `Hello.terminalInputFeedback` 1.
     public var terminalInput: Int?

@@ -18,6 +18,20 @@ class WindowPickerTest {
     private val third = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     private val mac = "mac-1"
 
+    @Test fun siblingSelectionRequiresTheLiveWindowListScope() {
+        val payload = """{"windows":[{"id":41},{"id":42}],"active":{"window":{"_0":41}},
+            "scopedWindow":true,"scopedWindowSwitch":"$offer"}"""
+        val list = assertNotNull(WindowList.parse(payload.toByteArray()))
+        assertEquals(mapOf("window" to mapOf("_0" to 42L), "scopedWindowSwitch" to offer),
+            WindowPicker.scopedSelection(list, 42L))
+        assertNull(WindowPicker.scopedSelection(list, 41L))
+        assertNull(WindowPicker.scopedSelection(list, 43L))
+        assertNull(WindowPicker.scopedSelection(list.copy(locked = true), 42L))
+        assertNull(WindowPicker.scopedSelection(list.copy(scopedWindowSwitch = null), 42L))
+        assertEquals(1, Payloads.hello("test", "1", "Tablet", scopedWindowSwitch = true)["scopedWindowSwitch"])
+        assertNull(Payloads.hello("test", "1", "Tablet")["scopedWindowSwitch"])
+    }
+
     @Test fun malformedPickerDoesNotFailTheList() {
         val list = WindowList.parse("""{"macName":"Office","windows":[],"active":{"none":{}},"windowPicker":{"version":9,"state":"ready"}}""".toByteArray())
         assertNotNull(list)

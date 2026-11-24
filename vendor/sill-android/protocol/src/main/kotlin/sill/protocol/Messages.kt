@@ -95,6 +95,7 @@ data class WindowList(
     val scopedFieldTap: Int? = null,
     val fieldTap: String? = null,
     val fieldTapScope: String? = null,
+    val scopedWindowSwitch: String? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -132,6 +133,9 @@ data class WindowList(
                 clipboard = m.long("clipboard")?.toInt(),
                 microphone = m.long("microphone")?.toInt(),
                 scopedWindow = scopedWindow,
+                scopedWindowSwitch = m.str(WindowPicker.SCOPED_SWITCH_KEY)?.takeIf {
+                    scopedWindow == true && locked != true && active is Source.Window && ScopedField.validToken(it)
+                },
                 terminalInput = terminalInput,
                 terminalKeyExtras = TerminalShortcut.GENERATION.takeIf {
                     scopedWindow == true && locked != true && active is Source.Window && terminalInput == 1 &&
@@ -308,10 +312,12 @@ object Payloads {
               terminalInputFeedback: Boolean = false, scopedFieldContinuation: Boolean = false,
               terminalKeyExtras: Boolean = false, scopedMicSetup: Boolean = false,
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
-              inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false): Map<String, Any?> =
+              inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
+              scopedWindowSwitch: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
+            if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
             if (inlineLiteralInput) put("inlineLiteralInput", InlineField.LITERAL_INPUT_GENERATION)

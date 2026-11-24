@@ -231,8 +231,9 @@ enum ScopedPopupClick {
         return candidates.first
     }
 
-    static func permitsPanelRouting(bundleID: String?, accessory: Bool, agent: Bool, floatingWindow: Bool) -> Bool {
-        bundleID?.isEmpty == false && (accessory || agent || floatingWindow)
+    static func permitsPanelRouting(bundleID: String?, accessory: Bool, agent: Bool, floatingWindow: Bool,
+                                    noAXWindows: Bool = false) -> Bool {
+        bundleID?.isEmpty == false && (accessory || agent || floatingWindow || noAXWindows)
     }
 
     static func panelRefusal(_ gate: Gate, eligible: Bool) -> Refusal? {

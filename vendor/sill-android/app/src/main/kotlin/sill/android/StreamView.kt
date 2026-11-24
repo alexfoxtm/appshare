@@ -271,6 +271,7 @@ class StreamView(
     var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
+    var onSwitchWindow: (WindowList, Long) -> Unit = { _, _ -> }
     var onUnlockMac: () -> Unit = {}
     var windowPickerOffered = false
         set(value) {
@@ -1556,6 +1557,21 @@ class StreamView(
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")
             if (windowPickerOffered && !switching) add("windowPicker")
+        }
+        val list = hostList
+        val windows = WindowPicker.scopedWindows(list)
+        if (!switching && list != null && windows.size > 1) {
+            val submenu = popup.menu.addSubMenu("Switch Window")
+            submenu.item.setIcon(viewerIcon(ViewerGlyph.WINDOW))
+            for (window in windows) {
+                val active = list.active == Source.Window(window.id)
+                submenu.add(window.title.ifBlank { "Untitled Window" }).apply {
+                    isCheckable = true
+                    isChecked = active
+                    isEnabled = !active
+                    setOnMenuItemClickListener { onSwitchWindow(list, window.id); true }
+                }
+            }
         }
         for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
             when (slot.id) {

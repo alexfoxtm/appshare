@@ -84,6 +84,48 @@ enum CatalogWindows {
         sameLaunch && window.pid == pid && lists(window, ownPID: ownPID)
     }
 
+    /// The peer's hello selects the transport for a follow. Only live switching publishes a scope.
+    enum ScopedSwitchMode {
+        case disabled, reconnect, live
+
+        init(live: Bool, legacy: Bool) {
+            self = live ? .live : legacy ? .reconnect : .disabled
+        }
+
+        func scope(_ generation: UUID) -> String? {
+            self == .live ? generation.uuidString.lowercased() : nil
+        }
+
+        func acceptsPick(_ id: UInt32, active: UInt32, listed: Set<UInt32>) -> Bool {
+            self == .live && id != active && listed.contains(id)
+        }
+    }
+
+    struct ScopedFollow {
+        var seen: Set<UInt32> = []
+        private var history: [UInt32] = []
+        private(set) var suppressed: UInt32?
+
+        /// CG supplies visibility and order. A stale ScreenCaptureKit omission cannot turn a
+        /// still-visible window into a newly visible one. A retained ID may appear again.
+        mutating func observe(order: [UInt32], listed: Set<UInt32>, active: UInt32) -> UInt32? {
+            let appeared = order.first { $0 != active && $0 != suppressed && listed.contains($0) && !seen.contains($0) }
+            seen.formIntersection(order)
+            seen.formUnion(order.filter(listed.contains))
+            return appeared
+        }
+
+        mutating func switched(from id: UInt32, closing: Bool = false) {
+            suppressed = closing ? nil : id
+            history.removeAll { $0 == id }
+            history.append(id)
+        }
+
+        func fallback(order: [UInt32], active: UInt32) -> UInt32? {
+            history.reversed().first { $0 != active && order.contains($0) } ?? order.first { $0 != active }
+        }
+    }
+
     enum Focus<Element> {
         case notFrontmost
         case noWindow

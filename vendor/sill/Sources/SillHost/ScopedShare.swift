@@ -40,6 +40,7 @@ final class ScopedWindowShare {
     /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
     var divider: ScopedDividerDriver?
     var taskUI: ScopedTaskUI?
+    var pointerRequested = false
     var terminalRequested = false
     var terminal: ITermSessionInput?
     var routesInputToField: Bool {
@@ -47,6 +48,8 @@ final class ScopedWindowShare {
     }
     var lastScroll: TimeInterval = 0
     var siblings: [WindowInfo] = []
+    var follow = CatalogWindows.ScopedFollow()
+    var switchingSibling = false
     var siblingClick: (windowOrder: [UInt32], focus: WindowSizer.Focus?)?
     var lastClick: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
