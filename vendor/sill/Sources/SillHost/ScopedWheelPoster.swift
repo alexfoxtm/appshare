@@ -27,20 +27,25 @@ enum ScopedWheelPoster {
         return warped == .success
     }
 
-    /// The session tap delivers the wheel after HID idle accounting. The local-input gate can
-    /// therefore use the HID scroll age directly, including any Mac wheel between scoped posts.
+    /// On macOS 27, posting at the session tap left the HID wheel count and age unchanged.
+    /// The local-input gate uses the HID scroll age to detect Mac wheels between scoped posts.
     @discardableResult
     static func post(_ wheel: ScopedWheelScroll.PostedWheel, at point: CGPoint, windowID: CGWindowID,
                      source: CGEventSource?,
+                     setWindowField: (CGEvent, CGEventField, Int64) -> Void = {
+                         $0.setIntegerValueField($1, value: $2)
+                     },
                      send: (CGEvent, CGEventTapLocation) -> Void = { $0.post(tap: $1) }) -> Bool {
         guard point.x.isFinite, point.y.isFinite, windowID > 0 else { return false }
-        guard let event = makeWheel(wheel, at: point, windowID: windowID, source: source) else { return false }
+        guard let event = makeWheel(wheel, at: point, windowID: windowID, source: source,
+                                    setWindowField: setWindowField) else { return false }
         send(event, .cgSessionEventTap)
         return true
     }
 
     private static func makeWheel(_ wheel: ScopedWheelScroll.PostedWheel, at point: CGPoint, windowID: CGWindowID,
-                                  source: CGEventSource?) -> CGEvent? {
+                                  source: CGEventSource?,
+                                  setWindowField: (CGEvent, CGEventField, Int64) -> Void) -> CGEvent? {
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                   wheel1: wheel.wheel1, wheel2: wheel.wheel2, wheel3: 0) else { return nil }
         event.location = point
@@ -50,8 +55,8 @@ enum ScopedWheelPoster {
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(wheel.wheel2))
         event.setIntegerValueField(.scrollWheelEventScrollPhase, value: wheel.scrollPhase)
         event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: wheel.momentumPhase)
-        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
-        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
+        setWindowField(event, .mouseEventWindowUnderMousePointer, Int64(windowID))
+        setWindowField(event, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, Int64(windowID))
         return event
     }
 }

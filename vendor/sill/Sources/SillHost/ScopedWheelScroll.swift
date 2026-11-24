@@ -25,8 +25,8 @@ enum ScopedWheelScroll {
     /// Trackpad gesture event raw values matching `NSEvent.EventType` (rotate, beginGesture,
     /// endGesture, gesture, magnify, swipe). `CGEventSource.secondsSinceLastEventType` reports them
     /// when passed as `CGEventType(rawValue:)`. No raw type from 32 up (smartMagnify and later): on
-    /// macOS 27 the HID system answers those with the age of the newest input of any kind, AppShare's
-    /// own wheel and click posts included, so one would refuse every continuation as local input.
+    /// macOS 27 the HID system answers those with the age of the newest HID input, including
+    /// AppShare’s popup click posts. Scoped wheels post at the session tap.
     static let gestureEventTypes: [CGEventType] = [
         18, // rotate
         19, // beginGesture

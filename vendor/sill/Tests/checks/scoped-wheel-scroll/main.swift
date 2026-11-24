@@ -1344,6 +1344,50 @@ do {
            "with the pointer off the click before any lease, the click is local input")
 }
 
+// Inspect the event without posting to WindowServer.
+do {
+    let point = CGPoint(x: 127.5, y: 89.25)
+    let flags = CGEventFlags.maskShift
+    let wheel = ScopedWheelScroll.PostedWheel(wheel1: -7, wheel2: 23, scrollPhase: 2,
+                                             momentumPhase: 3, continuous: 1, flagsRaw: flags.rawValue)
+    var sent = 0
+    var windowFields: [CGEventField: Int64] = [:]
+    // CoreGraphics reads both window fields as zero on an unposted wheel.
+    let setWindowField: (CGEvent, CGEventField, Int64) -> Void = { _, field, value in
+        windowFields[field] = value
+    }
+    let send: (CGEvent, CGEventTapLocation) -> Void = { event, tap in
+        sent += 1
+        expect(tap == .cgSessionEventTap && event.type == .scrollWheel, "the poster sends a session wheel")
+        expect(event.location == point && event.flags == flags, "the wheel keeps the requested location and flags")
+        let fields: [(CGEventField, Int64)] = [
+            (.scrollWheelEventIsContinuous, 1),
+            (.scrollWheelEventPointDeltaAxis1, -7),
+            (.scrollWheelEventPointDeltaAxis2, 23),
+            (.scrollWheelEventScrollPhase, 2),
+            (.scrollWheelEventMomentumPhase, 3),
+        ]
+        for (field, value) in fields {
+            expect(event.getIntegerValueField(field) == value, "the posted wheel preserves field \(field)")
+        }
+    }
+    expect(ScopedWheelPoster.post(wheel, at: point, windowID: windowID, source: nil,
+                                 setWindowField: setWindowField, send: send) && sent == 1,
+           "valid wheel dispatches once")
+    expect(windowFields == [.mouseEventWindowUnderMousePointer: Int64(windowID),
+                            .mouseEventWindowUnderMousePointerThatCanHandleThisEvent: Int64(windowID)],
+           "the poster requests both window fields before dispatch")
+
+    let invalidTargets: [(CGPoint, CGWindowID)] = [
+        (point, 0), (CGPoint(x: CGFloat.nan, y: point.y), windowID),
+        (CGPoint(x: point.x, y: CGFloat.infinity), windowID),
+    ]
+    for (target, id) in invalidTargets {
+        expect(!ScopedWheelPoster.post(wheel, at: target, windowID: id, source: nil, send: send) && sent == 1,
+               "invalid wheel target refuses without dispatch")
+    }
+}
+
 // The session tap delivers scoped wheels without advancing the HID scroll clock.
 do {
     let rig = Rig()

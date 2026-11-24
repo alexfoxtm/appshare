@@ -170,6 +170,7 @@ struct Mac {
             for s in keys.text(from: d) { post(s) }
             for _ in string { log.append(.text); table = 0; real = 0 }   // a character's down, with no flags
             judge("after text")
+        case .terminalShortcut: break // Scoped terminal handling owns these, outside InputInjector.
         case .pointer, .scroll, .scrollGesture:
             log.append(.pointer(table))
             let stray = table & (modifierBits | fn) & ~accounted
@@ -752,6 +753,7 @@ struct Glue {
                 log.append("key \(s.virtualKey) \(s.down ? "down" : "up") (\(names(s.flags)))")
             }
         case .text: log.append("text")
+        case .terminalShortcut: break // Scoped terminal handling owns these, outside InputInjector.
         case .scroll, .scrollGesture: log.append("scroll")
         }
     }
@@ -894,6 +896,7 @@ struct Board {
         case .text:
             for s in keys.text(from: d) { post(s, for: d) }
             posted.append(Posted(what: "text", device: d, up: false, thing: "text"))
+        case .terminalShortcut: break // Scoped terminal handling owns these, outside InputInjector.
         case .scroll, .scrollGesture: posted.append(Posted(what: "scroll", device: d, up: false, thing: "scroll"))
         }
     }
@@ -1688,6 +1691,7 @@ struct OldMac {
             log.append(.key(k, isDown, f)); table = f
             if isDown { down[k] = f } else { down[k] = nil }
         case .text: log.append(.text); table = 0
+        case .terminalShortcut: break // Scoped terminal handling owns these, outside InputInjector.
         case .pointer, .scroll, .scrollGesture: log.append(.pointer(table))
         }
     }
