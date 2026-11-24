@@ -51,14 +51,14 @@ final class ITermLocalAPI {
         self.process = process
     }
 
-    func binding(windowID: CGWindowID) -> (Target, ITermTTY)? {
-        guard let session = session(in: windowID),
-              let terminal = sessionProperty(0x53747479, in: windowID),  // Stty: tty
+    func binding(windowID: CGWindowID) -> (input: (Target, ITermTTY)?, provenTerminal: Bool) {
+        guard let session = session(in: windowID) else { return (nil, false) }
+        guard let terminal = sessionProperty(0x53747479, in: windowID),  // Stty: tty
               let tty = ITermTTY(path: terminal), tty.acceptsInput,
               self.session(in: windowID) == session,
               let target = target(session: session),
-              secureKeyboardEntryIsOff() else { return nil }
-        return (target, tty)
+              secureKeyboardEntryIsOff() else { return (nil, true) }
+        return ((target, tty), true)
     }
 
     private func target(session: String) -> Target? {

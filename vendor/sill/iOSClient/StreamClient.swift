@@ -5426,7 +5426,8 @@ final class StreamClient: ObservableObject {
                     #endif
                 }
                 if self.macName != list.macName { self.macName = list.macName; self.loadWindowOrder() }
-                if pairedConnection, list.scopedWindow == true, why == nil, list.scopedWindowSwitchFailed == true {
+                if self.sceneInFront, pairedConnection, list.scopedWindow == true, why == nil,
+                   list.scopedWindowSwitchFailed == true {
                     self.windowPickerProblem = "Couldn’t switch to that window."
                 }
                 let previous = self.active

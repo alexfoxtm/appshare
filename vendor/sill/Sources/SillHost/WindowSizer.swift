@@ -340,7 +340,7 @@ final class WindowSizer {
                                   onMissingCGTitle: onMissingCGTitle)
     }
 
-    static func scopedElement(windowID: CGWindowID, pid: pid_t, title: String, bounds: CGRect,
+    static func scopedElement(windowID: CGWindowID, pid: pid_t, title requiredTitle: String?, bounds: CGRect,
                               onMissingCGTitle: () -> Void = {}) -> AXUIElement? {
         func windowsAtFrame(_ options: CGWindowListOption) -> [[String: Any]]? {
             let windows = CGWindowListCopyWindowInfo([options, .excludeDesktopElements],
@@ -357,6 +357,7 @@ final class WindowSizer {
         guard let selected = overlapping.firstIndex(where: {
             ($0[kCGWindowNumber as String] as? CGWindowID) == windowID
         }) else { return nil }
+        let title = requiredTitle ?? (overlapping[selected][kCGWindowName as String] as? String ?? "")
         let byGeometry = title.isEmpty
         if !byGeometry, overlapping.count > 1 {
             // Same-frame windows need a title on the selected CG entry and on every competing entry.

@@ -33,6 +33,10 @@ final class ScopedPublication: @unchecked Sendable {
         (scopedAudio ?? 0) >= 1 && codecs?.contains("aac-eld") == true
     }
 
+    static func cutsConnection(windowSwitch: Bool, keepConnection: Bool, retainForLock: Bool) -> Bool {
+        windowSwitch || !(keepConnection || retainForLock)
+    }
+
     private let lock = NSLock()
     private var value: Grant?
     private var live = false

@@ -16,27 +16,33 @@ final class ITermSessionInput {
     static func resolve(windowID: CGWindowID, process: NSRunningApplication,
                         askPermission: Bool = false,
                         canResolve: (@Sendable () -> Bool)? = nil,
-                        canDispatch: @escaping @Sendable () -> Bool = { true }) async -> ITermSessionInput? {
+                        canDispatch: @escaping @Sendable () -> Bool = { true })
+        async -> (input: ITermSessionInput?, provenTerminal: Bool) {
         guard process.bundleIdentifier == ITermAutomation.bundleIdentifier,
-              !process.isTerminated, let launchDate = process.launchDate else { return nil }
+              !process.isTerminated, let launchDate = process.launchDate else { return (nil, false) }
         let pid = process.processIdentifier
         let queue = DispatchQueue(label: "AppShare.iTerm")
-        let worker: Worker? = await withCheckedContinuation { continuation in
+        let resolved: (worker: Worker?, provenTerminal: Bool) = await withCheckedContinuation { continuation in
             queue.async {
                 guard (canResolve ?? canDispatch)(), Self.ownsWindow(windowID, pid: pid, launchDate: launchDate),
                       !IsSecureEventInputEnabled(),
-                      let api = ITermLocalAPI(pid: pid, askPermission: askPermission),
-                      let (target, tty) = api.binding(windowID: windowID) else {
-                    continuation.resume(returning: nil)
+                      let api = ITermLocalAPI(pid: pid, askPermission: askPermission) else {
+                    continuation.resume(returning: (nil, false))
+                    return
+                }
+                let binding = api.binding(windowID: windowID)
+                guard let (target, tty) = binding.input else {
+                    continuation.resume(returning: (nil, binding.provenTerminal))
                     return
                 }
                 let fence = ITermInputFence(canDispatch: canDispatch)
-                continuation.resume(returning: Worker(queue: queue, fence: fence, api: api, target: target,
-                                                       tty: tty, windowID: windowID, pid: pid, launchDate: launchDate))
+                let worker = Worker(queue: queue, fence: fence, api: api, target: target, tty: tty,
+                                    windowID: windowID, pid: pid, launchDate: launchDate)
+                continuation.resume(returning: (worker, true))
             }
         }
-        guard !Task.isCancelled, let worker else { return nil }
-        return ITermSessionInput(worker: worker)
+        guard !Task.isCancelled, let worker = resolved.worker else { return (nil, resolved.provenTerminal) }
+        return (ITermSessionInput(worker: worker), true)
     }
 
     deinit { worker.fence.revoke() }

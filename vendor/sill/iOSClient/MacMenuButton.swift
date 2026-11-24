@@ -82,6 +82,7 @@ struct MacMenuTrigger: UIViewRepresentable {
     final class Coordinator {
         /// The top level the button's menu was last built from.
         var built: MacMenuState.Top?
+        var scopedWindowSwitch: String?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -118,6 +119,11 @@ struct MacMenuTrigger: UIViewRepresentable {
             }
         }
         button.accessibilityLabel = "\(client.menus.app ?? "Mac") menus"
+        let scope = client.scopedWindowSwitch
+        if let previous = context.coordinator.scopedWindowSwitch, let scope, previous != scope {
+            button.contextMenuInteraction?.dismissMenu()
+        }
+        context.coordinator.scopedWindowSwitch = scope
         let top = client.menus.top
         guard context.coordinator.built != top else { return }
         context.coordinator.built = top

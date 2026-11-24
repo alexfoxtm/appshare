@@ -5,3 +5,5 @@ Sources/StreamProtocol/Input.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/StreamProtocol/ScopedDivider.swift
 Sources/StreamProtocol/StreamMessage.swift
+Sources/SillHost/WindowPickerBroker.swift
+flags: -package-name sill

@@ -4676,7 +4676,8 @@ extension StreamCoordinator {
                                     defaultInput: Bool, keepConnectionOnAbort: Bool, requestAutomationPermission: Bool = true,
                                     focusPickedWindow: Bool = false, refreshPickedInfo: Bool = false,
                                     replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
-                                    restoring: (reservation: UUID, follow: CatalogWindows.ScopedFollow, defaultInputFromPicker: Bool)? = nil,
+                                    restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
+                                                defaultInputFromPicker: Bool)? = nil,
                                     validateReplacement: () -> Bool = { true },
                                     stillWanted: @escaping () -> Bool) async -> Bool {
         let grantLock = lockGate.snapshot
@@ -4690,28 +4691,37 @@ extension StreamCoordinator {
                 return scopedShare === previous && !previous.backgroundPaused && (closingPrevious || !previous.refitting)
                     && (closingPrevious || publication.grant == previous.publication)
             }
-            if let restoring { return scopedShare == nil && scopedStarting == restoring.reservation }
+            if let restoring {
+                return choice.id == restoring.windowID && scopedShare == nil && scopedStarting == restoring.reservation
+            }
             return !sharingOneWindow
         }
-        scopedWindowNote = nil
+        let preflight = ScopedGrantPreflight(replacing: previous != nil)
+        func notePreflight(_ note: String?) {
+            preflight.report(note) { scopedWindowNote = $0 }
+        }
+        notePreflight(nil)
+        let requiredTitle = ExactWindowGrant.requiredTitle(choice.info.title, windowID: choice.id,
+                                                           restoring: restoring?.windowID)
         func notePicker(_ reason: ExactWindowGrant.Reason) {
+            let note: String?
             switch reason {
             case .lock:
-                if lockReading != .unlocked {
-                    scopedWindowNote = keepConnectionOnAbort ? CaptureReadiness.unavailable(.locked).deviceNote
-                        : CaptureReadiness.unavailable(.locked).detail
-                }
+                guard lockReading != .unlocked else { return }
+                note = keepConnectionOnAbort ? CaptureReadiness.unavailable(.locked).deviceNote
+                    : CaptureReadiness.unavailable(.locked).detail
             case .route:
-                scopedWindowNote = "The device connection changed. Reconnect to choose a window."
+                note = "The device connection changed. Reconnect to choose a window."
             case .access:
-                scopedWindowNote = keepConnectionOnAbort ? captureReadiness.deviceNote : captureReadiness.detail
+                note = keepConnectionOnAbort ? captureReadiness.deviceNote : captureReadiness.detail
             case .vanished:
-                scopedWindowNote = ExactWindowGrant.staleNote
+                note = ExactWindowGrant.staleNote
             case .retitled:
-                scopedWindowNote = "The window’s title changed. Refresh the list to choose it again."
+                note = "The window’s title changed. Refresh the list to choose it again."
             case .bounds:
-                scopedWindowNote = "The Mac couldn’t confirm the window’s position. Refresh the list to try again."
+                note = "The Mac couldn’t confirm the window’s position. Refresh the list to try again."
             }
+            notePreflight(note)
             print("Choose App: picker \(reason.rawValue)")
         }
         func noteExactStop() {
@@ -4726,7 +4736,7 @@ extension StreamCoordinator {
         }
         let (content, note) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: mayLook)
         guard mayLook() else { noteExactStop(); return false }
-        guard var content else { scopedWindowNote = note; return false }
+        guard var content else { notePreflight(note); return false }
         // The disclosed window only. A lock, a lost route, or a capture refusal is not "that window is gone",
         // and a transient miss retries this same id. Another window of the same app is never substituted.
         // The budget is monotonic (pickerNow). A re-read cannot run past the time still left in it.
@@ -4748,14 +4758,14 @@ extension StreamCoordinator {
             let (next, nextNote) = await lookupPickerContent(timeout: min(CaptureAccessGate.probeTimeout, budget),
                                                             wanted: mayLook)
             guard mayLook() else { noteExactStop(); return false }
-            guard let next else { scopedWindowNote = nextNote; return false }
+            guard let next else { notePreflight(nextNote); return false }
             content = next
             return true
         }
         while foundShare == nil {
             attempts += 1
             guard mayLook() else { noteExactStop(); return false }
-            let facts = Self.exactWindowFacts(choice: choice, windows: content.windows,
+            let facts = Self.exactWindowFacts(choice: choice, requiredTitle: requiredTitle, windows: content.windows,
                                               locked: lockReading != .unlocked,
                                               routeCurrent: scopedRecipientIsCurrent(recipient),
                                               captureAllowed: captureAllowed())
@@ -4763,9 +4773,9 @@ extension StreamCoordinator {
             switch ExactWindowGrant.decide(facts, lastAttempt: last) {
             case .grant:
                 // Decide only nominates this id. Publication waits until the last live-bounds read still
-                // proves that owner, window, title, and the capture frame. A nil or different rect is
+                // proves that owner, window, any required title, and the capture frame. A nil or different rect is
                 // retried or refused here and is not handed to Accessibility or capture.
-                switch Self.proveExactWindow(choice, in: content.windows, recipient: recipient,
+                switch Self.proveExactWindow(choice, requiredTitle: requiredTitle, in: content.windows, recipient: recipient,
                                              clipboard: shareClipboard,
                                              microphone: shareMicrophone && scopedMicrophoneAvailable,
                                              control: pointer || terminal, appAudio: shareAppAudio,
@@ -4798,8 +4808,6 @@ extension StreamCoordinator {
             }
         }
         guard let window = foundWindow, let share = foundShare, validateReplacement(), mayLook() else { return false }
-        stoppedITermRestore?.cancel()
-        stoppedITermRestore = nil
         share.pointerRequested = pointer
         let catalog = scopedSiblings(in: content, share: share)
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
@@ -4842,7 +4850,7 @@ extension StreamCoordinator {
             share.terminalRequested = true
             let connection = share.connection
             let previousGeneration = previous?.publication.generation
-            share.terminal = await ITermSessionInput.resolve(
+            let resolution = await ITermSessionInput.resolve(
                 windowID: window.windowID, process: share.process, askPermission: requestAutomationPermission,
                 canResolve: { [publication, lockGate] in
                     guard lockGate.snapshot == grantLock, connection.state == .ready else { return false }
@@ -4853,9 +4861,12 @@ extension StreamCoordinator {
                     publication.contains(startup) && lockGate.established && lockGate.reading == .unlocked
                         && connection.state == .ready
                 })
-            if share.terminal == nil, requestAutomationPermission || previous?.terminal != nil {
+            share.terminal = resolution.input
+            if share.terminal == nil, ScopedGrantPreflight.terminalFailureBlocksGrant(
+                askPermission: requestAutomationPermission, hadTerminalInput: previous?.terminal != nil,
+                provenTerminal: resolution.provenTerminal) {
                 if fitCurrent() {
-                    scopedWindowNote = "Terminal input is unavailable. Check iTerm2’s API and Automation permissions, or turn off terminal input to share the window."
+                    notePreflight("Terminal input is unavailable. Check iTerm2’s API and Automation permissions, or turn off terminal input to share the window.")
                 }
                 if scopedShare === share {
                     // The manual terminal grant can be retried on the current connection.
@@ -4920,13 +4931,19 @@ extension StreamCoordinator {
         }
         // Recheck the trigger and the exact frame after the last preparation await. The
         // previous picture, input and publication stay live until this point.
-        guard validateReplacement(), controlCurrent() else { return abort() }
-        if let previous {
-            share.follow = previous.follow
-            share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
-            stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)
-            bind()
-        } else if let restoring {
+        let prepared = preflight.commit(if: validateReplacement() && controlCurrent()) {
+            stoppedITermRestore?.cancel()
+            stoppedITermRestore = nil
+            if let previous {
+                share.follow = previous.follow
+                share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
+                stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)
+                scopedWindowNote = nil
+                bind()
+            }
+        }
+        guard prepared else { return abort() }
+        if let restoring {
             share.follow = restoring.follow
         }
         if let order = scopedWindowOrder(for: share) {
@@ -5038,7 +5055,6 @@ extension StreamCoordinator {
             startScopedMicrophone(share, defaultInput: defaultInput,
                                   pickedOnDevice: restoring?.defaultInputFromPicker ?? keepConnectionOnAbort)
         } else if !share.publication.microphone {
-            microphone?.revoked(share.connection)
             microphone?.bind(.none)
             endMicrophoneRoute()
         }
@@ -5332,7 +5348,8 @@ extension StreamCoordinator {
         let id = share.publication.recipient
         let retain = preserveOnScreenLock && connections[id] === share.connection && share.connection.state == .ready
             && !revoked.contains(id) && routes[id]?.encrypted == true && sessionPaired(id)
-        let keepConnection = keepConnection || retain
+        let cutConnection = ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
+                                                             retainForLock: retain)
         publication.revoke(share.publication.generation)
         if windowSwitch {
             // The replacement socket is a different connection. The retained Apple session belonged to this
@@ -5341,7 +5358,7 @@ extension StreamCoordinator {
                 screenSignInHeldEnd(token: held.holder.identity.token, because: .session)
             }
             server.retireForWindowSwitch(share.connection, followingSibling: pickerHandoffRoute?.controls != nil)
-        } else if !keepConnection { share.connection.cancel() }
+        } else if cutConnection { share.connection.cancel() }
         if retain { scopedLockedRecipient = share.connection }
         share.terminal?.revoke()
         share.divider?.stop()   // a held button is released before anything else of the share goes
@@ -5360,15 +5377,15 @@ extension StreamCoordinator {
         share.actions?.inlineEditor?.revoke()
         scopedWatch?.cancel()
         scopedWatch = nil
-        if !keepConnection {
+        if cutConnection {
             connections[id] = nil
             scopedMenuSubscribers.remove(id)
         }
         if retain { lastPublished[id] = nil }
         microphone?.fence()
+        if cutConnection { microphone?.revoked(share.connection) }
         if sibling == nil {
             clipboard.setEnabled(false)
-            microphone?.revoked(share.connection)
             microphone?.bind(.none)
         }
         if windowSwitch, microphoneRoute?.isRouted == true, let key = pickerBroker.handoffKey {
@@ -5447,7 +5464,7 @@ extension StreamCoordinator {
             guard share.liveBounds() == share.frame,
                   let window = share.fitElement ?? WindowSizer.scopedElement(
                       windowID: share.window.windowID, pid: share.process.processIdentifier,
-                      title: share.info.title, bounds: share.frame) else { return nil }
+                      title: nil, bounds: share.frame) else { return nil }
             return ScopedTaskUI(window: window, process: share.process)
         }
     }
@@ -5607,7 +5624,8 @@ extension StreamCoordinator {
                     original, to: recipient, pointer: share.pointerRequested, terminal: share.terminalRequested,
                     clipboard: grant.clipboard, microphone: grant.microphone, appAudio: grant.appAudio,
                     defaultInput: wasRouted, keepConnectionOnAbort: true, requestAutomationPermission: false,
-                    refreshPickedInfo: true, restoring: (restore, share.follow, defaultInputFromPicker), stillWanted: wanted
+                    refreshPickedInfo: true, restoring: (restore, share.window.windowID, share.follow, defaultInputFromPicker),
+                    stillWanted: wanted
                 )
             }
             if let retired, self.scopedStarting == retired {
@@ -7093,7 +7111,7 @@ extension StreamCoordinator {
         return icons
     }
 
-    private static func exactPickerWindow(in windows: [SCWindow], id: UInt32, pid: pid_t, title: String) -> SCWindow? {
+    private static func exactPickerWindow(in windows: [SCWindow], id: UInt32, pid: pid_t, title: String?) -> SCWindow? {
         windows.first {
             $0.windowID == id && $0.isOnScreen && CatalogWindows.matchesPick(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID,
                                                                             pid: pid, title: title)
@@ -7101,10 +7119,9 @@ extension StreamCoordinator {
     }
 
     /// The chosen window id only. A second window of the same app, matched by name, is not this choice.
-    private static func exactWindowFacts(choice: ScopedWindowChoice, windows: [SCWindow], locked: Bool,
+    private static func exactWindowFacts(choice: ScopedWindowChoice, requiredTitle: String?, windows: [SCWindow], locked: Bool,
                                         routeCurrent: Bool, captureAllowed: Bool) -> ExactWindowFacts {
         let pid = choice.owner.processIdentifier
-        let title = choice.info.title
         let launchMatches = NSRunningApplication(processIdentifier: pid).map(choice.launched.matches) == true
         var facts = ExactWindowFacts(locked: locked, routeCurrent: routeCurrent, captureAllowed: captureAllowed,
                                      ownerTerminated: choice.owner.isTerminated, ownerHidden: choice.owner.isHidden,
@@ -7112,23 +7129,11 @@ extension StreamCoordinator {
                                      retitled: false, replaced: false, boundsMatch: false)
         guard let window = windows.first(where: { $0.windowID == choice.id }) else { return facts }
         let plain = WindowCatalog.plain(window)
-        if plain.pid != pid {
-            facts.replaced = true
-            return facts
-        }
-        if (window.title ?? "") != title {
-            facts.retitled = true
-            return facts
-        }
-        let listed = CatalogWindows.matchesPick(plain, ownPID: WindowCatalog.ownPID, pid: pid, title: title)
-        if !listed { return facts }
-        if window.isOnScreen {
-            facts.exactOnScreen = true
-            // Equal frames only. A lagging capture frame is retried; it is not treated as close enough.
-            if let bounds = liveBounds(of: choice.id), bounds == window.frame { facts.boundsMatch = true }
-        } else {
-            facts.exactOffScreen = true
-        }
+        // Equal frames only. A lagging capture frame is retried.
+        facts.observe(windowID: window.windowID, pid: plain.pid, title: window.title ?? "", onScreen: window.isOnScreen,
+                      pickedID: choice.id, pickedPID: pid, requiredTitle: requiredTitle,
+                      listed: CatalogWindows.lists(plain, ownPID: WindowCatalog.ownPID),
+                      liveBoundsMatch: liveBounds(of: choice.id) == window.frame)
         return facts
     }
 
@@ -7139,15 +7144,15 @@ extension StreamCoordinator {
 
     /// The share that may be published, or why the last read refused this snapshot.
     ///
-    /// `exactPickerWindow` is the title, process, and catalog check. `ScopedWindowShare.liveBounds` is
+    /// `exactPickerWindow` checks the id, process, required title, and catalog eligibility. `ScopedWindowShare.liveBounds` is
     /// the last read before publication: the same owner and launch, on screen, and the capture frame
     /// exactly. A miss does not change `share.frame` and does not select another window.
-    private static func proveExactWindow(_ choice: ScopedWindowChoice, in windows: [SCWindow],
+    private static func proveExactWindow(_ choice: ScopedWindowChoice, requiredTitle: String?, in windows: [SCWindow],
                                         recipient: ScopedRecipientChoice, clipboard: Bool, microphone: Bool,
                                         control: Bool, appAudio: Bool, audioDisplay: SCDisplay?,
                                         refreshPickedInfo: Bool) -> ExactWindowProof {
         guard let found = exactPickerWindow(in: windows, id: choice.id, pid: choice.owner.processIdentifier,
-                                            title: choice.info.title) else { return .reject(.vanished) }
+                                            title: requiredTitle) else { return .reject(.vanished) }
         let current = refreshPickedInfo
             ? ScopedWindowChoice(info: WindowCatalog.info(found), owner: choice.owner, launched: choice.launched)
             : choice

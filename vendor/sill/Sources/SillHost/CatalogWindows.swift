@@ -174,9 +174,9 @@ enum CatalogWindows {
         return w.layer >= 0
     }
 
-    /// A current catalog window still belongs to the selected process and keeps its exact disclosed title.
-    static func matchesPick(_ window: Window, ownPID: Int32, pid: Int32, title: String) -> Bool {
-        window.pid == pid && (window.title ?? "") == title && lists(window, ownPID: ownPID)
+    /// A rollback has already disclosed this exact window and need not match its former title.
+    static func matchesPick(_ window: Window, ownPID: Int32, pid: Int32, title: String?) -> Bool {
+        window.pid == pid && (title == nil || (window.title ?? "") == title) && lists(window, ownPID: ownPID)
     }
 
     /// The lines the catalog prints for the windows one look left out that the filter before issue

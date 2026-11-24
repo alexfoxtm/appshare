@@ -480,7 +480,7 @@ package struct ExactWindowFacts: Equatable, Sendable {
     package var ownerTerminated: Bool
     package var ownerHidden: Bool
     package var launchMatches: Bool
-    /// Same id, process, exact title, and catalog eligibility, on screen.
+    /// Same id, process, required title (if any), and catalog eligibility, on screen.
     package var exactOnScreen: Bool
     /// That same identity is in this snapshot but not on screen.
     package var exactOffScreen: Bool
@@ -491,6 +491,19 @@ package struct ExactWindowFacts: Equatable, Sendable {
     /// Window-server bounds exist and are equal to the capture frame. Any difference is unsettled
     /// geometry, not a rounding allowance.
     package var boundsMatch: Bool
+
+    mutating func observe(windowID: UInt32, pid: Int32, title: String, onScreen: Bool,
+                          pickedID: UInt32, pickedPID: Int32, requiredTitle: String?,
+                          listed: @autoclosure () -> Bool, liveBoundsMatch: @autoclosure () -> Bool) {
+        guard windowID == pickedID else { return }
+        replaced = pid != pickedPID
+        guard !replaced else { return }
+        retitled = requiredTitle.map { title != $0 } ?? false
+        guard !retitled, listed() else { return }
+        exactOnScreen = onScreen
+        exactOffScreen = !onScreen
+        boundsMatch = onScreen && liveBoundsMatch()
+    }
 }
 
 /// What a pick may do with the exact window. Lock, a lost route, and a capture refusal are not claims
@@ -504,6 +517,10 @@ package enum ExactWindowGrant {
     /// Stops the re-read if the monotonic clock does not advance.
     package static let maxLooks: Int = 8
     package static let staleNote = "That window is no longer available to share."
+
+    static func requiredTitle(_ disclosed: String, windowID: UInt32, restoring originalID: UInt32?) -> String? {
+        windowID == originalID ? nil : disclosed
+    }
 
     /// Fixed classification for a finished pick. The word is the whole log line; it carries no title,
     /// process, token, or geometry.
@@ -526,6 +543,27 @@ package enum ExactWindowGrant {
         if facts.exactOnScreen && !facts.ownerHidden && facts.boundsMatch { return .grant }
         if lastAttempt { return .refuse(facts.exactOnScreen && !facts.ownerHidden ? .bounds : .vanished) }
         return .retrySame
+    }
+}
+
+/// A replacement leaves the current grant intact until the last preparation check.
+struct ScopedGrantPreflight {
+    let replacing: Bool
+
+    func report(_ note: String?, publish: (String?) -> Void) {
+        if !replacing { publish(note) }
+    }
+
+    // An existing terminal route survives a failed binding to a verified terminal. Without a
+    // verified session in the target, a sibling can still use the ordinary scoped pointer path.
+    static func terminalFailureBlocksGrant(askPermission: Bool, hadTerminalInput: Bool, provenTerminal: Bool) -> Bool {
+        askPermission || (hadTerminalInput && provenTerminal)
+    }
+
+    func commit(if ready: Bool, retire: () -> Void) -> Bool {
+        guard ready else { return false }
+        retire()
+        return true
     }
 }
 

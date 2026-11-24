@@ -98,3 +98,39 @@ behavior are outside this verification run.
 Live AX and ScreenCaptureKit behavior, including Tailscale’s Devices and Settings
 windows, and Galaxy and iPad switching remain hardware acceptance cases. Sheet
 detection depends on the parent exposing a matchable AX window and sheet evidence.
+
+## Rollback and kept-connection fixes
+
+- Rollback re-proves the original window ID, PID, launch, listability, visibility
+  and exact live bounds. It takes the current title from the proved capture
+  snapshot. A new selection still has to match the title offered to the viewer.
+- Ending the scoped publication fences microphone packets and playout. A retained
+  socket keeps its microphone pairing through rollback, a return to the picker,
+  and temporary microphone unavailability.
+- An iTerm2 sibling without a verified terminal session can use the existing
+  scoped pointer route if approved. A failed binding to a verified terminal
+  leaves the previous terminal grant live. Preflight failures and withdrawn
+  follows preserve the live note and pending iTerm restore.
+- View Only sheet detection reads the selected CG window's current title or uses
+  the existing unique-frame match. The iPad limits failure alerts to the active
+  scene and dismisses its open Menus pull-down when the scope changes.
+
+### Verification
+
+- The scoped window switch check passed 44 assertions. Five targeted mutations
+  restored the old decisions individually, and all five caused test failures.
+- A standalone dry-sink check linked the real MicrophoneReceiver and exercised
+  four transitions. It verified that a retired grant refuses kind 48 offers, a
+  fresh grant admits them on the same paired socket without a trust-list change,
+  and cutting the connection revokes pairing and refuses subsequent offers.
+- `swift build -c release` reported `Build complete! (46.33 sec)`.
+- `./scripts/build-ipad.sh simulator` reported `** BUILD SUCCEEDED **`. Its unsigned
+  AppShare executable contains arm64 and x86_64. Android source was unchanged.
+- `Tests/checks/run-all.sh` passed 99 of 99 check folders. Its summary was
+  `Pure checks, 676 s in all:` and `All passed.` The iTerm input fixture and
+  attached-sheet checks passed in that run.
+- Build and fixture output stayed under the worktree. The temporary output-path
+  overrides in the two runners were restored.
+
+Live app and device acceptance remains unverified, including exact AX matching,
+attached-sheet evidence, terminal session resolution and microphone playout.

@@ -131,6 +131,67 @@ check(CatalogWindows.scopedRollbackReservation(reservation, closing: true, wante
       && CatalogWindows.scopedRollbackReservation(reservation, closing: false, wanted: true, windowLive: false) == nil,
       "closed, cancelled and vanished windows cannot be restored")
 
+func rollbackDecision(id: UInt32 = main, pid: Int32 = 701, launchMatches: Bool = true,
+                      onScreen: Bool = true, boundsMatch: Bool = true, title: String = "Edited",
+                      original: UInt32? = main) -> ExactWindowGrant.Decision {
+    let requiredTitle = ExactWindowGrant.requiredTitle("Document", windowID: main, restoring: original)
+    let candidate = window(title, pid: pid)
+    var facts = ExactWindowFacts(locked: false, routeCurrent: true, captureAllowed: true,
+                                 ownerTerminated: false, ownerHidden: false, launchMatches: launchMatches,
+                                 exactOnScreen: false, exactOffScreen: false, retitled: false,
+                                 replaced: false, boundsMatch: false)
+    facts.observe(windowID: id, pid: candidate.pid, title: title, onScreen: onScreen,
+                  pickedID: main, pickedPID: 701, requiredTitle: requiredTitle,
+                  listed: CatalogWindows.lists(candidate, ownPID: 999), liveBoundsMatch: boundsMatch)
+    return ExactWindowGrant.decide(facts, lastAttempt: true)
+}
+
+check(rollbackDecision() == .grant
+      && CatalogWindows.matchesPick(window("Edited"), ownPID: 999, pid: 701,
+                                    title: ExactWindowGrant.requiredTitle("Document", windowID: main, restoring: main)),
+      "both rollback proofs admit the original window after a title change")
+check(rollbackDecision(original: nil) == .refuse(.retitled)
+      && rollbackDecision(original: settings) == .refuse(.retitled),
+      "a new selection or a reservation for another window still requires the disclosed title")
+check(rollbackDecision(id: settings) == .refuse(.vanished)
+      && rollbackDecision(pid: 702) == .refuse(.vanished)
+      && rollbackDecision(launchMatches: false) == .refuse(.vanished)
+      && rollbackDecision(onScreen: false) == .refuse(.vanished)
+      && rollbackDecision(title: "LayerProbe") == .refuse(.vanished)
+      && rollbackDecision(boundsMatch: false) == .refuse(.bounds),
+      "rollback still requires the original id, process launch, visible listable window, and live bounds")
+
+check(!ScopedPublication.cutsConnection(windowSwitch: false, keepConnection: true, retainForLock: false)
+      && !ScopedPublication.cutsConnection(windowSwitch: false, keepConnection: false, retainForLock: true)
+      && ScopedPublication.cutsConnection(windowSwitch: false, keepConnection: false, retainForLock: false)
+      && ScopedPublication.cutsConnection(windowSwitch: true, keepConnection: false, retainForLock: false),
+      "mic pairing survives a kept connection and is revoked on either actual cut")
+check(publication.revoke(nextID)
+      && !publication.allows(.microphone, to: connection, generation: nextID),
+      "retiring a publication cuts microphone admission even on the same connection")
+let rollbackID = UUID()
+publication.prepare(.init(generation: rollbackID, recipient: connection, clipboard: true, microphone: true))
+check(publication.activate(rollbackID)
+      && publication.allows(.microphone, to: connection, generation: rollbackID)
+      && !publication.allows(.microphone, to: connection, generation: nextID),
+      "microphone admission returns on the rollback generation alone")
+
+let preparation = ScopedGrantPreflight(replacing: true)
+var liveNote: String? = "Live window note"
+var restoreCancelled = false
+preparation.report(nil) { liveNote = $0 }
+preparation.report("Terminal input unavailable") { liveNote = $0 }
+check(!preparation.commit(if: false) { restoreCancelled = true }
+      && liveNote == "Live window note" && !restoreCancelled,
+      "an abandoned replacement keeps the live note and previous iTerm restore")
+let blocksNonTerminal = ScopedGrantPreflight.terminalFailureBlocksGrant(
+    askPermission: false, hadTerminalInput: true, provenTerminal: false)
+check(preparation.commit(if: !blocksNonTerminal) { restoreCancelled = true } && restoreCancelled,
+      "a non-terminal iTerm sibling can commit with scoped pointer control and no terminal route")
+check(ScopedGrantPreflight.terminalFailureBlocksGrant(askPermission: false, hadTerminalInput: true, provenTerminal: true)
+      && ScopedGrantPreflight.terminalFailureBlocksGrant(askPermission: true, hadTerminalInput: false, provenTerminal: false),
+      "a proven terminal with a failed binding preserves the prior route, and a manual terminal grant can retry")
+
 // The coordinator is the live wiring for the pure decisions above. Check this order without
 // asking AX, ScreenCaptureKit, or the encoder to touch the Mac.
 let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
@@ -153,13 +214,6 @@ check(ordered(["Self.proveExactWindow(", "ITermSessionInput.resolve(", "sizer.sc
                "await capture.stop()", "try await startPipeline(", "publication.activate(startup)"],
               in: section(from: "private func performScopedGrant", to: "package func stopScopedShare")),
       "the verified and resolved target retires the live grant immediately before capture and activation")
-check(ordered(["if switched", "share.follow.seen.insert", "scopedRollbackReservation", "original, to: recipient",
-               "restoring: (restore", "finishScopedCapture()", "switchFailurePending"],
-              in: section(from: "private func startScopedSiblingSwitch", to: "private func scopedWindowOrder")),
-      "a failed start or activation makes one fenced rebind before cleanup and reports failure")
-check(ordered(["if !keepConnection {", "connections[id] = nil", "scopedMenuSubscribers.remove(id)", "}"],
-              in: section(from: "private func stopScopedShare(windowSwitch:", to: "private func finishScopedCapture")),
-      "retiring a grant on the same connection retains its menu subscription")
 check(ordered(["self.scopedWindowSwitchHellos[id] = connection", "self.sendScopedCatalog()", "self.encoder?.requestKeyframe()"],
               in: section(from: "if hello.scopedWindowSwitch ==", to: "if hello.scopedScroll ==")),
       "a late hello publishes the new scope before asking for a static keyframe")
