@@ -28,7 +28,7 @@ import java.nio.ByteBuffer
  */
 class VideoDecoder(private val main: Handler, private val onVideoSize: (width: Int, height: Int) -> Unit) {
     private class Frame(val data: ByteArray, val keyframe: Boolean)
-    private data class Picture(val source: Source, val launchID: String?, val locked: Boolean)
+    private data class Picture(val source: Source, val launchID: String?, val locked: Boolean, val scope: String?)
 
     private val lock = Object()
     private var session: Session? = null
@@ -66,7 +66,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
 
     fun onWindowList(s: Session, list: WindowList) = synchronized(lock) {
         if (s !== session) return@synchronized
-        val next = Picture(list.active, list.launchID, list.locked == true)
+        val next = Picture(list.active, list.launchID, list.locked == true, list.scopedWindowSwitch)
         if (next == picture) return@synchronized
         val changedSource = picture != null
         if (changedSource) {

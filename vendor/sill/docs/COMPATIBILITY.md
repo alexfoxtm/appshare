@@ -17,7 +17,11 @@ echo an opaque `WindowList.scopedWindowSwitch` token. A kind 6 window pick adds 
 to the existing `StreamSource.window` JSON and names a listed sibling of the same Mac process
 launch. The replacement window list's `active` is the result and its new scope precedes
 the replacement keyframe. During this negotiation the viewer stamps kind 8 input and
-menu item requests with that scope. The Mac refuses requests under a previous scope.
+menu item requests with that scope. The Mac refuses requests under a previous scope. A scope change also
+requests a keyframe when the active window ID stays the same, such as when the hello
+arrives late or a failed switch restores the previous window. The Mac can include a
+one-shot `WindowList.scopedWindowSwitchFailed = true` on this paired connection.
+Peers without the field display their usual stream or waiting screen.
 
 A device that receives no token keeps Choose App and the existing reconnect flow. A Mac
 keeps the earlier `Hello.scopedSiblingFollow` path for a viewer that requests only that

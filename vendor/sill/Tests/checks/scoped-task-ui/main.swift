@@ -106,3 +106,17 @@ await MainActor.run {
     precondition(fixture.pressed.isEmpty)
     print("scoped-task-ui: revoked, replayed, unrelated and foreign controls refused")
 }
+
+
+await MainActor.run {
+    let fixture = Fixture()
+    let surface = fixture.surface()
+    fixture.children[fixture.root] = [fixture.sheet] + Array(repeating: fixture.close, count: 31)
+    precondition(ScopedTaskSurface<Int>.hasAttachedDialog(in: surface, matchingWindow: { nil }))
+    precondition(ScopedTaskSurface<Int>.hasAttachedDialog(in: nil, matchingWindow: { fixture.surface() }))
+    fixture.children[fixture.root] = nil
+    fixture.attributes[fixture.root]?[ScopedTaskSurface<Int>.sheetsAttribute] = [fixture.sheet]
+    precondition(surface.hasAttachedDialog)
+    precondition(!ScopedTaskSurface<Int>.hasAttachedDialog(in: nil, matchingWindow: { nil }))
+    print("scoped-task-ui: sheet detection passed with capped children and without a task surface")
+}

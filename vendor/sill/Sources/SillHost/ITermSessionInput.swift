@@ -15,6 +15,7 @@ final class ITermSessionInput {
 
     static func resolve(windowID: CGWindowID, process: NSRunningApplication,
                         askPermission: Bool = false,
+                        canResolve: (@Sendable () -> Bool)? = nil,
                         canDispatch: @escaping @Sendable () -> Bool = { true }) async -> ITermSessionInput? {
         guard process.bundleIdentifier == ITermAutomation.bundleIdentifier,
               !process.isTerminated, let launchDate = process.launchDate else { return nil }
@@ -22,7 +23,7 @@ final class ITermSessionInput {
         let queue = DispatchQueue(label: "AppShare.iTerm")
         let worker: Worker? = await withCheckedContinuation { continuation in
             queue.async {
-                guard canDispatch(), Self.ownsWindow(windowID, pid: pid, launchDate: launchDate),
+                guard (canResolve ?? canDispatch)(), Self.ownsWindow(windowID, pid: pid, launchDate: launchDate),
                       !IsSecureEventInputEnabled(),
                       let api = ITermLocalAPI(pid: pid, askPermission: askPermission),
                       let (target, tty) = api.binding(windowID: windowID) else {

@@ -788,7 +788,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null) else received
+        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false) else received
         val previous = windowList
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
@@ -797,8 +797,13 @@ class Session(
             ++terminalGrantEpoch
         }
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) ++terminalExtrasEpoch
-        if (previous?.scopedWindowSwitch != list.scopedWindowSwitch) scopedPictureScope = null
+        val scopeChanged = previous?.scopedWindowSwitch != list.scopedWindowSwitch
+        if (scopeChanged) scopedPictureScope = null
         windowList = list
+        val scope = list.scopedWindowSwitch
+        if (scopeChanged && scope != null) {
+            requestKeyframe { windowList?.scopedWindowSwitch == scope && scopedPictureScope != scope }
+        }
         interactiveSignInGrant.updateAndGet { grant ->
             grant?.takeIf { matchesSignInGrant(list, it, display = true) }
         }

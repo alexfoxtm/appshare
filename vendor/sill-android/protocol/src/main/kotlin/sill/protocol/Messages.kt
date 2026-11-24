@@ -96,6 +96,7 @@ data class WindowList(
     val fieldTap: String? = null,
     val fieldTapScope: String? = null,
     val scopedWindowSwitch: String? = null,
+    val scopedWindowSwitchFailed: Boolean = false,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -133,6 +134,7 @@ data class WindowList(
                 clipboard = m.long("clipboard")?.toInt(),
                 microphone = m.long("microphone")?.toInt(),
                 scopedWindow = scopedWindow,
+                scopedWindowSwitchFailed = scopedWindow == true && locked != true && m.bool("scopedWindowSwitchFailed") == true,
                 scopedWindowSwitch = m.str(WindowPicker.SCOPED_SWITCH_KEY)?.takeIf {
                     scopedWindow == true && locked != true && active is Source.Window && ScopedField.validToken(it)
                 },

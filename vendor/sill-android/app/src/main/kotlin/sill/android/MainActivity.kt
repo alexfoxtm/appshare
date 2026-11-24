@@ -1964,13 +1964,17 @@ class MainActivity : Activity() {
                 val previous = windowList
                 listedSession = self()
                 windowList = list
-                if (previous != null && (previous.scopedWindow != list.scopedWindow || previous.active != list.active)) {
+                val previousScope = previous?.scopedWindowSwitch
+                val scope = list.scopedWindowSwitch
+                val scopedRebind = previousScope != null && scope != null && previousScope != scope
+                if (previous != null && (previous.scopedWindow != list.scopedWindow || previous.active != list.active || scopedRebind)) {
                     menus.reset()
                     menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
                 reconnectAttempt = 0
                 onList(list)
+                if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")
                 renderAudio()
                 publishViewport()
             }

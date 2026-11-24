@@ -101,6 +101,17 @@ enum CatalogWindows {
         }
     }
 
+    /// The old generation has already been retired only when this attempt owns the capture slot.
+    static func scopedRollbackReservation(_ retired: UUID?, closing: Bool, wanted: Bool,
+                                          windowLive: @autoclosure () -> Bool) -> UUID? {
+        guard let retired, !closing, wanted, windowLive() else { return nil }
+        return retired
+    }
+
+    static func canFollowScopedWindow(routesInputToField: Bool, hasAttachedDialog: @autoclosure () -> Bool) -> Bool {
+        !routesInputToField && !hasAttachedDialog()
+    }
+
     struct ScopedFollow {
         var seen: Set<UInt32> = []
         private var history: [UInt32] = []
@@ -109,6 +120,7 @@ enum CatalogWindows {
         /// CG supplies visibility and order. A stale ScreenCaptureKit omission cannot turn a
         /// still-visible window into a newly visible one. A retained ID may appear again.
         mutating func observe(order: [UInt32], listed: Set<UInt32>, active: UInt32) -> UInt32? {
+            if let suppressed, !order.contains(suppressed) { self.suppressed = nil }
             let appeared = order.first { $0 != active && $0 != suppressed && listed.contains($0) && !seen.contains($0) }
             seen.formIntersection(order)
             seen.formUnion(order.filter(listed.contains))

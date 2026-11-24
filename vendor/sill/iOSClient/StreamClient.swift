@@ -2380,7 +2380,8 @@ final class StreamClient: ObservableObject {
         // came after such a message, and a Mac with a device floor refuses a device whose first
         // message is not its hello. Over TLS (a TLS home door) the send waits for the handshake, so
         // the hello is the first message inside TLS.
-        sendHello(on: c, paired: Self.isPaired(trust))
+        let paired = Self.isPaired(trust)
+        sendHello(on: c, paired: paired)
         var wasReady = false   // the handler runs on `queue`, one state at a time
         c.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -2413,7 +2414,7 @@ final class StreamClient: ObservableObject {
                     }
                 }
                 self.startMeasuring(c, remote: false)   // before the first read, so the first window is this connection's alone
-                self.startReading(c)
+                self.startReading(c, paired: paired)
             case .waiting(let e):
                 print("connection waiting: \(e)")
                 // Once `c` carries the session (a wired dial's too), waiting again means its path is gone.
@@ -3251,10 +3252,11 @@ final class StreamClient: ObservableObject {
         case .toWifi: print("path: the session moved to Wi\u{2011}Fi")
         }
         #endif
+        let paired = Self.isPaired(session?.home)
         queue.async {
             self.startMeasuring(c, remote: false)
-            for m in kept { self.handle(m.header, m.payload, from: c) }
-            self.startReading(c)
+            for m in kept { self.handle(m.header, m.payload, from: c, paired: paired) }
+            self.startReading(c, paired: paired)
         }
         // The Mac keeps a frame rate per connection: this one's viewport is the first thing the new
         // connection carries once the fence is down, and the old one closes half a second after
@@ -3937,11 +3939,12 @@ final class StreamClient: ObservableObject {
         }
         // The winner is `.ready` already: its hello goes out before anything the session sends,
         // which only starts once it is `connection`.
-        sendHello(on: c, paired: s.macID != nil)
+        let paired = s.macID != nil
+        sendHello(on: c, paired: paired)
         connection = c
         queue.async { [weak self] in
             self?.startMeasuring(c, remote: true)
-            self?.startReading(c)
+            self?.startReading(c, paired: paired)
         }
     }
 
@@ -5174,11 +5177,11 @@ final class StreamClient: ObservableObject {
     /// message is split between two. Every header and every piece of a payload stamps liveness
     /// (`lastReceivedAt`), so a large message crossing a slow path keeps its session alive. On
     /// `queue`.
-    private func startReading(_ c: NWConnection) {
+    private func startReading(_ c: NWConnection, paired: Bool) {
         MessageReader(connection: c,
                       stillReads: { [weak self] in self?.link.reads(c) ?? false },
                       onBytes: { [weak self] _ in self?.lastReceivedAt = CACurrentMediaTime() },
-                      onMessage: { [weak self] header, data in self?.deliver(header, data, from: c) },
+                      onMessage: { [weak self] header, data in self?.deliver(header, data, from: c, paired: paired) },
                       onEnd: { [weak self] end in self?.readingEnded(c, end) }).start()
     }
 
@@ -5202,16 +5205,16 @@ final class StreamClient: ObservableObject {
     /// On the network queue. A message from the session's connection is handled. One from the
     /// direct connection a move is leaving only matters if it is the fence's pong, which says the
     /// Mac has read everything sent there; the network connection brings all the rest.
-    private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection) {
+    private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection, paired: Bool) {
         if c === connection {
-            handle(header, data, from: c)
+            handle(header, data, from: c, paired: paired)
         } else if header.kind == .pong, let released = link.fenceReturned(data, on: c) {
             fenceEnded(c, released, why: "the Mac has read all the direct connection carried")
         }
     }
 
     /// On the network queue.
-    private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection) {
+    private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool) {
         switch header.kind {
         case .screenSignIn:
             guard macSignInDeliverySlots.wait(timeout: .now()) == .success else {
@@ -5263,11 +5266,7 @@ final class StreamClient: ObservableObject {
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = receivedOn
-            let switchScope: String?
-            if list.scopedWindow == true, list.locked != true, case .window = list.active,
-               let scope = list.scopedWindowSwitch, WindowPickerMessage.isLowercaseUUID(scope) {
-                switchScope = scope
-            } else { switchScope = nil }
+            let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
             if switchScope != listedPictureScope {
                 listedPictureScope = switchScope
                 incomingPictureScope = switchScope
@@ -5427,9 +5426,14 @@ final class StreamClient: ObservableObject {
                     #endif
                 }
                 if self.macName != list.macName { self.macName = list.macName; self.loadWindowOrder() }
+                if pairedConnection, list.scopedWindow == true, why == nil, list.scopedWindowSwitchFailed == true {
+                    self.windowPickerProblem = "Couldn’t switch to that window."
+                }
                 let previous = self.active
                 if self.scopedWindowSwitch != switchScope {
-                    if previous != list.active { self.resetMenus() }
+                    if previous != list.active || (self.scopedWindowSwitch != nil && switchScope != nil) {
+                        self.resetMenus()
+                    }
                     self.scopedPictureScope = nil
                     self.scopedWindowSwitch = switchScope
                 }

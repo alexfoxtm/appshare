@@ -50,6 +50,7 @@ final class ScopedWindowShare {
     var siblings: [WindowInfo] = []
     var follow = CatalogWindows.ScopedFollow()
     var switchingSibling = false
+    var switchFailurePending = false
     var siblingClick: (windowOrder: [UInt32], focus: WindowSizer.Focus?)?
     var lastClick: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0

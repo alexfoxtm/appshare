@@ -9,36 +9,48 @@ Automatic follows defer to a pending Choose App request or offer. An explicit
 sibling pick or close fallback can supersede an unused offer.
 Restacking established windows alone leaves the picture in place. A recent viewer
 click can still qualify a sibling through the existing order and Accessibility check.
-A verified attached sheet or dialog retains its parent for automatic follow.
+Automatic follow is suspended during field input and while a verified attached
+sheet or dialog is open. The host uses the shared window’s Accessibility
+attributes and a bounded child read, including when the viewer has no task menu.
 
 An explicit selection, a visibility follow, or a close fallback makes a new scoped
 publication on the same paired connection. The host verifies the candidate's
-ID, process launch, title, visibility and live frame before retiring the old grant.
-It restores the previous fit, clears field, divider, and scroll state, and builds
-capture and Accessibility against the selected window. The previous window appears
+ID, process launch, title, visibility and live frame, resolves terminal input, and
+matches Accessibility before retiring the old grant. It restores the previous fit,
+clears field, divider, and scroll state, and starts capture on the selected window. The previous window appears
 among the siblings while it remains listable and on screen. Only a real window with
 a verified empty Accessibility window list can use the no-match panel path. Input
 on that path still requires the existing uncovered point, exact window, trusted
 Accessibility, and verified hit checks. Switching does not activate the app or
 raise its windows.
 
-The selected window stays selected through a restack or reappearance of its immediate
-predecessor. If the current window goes off screen, the host tries the most recent
-still-visible window in the same app, or the frontmost eligible sibling if none
-has streamed before. With no sibling or no valid fallback grant, sharing ends.
-A stale selection refused before capture rebind leaves its original share in place.
-If capture startup fails after retirement, the connection can return to a waiting
-window list.
+Restacking the previous window alone leaves the share in place. Once it leaves
+the visible window order, observing it reopen can trigger a new follow. A click
+can advance it even while visibility follow suppresses it.
+
+A failed preflight leaves the original grant live. After retirement, a failed fit,
+capture startup, or activation allows one rebind to the still-visible original
+window under a fresh generation and the original ticket deadline. The failed
+sibling remains seen until it leaves the visible order. Menu subscriptions follow
+the connection, and a negotiated peer sees a short failure note.
+
+If the shared window closes, including during refit, the host tries the most
+recent visible sibling, or the frontmost eligible one. The same connection
+returns to a waiting list if it has no valid fallback or rollback grant.
 
 The viewer opts in with the version 1 hello. The live window list answers with a
 new scope for every rebind. Both viewers send the existing kind 6 source plus
 that scope from Switch Window in the session menu. Input and menu requests from a
 previous scope are refused. The window list precedes the new parameter sets and
-picture. The host preserves pointer, terminal, clipboard, mic and app-audio consent.
+picture. A late hello refreshes the static picture and enables exact panel
+routing when the shared app has a verified empty AX window list. The iPad accepts
+the scope only over its paired connection. The Android session requests a
+keyframe after a scope change and gates input until that keyframe. Replacement
+grants recheck current microphone availability.
 The earlier scoped sibling hello still uses the reconnect path, and Choose App
 continues to select other apps with its existing behavior.
 
-## Verification
+## Original commit verification
 
 The new pure check uses synthetic identities, catalog snapshots and publications.
 It covers visibility without Accessibility, retained IDs, eligibility, selection,
@@ -61,3 +73,28 @@ behavior are outside this verification run.
   `c3653108f3b5368d20a99833687a9ce6eba83f5bf81543ab06783878b2703c9f`.
 - Build output and the iTerm fixture socket stayed inside this worktree.
   The two temporary path overrides were restored.
+
+## Review-fix verification
+
+- `Tests/checks/run-all.sh` passed all 99 check folders. Its summary was
+  `Pure checks, 685 s in all:` and `All passed.`
+- `scoped-window-switch` passed 37 assertions. The check exercises the visibility
+  baseline, rollback eligibility, and paired picture scope. It also checks the
+  coordinator’s retirement order, late-hello keyframe request, and menu
+  subscription handling without launching a host.
+- `scoped-task-ui` passed three scenarios, including a sheet in a capped child
+  read and sheet detection with no live task surface.
+- `swift build -c release` reported `Build complete! (45.10 sec)`.
+- `./scripts/build-ipad.sh simulator` reported `** BUILD SUCCEEDED **` and
+  produced an unsigned arm64 and x86_64 simulator bundle.
+- `./gradlew --offline --no-daemon :protocol:test :app:testDebugUnitTest :app:assembleDebug`
+  succeeded from `vendor/sill-android`. Reports contained 152 protocol cases and
+  27 app cases with zero failures. Two live-host probes returned early by
+  design. The same-source scope regression exercises the Session’s outbound
+  keyframe request, window selection, and input before and after a keyframe.
+  The APK at `app/build/outputs/apk/debug/app-debug.apk` has SHA-256
+  `1d7111e34ee40be81b34f6644928c7f007a5262fb03f74962e285f3ac4175f15`.
+
+Live AX and ScreenCaptureKit behavior, including Tailscale’s Devices and Settings
+windows, and Galaxy and iPad switching remain hardware acceptance cases. Sheet
+detection depends on the parent exposing a matchable AX window and sheet evidence.

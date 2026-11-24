@@ -62,8 +62,23 @@ final class ScopedTaskSurface<Element: Equatable> {
     }
 
     var hasAttachedDialog: Bool {
-        if case .dialog = currentAttachment(before: Self.deadline()) { return true }
-        return false
+        let deadline = Self.deadline()
+        if let sheets = attribute(window, Self.sheetsAttribute, before: deadline) as? [Element], !sheets.isEmpty {
+            return true
+        }
+        // A capped read cannot build a menu, but it can still identify a sheet it includes.
+        return children(of: window, before: deadline, allowCapped: true)?.contains { child in
+            isDialog(child, before: deadline) == true
+                && attribute(child, kAXParentAttribute, before: deadline) as? Element == window
+        } == true
+    }
+
+    static var sheetsAttribute: String { "AXSheets" }
+    private static var childrenLimit: Int { 32 }
+
+    static func hasAttachedDialog(in surface: ScopedTaskSurface<Element>?,
+                                  matchingWindow: () -> ScopedTaskSurface<Element>?) -> Bool {
+        (surface ?? matchingWindow())?.hasAttachedDialog == true
     }
 
     func refresh() -> MacMenu? {
@@ -168,17 +183,19 @@ final class ScopedTaskSurface<Element: Equatable> {
         }
     }
 
+    /// A child from another process is never inspected, even if the root lists it.
+    private func isDialog(_ child: Element, before deadline: TimeInterval) -> Bool? {
+        guard let role = attribute(child, kAXRoleAttribute, before: deadline) as? String else { return nil }
+        return role == kAXSheetRole || (role == kAXWindowRole
+            && attribute(child, kAXSubroleAttribute, before: deadline) as? String == kAXDialogSubrole
+            && attribute(child, kAXModalAttribute, before: deadline) as? Bool == true)
+    }
+
     private func currentAttachment(before deadline: TimeInterval) -> Attachment {
         guard let children = children(of: window, before: deadline) else { return .unavailable }
         var dialogs: [Element] = []
         for child in children {
-            guard Self.now < deadline else { return .unavailable }
-            // A child from another process is never inspected, even if the root lists it.
-            guard ax.owner(child) == owner,
-                  let role = attribute(child, kAXRoleAttribute, before: deadline) as? String else { return .unavailable }
-            let dialog = role == kAXSheetRole || (role == kAXWindowRole
-                && attribute(child, kAXSubroleAttribute, before: deadline) as? String == kAXDialogSubrole
-                && attribute(child, kAXModalAttribute, before: deadline) as? Bool == true)
+            guard let dialog = isDialog(child, before: deadline) else { return .unavailable }
             if dialog {
                 guard attribute(child, kAXParentAttribute, before: deadline) as? Element == window else {
                     return .unavailable
@@ -254,9 +271,10 @@ final class ScopedTaskSurface<Element: Equatable> {
         return ax.attribute(element, name)
     }
 
-    private func children(of element: Element, before deadline: TimeInterval) -> [Element]? {
-        guard Self.now < deadline, ax.owner(element) == owner else { return nil }
-        return ax.children(element)
+    private func children(of element: Element, before deadline: TimeInterval, allowCapped: Bool = false) -> [Element]? {
+        guard Self.now < deadline, ax.owner(element) == owner, let children = ax.children(element),
+              allowCapped || children.count < Self.childrenLimit else { return nil }
+        return children
     }
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -289,8 +307,8 @@ extension ScopedTaskSurface where Element == AXUIElement {
         }, children: { element in
             AXUIElementSetMessagingTimeout(element, 0.05)
             var value: CFArray?
-            guard AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, 32, &value) == .success,
-                  let children = value as? [CFTypeRef], children.count < 32,
+            guard AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, Self.childrenLimit, &value) == .success,
+                  let children = value as? [CFTypeRef],
                   children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
             return children.map { unsafeBitCast($0, to: AXUIElement.self) }
         }, press: { element in

@@ -10,6 +10,12 @@ public enum StreamSource: Codable, Hashable {
 /// Kind 6 uses the existing StreamSource object, with the current scoped grant alongside it.
 public enum ScopedWindowSwitch {
     public static let generation = 1
+    public static func pictureScope(in list: WindowList, paired: Bool) -> String? {
+        guard paired, list.scopedWindow == true, list.locked != true, case .window = list.active,
+              let scope = list.scopedWindowSwitch, WindowPickerMessage.isLowercaseUUID(scope) else { return nil }
+        return scope
+    }
+
     public static let scopeKey = "scopedWindowSwitch"
 
     public static func encode(_ payload: Data, scope: String?) -> Data {
@@ -104,6 +110,8 @@ public struct WindowList: Codable {
     public var scopedWindow: Bool?
     /// The permission to switch within this share and the scope of its window input.
     public var scopedWindowSwitch: String?
+    /// A one-shot note for a peer that negotiated live switching.
+    public var scopedWindowSwitchFailed: Bool?
     /// 1 grants literal terminal input for this approved window. 0 reports an unavailable iTerm2
     /// keyboard when requested, and only to a viewer that advertised `Hello.terminalInputFeedback` 1.
     public var terminalInput: Int?

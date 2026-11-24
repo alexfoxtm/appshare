@@ -137,7 +137,7 @@ package final class StreamCoordinator {
     /// The route a held handoff was made over, so a cut-off of that route voids it with no session left.
     private var pickerHandoffRoute: (key: Data, route: ClientRoute, controls: WindowPickerControls?)?
     /// Each key's pick grant under way (WindowPickerBroker.Ticket), cancelled by Stop, lock and revocation.
-    private var pickTasks: [Data: (ticket: UUID, task: Task<Void, Never>)] = [:]
+    private var pickTasks: [Data: (ticket: UUID, task: Task<Void, Never>, liveConnection: NWConnection?)] = [:]
     /// Rises with every Stop, lock, sleep, quit and manual grant: a grant begun before it publishes nothing.
     private var grantEpoch: UInt64 = 0
     /// Manual grants (the Mac's Share One Window…) between their start and their end.
@@ -1090,8 +1090,18 @@ package final class StreamCoordinator {
             if hello.scopedWindowSwitch == ScopedWindowSwitch.generation {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
+                    guard self.scopedWindowSwitchHellos[id] !== connection else { return }
                     self.scopedWindowSwitchHellos[id] = connection
-                    if self.publishedScopedShare?.connection === connection { self.sendScopedCatalog() }
+                    if let share = self.publishedScopedShare, share.connection === connection {
+                        if share.pointerRequested, !self.synthetic, share.fitElement == nil,
+                           ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false,
+                           ScopedAXActions.usesPanelPointer(process: share.process, window: nil, noAXWindows: true) {
+                            share.usesPanelPointer = true
+                            if self.scopedWindowNote == Self.unidentifiedScopedWindowNote { self.scopedWindowNote = nil }
+                        }
+                        self.sendScopedCatalog()
+                        self.encoder?.requestKeyframe()
+                    }
                 }
             }
             if hello.scopedScroll == ScopedScroll.generation {
@@ -4655,6 +4665,8 @@ extension StreamCoordinator {
                                         stillWanted: { [weak self] in self?.grantEpoch == epoch })
     }
 
+    private static let unidentifiedScopedWindowNote = "AppShare couldn’t identify the window for control. Select it again with a unique title."
+
     /// `stillWanted` is judged after every await up to the grant's publication: false (Stop, a lock, a revoked
     /// pick) ends it, and nothing of it reaches a device. `keepConnectionOnAbort`: a device's own pick that
     /// fails leaves its session open, so its list can carry the terminal `denied`.
@@ -4664,13 +4676,22 @@ extension StreamCoordinator {
                                     defaultInput: Bool, keepConnectionOnAbort: Bool, requestAutomationPermission: Bool = true,
                                     focusPickedWindow: Bool = false, refreshPickedInfo: Bool = false,
                                     replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
+                                    restoring: (reservation: UUID, follow: CatalogWindows.ScopedFollow, defaultInputFromPicker: Bool)? = nil,
                                     validateReplacement: () -> Bool = { true },
                                     stillWanted: @escaping () -> Bool) async -> Bool {
         let grantLock = lockGate.snapshot
-        func mayLook() -> Bool {
+        func wanted() -> Bool {
             stillWanted() && !Task.isCancelled && !shuttingDown
-                && (previous.map { scopedShare === $0 && !$0.backgroundPaused && !$0.refitting } ?? !sharingOneWindow)
                 && grantLock.reading == .unlocked && lockGate.snapshot == grantLock && scopedRecipientIsCurrent(recipient)
+        }
+        func mayLook() -> Bool {
+            guard wanted() else { return false }
+            if let previous {
+                return scopedShare === previous && !previous.backgroundPaused && (closingPrevious || !previous.refitting)
+                    && (closingPrevious || publication.grant == previous.publication)
+            }
+            if let restoring { return scopedShare == nil && scopedStarting == restoring.reservation }
+            return !sharingOneWindow
         }
         scopedWindowNote = nil
         func notePicker(_ reason: ExactWindowGrant.Reason) {
@@ -4746,7 +4767,7 @@ extension StreamCoordinator {
                 // retried or refused here and is not handed to Accessibility or capture.
                 switch Self.proveExactWindow(choice, in: content.windows, recipient: recipient,
                                              clipboard: shareClipboard,
-                                             microphone: shareMicrophone && (previous != nil || scopedMicrophoneAvailable),
+                                             microphone: shareMicrophone && scopedMicrophoneAvailable,
                                              control: pointer || terminal, appAudio: shareAppAudio,
                                              audioDisplay: WindowCatalog.mainDisplay(in: content.displays),
                                              refreshPickedInfo: refreshPickedInfo) {
@@ -4782,29 +4803,25 @@ extension StreamCoordinator {
         share.pointerRequested = pointer
         let catalog = scopedSiblings(in: content, share: share)
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
-        if let previous {
-            share.follow = previous.follow
-            share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
-            stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)
-        }
-        if let order = scopedWindowOrder(for: share) {
-            _ = share.follow.observe(order: order, listed: Set(catalog.map(\.id)), active: choice.id)
-        }
-        scopedShare = share
-        publication.prepare(share.publication)
-        if shareAppAudio { audio.prepare() }   // the codec, loaded before the recipient first listens
         let startup = share.publication.generation
-        scopedStarting = startup
-        switching = true
+        func bind() {
+            scopedShare = share
+            publication.prepare(share.publication)
+            scopedStarting = startup
+            switching = true
+        }
+        if previous == nil { bind() }
         defer {
             if scopedStarting == startup {
-                scopedStarting = nil
-                switching = false
-                if scopedShare == nil { finishScopedCapture() }
+                // Hold the capture slot until the sibling task has either restored the last window
+                // under a fresh generation or finished cleaning up the failed start.
+                if previous == nil || scopedShare != nil {
+                    scopedStarting = nil
+                    switching = false
+                    if scopedShare == nil { finishScopedCapture() }
+                }
             }
         }
-        // Every way out before the publication: the prepared grant is revoked, and the recipient's socket is
-        // kept only for a device's own pick that is still current (its list then says `denied`).
         func abort() -> Bool {
             if scopedShare === share {
                 stopScopedShare(windowSwitch: false,
@@ -4814,25 +4831,37 @@ extension StreamCoordinator {
             }
             return false
         }
-        if previous != nil {
-            await capture.stop()
-            guard stillWanted(), !Task.isCancelled, scopedShare === share, !share.backgroundPaused,
-                  lockGate.snapshot == grantLock, publication.contains(startup) else { return abort() }
+        func fitCurrent() -> Bool {
+            if let previous, scopedShare === previous { return mayLook() && captureAllowed() }
+            return wanted() && scopedShare === share && !share.backgroundPaused && captureAllowed()
+                && publication.contains(startup)
         }
+        func controlCurrent() -> Bool { fitCurrent() && share.liveBounds() == share.frame }
         let terminalUnavailableNote = "iTerm2 keyboard unavailable. Reopen the share and check iTerm2’s Python API and AppShare’s Automation permission if it still won’t open."
         if terminal {
             share.terminalRequested = true
-            let generation = share.publication.generation
             let connection = share.connection
-            share.terminal = await ITermSessionInput.resolve(windowID: window.windowID, process: share.process,
-                                                             askPermission: requestAutomationPermission, canDispatch: { [publication, lockGate] in
-                publication.contains(generation) && lockGate.established && lockGate.reading == .unlocked
-                    && connection.state == .ready
-            })
-            if share.terminal == nil, requestAutomationPermission, scopedShare === share {
-                scopedWindowNote = "Terminal input is unavailable. Check iTerm2’s API and Automation permissions, or turn off terminal input to share the window."
-                publication.revoke(generation)
-                scopedShare = nil
+            let previousGeneration = previous?.publication.generation
+            share.terminal = await ITermSessionInput.resolve(
+                windowID: window.windowID, process: share.process, askPermission: requestAutomationPermission,
+                canResolve: { [publication, lockGate] in
+                    guard lockGate.snapshot == grantLock, connection.state == .ready else { return false }
+                    if let previousGeneration { return closingPrevious || publication.contains(previousGeneration) }
+                    return publication.contains(startup)
+                },
+                canDispatch: { [publication, lockGate] in
+                    publication.contains(startup) && lockGate.established && lockGate.reading == .unlocked
+                        && connection.state == .ready
+                })
+            if share.terminal == nil, requestAutomationPermission || previous?.terminal != nil {
+                if fitCurrent() {
+                    scopedWindowNote = "Terminal input is unavailable. Check iTerm2’s API and Automation permissions, or turn off terminal input to share the window."
+                }
+                if scopedShare === share {
+                    // The manual terminal grant can be retried on the current connection.
+                    publication.revoke(startup)
+                    scopedShare = nil
+                }
                 return false
             }
             share.terminal?.onFailure = { [weak self, weak share] in
@@ -4842,11 +4871,6 @@ extension StreamCoordinator {
                 self.sendScopedCatalog()
             }
         }
-        func fitCurrent() -> Bool {
-            stillWanted() && !Task.isCancelled && !shuttingDown && scopedShare === share && !share.backgroundPaused
-                && lockGate.snapshot == grantLock && captureAllowed() && publication.contains(share.publication.generation) && scopedRecipientIsCurrent(recipient)
-        }
-        func controlCurrent() -> Bool { fitCurrent() && share.liveBounds() == share.frame }
         var controlNote: String?
         // The recipient's own viewport asking for the fit (never another peer's), and only with control granted (View
         // Only never resizes): the window is sized through its exact Accessibility match before the picture starts,
@@ -4894,11 +4918,21 @@ extension StreamCoordinator {
                 }
             }
         }
-        let noAXWindows = pointer && match == nil
-            && ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false
-        share.usesPanelPointer = pointer && !synthetic
-            && ScopedAXActions.usesPanelPointer(process: share.process, window: match,
-                                                noAXWindows: noAXWindows && scopedSwitchMode(share) == .live)
+        // Recheck the trigger and the exact frame after the last preparation await. The
+        // previous picture, input and publication stay live until this point.
+        guard validateReplacement(), controlCurrent() else { return abort() }
+        if let previous {
+            share.follow = previous.follow
+            share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
+            stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)
+            bind()
+        } else if let restoring {
+            share.follow = restoring.follow
+        }
+        if let order = scopedWindowOrder(for: share) {
+            _ = share.follow.observe(order: order, listed: Set(catalog.map(\.id)), active: choice.id)
+        }
+        if shareAppAudio { audio.prepare() }
         share.fitElement = pointer ? match : nil   // refits later need control granted, as the first fit
         if wantsFit, let match {
             guard controlCurrent() else { return abort() }
@@ -4941,10 +4975,6 @@ extension StreamCoordinator {
                         share?.actions?.dropWheel(why: "divider")
                     })
                 }
-            } else if !AXIsProcessTrusted() || !share.usesPanelPointer || !noAXWindows {
-                controlNote = AXIsProcessTrusted()
-                    ? "AppShare couldn’t identify the window for control. Select it again with a unique title."
-                    : "Enable AppShare in System Settings › Privacy & Security › Accessibility to control this window."
             }
         }
         guard controlCurrent() else {
@@ -4952,6 +4982,10 @@ extension StreamCoordinator {
             return abort()
         }
 
+        if previous != nil || restoring != nil {
+            await capture.stop()
+            guard controlCurrent() else { return abort() }
+        }
         fps = min(60, effectiveFPS)
         lastParameterSets = nil
         server.resetForNewStream()
@@ -4979,6 +5013,19 @@ extension StreamCoordinator {
             }
             return aborted
         }
+        guard fitCurrent() else { return abort() }
+        // The hello may have landed while capture was starting. Decide panel routing with
+        // the capability in effect for the first published list.
+        let noAXWindows = pointer && match == nil
+            && ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false
+        share.usesPanelPointer = pointer && !synthetic
+            && ScopedAXActions.usesPanelPointer(process: share.process, window: match,
+                                                noAXWindows: noAXWindows && scopedSwitchMode(share) == .live)
+        if pointer, match == nil, !AXIsProcessTrusted() || !share.usesPanelPointer || !noAXWindows {
+            controlNote = AXIsProcessTrusted()
+                ? Self.unidentifiedScopedWindowNote
+                : "Enable AppShare in System Settings › Privacy & Security › Accessibility to control this window."
+        }
         // The first real sample is ready, but activation still depends on the exact window,
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
         guard controlCurrent(), publication.activate(startup) else {
@@ -4988,7 +5035,12 @@ extension StreamCoordinator {
         clipboard.setEnabled(shareClipboard)
         scopedWindowNote = share.terminalRequested && share.terminal == nil ? terminalUnavailableNote : controlNote
         if previous == nil {
-            startScopedMicrophone(share, defaultInput: defaultInput, pickedOnDevice: keepConnectionOnAbort)
+            startScopedMicrophone(share, defaultInput: defaultInput,
+                                  pickedOnDevice: restoring?.defaultInputFromPicker ?? keepConnectionOnAbort)
+        } else if !share.publication.microphone {
+            microphone?.revoked(share.connection)
+            microphone?.bind(.none)
+            endMicrophoneRoute()
         }
         sendScopedCatalog()
         publishSettings()
@@ -5308,12 +5360,14 @@ extension StreamCoordinator {
         share.actions?.inlineEditor?.revoke()
         scopedWatch?.cancel()
         scopedWatch = nil
-        if !keepConnection { connections[id] = nil }
+        if !keepConnection {
+            connections[id] = nil
+            scopedMenuSubscribers.remove(id)
+        }
         if retain { lastPublished[id] = nil }
         microphone?.fence()
         if sibling == nil {
             clipboard.setEnabled(false)
-            scopedMenuSubscribers.remove(id)
             microphone?.revoked(share.connection)
             microphone?.bind(.none)
         }
@@ -5378,6 +5432,26 @@ extension StreamCoordinator {
         }
     }
 
+    private func stopClosedScopedShare(_ share: ScopedWindowShare) {
+        stopScopedShare(windowSwitch: false, keepConnection: true)
+        publishPicker(share.publication.recipient)
+    }
+
+    private func canFollowScopedWindow(_ share: ScopedWindowShare) -> Bool {
+        CatalogWindows.canFollowScopedWindow(routesInputToField: share.routesInputToField,
+                                            hasAttachedDialog: hasScopedAttachedDialog(share))
+    }
+
+    private func hasScopedAttachedDialog(_ share: ScopedWindowShare) -> Bool {
+        ScopedTaskUI.hasAttachedDialog(in: share.taskUI) {
+            guard share.liveBounds() == share.frame,
+                  let window = share.fitElement ?? WindowSizer.scopedElement(
+                      windowID: share.window.windowID, pid: share.process.processIdentifier,
+                      title: share.info.title, bounds: share.frame) else { return nil }
+            return ScopedTaskUI(window: window, process: share.process)
+        }
+    }
+
     private func refreshScopedWindows(_ share: ScopedWindowShare, closing: Bool = false) async {
         let lock = lockGate.snapshot
         let current = {
@@ -5390,7 +5464,7 @@ extension StreamCoordinator {
         guard current() else { return }
         let mode = scopedSwitchMode(share)
         guard let content, let order = scopedWindowOrder(for: share) else {
-            if closing { stopScopedShare() }
+            if closing { stopClosedScopedShare(share) }
             return
         }
         let visible = Set(order)
@@ -5405,17 +5479,18 @@ extension StreamCoordinator {
             if let fallback = share.follow.fallback(order: order.filter(eligible.contains), active: activeID),
                let sibling = siblings.first(where: { $0.id == fallback }),
                startScopedSiblingSwitch(sibling, from: share, closing: true) { return }
-            stopScopedShare()
+            stopClosedScopedShare(share)
             return
         }
         if changed && !closing { sendScopedCatalog() }
         if mode == .live, let appeared, let sibling = siblings.first(where: { $0.id == appeared }),
-           share.taskUI?.hasAttachedDialog != true,
-           startScopedSiblingSwitch(sibling, from: share, validate: { [weak share] in
-               share?.taskUI?.hasAttachedDialog != true
+           canFollowScopedWindow(share),
+           startScopedSiblingSwitch(sibling, from: share, validate: { [weak self, weak share] in
+               guard let self, let share else { return false }
+               return self.canFollowScopedWindow(share)
            }) { return }
         if closing {
-            stopScopedShare()
+            stopClosedScopedShare(share)
             return
         }
         guard !share.refitting else { return }
@@ -5424,14 +5499,13 @@ extension StreamCoordinator {
               let click = share.siblingClick, pickerNow - share.lastClick < 3,
               let route = routes[share.publication.recipient], let key = route.fingerprint,
               let front = order.first(where: eligible.contains),
-              mode != .live || front != share.follow.suppressed,
               let sibling = siblings.first(where: { $0.id == front }),
               CatalogWindows.siblingAdvanced(front: front, atClick: click.windowOrder, eligible: eligible,
                                              becameFocused: scopedSiblingGainedFocus(sibling, pid: pid, before: click.focus)) else { return }
         if mode == .live {
-            if share.taskUI?.hasAttachedDialog != true, startScopedSiblingSwitch(sibling, from: share, validate: { [weak self, weak share] in
+            if canFollowScopedWindow(share), startScopedSiblingSwitch(sibling, from: share, validate: { [weak self, weak share] in
                 guard let self, let share, self.pickerNow - share.lastClick < 3,
-                      share.taskUI?.hasAttachedDialog != true else { return false }
+                      self.canFollowScopedWindow(share) else { return false }
                 return self.scopedWindowOrder(for: share)?.first(where: eligible.contains) == sibling.id
                     && CatalogWindows.siblingAdvanced(front: sibling.id, atClick: click.windowOrder, eligible: eligible,
                                                       becameFocused: self.scopedSiblingGainedFocus(sibling, pid: pid, before: click.focus))
@@ -5481,7 +5555,7 @@ extension StreamCoordinator {
                                           closing: Bool = false, explicit: Bool = false, validate: @escaping () -> Bool = { true }) -> Bool {
         let id = share.publication.recipient
         let connection = share.connection
-        guard scopedShare === share, !share.switchingSibling, (explicit || !share.refitting), !share.backgroundPaused,
+        guard scopedShare === share, !share.switchingSibling, (explicit || closing || !share.refitting), !share.backgroundPaused,
               scopedSwitchMode(share) == .live, let key = routes[id]?.fingerprint,
               pickerSessionCurrent(id, connection, key: key),
               let ticket = pickerBroker.beginFollow(from: id, key: key, now: pickerNow,
@@ -5492,7 +5566,7 @@ extension StreamCoordinator {
         let recipient = ScopedRecipientChoice(connection: connection, fingerprint: key, label: deviceName(connection))
         let grant = share.publication
         let lock = lockGate.snapshot
-        startPick(ticket) { [weak self, weak share] in
+        startPick(ticket, liveConnection: connection) { [weak self, weak share] in
             guard let self, let share else { return }
             let wanted = {
                 !Task.isCancelled && self.lockGate.snapshot == lock
@@ -5502,25 +5576,73 @@ extension StreamCoordinator {
             while explicit && share.refitting && wanted() && self.scopedShare === share && !share.backgroundPaused {
                 try? await Task.sleep(for: .milliseconds(55))
             }
+            let wasRouted = self.microphoneRoute?.isRouted == true
+            let defaultInputFromPicker = self.microphoneRouteFromPicker
+            var triggerWithdrawn = false
             let switched = await self.performScopedGrant(
                 choice, to: recipient, pointer: share.pointerRequested, terminal: share.terminalRequested,
                 clipboard: grant.clipboard, microphone: grant.microphone, appAudio: grant.appAudio,
                 defaultInput: false, keepConnectionOnAbort: true,
                 requestAutomationPermission: false, refreshPickedInfo: true, replacing: share, closingPrevious: closing,
-                validateReplacement: validate, stillWanted: wanted
+                validateReplacement: {
+                    let valid = validate()
+                    if !valid { triggerWithdrawn = true }
+                    return valid
+                }, stillWanted: wanted
             )
-            self.pickerBroker.finish(ticket)
             share.switchingSibling = false
-            guard !switched else { return }
-            if self.scopedShare === share {
-                if closing || (self.publication.grant != grant && !share.backgroundPaused) {
-                    self.stopScopedShare()
-                } else {
-                    if share.refitAgain, !share.backgroundPaused { self.refitScopedShare(share) }
-                    self.sendScopedCatalog()
+            if switched {
+                self.pickerBroker.finish(ticket)
+                return
+            }
+
+            // The original window must pass the same exact grant checks on rollback. Keep the
+            // failed sibling in the visibility baseline so the next catalog refresh won't retry it.
+            share.follow.seen.insert(sibling.id)
+            let retired = self.scopedShare == nil ? self.scopedStarting : nil
+            if let restore = CatalogWindows.scopedRollbackReservation(retired, closing: closing, wanted: wanted(),
+                                                                     windowLive: share.liveBounds() != nil) {
+                let original = ScopedWindowChoice(info: share.info, owner: share.process, launched: share.launched)
+                _ = await self.performScopedGrant(
+                    original, to: recipient, pointer: share.pointerRequested, terminal: share.terminalRequested,
+                    clipboard: grant.clipboard, microphone: grant.microphone, appAudio: grant.appAudio,
+                    defaultInput: wasRouted, keepConnectionOnAbort: true, requestAutomationPermission: false,
+                    refreshPickedInfo: true, restoring: (restore, share.follow, defaultInputFromPicker), stillWanted: wanted
+                )
+            }
+            if let retired, self.scopedStarting == retired {
+                self.scopedStarting = nil
+                self.switching = false
+                self.finishScopedCapture()
+            }
+            let reportFailure = !Task.isCancelled && self.lockGate.snapshot == lock
+                && self.pickerSessionCurrent(id, connection, key: key)
+            self.pickerBroker.finish(ticket)
+            guard reportFailure else {
+                if self.scopedShare == nil, !self.explicitDisconnects.contains(id),
+                   self.pickerSessionCurrent(id, connection, key: key) {
+                    self.publishPicker(id)
                 }
-            } else if self.scopedShare == nil, self.pickerSessionCurrent(id, connection, key: key) {
-                self.publishPicker(id)
+                return
+            }
+            if self.scopedShare === share {
+                if !closing, !share.backgroundPaused, share.liveBounds() == nil {
+                    await self.scopedWindowDisappeared(share)
+                    return
+                }
+                if closing || (self.publication.grant != grant && !share.backgroundPaused) {
+                    self.stopScopedShare(windowSwitch: false, keepConnection: true)
+                } else if share.refitAgain, !share.backgroundPaused {
+                    self.refitScopedShare(share)
+                }
+            }
+            if let current = self.publishedScopedShare, current.connection === connection {
+                if !triggerWithdrawn && (explicit || !current.routesInputToField) {
+                    current.switchFailurePending = true
+                }
+                self.sendScopedCatalog()
+            } else if self.scopedShare == nil {
+                self.sendScopedList(to: connection, switchFailed: true)
             }
         }
         return true
@@ -5613,10 +5735,13 @@ extension StreamCoordinator {
         return list
     }
 
-    private func sendScopedList(to connection: NWConnection, share: ScopedWindowShare? = nil) {
+    private func sendScopedList(to connection: NWConnection, share: ScopedWindowShare? = nil, switchFailed: Bool = false) {
         let id = ObjectIdentifier(connection)
         let snapshot = lockGate.snapshot
         var list = scopedList(share: share, for: id, reading: snapshot.reading)
+        if switchFailed, snapshot.reading == .unlocked, scopedWindowSwitchHellos[id] === connection, sessionPaired(id) {
+            list.scopedWindowSwitchFailed = true
+        }
         let fence = ScreenSignInFence.shared.snapshot
         if snapshot.reading == .screenLocked {
             let hello = screenSignInHellos[id]
@@ -5652,7 +5777,8 @@ extension StreamCoordinator {
             return
         }
         guard share.actions?.fieldEditor?.awaitingReceipt != true else { return }
-        sendScopedList(to: share.connection, share: share)
+        sendScopedList(to: share.connection, share: share, switchFailed: share.switchFailurePending)
+        share.switchFailurePending = false
     }
 
     private func sendScopedMenu(_ menu: MacMenu, share: ScopedWindowShare) {
@@ -6261,13 +6387,21 @@ extension StreamCoordinator {
                 && !Task.isCancelled && !switching && share.connection.state == .ready && captureAllowed()
         }
         // Only from the bounds the share is bound to: a window moved or resized at the Mac is the watch's to judge.
-        guard current(), share.liveBounds() == share.frame else { return false }
+        guard current() else { return false }
+        guard let live = share.liveBounds() else {
+            await scopedWindowDisappeared(share)
+            return false
+        }
+        guard live == share.frame else { return false }
         let before = share.frame
         let fitted = restoreForReveal
             ? await restoreITermStyleDuringFit(share, element: element, allowed: current)
             : await fitScopedWindow(share, element: element, allowed: current)
         guard let bounds = fitted else {
-            if scopedShare === share { stopScopedShare() }
+            if current() {
+                if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
+                else { stopScopedShare() }
+            }
             return false
         }
         guard current() else { return false }
@@ -6310,7 +6444,7 @@ extension StreamCoordinator {
             try? await Task.sleep(for: .milliseconds(60))
             guard current() else { return false }
             guard let now = share.liveBounds(), now.width >= 1, now.height >= 1 else {
-                if scopedShare === share { stopScopedShare() }
+                await scopedWindowDisappeared(share)
                 return false
             }
             if now == last,
@@ -6322,7 +6456,7 @@ extension StreamCoordinator {
         }
         guard current() else { return false }
         guard let bounds = settled ?? share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            if scopedShare === share { stopScopedShare() }
+            await scopedWindowDisappeared(share)
             return false
         }
         if let element = share.fitElement {
@@ -6363,7 +6497,12 @@ extension StreamCoordinator {
                                     kind: .window, picture: .window, scopedGeneration: share.publication.generation,
                                     scopedStillWanted: { [weak self] in self?.scopedShare === share })
         } catch {
-            if scopedShare === share { stopScopedShare() } else if scopedShare == nil, !switching { finishScopedCapture() }
+            if scopedShare === share {
+                if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
+                else { stopScopedShare() }
+            } else if scopedShare == nil, !switching {
+                finishScopedCapture()
+            }
             return false
         }
         sendScopedCatalog()
@@ -6378,6 +6517,12 @@ extension StreamCoordinator {
         if message.kind == .goodbye {
             if let goodbye = Wire.decode(Goodbye.self, from: message.payload) {
                 sessionLog.notice("goodbye.recv reason=\(goodbye.reason, privacy: .public) hasShare=\(self.scopedShare != nil)")
+                // The rollback can be proving its window between grants. Cancel its exact ticket
+                // even when there is no current share for the background or disconnect to stop.
+                if goodbye.reason == "background" || goodbye.reason == "disconnect",
+                   let key = routes[id]?.fingerprint, let pick = pickTasks[key], pick.liveConnection === connection {
+                    pick.task.cancel()
+                }
                 switch goodbye.reason {
                 case "disconnect":
                     explicitDisconnects.insert(id)
@@ -6705,13 +6850,13 @@ extension StreamCoordinator {
     }
 
     /// Runs a pick's grant as the key's one tracked task, which Stop, lock and revocation cancel.
-    private func startPick(_ ticket: WindowPickerBroker.Ticket, _ work: @escaping @MainActor () async -> Void) {
+    private func startPick(_ ticket: WindowPickerBroker.Ticket, liveConnection: NWConnection? = nil, _ work: @escaping @MainActor () async -> Void) {
         pickTasks[ticket.key]?.task.cancel()
         let task = Task { @MainActor [weak self] in
             await work()
             if self?.pickTasks[ticket.key]?.ticket == ticket.id { self?.pickTasks[ticket.key] = nil }
         }
-        pickTasks[ticket.key] = (ticket.id, task)
+        pickTasks[ticket.key] = (ticket.id, task, liveConnection)
     }
 
     /// The same live, paired, pinned session on the same key, on an unlocked Mac that is not quitting.

@@ -46,9 +46,17 @@ check(follow.observe(order: [main], listed: listed(all), active: main) == nil, "
 check(follow.observe(order: [settings, main], listed: listed(all), active: main) == settings,
       "the retained Settings ID can be newly on screen again")
 follow.switched(from: settings)
+check(follow.observe(order: [settings, main], listed: listed(all), active: main) == nil,
+      "restacking the previous window does not automatically reverse a switch")
+check(CatalogWindows.siblingAdvanced(front: settings, atClick: [main, settings], eligible: listed(all), becameFocused: false),
+      "a click can advance the previous window while it is still suppressed for visibility follow")
 check(follow.observe(order: [main], listed: listed(all), active: main) == nil
-      && follow.observe(order: [settings, main], listed: listed(all), active: main) == nil,
-      "an explicit switch away is respected across restacking and a visibility cycle")
+      && follow.observe(order: [settings, main], listed: listed(all), active: main) == settings,
+      "seeing Settings close clears suppression so Settings can be followed when reopened")
+check(!CatalogWindows.canFollowScopedWindow(routesInputToField: true, hasAttachedDialog: false)
+      && !CatalogWindows.canFollowScopedWindow(routesInputToField: false, hasAttachedDialog: true)
+      && CatalogWindows.canFollowScopedWindow(routesInputToField: false, hasAttachedDialog: false),
+      "typing and attached dialogs block automatic follow")
 check(follow.observe(order: [settings, extra, main], listed: listed(all), active: main) == extra,
       "another newly visible sibling can be followed even behind an existing one")
 follow.switched(from: main)
@@ -73,6 +81,13 @@ check(!live.acceptsPick(main, active: main, listed: listed(all))
       && !live.acceptsPick(other, active: main, listed: listed(all))
       && !live.acceptsPick(strip, active: main, listed: listed(all))
       && !live.acceptsPick(settings, active: main, listed: listed(all, sameLaunch: false)), "active, foreign, helper and relaunched picks are refused")
+
+var scopeList = WindowList(macName: "Fixture", windows: [], active: .window(main))
+scopeList.scopedWindow = true
+scopeList.scopedWindowSwitch = scope
+check(ScopedWindowSwitch.pictureScope(in: scopeList, paired: false) == nil
+      && ScopedWindowSwitch.pictureScope(in: scopeList, paired: true) == scope,
+      "the iPad admits the picture scope only on its paired connection")
 
 let payload = ScopedWindowSwitch.encode(Wire.encode(StreamSource.window(settings)), scope: scope)
 check(ScopedWindowSwitch.selection(payload, scope: scope) == settings, "kind 6 carries the existing window source and live scope")
@@ -106,6 +121,54 @@ check(Wire.decode(InputEvent.self, from: stampedClick) == click && ScopedWindowS
 check(!ScopedWindowSwitch.matches(stampedClick, scope: live.scope(nextID)!)
       && ScopedWindowSwitch.selection(payload, scope: live.scope(nextID)!) == nil,
       "old input and picks cannot cross a rebind")
+
+let reservation = UUID()
+check(CatalogWindows.scopedRollbackReservation(nil, closing: false, wanted: true, windowLive: true) == nil
+      && CatalogWindows.scopedRollbackReservation(reservation, closing: false, wanted: true, windowLive: true) == reservation,
+      "preparation failure keeps the old grant, while a retired grant reserves a rebind")
+check(CatalogWindows.scopedRollbackReservation(reservation, closing: true, wanted: true, windowLive: true) == nil
+      && CatalogWindows.scopedRollbackReservation(reservation, closing: false, wanted: false, windowLive: true) == nil
+      && CatalogWindows.scopedRollbackReservation(reservation, closing: false, wanted: true, windowLive: false) == nil,
+      "closed, cancelled and vanished windows cannot be restored")
+
+// The coordinator is the live wiring for the pure decisions above. Check this order without
+// asking AX, ScreenCaptureKit, or the encoder to touch the Mac.
+let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+func section(from start: String, to end: String) -> Substring {
+    guard let start = coordinator.range(of: start),
+          let end = coordinator.range(of: end, range: start.upperBound..<coordinator.endIndex) else { return "" }
+    return coordinator[start.lowerBound..<end.lowerBound]
+}
+func ordered(_ steps: [String], in section: Substring) -> Bool {
+    var rest = section
+    for step in steps {
+        guard let match = rest.range(of: step) else { return false }
+        rest = rest[match.upperBound...]
+    }
+    return true
+}
+
+check(ordered(["Self.proveExactWindow(", "ITermSessionInput.resolve(", "sizer.scopedElement(for: window",
+               "stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)",
+               "await capture.stop()", "try await startPipeline(", "publication.activate(startup)"],
+              in: section(from: "private func performScopedGrant", to: "package func stopScopedShare")),
+      "the verified and resolved target retires the live grant immediately before capture and activation")
+check(ordered(["if switched", "share.follow.seen.insert", "scopedRollbackReservation", "original, to: recipient",
+               "restoring: (restore", "finishScopedCapture()", "switchFailurePending"],
+              in: section(from: "private func startScopedSiblingSwitch", to: "private func scopedWindowOrder")),
+      "a failed start or activation makes one fenced rebind before cleanup and reports failure")
+check(ordered(["if !keepConnection {", "connections[id] = nil", "scopedMenuSubscribers.remove(id)", "}"],
+              in: section(from: "private func stopScopedShare(windowSwitch:", to: "private func finishScopedCapture")),
+      "retiring a grant on the same connection retains its menu subscription")
+check(ordered(["self.scopedWindowSwitchHellos[id] = connection", "self.sendScopedCatalog()", "self.encoder?.requestKeyframe()"],
+              in: section(from: "if hello.scopedWindowSwitch ==", to: "if hello.scopedScroll ==")),
+      "a late hello publishes the new scope before asking for a static keyframe")
+let followRefresh = section(from: "private func refreshScopedWindows", to: "private func startScopedSiblingSwitch")
+check(!followRefresh.contains("follow.suppressed") && followRefresh.contains("CatalogWindows.siblingAdvanced"),
+      "click-time follow uses a changed front window independently of visibility suppression")
+check(ordered(["mode == .live, let appeared", "canFollowScopedWindow(share)", "return self.canFollowScopedWindow(share)"],
+              in: followRefresh),
+      "visibility follow checks editing and dialogs when queued and before replacement")
 
 print("scoped-window-switch: \(count) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

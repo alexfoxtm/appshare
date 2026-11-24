@@ -62,6 +62,34 @@ class TerminalInputSendTest {
         }
     }
 
+    @Test fun scopeOnTheSamePictureRequestsAKeyframeAndGatesInput() = withFixture { fixture ->
+        val scope = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val sibling = fixture.list.windows.single().copy(id = 10)
+        val upgraded = fixture.list.copy(windows = fixture.list.windows + sibling, scopedWindowSwitch = scope)
+        val click = Input.pointer(PointerAction.LEFT_UP, 0.4, 0.6)
+        val text = Input.text("fixture")
+        fixture.publish(upgraded)
+        fixture.session.input(click, scope)
+        assertFalse(fixture.session.sendTerminalInput(upgraded, listOf(text)) { true })
+        assertFalse(fixture.session.selectScopedWindow(fixture.list, sibling.id))
+        assertTrue(fixture.session.selectScopedWindow(upgraded, sibling.id))
+        fixture.frame(keyframe = false)
+        fixture.session.input(click, scope)
+
+        val beforeKeyframe = fixture.messages()
+        assertEquals(listOf(Kind.KEYFRAME_REQUEST, Kind.SELECT_SOURCE), beforeKeyframe.map { it.kind })
+        assertEquals(Json.bytes(WindowPicker.scopedSelection(upgraded, sibling.id)).decodeToString(),
+            beforeKeyframe.last().payload.decodeToString())
+
+        fixture.frame(keyframe = true)
+        fixture.session.input(click, scope)
+        assertTrue(fixture.session.sendTerminalInput(upgraded, listOf(text)) { true })
+        val afterKeyframe = fixture.messages().drop(beforeKeyframe.size)
+        assertEquals(listOf(Kind.INPUT, Kind.INPUT), afterKeyframe.map { it.kind })
+        assertEquals(listOf(click, text).map { Json.bytes(WindowPicker.scopedPayload(it, scope)).decodeToString() },
+            afterKeyframe.map { it.payload.decodeToString() })
+    }
+
     private fun withFixture(paired: Boolean = true, test: (Fixture) -> Unit) {
         val fixture = Fixture(paired)
         try {
@@ -99,13 +127,21 @@ class TerminalInputSendTest {
             receiveList.invoke(session, list)
         }
 
-        fun payloads(): List<String> {
+        fun frame(keyframe: Boolean) {
+            val message = MessageReader(Wire.encode(Kind.FRAME, keyframe = keyframe).inputStream()).next()!!
+            Session::class.java.getDeclaredMethod("handle", message.javaClass).apply { isAccessible = true }
+                .invoke(session, message)
+        }
+
+        fun messages() = run {
             writer.submit {}.get(5, TimeUnit.SECONDS)
             val reader = MessageReader(output.toByteArray().inputStream())
-            return generateSequence(reader::next).map {
-                assertEquals(Kind.INPUT, it.kind)
-                it.payload.decodeToString()
-            }.toList()
+            generateSequence(reader::next).toList()
+        }
+
+        fun payloads(): List<String> = messages().map {
+            assertEquals(Kind.INPUT, it.kind)
+            it.payload.decodeToString()
         }
     }
 }
