@@ -271,19 +271,19 @@ final class WindowSizer {
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
-    enum Focus {
-        case noWindow
-        case window(AXUIElement)
-    }
+    typealias Focus = CatalogWindows.Focus<AXUIElement>
 
     static func focusedWindow(pid: pid_t) -> Focus? {
-        guard AXIsProcessTrusted(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        guard AXIsProcessTrusted(), let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return nil
+        }
+        guard frontmostPID == pid else { return .notFrontmost }
         let app = AXUIElementCreateApplication(pid)
         guard AXUIElementSetMessagingTimeout(app, 0.12) == .success else { return nil }
         var focused: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused)
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
-        if result == .noValue || result == .attributeUnsupported { return .noWindow }
+        if result == .noValue { return .noWindow }
         guard result == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         return .window(focused as! AXUIElement)
     }

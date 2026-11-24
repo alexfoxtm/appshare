@@ -43,10 +43,28 @@ let liveAtClick: [UInt32] = [42, 41]
 let eligible: Set<UInt32> = [41, 42]
 check(!CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible, becameFocused: false),
       "an already-front sibling does not look raised when the catalog first lists it")
-check(CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible, becameFocused: true),
-      "a sibling that gained focus is followed even when it was already stacked above the shared panel")
+typealias Focus = CatalogWindows.Focus<UInt32>
+func followsStackedSibling(before: Focus?, verifiedSibling: UInt32?) -> Bool {
+    CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible,
+                                   becameFocused: CatalogWindows.siblingGainedFocus(before: before, sameWindow: ==) {
+        verifiedSibling
+    })
+}
+let otherFocus: [Focus] = [.notFrontmost, .noWindow, .window(41)]
+check(otherFocus.allSatisfy { followsStackedSibling(before: $0, verifiedSibling: 42) },
+      "an already-front sibling may gain verified focus from a background app, no window, or another window")
+check(!followsStackedSibling(before: nil, verifiedSibling: 42)
+      && !followsStackedSibling(before: .window(42), verifiedSibling: 42)
+      && otherFocus.allSatisfy { !followsStackedSibling(before: $0, verifiedSibling: nil) },
+      "unknown before, the same window before, or no verified sibling after cannot prove a focus change")
+
+// The local user put 42 above 41. AppShare raises 41 to deliver the click, then the click raises 42.
+let afterHostRaise: [UInt32] = [41, 42]
+check(CatalogWindows.siblingAdvanced(front: 42, atClick: afterHostRaise, eligible: eligible, becameFocused: false)
+      && !CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible, becameFocused: false),
+      "only the baseline after the host's own raise sees the sibling advance")
 check(CatalogWindows.siblingAdvanced(front: 42, atClick: [41], eligible: eligible, becameFocused: false),
-      "a newly opened or raised sibling is followed without AX focus evidence")
+      "a newly opened sibling is followed without AX focus evidence")
 
 check(CatalogWindows.matchesPick(doc, ownPID: own, pid: doc.pid, title: "Report.pages"), "the current exact choice matches")
 check(!CatalogWindows.matchesPick(doc, ownPID: own, pid: doc.pid, title: "Draft.pages")

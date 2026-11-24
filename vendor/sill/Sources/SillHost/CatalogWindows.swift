@@ -84,6 +84,19 @@ enum CatalogWindows {
         sameLaunch && window.pid == pid && lists(window, ownPID: ownPID)
     }
 
+    enum Focus<Element> {
+        case notFrontmost
+        case noWindow
+        case window(Element)
+    }
+
+    static func siblingGainedFocus<Element>(before: Focus<Element>?, sameWindow: (Element, Element) -> Bool,
+                                            verifiedSibling: () -> Element?) -> Bool {
+        guard let before, let sibling = verifiedSibling() else { return false }
+        if case .window(let previous) = before { return !sameWindow(previous, sibling) }
+        return true
+    }
+
     /// Compare both orders against the same eligible IDs. A sibling can already be stacked above
     /// a panel without being the focused window.
     static func siblingAdvanced(front: UInt32, atClick: [UInt32], eligible: Set<UInt32>,

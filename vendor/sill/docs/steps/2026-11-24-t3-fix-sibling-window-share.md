@@ -29,3 +29,36 @@ device acceptance remain to be checked.
   bundle contains arm64 and x86_64 simulator executables.
 - The iPad build output and the iTerm fixture's socket were redirected into the assigned worktree
   for these runs. Both scripts were restored afterwards.
+
+## Follow-up on 3508a670
+
+A trusted read with a known different frontmost PID now records `.notFrontmost` for the
+shared process. An unknown frontmost app, an untrusted or failed AX read, and a foreground
+change detected across the read still yield unknown focus. Only AX `.noValue` verifies that
+the frontmost process has no focused window. `isFocused` still requires an exact AX element
+match. The handoff checks the sibling's live ID, PID, title and bounds before using its focus
+and repeats the checks when reserving the handoff.
+
+A click on a non-key panel can activate its app and restore focus to an already-front sibling.
+The panel input gate can accept that click because it checks the scoped target and uncovered
+point and allows eligible panels in background apps. Both that sequence and a click that
+deliberately focuses the sibling can produce the same evidence: a verified background app
+before, the same eligible window order, and exact sibling focus after. Either sequence can
+therefore cause a follow. The candidate remains limited to the eligible windows of the same
+app launch. Choose App can return to the panel.
+
+For a regular left click, the host records the live order after its input adapter attempts to
+raise the shared window and before it dispatches the click. When a local raise had already put
+the sibling first, the post-raise baseline can still detect the click putting it back first.
+
+The catalog check covers focus before and after the click and both orders around a host raise.
+An offline fixture compiled the focus reader and click dispatch paths from both revisions
+against stubbed foreground, AX and order reads. On `3508a670`, the background-panel follow and
+the regular post-raise follow failed, and an unsupported AX attribute incorrectly counted as
+a known focus baseline. All six cases passed on the follow-up. The fixture used no live AX or
+pointer input.
+
+- `Tests/checks/run-all.sh` passed 97 of 97 checks. It ended with `Pure checks, 667 s in all:`
+  and `All passed.` The catalog check passed all 130 cases.
+- `swift build -c release` reported `Build complete! (44.71 sec)`.
+- The iTerm fixture used a worktree-local socket for this run. Its runner was restored.

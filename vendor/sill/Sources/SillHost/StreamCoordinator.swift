@@ -5390,11 +5390,12 @@ extension StreamCoordinator {
     }
 
     private func scopedSiblingGainedFocus(_ sibling: WindowInfo, pid: pid_t, before: WindowSizer.Focus?) -> Bool {
-        guard let before, let bounds = Self.liveBounds(of: sibling.id),
-              let element = WindowSizer.scopedElement(windowID: sibling.id, pid: pid, title: sibling.title, bounds: bounds),
-              WindowSizer.isFocused(element, pid: pid) else { return false }
-        if case .window(let previous) = before { return !CFEqual(previous, element) }
-        return true
+        CatalogWindows.siblingGainedFocus(before: before, sameWindow: { CFEqual($0, $1) }) {
+            guard let bounds = Self.liveBounds(of: sibling.id),
+                  let element = WindowSizer.scopedElement(windowID: sibling.id, pid: pid, title: sibling.title, bounds: bounds),
+                  WindowSizer.isFocused(element, pid: pid) else { return nil }
+            return element
+        }
     }
 
     private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
@@ -6332,6 +6333,7 @@ extension StreamCoordinator {
             case .pointer, .scroll:
                 guard bounds == share.frame else { return }
                 let now = ProcessInfo.processInfo.systemUptime
+                var recordSiblingClick: (() -> Void)?
                 if case .scroll = event {
                     guard now - share.lastScroll >= 0.36 else { return }
                     share.lastScroll = now
@@ -6339,21 +6341,23 @@ extension StreamCoordinator {
                     guard now - share.lastClick >= 0.08 else { return }
                     share.lastClick = now
                     share.siblingClick = nil
-                    if scopedSiblingFollowHellos.contains(id), let order = scopedWindowOrder(for: share) {
-                        let focus = share.usesPanelPointer
-                            ? WindowSizer.focusedWindow(pid: share.process.processIdentifier) : nil
-                        share.siblingClick = (order, focus)
+                    if scopedSiblingFollowHellos.contains(id) {
+                        recordSiblingClick = {
+                            guard let order = self.scopedWindowOrder(for: share) else { return }
+                            let focus = share.usesPanelPointer
+                                ? WindowSizer.focusedWindow(pid: share.process.processIdentifier) : nil
+                            share.siblingClick = (order, focus)
+                        }
                     }
                 }
                 if share.usesPanelPointer {
+                    recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
                                                       pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
                     return
                 }
-                share.actions?.apply(event, fieldTap: fieldTap, allowsAction: { [weak self, weak share] in
-                    guard let self, let share else { return false }
-                    return self.allowsScopedAX(share)
-                })
+                share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
+                                     allowsAction: scopedActionAllowed(share))
             }
         case .scopedFieldEdit:
             guard let editor = share.actions?.fieldEditor else { return }

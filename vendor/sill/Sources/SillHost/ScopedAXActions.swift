@@ -104,7 +104,8 @@ final class ScopedAXActions {
         AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     }
 
-    func apply(_ event: InputEvent, fieldTap: String? = nil, allowsAction: @escaping () -> Bool) {
+    func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
+               allowsAction: @escaping () -> Bool) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -132,6 +133,8 @@ final class ScopedAXActions {
             justFocusedWindow = true
         }
         guard allowsAction() else { return }
+        // Take the click baseline after our own raise, before the target can change the order.
+        beforeClick?()
         let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
         let access = ScopedAXAccess()
         var hit: AXUIElement?
