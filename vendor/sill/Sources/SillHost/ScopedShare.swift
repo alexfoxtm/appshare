@@ -46,6 +46,8 @@ final class ScopedWindowShare {
         actions?.fieldEditor?.hasFieldSelection == true || actions?.inlineEditor?.grant != nil
     }
     var lastScroll: TimeInterval = 0
+    var siblings: [WindowInfo] = []
+    var frontAtClick: UInt32?
     var lastClick: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
 

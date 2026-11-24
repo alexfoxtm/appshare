@@ -248,6 +248,7 @@ data class Goodbye(val reason: String, val message: String?, val minimumVersion:
         const val UPDATE = "update"
         /** The Mac closed this socket because the phone chose another window. Reconnect once. */
         const val WINDOW_SWITCH = "windowSwitch"
+        const val SIBLING_FOLLOW = "siblingFollow"
 
         fun parse(payload: ByteArray): Goodbye? {
             val m = Json.parseObject(payload) ?: return null
@@ -307,9 +308,10 @@ object Payloads {
               terminalInputFeedback: Boolean = false, scopedFieldContinuation: Boolean = false,
               terminalKeyExtras: Boolean = false, scopedMicSetup: Boolean = false,
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
-              inlineSubmit: Boolean = false): Map<String, Any?> =
+              inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
+            if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
             if (inlineLiteralInput) put("inlineLiteralInput", InlineField.LITERAL_INPUT_GENERATION)

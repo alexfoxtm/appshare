@@ -80,6 +80,10 @@ enum CatalogWindows {
         isAppWindow(w, ownPID: ownPID) && helper(w) == nil
     }
 
+    static func scopedSibling(_ window: Window, ownPID: Int32, pid: Int32, sameLaunch: Bool) -> Bool {
+        sameLaunch && window.pid == pid && lists(window, ownPID: ownPID)
+    }
+
     /// A window the app still has open, so a device's pick of the app must not ask it to reopen.
     ///
     /// The catalog's own size (larger than 100 × 100) on layer 0 or above, with an owner, and not a

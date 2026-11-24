@@ -149,7 +149,8 @@ class Session(
         sendJson(Kind.HELLO, Payloads.hello(appVersion, build, deviceName, scopedAudio = canListenForAudio,
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
-            scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired))
+            scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
+            scopedSiblingFollow = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */

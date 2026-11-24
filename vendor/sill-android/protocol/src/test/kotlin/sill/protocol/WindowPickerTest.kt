@@ -182,6 +182,20 @@ class WindowPickerTest {
         assertEquals(WindowChoice.Ending.Continue, choice.onSocketFailure(1_600))
     }
 
+    @Test fun siblingFollowReusesThePinnedWindowSwitch() {
+        val choice = WindowChoice()
+        choice.observe(list(advertised("available"), active = Source.Window(4)), 0, true, mac)
+        val handoff = choice.onGoodbye(Goodbye.SIBLING_FOLLOW, 500) as WindowChoice.Ending.Switch
+        assertEquals(mac, handoff.pin.macID)
+        assertEquals(500 + WindowPicker.HANDOFF_MS, handoff.untilMs)
+        val sibling = list(advertised("available"), active = Source.Window(9))
+        assertEquals(WindowChoice.Arrival.CONFIRMED, choice.noteStream(sibling, mac, 600))
+
+        val waiting = WindowChoice()
+        waiting.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        assertEquals(WindowChoice.Ending.Continue, waiting.onGoodbye(Goodbye.SIBLING_FOLLOW, 500))
+    }
+
     @Test fun socketFailureWhileChoosingStopsAndHandoffRetriesOnce() {
         val choice = WindowChoice()
         choice.observe(list(ready(), active = Source.Window(4)), 0, true, mac)

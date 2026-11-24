@@ -314,6 +314,14 @@ package struct WindowPickerBroker {
         return .grant(pick.source, ticket)
     }
 
+    /// Reserve an exact sibling handoff without replacing an explicit chooser or pick.
+    package mutating func beginFollow(from session: ObjectIdentifier, key: Data, now: TimeInterval) -> Ticket? {
+        guard entries[session] == nil, !reserved(against: key), picks[key] == nil, handoff == nil else { return nil }
+        let ticket = Ticket(id: UUID(), key: key)
+        picks[key] = (ticket.id, now + Self.pickLifetime)
+        return ticket
+    }
+
     /// The ticket is still its key's pick in flight.
     package func isCurrent(_ ticket: Ticket) -> Bool { picks[ticket.key]?.id == ticket.id }
 

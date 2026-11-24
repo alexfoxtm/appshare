@@ -131,6 +131,8 @@ public struct Hello: Codable, Sendable, Equatable {
     /// sign. It does so only after its list said `WindowList.scopedScroll` 1. Nil from every other device: a host
     /// keeps one page per scroll for it. Set after the initializer.
     public var scopedScroll: Int?
+    /// 1 accepts a pinned reconnect for an automatically followed sibling window.
+    public var scopedSiblingFollow: Int?
     /// AppShare: 1 (`ScopedDivider.generation`) from a device that drags a one-window share's verified divider live
     /// (kind 205, `ScopedDividerDrag`), only after its list carried `WindowList.scopedDivider`. Nil from every other
     /// device: a host never offers it one. Set after the initializer.

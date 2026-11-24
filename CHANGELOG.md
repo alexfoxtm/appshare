@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Galaxy and iPad:** AppShare lists additional windows of the shared Mac app and follows a sibling brought forward by remote control. Use Choose App to return to the previous window.
+
 - **Mac:** taps and scrolling can reach shared agent windows and floating panels, including untitled windows.
 
 - **Mac:** sideways scrolling in a shared window works again, including on Retina displays.

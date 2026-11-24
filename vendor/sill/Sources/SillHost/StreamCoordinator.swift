@@ -84,6 +84,7 @@ package final class StreamCoordinator {
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedMicSetupHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
+    private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -133,7 +134,7 @@ package final class StreamCoordinator {
     }
     package var sharingOneWindow: Bool { scopedShare != nil || scopedStarting != nil || scopedCleanup }
     /// The route a held handoff was made over, so a cut-off of that route voids it with no session left.
-    private var pickerHandoffRoute: (key: Data, route: ClientRoute)?
+    private var pickerHandoffRoute: (key: Data, route: ClientRoute, controls: WindowPickerControls?)?
     /// Each key's pick grant under way (WindowPickerBroker.Ticket), cancelled by Stop, lock and revocation.
     private var pickTasks: [Data: (ticket: UUID, task: Task<Void, Never>)] = [:]
     /// Rises with every Stop, lock, sleep, quit and manual grant: a grant begun before it publishes nothing.
@@ -822,6 +823,7 @@ package final class StreamCoordinator {
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
                 self.scopedMicSetupHellos[id] = nil
+                self.scopedSiblingFollowHellos.remove(id)
                 self.scopedScrollHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
@@ -1075,6 +1077,12 @@ package final class StreamCoordinator {
                                                    hello.screenSignInFeedback == ScreenSignIn.feedbackGeneration,
                                                    display && hello.screenSignInHandoff == ScreenSignIn.handoffGeneration)
                     if self.lockReading == .screenLocked { self.publishPicker(id) }
+                }
+            }
+            if hello.scopedSiblingFollow == 1 {
+                Task { @MainActor in
+                    guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
+                    self.scopedSiblingFollowHellos.insert(id)
                 }
             }
             if hello.scopedScroll == ScopedScroll.generation {
@@ -4955,6 +4963,7 @@ extension StreamCoordinator {
         }
         encoder?.requestKeyframe()
         scopedWatch = Task { @MainActor [weak self, weak share] in
+            var nextWindowLook: TimeInterval = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self, let share, self.scopedShare === share else { return }
@@ -4978,6 +4987,10 @@ extension StreamCoordinator {
                     self.sendScopedCatalog()
                 }
                 if let menu = share.taskUI?.refresh() { self.sendScopedMenu(menu, share: share) }
+                if self.pickerNow >= nextWindowLook {
+                    await self.refreshScopedWindows(share)
+                    nextWindowLook = self.pickerNow + 0.7
+                }
             }
         }
         // A viewport that came while the grant ran (no refit then): the newest one, now the share is live; nothing
@@ -5235,7 +5248,7 @@ extension StreamCoordinator {
             if let held = screenSignInHeld, held.holder.identity.connectionID == id, held.connection === share.connection {
                 screenSignInHeldEnd(token: held.holder.identity.token, because: .session)
             }
-            server.retireForWindowSwitch(share.connection)
+            server.retireForWindowSwitch(share.connection, followingSibling: pickerHandoffRoute?.controls != nil)
         } else if !keepConnection { share.connection.cancel() }
         if retain { scopedLockedRecipient = share.connection }
         share.terminal?.revoke()
@@ -5298,9 +5311,75 @@ extension StreamCoordinator {
             && !revoked.contains(id) && routes[id]?.fingerprint == recipient.fingerprint && sessionPaired(id)
     }
 
+    private func refreshScopedWindows(_ share: ScopedWindowShare) async {
+        let lock = lockGate.snapshot
+        let current = {
+            !Task.isCancelled && self.publishedScopedShare === share && !share.backgroundPaused
+                && lock.reading == .unlocked && self.lockGate.snapshot == lock
+        }
+        guard current() else { return }
+        let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+        guard current(), let content else { return }
+        let pid = share.process.processIdentifier
+        let sameLaunch = NSRunningApplication(processIdentifier: pid).map(share.launched.matches) == true
+        let windows = content.windows.filter {
+            $0.isOnScreen && CatalogWindows.scopedSibling(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID,
+                                                         pid: pid, sameLaunch: sameLaunch)
+        }.map(WindowCatalog.info)
+        let siblings = windows.filter { $0.id != share.window.windowID }.sorted { $0.id < $1.id }
+        if share.siblings != siblings {
+            share.siblings = siblings
+            sendScopedCatalog()
+        }
+        guard !share.refitting, share.iTermFitFrame == nil, !share.routesInputToField,
+              let previous = share.frontAtClick, pickerNow - share.lastClick < 3,
+              let front = scopedFrontWindow(in: windows), front != previous,
+              let sibling = siblings.first(where: { $0.id == front }),
+              let route = routes[share.publication.recipient], let key = route.fingerprint,
+              scopedSiblingFollowHellos.contains(share.publication.recipient),
+              pickerState(for: share.publication.recipient) != nil,
+              pickerSessionCurrent(share.publication.recipient, share.connection, key: key),
+              let ticket = pickerBroker.beginFollow(from: share.publication.recipient, key: key, now: pickerNow) else { return }
+        share.frontAtClick = nil
+        let source = WindowPickerBroker.Source(windowID: sibling.id, pid: pid, launched: share.launched,
+                                               app: sibling.appName, title: sibling.title, bundleID: sibling.bundleID)
+        startPick(ticket) { [weak self, weak share] in
+            guard let self, let share else { return }
+            let id = share.publication.recipient
+            let wanted = {
+                !Task.isCancelled && self.publishedScopedShare === share && !share.backgroundPaused
+                    && !share.refitting && share.iTermFitFrame == nil
+                    && self.pickerBroker.canPublish(ticket, now: self.pickerNow)
+                    && self.pickerSessionCurrent(id, share.connection, key: key)
+            }
+            let (choice, _) = await self.pickedChoice(source, wanted: wanted)
+            guard let choice, wanted(), self.scopedFrontWindow(in: windows) == choice.id,
+                  self.pickerBroker.hold(ticket, source: Self.exactSource(choice, app: source.app),
+                                         route: Self.handoffRoute(route), now: self.pickerNow) else {
+                self.pickerBroker.finish(ticket)
+                return
+            }
+            let grant = share.publication
+            let controls = WindowPickerControls(pointer: grant.control, terminal: share.terminalRequested,
+                                                clipboard: grant.clipboard, microphone: grant.microphone,
+                                                defaultInput: self.microphoneRouteFromPicker, appAudio: grant.appAudio)
+            self.pickerHandoffRoute = (key, route, controls)
+            self.stopScopedShare(windowSwitch: true)
+            self.markRevoked(id)
+            self.pickerChanged()
+        }
+    }
+
+    private func scopedFrontWindow(in windows: [WindowInfo]) -> UInt32? {
+        let ids = Set(windows.map(\.id))
+        let ordered = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                 kCGNullWindowID) as? [[String: Any]]
+        return ordered?.lazy.compactMap { $0[kCGWindowNumber as String] as? UInt32 }.first(where: ids.contains)
+    }
+
     private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
         let share = reading.locked ? nil : share
-        var list = WindowList(macName: macName, windows: share.map { [$0.info] } ?? [], active: share?.source ?? .none,
+        var list = WindowList(macName: macName, windows: share.map { [$0.info] + $0.siblings } ?? [], active: share?.source ?? .none,
                               launchID: launchID, hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
@@ -6239,6 +6318,7 @@ extension StreamCoordinator {
                 } else {
                     guard now - share.lastClick >= 0.08 else { return }
                     share.lastClick = now
+                    share.frontAtClick = scopedFrontWindow(in: [share.info] + share.siblings)
                 }
                 if share.usesPanelPointer {
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
@@ -6540,7 +6620,7 @@ extension StreamCoordinator {
                         self.pickerChanged()
                         return
                     }
-                    self.pickerHandoffRoute = (key, route)
+                    self.pickerHandoffRoute = (key, route, nil)
                     self.stopScopedShare(windowSwitch: true)
                     self.markRevoked(id)
                     self.pickerChanged()
@@ -6593,12 +6673,17 @@ extension StreamCoordinator {
     /// One bounded ScreenCaptureKit snapshot per fresh chooser request. The full list includes eligible
     /// on-screen windows and candidates for an exact minimized choice. If no exact choice can be verified,
     /// the running app remains available to pick without claiming anything about its windows.
+    private func isScopedOwner(_ app: NSRunningApplication) -> Bool {
+        guard let share = publishedScopedShare else { return false }
+        return app.processIdentifier == share.process.processIdentifier && share.launched.matches(app)
+    }
+
     private func pickerCatalog(wanted: @MainActor () -> Bool) async -> [WindowPickerBroker.Source] {
         guard wanted() else { return [] }
         let own = WindowCatalog.ownPID
         // Sample the processes before the query; do not attach a result to an app that reused a pid meanwhile.
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> (pid_t, WindowOwnerLaunch)? in
-            guard app.activationPolicy == .regular, app.processIdentifier != own,
+            guard (app.activationPolicy == .regular || isScopedOwner(app)), app.processIdentifier != own,
                   let launched = WindowOwnerLaunch(app: app) else { return nil }
             return (app.processIdentifier, launched)
         }
@@ -6611,7 +6696,7 @@ extension StreamCoordinator {
         for (pid, launched) in apps {
             guard wanted() else { return [] }
             guard let current = NSRunningApplication(processIdentifier: pid),
-                  launched.matches(current), current.activationPolicy == .regular else { continue }
+                  launched.matches(current), (current.activationPolicy == .regular || isScopedOwner(current)) else { continue }
             let name = current.localizedName ?? current.bundleIdentifier ?? "App"
             var choices: [WindowPickerBroker.Source] = []
             if !current.isHidden, let mine = byOwner[pid] {
@@ -6721,7 +6806,7 @@ extension StreamCoordinator {
         guard source.windowID != 0 else { return (nil, nil) }
         let (content, failure) = await lookupPickerContent(timeout: timeout, wanted: wanted)
         guard wanted(), let content, let owner = NSRunningApplication(processIdentifier: source.pid),
-              source.launched.matches(owner), owner.activationPolicy == .regular, !owner.isHidden,
+              source.launched.matches(owner), !owner.isHidden,
               let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
                                                  title: source.title) else { return (nil, failure) }
         return (ScopedWindowChoice(info: WindowCatalog.info(window), owner: owner, launched: source.launched), nil)
@@ -6898,7 +6983,7 @@ extension StreamCoordinator {
     /// the same key, judged after every await up to the publication. What it may do comes from the Mac's stored
     /// settings (`pickerControls`); nothing is asked at the Mac. Any failure ends in `denied`, with the reason.
     private func grantPicked(_ source: WindowPickerBroker.Source, ticket: WindowPickerBroker.Ticket,
-                             to connection: NWConnection) async -> Bool {
+                             to connection: NWConnection, limit: WindowPickerControls? = nil) async -> Bool {
         let id = ObjectIdentifier(connection)
         let epoch = grantEpoch
         let wanted: () -> Bool = { [weak self] in
@@ -6914,7 +6999,15 @@ extension StreamCoordinator {
             note = why
             if let choice = picked, wanted(), !sharingOneWindow,
                let recipient = scopedRecipients.first(where: { $0.id == id }), recipient.connection === connection {
-                let controls = pickerControls()
+                var controls = pickerControls()
+                if let limit {
+                    controls.pointer = controls.pointer && limit.pointer
+                    controls.terminal = controls.terminal && limit.terminal
+                    controls.clipboard = controls.clipboard && limit.clipboard
+                    controls.microphone = controls.microphone && limit.microphone
+                    controls.defaultInput = controls.defaultInput && limit.defaultInput
+                    controls.appAudio = controls.appAudio && limit.appAudio
+                }
                 let iTerm = controls.terminal && choice.info.bundleID == ITermAutomation.bundleIdentifier
                 granted = await performScopedGrant(choice, to: recipient, pointer: controls.pointer, terminal: iTerm,
                                                    clipboard: controls.clipboard, microphone: controls.microphone,
@@ -6942,6 +7035,7 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               pickerBroker.handoffKey == key else { return }
+        let limit = pickerHandoffRoute?.controls
         let taken = pickerBroker.takeHandoff(for: key, route: Self.handoffRoute(route), now: pickerNow)
         pickerHandoffRoute = nil
         guard let (source, ticket) = taken else {
@@ -6950,6 +7044,6 @@ extension StreamCoordinator {
             return
         }
         if microphoneRouteHold?.key == key { microphoneRouteHold?.claim = ticket }
-        startPick(ticket) { [weak self] in _ = await self?.grantPicked(source, ticket: ticket, to: connection) }
+        startPick(ticket) { [weak self] in _ = await self?.grantPicked(source, ticket: ticket, to: connection, limit: limit) }
     }
 }

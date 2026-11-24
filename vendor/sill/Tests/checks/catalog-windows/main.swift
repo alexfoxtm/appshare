@@ -25,6 +25,15 @@ func listedBefore(_ w: W) -> Bool {
     CatalogWindows.isAppWindow(w, ownPID: own) && !(w.title ?? "").lowercased().contains("layerprobe")
 }
 
+let scopedMain = win(nil, app: "Fixture Agent", bundle: "test.agent")
+let scopedSettings = win("Settings", app: "Fixture Agent", bundle: "test.agent")
+let otherSettings = win("Settings", app: "Fixture Agent", bundle: "test.agent", pid: 101)
+let scopedCandidates = [scopedMain, otherSettings, scopedSettings, win("LayerProbeParent", app: "Fixture Agent", bundle: "test.agent")]
+check(scopedCandidates.filter { CatalogWindows.scopedSibling($0, ownPID: own, pid: 100, sameLaunch: true) }
+      == [scopedMain, scopedSettings], "a later titled sibling joins the untitled main window, excluding other owners and probes")
+check(scopedCandidates.allSatisfy { !CatalogWindows.scopedSibling($0, ownPID: own, pid: 100, sameLaunch: false) },
+      "a reused PID discloses no sibling")
+
 // MARK: An app's window: owner, layer, size, process (the filter before #114, unchanged)
 
 let doc = win("Report.pages", app: "Pages", bundle: "com.apple.iWork.Pages")

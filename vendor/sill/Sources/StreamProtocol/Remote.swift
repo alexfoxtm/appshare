@@ -243,6 +243,8 @@ public struct Goodbye: Codable, Sendable, Equatable {
     /// Mac (same launchID), which grants the picked window to that reconnect only, within 20 s.
     public static let windowSwitch = "windowSwitch"
 
+    public static let siblingFollow = "siblingFollow"
+
     public static func switchingWindow() -> Goodbye {
         Goodbye(reason: windowSwitch, message: "Switching to the window you picked…", reconnect: true)
     }

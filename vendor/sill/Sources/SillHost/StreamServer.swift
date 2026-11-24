@@ -1156,7 +1156,7 @@ final class StreamServer {
     /// AppShare window switch: marks the live recipient revoked in this queue turn (nothing more of it
     /// lands but what lets go of a held key or button), then tells it "windowSwitch" and closes it once
     /// that is handed to the network, or after 0.5 s. Thread-safe.
-    func retireForWindowSwitch(_ connection: NWConnection) {
+    func retireForWindowSwitch(_ connection: NWConnection, followingSibling: Bool = false) {
         let id = ObjectIdentifier(connection)
         queue.async { [self] in
             guard let client = clients[id], client.connection === connection, connection.state == .ready else {
@@ -1165,7 +1165,10 @@ final class StreamServer {
             }
             client.revoked = true
             onClientRevoked?(connection)
-            goodbye(Goodbye.switchingWindow(), to: connection, within: 0.5)
+            let reason = followingSibling
+                ? Goodbye(reason: Goodbye.siblingFollow, message: "Switching to another window of the shared app…")
+                : Goodbye.switchingWindow()
+            goodbye(reason, to: connection, within: 0.5)
         }
     }
 

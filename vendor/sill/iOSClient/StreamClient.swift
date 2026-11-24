@@ -1132,8 +1132,15 @@ final class StreamClient: ObservableObject {
     }
 
     private func reconnectForWindowSelection() -> Bool {
-        guard var selection = windowSelection, !selection.reconnecting, selection.source != .none,
-              goodbye?.reason == "windowSwitch", !appInBackground, let old = session,
+        guard !appInBackground, let old = session, let reason = goodbye?.reason else { return false }
+        var pending = windowSelection
+        if reason == Goodbye.siblingFollow, pending == nil, hostScopedWindow, lockWhy == nil,
+           case .window = active, let macID = old.macID, let pin = savedMac(macID)?.fingerprintData,
+           let launchID = sessionHost {
+            pending = WindowSelection(source: active, launchID: launchID, macID: macID, pin: pin)
+        }
+        guard var selection = pending, !selection.reconnecting, selection.source != .none,
+              reason == Goodbye.windowSwitch || reason == Goodbye.siblingFollow,
               let macID = selection.macID, old.macID == macID,
               let saved = savedMac(macID), let pin = selection.pin, saved.fingerprintData == pin,
               saved.revoked != true, saved.newKey != true else { return false }
@@ -1144,6 +1151,12 @@ final class StreamClient: ObservableObject {
         oldConnection?.cancel()
         tearDown(status: "Switching window…", restartSearch: false)
         windowSelection = selection
+        if reason == Goodbye.siblingFollow {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                guard let self, self.windowSelection?.token == selection.token else { return }
+                self.failWindowSelection()
+            }
+        }
 
         if let peerID = old.embeddedPeerID, let peer = EmbeddedNetwork.shared.snapshot.peers.first(where: { $0.id == peerID && $0.online }) {
             dialSaved(macID, why: .tap, embeddedPeer: peer)
@@ -2574,6 +2587,7 @@ final class StreamClient: ObservableObject {
                           audio: playsAudio ? AudioCodec.devicePlays : nil, offConsoleView: LockedMac.viewGeneration)
         if playsAudio { hello.scopedAudio = AudioFormat.scopedGeneration }
         hello.scopedScroll = 1
+        hello.scopedSiblingFollow = 1
         if paired {
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration

@@ -552,6 +552,15 @@ class WindowChoice {
     }
 
     fun onGoodbye(reason: String?, now: Long): Ending {
+        val mac = macID
+        if (reason == Goodbye.SIBLING_FOLLOW && sent == null && handoffPin == null &&
+            paired && !locked && activeWindow && mac != null && launchID != null) {
+            val pin = Pin(mac, launchID)
+            handoffPin = pin
+            switchingUntil = now + WindowPicker.HANDOFF_MS
+            succeeded = false
+            return Ending.Switch(pin, switchingUntil)
+        }
         if (reason == Goodbye.WINDOW_SWITCH && sent != null) {
             val choice = sent ?: return Ending.Stop
             val deadline = choice.at + WindowPicker.GRANT_MS

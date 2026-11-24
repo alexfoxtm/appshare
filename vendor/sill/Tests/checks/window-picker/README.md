@@ -32,3 +32,13 @@ request, and two lowercase UUIDs on a choose. Every new field is optional both w
 
 **Compiles:** `WindowPickerBroker.swift`, `ScopedPublication.swift`, and the window list and kind 202
 types in `Switcher.swift`.
+
+## Galaxy and iPad sibling fixture
+
+With a disposable bundled Mac app, share its untitled main window. From each client,
+tap a control that brings up a second listable window titled Settings. Keep an unrelated fixture
+window open. The scoped WindowList should show both IDs from the bundled app, with active
+following Settings after the pinned reconnect. The unrelated ID should never appear in that list.
+Reopen Choose App, expand the fixture app, and select Untitled Window to return to its exact ID.
+Repeat with two identical titles and verify the selected row's ID is the one captured.
+Exercise a touch tap, secondary click and two-axis scroll after the switch on each client.

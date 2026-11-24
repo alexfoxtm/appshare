@@ -459,3 +459,15 @@ precondition(ExactWindowGrant.staleNote == "That window is no longer available t
 precondition([ExactWindowGrant.Reason.lock, .route, .access, .vanished, .retitled, .bounds].map(\.rawValue)
     == ["lock", "route", "access", "vanished", "retitled", "bounds"])
 print("Window picker: exact grant retries only the same window, and a denial keeps its note through the cooldown.")
+
+let sibling = WindowPickerBroker.Source(windowID: 42, pid: one.pid, launched: one.launched,
+                                        app: one.app, title: one.title, bundleID: one.bundleID)
+var follow = WindowPickerBroker()
+let following = follow.beginFollow(from: a, key: keyA, now: 0)!
+precondition(follow.hold(following, source: sibling, route: home, now: 1))
+let resumedSibling = follow.takeHandoff(for: keyA, route: home, now: 2)
+precondition(resumedSibling?.0 == sibling && resumedSibling?.0.windowID != one.windowID)
+var explicit = WindowPickerBroker()
+guard case .lookup = explicit.request(from: a, key: keyA, now: 0) else { fatalError("no explicit chooser") }
+precondition(explicit.beginFollow(from: a, key: keyA, now: 1) == nil)
+print("Window picker: sibling follow hands off the exact ID even when titles match and respects an open chooser.")
