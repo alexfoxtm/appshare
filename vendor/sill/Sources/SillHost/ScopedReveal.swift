@@ -80,21 +80,21 @@ enum ScopedReveal {
     }
 
     /// The app's reopen (as a click on its Dock icon would send), only while this exact instance is the one
-    /// running copy of its bundle, so LaunchServices can only reach it. True when the instance it reached is
-    /// this one.
-    static func reopen(_ app: NSRunningApplication, launched: WindowOwnerLaunch) async -> Bool {
+    /// running copy of its bundle. Start the bounded window lookup immediately: LaunchServices completion
+    /// can be late and does not establish that a window opened.
+    static func reopen(_ app: NSRunningApplication, launched: WindowOwnerLaunch) -> Bool {
         guard let url = app.bundleURL, let bundleID = app.bundleIdentifier, launched.matches(app),
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter({ !$0.isTerminated }).map(\.processIdentifier) == [app.processIdentifier] else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.createsNewApplicationInstance = false
+        configuration.allowsRunningApplicationSubstitution = false
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
-        guard launched.matches(app),
-              let reached = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration),
-              reached.processIdentifier == app.processIdentifier else { return false }
-        return launched.matches(reached)
+        guard launched.matches(app) else { return false }
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
+        return true
     }
 
     /// A Dock reopen of windowless TextEdit can present a file chooser. Use its native New
@@ -180,29 +180,71 @@ enum ScopedReveal {
         }
     }
 
-    /// The Standalone client's menu-bar command opens its regular main window. A Dock
-    /// reopen can keep that window closed even while the status item is available.
-    static func showTailscaleWindow(_ app: NSRunningApplication, launched: WindowOwnerLaunch,
-                                    allowed: () -> Bool) -> Bool {
+    /// Inspect the closed status menus by Accessibility. Some apps only publish their
+    /// commands once a menu is shown. Leave those menus alone and use the picker note.
+    static func showStatusItemWindow(_ app: NSRunningApplication, allowed: () -> Bool) -> Bool {
         let pid = app.processIdentifier
-        func isCurrent() -> Bool {
-            allowed() && !IsSecureEventInputEnabled() && launched.matches(app)
-                && hasAXWindows(pid: pid) == false
+        let end = ProcessInfo.processInfo.systemUptime + 1
+        func isCurrent(windowless: @autoclosure () -> Bool = true) -> Bool {
+            AgentAppReveal.canTryStatusMenu(trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
+                                           sameLaunch: allowed(), windowless: windowless())
         }
-        guard app.bundleIdentifier == "io.tailscale.ipn.macsys", app.bundleURL?.path == "/Applications/Tailscale.app",
-              AXIsProcessTrusted(), isCurrent() else { return false }
+        func prepare(_ element: AXUIElement) -> Bool {
+            let remaining = end - ProcessInfo.processInfo.systemUptime
+            var owner: pid_t = 0
+            return remaining > 0 && AXUIElementGetPid(element, &owner) == .success && owner == pid
+                && AXUIElementSetMessagingTimeout(element, min(timeout, Float(remaining))) == .success
+        }
+        func read(_ element: AXUIElement, _ name: String, optional: Bool = false) -> CFTypeRef? {
+            guard prepare(element) else { return nil }
+            var value: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+            case .success: return value
+            case .attributeUnsupported, .noValue: return optional ? kCFNull : nil
+            default: return nil
+            }
+        }
+        func menuChildren(_ element: AXUIElement) -> [AXUIElement]? {
+            guard let list = read(element, kAXChildrenAttribute) as? [AXUIElement], list.count <= maxWindows
+            else { return nil }
+            return list
+        }
+        func windowless(_ root: AXUIElement) -> Bool {
+            (read(root, kAXWindowsAttribute) as? [AXUIElement])?.isEmpty == true && hasKnownWindow(pid: pid) == false
+        }
         let root = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(root, timeout)
-        guard let extra = value(root, "AXExtrasMenuBar"), CFGetTypeID(extra) == AXUIElementGetTypeID() else { return false }
-        let items = children(extra as! AXUIElement)
-        guard items.count == 1, let item = items.first, string(item, kAXRoleAttribute) == kAXMenuBarItemRole else { return false }
-        let menus = children(item)
-        guard menus.count == 1, let menu = menus.first, string(menu, kAXRoleAttribute) == kAXMenuRole else { return false }
-        let matches = children(menu).filter {
-            string($0, kAXRoleAttribute) == kAXMenuItemRole && string($0, kAXTitleAttribute) == "Open Tailscale"
+        guard isCurrent(windowless: windowless(root)), let extra = read(root, kAXExtrasMenuBarAttribute),
+              CFGetTypeID(extra) == AXUIElementGetTypeID(), let items = menuChildren(extra as! AXUIElement)
+        else { return false }
+        let name = app.localizedName ?? ""
+        var commands: [AgentAppReveal.Command] = []
+        var elements: [AXUIElement] = []
+        for item in items {
+            guard read(item, kAXRoleAttribute) as? String == kAXMenuBarItemRole,
+                  let menus = menuChildren(item), menus.count == 1, let menu = menus.first,
+                  read(menu, kAXRoleAttribute) as? String == kAXMenuRole,
+                  let entries = menuChildren(menu) else { return false }
+            for entry in entries {
+                guard let role = read(entry, kAXRoleAttribute) as? String else { return false }
+                guard role == kAXMenuItemRole else { continue }
+                guard let titleValue = read(entry, kAXTitleAttribute, optional: true) else { return false }
+                if CFGetTypeID(titleValue) == CFNullGetTypeID() { continue }
+                guard let title = titleValue as? String else { return false }
+                guard AgentAppReveal.isWindowCommand(title, app: name) else { continue }
+                guard let enabled = read(entry, kAXEnabledAttribute) as? Bool,
+                      let children = read(entry, kAXChildrenAttribute, optional: true),
+                      let mark = read(entry, kAXMenuItemMarkCharAttribute, optional: true) else { return false }
+                commands.append(.init(title: title, isMenuItem: true, enabled: enabled,
+                                      hasChildren: CFGetTypeID(children) != CFNullGetTypeID()
+                                        && (children as? [AXUIElement])?.isEmpty != true,
+                                      hasMark: CFGetTypeID(mark) != CFNullGetTypeID() && (mark as? String) != ""))
+                elements.append(entry)
+            }
         }
-        guard matches.count == 1, let command = matches.first else { return false }
-        return press(command, expectedPID: pid, allowed: isCurrent)
+        guard let index = AgentAppReveal.commandIndex(in: commands, app: name),
+              isCurrent(windowless: windowless(root)), prepare(elements[index]), isCurrent() else { return false }
+        let result = AXUIElementPerformAction(elements[index], kAXPressAction as CFString)
+        return result == .success || result == .cannotComplete
     }
 
     private static func pressCommand(menu menuName: String, name: String, key: String, app: NSRunningApplication,

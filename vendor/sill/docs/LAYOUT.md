@@ -177,7 +177,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   and macOS's native tab switches, #366: a window gone and a new one of its
   app at its frame, ±2 pt, `tabSwaps`, the new tab in its tile's slot,
   `orderedIDs`, and the switches still to follow, `mergedSwaps`;
-  pure, `Tests/checks/catalog-windows`), `InstalledApps`
+  pure, `Tests/checks/catalog-windows`), `AgentAppReveal` (explicit app pick
+  reveal order, status-menu command selection and final picker notes; pure,
+  `Tests/checks/agent-app-reveal`), `InstalledApps`
   (where those are found: each applications folder and the folders inside it,
   at any depth (#135's), never inside a bundle, another package or a
   framework, and never through a link inside a scanned folder (one given that

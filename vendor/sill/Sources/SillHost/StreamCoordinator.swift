@@ -6859,11 +6859,12 @@ extension StreamCoordinator {
         }
         guard wanted(), lockReading == .unlocked else { return (nil, nil) }
         let gone = "\(source.app) is no longer open."
-        let unavailable = switch source.bundleID {
-        case "com.apple.finder": "On your Mac, open a Finder window, then try again."
-        case "io.tailscale.ipn.macsys": "On your Mac, choose Open Tailscale from the Tailscale menu bar icon, then try again."
-        default: "\(source.app) has no window that can be shared."
+        let appPick = switch source.kind {
+        case .app: true
+        default: false
         }
+        let unavailable = AgentAppReveal.unavailable(bundleID: source.bundleID, app: source.app,
+                                                      appPick: appPick)
         if source.kind == .window {
             let (choice, failure) = await pickedChoice(source, wanted: wanted)
             return (choice, choice == nil ? failure ?? "That window is no longer available." : nil)
@@ -6871,7 +6872,8 @@ extension StreamCoordinator {
         guard let app = NSRunningApplication(processIdentifier: source.pid), source.launched.matches(app),
               source.kind.allowsOwner(isRegular: app.activationPolicy == .regular) else { return (nil, gone) }
         func sameInstance() -> Bool {
-            !app.isTerminated && NSRunningApplication(processIdentifier: source.pid).map(source.launched.matches) == true
+            guard !app.isTerminated, let current = NSRunningApplication(processIdentifier: source.pid) else { return false }
+            return source.launched.matches(current) && (current.bundleIdentifier ?? "") == source.bundleID
         }
         @MainActor func revealFailure() async -> String? {
             guard wanted(), sameInstance() else { return gone }
@@ -6912,30 +6914,35 @@ extension StreamCoordinator {
                 }
                 return first
             }
-            typealias AppLook = (choice: ScopedWindowChoice?, hasWindow: Bool,
-                                 activityWindow: WindowPickerBroker.Source?, note: String?)
-            @MainActor func inspect(_ timeout: TimeInterval, newFinderWindowAfter previous: Set<CGWindowID>?) async -> AppLook {
+            let first = AgentAppReveal.firstStep(bundleID: source.bundleID)
+            struct AppLook {
+                var choice: ScopedWindowChoice?
+                var hasWindow = false
+                var activityWindow: WindowPickerBroker.Source?
+                var note: String?
+                var windowIDs: Set<CGWindowID> = []
+            }
+            @MainActor func inspect(_ timeout: TimeInterval, newWindowAfter previous: Set<CGWindowID>? = nil) async -> AppLook {
                 let (content, note) = await lookupPickerContent(timeout: timeout, wanted: { wanted() && sameInstance() })
-                guard wanted(), sameInstance(), let content else { return (nil, false, nil, note ?? gone) }
+                guard wanted(), sameInstance(), let content else { return AppLook(note: note ?? gone) }
                 let mine = content.windows.filter { $0.owningApplication?.processID == source.pid }
                 let eligible = app.isHidden ? [] : mine.filter {
-                    $0.isOnScreen && CatalogWindows.lists(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID)
+                    $0.isOnScreen && ($0.owningApplication?.bundleIdentifier ?? "") == source.bundleID
+                        && CatalogWindows.lists(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID)
+                        && previous?.contains($0.windowID) != true
                 }
                 func choice(_ window: SCWindow) -> ScopedWindowChoice {
                     ScopedWindowChoice(info: WindowCatalog.info(window), owner: app, launched: source.launched)
                 }
-                if source.bundleID == "com.apple.finder" {
-                    let candidates = eligible.filter {
-                        previous?.contains($0.windowID) != true && $0.owningApplication?.bundleIdentifier == "com.apple.finder"
-                    }
-                    if previous != nil && candidates.count != 1 { return (nil, false, nil, nil) }
-                    let standardWindows = candidates.filter {
+                if first == .finder {
+                    if previous != nil && eligible.count != 1 { return AppLook() }
+                    let standardWindows = eligible.filter {
                         guard let title = $0.title else { return false }
                         return ScopedReveal.isStandardFinderWindow(windowID: $0.windowID, pid: source.pid,
                                                                    title: title, frame: $0.frame)
                     }
-                    guard wanted(), sameInstance() else { return (nil, false, nil, gone) }
-                    return (pick(standardWindows.map(choice)), !standardWindows.isEmpty, nil, nil)
+                    guard wanted(), sameInstance() else { return AppLook(note: gone) }
+                    return AppLook(choice: pick(standardWindows.map(choice)), hasWindow: !standardWindows.isEmpty)
                 }
                 // WindowServer can retain anonymous off-screen surfaces for apps without an actual
                 // window. Keep visible or titled off-screen windows, and fail closed if AX cannot
@@ -6953,22 +6960,25 @@ extension StreamCoordinator {
                                                app: source.app, title: name, bundleID: source.bundleID)
                     }
                 }
-                return (pick(eligible.map(choice)), hasWindow, activityWindow, nil)
+                return AppLook(choice: pick(eligible.map(choice)), hasWindow: hasWindow,
+                               activityWindow: activityWindow, windowIDs: Set(mine.map(\.windowID)))
             }
-            @MainActor func inspectWhileAppearing(_ seconds: TimeInterval, newFinderWindowAfter previous: Set<CGWindowID>? = nil) async -> AppLook {
+            @MainActor func inspectWhileAppearing(_ seconds: TimeInterval, newWindowAfter previous: Set<CGWindowID>? = nil) async -> AppLook {
                 let end = pickerNow + seconds
-                var result: AppLook = (nil, false, nil, unavailable)
+                var result = AppLook(note: unavailable)
                 while wanted(), sameInstance() {
                     let remaining = end - pickerNow
                     guard remaining >= 0.15 else { break }
-                    let next = await inspect(min(remaining, CaptureAccessGate.probeTimeout), newFinderWindowAfter: previous)
-                    result = (next.choice, result.hasWindow || next.hasWindow, next.activityWindow, next.note)
-                    if result.choice != nil || result.note != nil { break }
+                    var next = await inspect(min(remaining, CaptureAccessGate.probeTimeout), newWindowAfter: previous)
+                    next.hasWindow = next.hasWindow || result.hasWindow
+                    next.windowIDs.formUnion(result.windowIDs)
+                    result = next
+                    if result.choice != nil || result.note != nil || end - pickerNow < 0.15 { break }
                     try? await Task.sleep(for: .milliseconds(150))
                 }
                 return result
             }
-            let initial = await inspect(CaptureAccessGate.probeTimeout, newFinderWindowAfter: nil)
+            let initial = await inspect(first == .reopen ? 1.5 : CaptureAccessGate.probeTimeout)
             guard wanted(), sameInstance() else { return (nil, gone) }
             if let note = initial.note { return (nil, note) }
             if let failure = await revealFailure() { return (nil, failure) }
@@ -6984,30 +6994,33 @@ extension StreamCoordinator {
                                                            allowed: { wanted() && sameInstance() && lockReading == .unlocked })
                 return await waitForExact(exact, seconds: 2.5)
             }
-            if source.bundleID == "com.apple.finder" {
-                guard let before = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: {
-                    wanted() && sameInstance() && lockReading == .unlocked && captureAllowed()
-                }) else { return (nil, sameInstance() ? unavailable : gone) }
-                let opened = await inspectWhileAppearing(2.5, newFinderWindowAfter: before)
-                return (opened.choice, opened.choice == nil ? opened.note ?? (sameInstance() ? unavailable : gone) : nil)
-            }
             // A timed-out or partial inventory is not a reason to ask the app to reopen its documents.
-            guard !initial.hasWindow, !revealed.hasWindow, wanted(), sameInstance() else {
+            guard first == .finder || (!initial.hasWindow && !revealed.hasWindow && wanted() && sameInstance()) else {
                 return (nil, sameInstance() ? unavailable : gone)
             }
-            let opened: Bool
-            if source.bundleID == "com.apple.TextEdit" {
-                opened = ScopedReveal.newBlankTextEditDocument(app, launched: source.launched,
-                                                               allowed: { wanted() && sameInstance() && lockReading == .unlocked })
-            } else if source.bundleID == "io.tailscale.ipn.macsys" {
-                opened = ScopedReveal.showTailscaleWindow(app, launched: source.launched,
-                                                         allowed: { wanted() && sameInstance() && lockReading == .unlocked })
-            } else {
-                opened = await ScopedReveal.reopen(app, launched: source.launched)
+            func canReveal() -> Bool {
+                wanted() && sameInstance() && lockReading == .unlocked
             }
-            guard opened else { return (nil, sameInstance() ? unavailable : gone) }
-            let reopened = await inspectWhileAppearing(2.5)
-            return (reopened.choice, reopened.choice == nil ? reopened.note ?? (sameInstance() ? unavailable : gone) : nil)
+            var previous: Set<CGWindowID>? = first == .reopen ? initial.windowIDs.union(revealed.windowIDs) : nil
+            return await AgentAppReveal.resolve(first: first, unavailable: { sameInstance() ? unavailable : gone }) { step in
+                switch step {
+                case .finder:
+                    previous = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: {
+                        canReveal() && captureAllowed()
+                    })
+                    return previous != nil
+                case .textEdit:
+                    return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: canReveal)
+                case .reopen:
+                    return canReveal() && captureAllowed() && ScopedReveal.reopen(app, launched: source.launched)
+                case .statusMenu:
+                    return ScopedReveal.showStatusItemWindow(app, allowed: { canReveal() && captureAllowed() })
+                }
+            } wait: { step in
+                let opened = await inspectWhileAppearing(step == .statusMenu ? 2 : 2.5, newWindowAfter: previous)
+                if step == .reopen { previous?.formUnion(opened.windowIDs) }
+                return (opened.choice, opened.hasWindow, opened.note)
+            }
         }
     }
 
