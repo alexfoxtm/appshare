@@ -25,16 +25,93 @@ enum AgentAppReveal {
         }
     }
 
+    struct Budget {
+        static let initialWait: TimeInterval = 1.5
+        static let activationWait: TimeInterval = 1
+        static let menuReadLimit: TimeInterval = 1
+        static let pollInterval: TimeInterval = 0.15
+
+        let deadline: TimeInterval
+
+        init(pickExpires: TimeInterval, switchingWindow: Bool) {
+            // Leave time on the original ticket for capture requalification, exact grant lookup
+            // and settle, and the first frame. A switch also has to reconnect and look up its handoff.
+            deadline = pickExpires - (switchingWindow ? 12.5 : 11.5)
+        }
+
+        func actionFits(_ step: Step, now: TimeInterval) -> Bool {
+            let actionTime = step == .statusMenu ? Self.menuReadLimit : 0
+            return deadline - now >= actionTime + Self.pollInterval
+        }
+
+        static func wait(for step: Step) -> TimeInterval {
+            switch step {
+            case .finder, .textEdit: 2.5
+            case .reopen, .statusMenu: 1.5
+            }
+        }
+    }
+
+    struct Look<Choice, Exact> {
+        var choice: Choice?
+        var hasWindow = false
+        var activityWindow: Exact?
+        var note: String?
+        var onScreenIDs: Set<UInt32> = []
+    }
+
+    static func visibleIDs(in windows: [(id: UInt32, window: CatalogWindows.Window, isOnScreen: Bool)],
+                           ownPID: Int32) -> Set<UInt32> {
+        Set(windows.lazy.filter { $0.isOnScreen && CatalogWindows.lists($0.window, ownPID: ownPID) }.map(\.id))
+    }
+
+    static func newlyVisibleIDs(_ visible: Set<UInt32>, after previous: Set<UInt32>?) -> Set<UInt32> {
+        previous.map { visible.subtracting($0) } ?? visible
+    }
+
+    static func canOpenWindow(hasAXWindows: Bool?, visibleIDs: @autoclosure () -> Set<UInt32>?) -> Bool {
+        hasAXWindows == false && visibleIDs()?.isEmpty == true
+    }
+
     @MainActor
-    static func resolve<Choice>(first: Step, unavailable: () -> String, perform: (Step) -> Bool,
-                                wait: (Step) async -> (choice: Choice?, hasWindow: Bool, note: String?))
-        async -> (Choice?, String?) {
-        guard perform(first) || first == .reopen else { return (nil, unavailable()) }
-        let result = await wait(first)
-        if let choice = result.choice { return (choice, nil) }
-        if let note = result.note { return (nil, note) }
-        guard first == .reopen, !result.hasWindow, perform(.statusMenu) else { return (nil, unavailable()) }
-        let status = await wait(.statusMenu)
+    static func poll<Choice, Exact>(until end: TimeInterval, probeTimeout: TimeInterval, now: () -> TimeInterval,
+                                   current: () -> Bool, pause: (TimeInterval) async -> Void,
+                                   inspect: (TimeInterval) async -> Look<Choice, Exact>) async -> Look<Choice, Exact> {
+        var result = Look<Choice, Exact>()
+        while current() {
+            let remaining = end - now()
+            guard remaining >= Budget.pollInterval else { break }
+            var next = await inspect(min(remaining, probeTimeout))
+            guard current() else { return Look() }
+            next.hasWindow = next.hasWindow || result.hasWindow
+            next.onScreenIDs.formUnion(result.onScreenIDs)
+            result = next
+            if result.choice != nil || result.note != nil || end - now() < 2 * Budget.pollInterval { break }
+            await pause(Budget.pollInterval)
+        }
+        return result
+    }
+
+    @MainActor
+    static func resolve<Choice, Exact>(first: Step, budget: Budget?, previouslyVisible: Set<UInt32>? = nil,
+                                       now: () -> TimeInterval, allowed: () -> Bool,
+                                       unavailable: () -> String, perform: (Step) -> Bool,
+                                       wait: (Step, TimeInterval, Set<UInt32>?) async -> Look<Choice, Exact>) async -> (Choice?, String?) {
+        func mayPerform(_ step: Step) -> Bool {
+            allowed() && (budget?.actionFits(step, now: now()) ?? true)
+        }
+        func waitUntil(_ step: Step) -> TimeInterval {
+            min(now() + Budget.wait(for: step), budget?.deadline ?? .infinity)
+        }
+        guard mayPerform(first) else { return (nil, unavailable()) }
+        if perform(first) {
+            let result = await wait(first, waitUntil(first), previouslyVisible)
+            if let choice = result.choice { return (choice, nil) }
+            if let note = result.note { return (nil, note) }
+            if result.hasWindow { return (nil, unavailable()) }
+        }
+        guard first == .reopen, mayPerform(.statusMenu), perform(.statusMenu) else { return (nil, unavailable()) }
+        let status = await wait(.statusMenu, waitUntil(.statusMenu), previouslyVisible)
         if let choice = status.choice { return (choice, nil) }
         return (nil, status.note ?? unavailable())
     }

@@ -181,18 +181,25 @@ _ = broker.expire(now: 1_000_000)
 precondition(broker.isIdle)
 
 // Handoff: one claim of the exact source, same key and same route only, within its lifetime, as a new pick.
-func held(at now: TimeInterval) {
+func held(at now: TimeInterval, revealedWindow: WindowInfo? = nil) {
     let s = ready(a, keyA, at: now)
     let t = grant(broker.choose(offer: s.offer!, id: s.choices![0].id, from: a, key: keyA, now: now))!.1
-    precondition(broker.hold(t, source: one, route: home, now: now))
+    precondition(broker.deadline(for: t) == now + WindowPickerBroker.pickLifetime)
+    if var wrong = revealedWindow {
+        wrong.id += 1
+        precondition(!broker.hold(t, source: one, route: home, now: now, revealedWindow: wrong))
+    }
+    precondition(broker.hold(t, source: one, route: home, now: now, revealedWindow: revealedWindow))
     precondition(broker.state(for: a2, key: keyA).state == .available)        // owned handoff: not terminal
     precondition(broker.reserved(against: keyB))
 }
-held(at: 2_000_000)
+let revealed = WindowInfo(id: one.windowID, title: one.title, appName: one.app, bundleID: one.bundleID,
+                          width: 640, height: 480)
+held(at: 2_000_000, revealedWindow: revealed)
 precondition(broker.takeHandoff(for: keyB, route: home, now: 2_000_001) == nil)
 let claimed = broker.takeHandoff(for: keyA, route: home, now: 2_000_001)!
 precondition(!broker.canPublish(claimed.1, now: 2_000_000 + WindowPickerBroker.pickLifetime))
-precondition(claimed.0 == one && broker.isCurrent(claimed.1))
+precondition(claimed.source == one && broker.isCurrent(claimed.ticket) && claimed.revealedWindow == revealed)
 precondition(broker.takeHandoff(for: keyA, route: home, now: 2_000_001) == nil)
 broker.finish(claimed.1)
 held(at: 2_000_100)
@@ -466,7 +473,8 @@ var follow = WindowPickerBroker()
 let following = follow.beginFollow(from: a, key: keyA, now: 0)!
 precondition(follow.hold(following, source: sibling, route: home, now: 1))
 let resumedSibling = follow.takeHandoff(for: keyA, route: home, now: 2)
-precondition(resumedSibling?.0 == sibling && resumedSibling?.0.windowID != one.windowID)
+precondition(resumedSibling?.source == sibling && resumedSibling?.source.windowID != one.windowID
+             && resumedSibling?.revealedWindow == nil)
 var explicit = WindowPickerBroker()
 guard case .lookup(let openRequest) = explicit.request(from: a, key: keyA, now: 0) else {
     fatalError("no explicit chooser")

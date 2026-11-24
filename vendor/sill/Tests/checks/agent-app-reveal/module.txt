@@ -1,1 +1,2 @@
 Sources/SillHost/AgentAppReveal.swift
+Sources/SillHost/CatalogWindows.swift

@@ -155,7 +155,13 @@ package struct WindowPickerBroker {
         case expired(offer: UUID, until: TimeInterval)
     }
     private struct Entry { let key: Data; var phase: Phase }
-    private struct Handoff { let key: Data; let route: String; let source: Source; let expires: TimeInterval }
+    private struct Handoff {
+        let key: Data
+        let route: String
+        let source: Source
+        let expires: TimeInterval
+        let revealedWindow: WindowInfo?
+    }
 
     private var entries: [ObjectIdentifier: Entry] = [:]
     private var lastRequest: [Data: TimeInterval] = [:]
@@ -337,8 +343,12 @@ package struct WindowPickerBroker {
 
     /// Check the deadline at dispatch as well as on the periodic expiry tick.
     package func canPublish(_ ticket: Ticket, now: TimeInterval) -> Bool {
-        guard let pick = picks[ticket.key], pick.id == ticket.id else { return false }
-        return now < pick.expires
+        now < (deadline(for: ticket) ?? -.infinity)
+    }
+
+    package func deadline(for ticket: Ticket) -> TimeInterval? {
+        guard let pick = picks[ticket.key], pick.id == ticket.id else { return nil }
+        return pick.expires
     }
 
     /// The grant was published: the slot is free.
@@ -360,23 +370,30 @@ package struct WindowPickerBroker {
     /// (a concrete window, already revealed), claimable by that key over the same route. False if the ticket
     /// was voided meanwhile.
     @discardableResult
-    package mutating func hold(_ ticket: Ticket, source: Source, route: String, now: TimeInterval) -> Bool {
+    package mutating func hold(_ ticket: Ticket, source: Source, route: String, now: TimeInterval,
+                               revealedWindow: WindowInfo? = nil) -> Bool {
         guard let pick = picks[ticket.key], pick.id == ticket.id, now < pick.expires else { return false }
+        if let revealedWindow {
+            guard source.kind == .window, source.windowID == revealedWindow.id,
+                  source.title == revealedWindow.title, source.bundleID == revealedWindow.bundleID else { return false }
+        }
         picks[ticket.key] = nil
-        handoff = Handoff(key: ticket.key, route: route, source: source, expires: min(pick.expires, now + Self.handoffLifetime))
+        handoff = Handoff(key: ticket.key, route: route, source: source, expires: min(pick.expires, now + Self.handoffLifetime),
+                          revealedWindow: revealedWindow)
         return true
     }
 
     /// A new session of the handoff's key takes it once, as a new pick in flight. Another route voids it
     /// (`denied`); a lapsed one is gone.
-    package mutating func takeHandoff(for key: Data?, route: String, now: TimeInterval) -> (Source, Ticket)? {
+    package mutating func takeHandoff(for key: Data?, route: String, now: TimeInterval)
+        -> (source: Source, ticket: Ticket, revealedWindow: WindowInfo?)? {
         guard let key, let held = handoff, held.key == key else { return nil }
         handoff = nil
         guard now < held.expires else { deny(key, note: Self.timeoutNote, now: now); return nil }
         guard held.route == route else { deny(key, now: now); return nil }
         let ticket = Ticket(id: UUID(), key: key)
         picks[key] = (ticket.id, held.expires)
-        return (held.source, ticket)
+        return (held.source, ticket, held.revealedWindow)
     }
 
     /// The key was cut off (its pairing removed, its route disabled or revoked): nothing of it survives,

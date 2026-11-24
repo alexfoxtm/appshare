@@ -182,12 +182,13 @@ enum ScopedReveal {
 
     /// Inspect the closed status menus by Accessibility. Some apps only publish their
     /// commands once a menu is shown. Leave those menus alone and use the picker note.
-    static func showStatusItemWindow(_ app: NSRunningApplication, allowed: () -> Bool) -> Bool {
+    static func showStatusItemWindow(_ app: NSRunningApplication, until: TimeInterval, allowed: () -> Bool) -> Bool {
         let pid = app.processIdentifier
-        let end = ProcessInfo.processInfo.systemUptime + 1
+        let end = min(until, ProcessInfo.processInfo.systemUptime + AgentAppReveal.Budget.menuReadLimit)
         func isCurrent(windowless: @autoclosure () -> Bool = true) -> Bool {
-            AgentAppReveal.canTryStatusMenu(trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
-                                           sameLaunch: allowed(), windowless: windowless())
+            ProcessInfo.processInfo.systemUptime < end
+                && AgentAppReveal.canTryStatusMenu(trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
+                                                  sameLaunch: allowed(), windowless: windowless())
         }
         func prepare(_ element: AXUIElement) -> Bool {
             let remaining = end - ProcessInfo.processInfo.systemUptime
@@ -210,7 +211,8 @@ enum ScopedReveal {
             return list
         }
         func windowless(_ root: AXUIElement) -> Bool {
-            (read(root, kAXWindowsAttribute) as? [AXUIElement])?.isEmpty == true && hasKnownWindow(pid: pid) == false
+            let hasAXWindows = (read(root, kAXWindowsAttribute) as? [AXUIElement]).map { !$0.isEmpty }
+            return AgentAppReveal.canOpenWindow(hasAXWindows: hasAXWindows, visibleIDs: visibleWindowIDs(app))
         }
         let root = AXUIElementCreateApplication(pid)
         guard isCurrent(windowless: windowless(root)), let extra = read(root, kAXExtrasMenuBarAttribute),
@@ -279,6 +281,23 @@ enum ScopedReveal {
               AXUIElementGetPid(command, &owner) == .success, owner == expectedPID, allowed() else { return false }
         let result = AXUIElementPerformAction(command, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete
+    }
+
+    private static func visibleWindowIDs(_ app: NSRunningApplication) -> Set<CGWindowID>? {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        var facts: [(CGWindowID, CatalogWindows.Window, Bool)] = []
+        for window in windows where (window[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier {
+            guard let id = window[kCGWindowNumber as String] as? CGWindowID,
+                  let layer = window[kCGWindowLayer as String] as? Int,
+                  let frame = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: frame as CFDictionary) else { return nil }
+            facts.append((id, CatalogWindows.Window(title: window[kCGWindowName as String] as? String,
+                                                    appName: window[kCGWindowOwnerName as String] as? String,
+                                                    bundleID: app.bundleIdentifier, pid: app.processIdentifier,
+                                                    layer: layer, width: bounds.width, height: bounds.height), true))
+        }
+        return AgentAppReveal.visibleIDs(in: facts, ownPID: WindowCatalog.ownPID)
     }
 
     private static func hasKnownWindow(pid: pid_t) -> Bool? {
