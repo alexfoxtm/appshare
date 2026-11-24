@@ -218,6 +218,17 @@ enum ScopedPopupClick {
         var ownerMatches: Bool
     }
 
+    static func permitsPanelRouting(bundleID: String?, accessory: Bool, agent: Bool, floatingWindow: Bool) -> Bool {
+        bundleID?.isEmpty == false && (accessory || agent || floatingWindow)
+    }
+
+    static func panelRefusal(_ gate: Gate, eligible: Bool) -> Refusal? {
+        var panel = gate
+        panel.frontmost = gate.frontmost || eligible
+        panel.windowFocused = gate.windowFocused || eligible
+        return refusal(panel)
+    }
+
     static func refusal(_ gate: Gate) -> Refusal? {
         if !gate.allowsAction { return .denied }
         if !gate.trusted { return .untrusted }

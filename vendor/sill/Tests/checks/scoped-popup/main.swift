@@ -261,3 +261,55 @@ check(commentAt != nil && posterAt != nil && hidAt != nil
       "the poster doc comment sits on ScopedPopupClickPoster")
 
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")
+
+let bundledAgent = CatalogWindows.Window(title: "", appName: "Fixture", bundleID: "test.fixture.panel",
+                                         pid: 2042, layer: 0, width: 200, height: 200)
+var unbundled = bundledAgent
+unbundled.bundleID = nil
+check(CatalogWindows.lists(bundledAgent, ownPID: 2043), "an untitled bundled fixture can be shared")
+check(!CatalogWindows.lists(unbundled, ownPID: 2043), "an untitled unbundled fixture stays out")
+let eligible = ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: false,
+                                                   agent: true, floatingWindow: false)
+let regular = ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: false,
+                                                  agent: false, floatingWindow: false)
+let panelGate = ScopedPopupClick.Gate(allowsAction: true, trusted: true, secureInput: false,
+                                    postEventAccess: true, launchMatches: true, frontmost: false,
+                                    windowFocused: false, pointInside: true, uncovered: true,
+                                    targetAtPoint: true, targetInWindow: true, unprotected: true, ownerMatches: true)
+check(eligible && ScopedPopupClick.panelRefusal(panelGate, eligible: eligible) == nil,
+      "a verified agent point admits clicks and wheel events without workspace focus")
+check(!regular && ScopedPopupClick.panelRefusal(panelGate, eligible: regular) == .notFrontmost,
+      "a regular background app still requires workspace focus")
+var refusedPanel = panelGate
+refusedPanel.uncovered = false
+check(ScopedPopupClick.panelRefusal(refusedPanel, eligible: eligible) == .occluded, "a covered panel refuses")
+refusedPanel = panelGate
+refusedPanel.ownerMatches = false
+check(ScopedPopupClick.panelRefusal(refusedPanel, eligible: eligible) == .foreign, "a foreign AX hit refuses")
+refusedPanel = panelGate
+refusedPanel.unprotected = false
+check(ScopedPopupClick.panelRefusal(refusedPanel, eligible: eligible) == .protectedContent, "protected content refuses")
+let panelPoint = CGPoint(x: 40, y: 45)
+var captured: [CGEventType] = []
+func capturePanelEvent(_ event: CGEvent, _ tap: CGEventTapLocation) {
+    check(tap == .cgSessionEventTap && event.location == panelPoint, "panel input uses the scoped session point")
+    captured.append(event.type)
+}
+var panelTargets: [CGEventField] = []
+func recordPanelTarget(_ event: CGEvent, _ field: CGEventField, _ value: Int64) {
+    check(value == 812, "panel input identifies the granted CG window")
+    panelTargets.append(field)
+}
+for input: ScopedPanelPointer.Input in [.click(.left), .scroll(.horizontal(4))] {
+    check(ScopedPanelPointer.post(input, gate: panelGate, eligible: eligible, windowID: 812,
+                                          at: panelPoint, stillAllowed: { true }, setWindowField: recordPanelTarget, send: capturePanelEvent),
+          "the eligible fixture can post")
+    check(!ScopedPanelPointer.post(input, gate: refusedPanel, eligible: eligible, windowID: 812,
+                                           at: panelPoint, stillAllowed: { true }, setWindowField: recordPanelTarget, send: capturePanelEvent),
+          "blocked input posts nothing")
+}
+check(captured == [.leftMouseDown, .leftMouseUp, .scrollWheel], "click and scroll produce only the expected events")
+check(panelTargets == Array(repeating: [.mouseEventWindowUnderMousePointer,
+                                       .mouseEventWindowUnderMousePointerThatCanHandleThisEvent], count: 3).flatMap { $0 },
+      "both window fields are set on every posted event")
+print("Scoped panel fixture passed.")

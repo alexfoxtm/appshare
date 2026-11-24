@@ -34,6 +34,7 @@ final class ScopedWindowShare {
     /// Viewer switched to another mobile app: capture, mic, audio and input are paused for up to 5 min.
     var backgroundPaused = false
     let audioDisplay: SCDisplay?
+    var usesPanelPointer = false
     var actions: ScopedAXActions?
     /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
     var divider: ScopedDividerDriver?

@@ -320,12 +320,11 @@ final class WindowSizer {
         return Self.axWindow(matching: window, in: app)
     }
 
-    /// Scoped control requires a unique match on both title and geometry. Chrome, Mail and Activity Monitor
-    /// add context to the AX title, so their decorated titles need a sole window at that
-    /// frame in both the window server and Accessibility.
+    /// Scope the AX element to the CG window's owner and live frame. Untitled bundled windows need
+    /// a sole CG and AX candidate at that frame. Chrome, Mail and Activity Monitor can decorate AX titles.
     func scopedElement(for window: SCWindow, onMissingCGTitle: () -> Void = {}) -> AXUIElement? {
-        guard let pid = window.owningApplication?.processID, let title = window.title else { return nil }
-        return Self.scopedElement(windowID: window.windowID, pid: pid, title: title, bounds: window.frame,
+        guard let pid = window.owningApplication?.processID else { return nil }
+        return Self.scopedElement(windowID: window.windowID, pid: pid, title: window.title ?? "", bounds: window.frame,
                                   onMissingCGTitle: onMissingCGTitle)
     }
 
@@ -341,11 +340,16 @@ final class WindowSizer {
                 return CGRect(dictionaryRepresentation: values as CFDictionary) == bounds
             }
         }
-        guard AXIsProcessTrusted(), !title.isEmpty, liveBounds(of: windowID) == bounds,
+        guard AXIsProcessTrusted(), liveBounds(of: windowID) == bounds,
               let overlapping = windowsAtFrame(.optionOnScreenOnly) else { return nil }
         guard let selected = overlapping.firstIndex(where: {
             ($0[kCGWindowNumber as String] as? CGWindowID) == windowID
         }) else { return nil }
+        if title.isEmpty {
+            guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.isEmpty == false,
+                  let all = windowsAtFrame(.optionAll), all.count == 1,
+                  (all[0][kCGWindowNumber as String] as? CGWindowID) == windowID else { return nil }
+        }
         if overlapping.count > 1 {
             // Same-frame windows need a title on the selected CG entry and on every competing entry.
             var missingTitle = false
@@ -379,12 +383,15 @@ final class WindowSizer {
             guard role == (kAXWindowRole as String) else { continue }
             guard let frame = Self.frame(of: candidate) else { return nil }
             guard frame == bounds else { continue }
-            guard let name = Self.string(of: candidate, kAXTitleAttribute) else { return nil }
+            let axTitle = Self.string(of: candidate, kAXTitleAttribute)
+            guard title.isEmpty || axTitle != nil else { return nil }
+            let name = axTitle ?? ""
             sameFrame.append((candidate, name))
             guard name == title else { continue }
             guard match == nil else { return nil }
             match = candidate
         }
+        if title.isEmpty { return sameFrame.count == 1 ? sameFrame.first?.element : nil }
         let process = NSRunningApplication(processIdentifier: pid)
         let bundleID = process?.bundleIdentifier
         guard bundleID == "com.google.Chrome" || bundleID == "com.apple.mail" || bundleID == "com.apple.ActivityMonitor"

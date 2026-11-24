@@ -376,13 +376,120 @@ final class ScopedAXActions {
         return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
     }
 
+    static func usesPanelPointer(process: NSRunningApplication, window: AXUIElement?) -> Bool {
+        let agent = process.bundleURL.flatMap { Bundle(url: $0) }?
+            .object(forInfoDictionaryKey: "LSUIElement") as? NSNumber
+        let floating = window.map { ScopedAXAccess().readString($0, kAXSubroleAttribute) == "AXFloatingWindow" } ?? false
+        return ScopedPopupClick.permitsPanelRouting(bundleID: process.bundleIdentifier,
+                                                   accessory: process.activationPolicy == .accessory,
+                                                   agent: agent?.boolValue == true, floatingWindow: floating)
+    }
+
+    static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
+                                  pointerWatch: PointerWatch, allowsAction: @escaping () -> Bool) {
+        let frame = share.frame
+        guard frame.width.isFinite, frame.height.isFinite, frame.width >= 1, frame.height >= 1 else { return }
+        let x: Double, y: Double
+        let input: ScopedPanelPointer.Input
+        switch event {
+        case .pointer(.leftUp, let px, let py):
+            (x, y, input) = (px, py, .click(.left))
+        case .pointer(.rightUp, let px, let py):
+            (x, y, input) = (px, py, .click(.right))
+        case .scroll(let px, let py, let dx, let dy):
+            guard ScopedScroll.accepts(dx: dx, dy: dy) else { return }
+            let deltaLimit = Double(Int32.max)
+            let horizontal = Int32((dx * min(frame.width, deltaLimit)).rounded())
+            let vertical = Int32((dy * min(frame.height, deltaLimit)).rounded())
+            guard horizontal != 0 || vertical != 0 else { return }
+            var wheel = ScopedWheelScroll.PostedWheel.horizontal(horizontal)
+            wheel.wheel1 = vertical
+            (x, y, input) = (px, py, .scroll(wheel))
+        default:
+            return
+        }
+        let pid = share.process.processIdentifier
+        let id = share.window.windowID
+        guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        let point = ScopedWheelScroll.wholePoint(CGPoint(x: frame.minX + x * frame.width,
+                                                          y: frame.minY + y * frame.height))
+        guard allowsAction(), AXIsProcessTrusted(), !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
+              ScopedPopupClick.strictlyInside(point, frame),
+              visibleFrames().contains(where: { $0.contains(point) }) else { return }
+
+        // A failed or ambiguous window match never authorizes the CG-only path.
+        let window = WindowSizer.scopedElement(windowID: id, pid: pid, title: share.window.title ?? "", bounds: frame)
+        guard window != nil || ScopedReveal.hasAXWindows(pid: pid) == false,
+              usesPanelPointer(process: share.process, window: window) else { return }
+        let root = AXUIElementCreateApplication(pid)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, !CFEqual(hit, root) else { return }
+        let access = ScopedAXAccess()
+        let path = access.path(from: hit, through: window ?? root, pid: pid)
+        let verified = path != nil
+        var owner: pid_t = 0
+        let gate = ScopedPopupClick.Gate(
+            allowsAction: allowsAction(), trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
+            postEventAccess: CGPreflightPostEventAccess(), launchMatches: share.launched.matches(share.process),
+            frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            windowFocused: window.map { WindowSizer.isFocused($0, pid: pid) } ?? false,
+            pointInside: ScopedPopupClick.strictlyInside(point, frame),
+            uncovered: pointUncovered(point, windowID: id, pid: pid, expectedBounds: frame),
+            targetAtPoint: verified, targetInWindow: verified, unprotected: verified,
+            ownerMatches: AXUIElementGetPid(hit, &owner) == .success && owner == pid)
+        // The session tap can route by cursor location even when the event has window fields.
+        // Never send from an unverified cursor position and only restore a pointer we still own.
+        guard ScopedPopupClick.panelRefusal(gate, eligible: true) == nil,
+              !ScopedWheelHit.buttonsDown(), let home = ScopedWheelPoster.pointerLocation() else { return }
+        let editor: ScopedFieldEditor<AXUIElement>?
+        if case .click(.left) = input, window != nil {
+            editor = share.actions?.fieldEditor
+        } else {
+            editor = nil
+        }
+        let field = editor == nil ? nil : path?.dropLast().first {
+            ScopedAXAccess.textEditor($0, prepare: access.prepare) == true
+        }
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard allowsAction(), !IsSecureEventInputEnabled(),
+              ScopedWheelPoster.pointerLocation() == home, !ScopedWheelHit.buttonsDown() else { return }
+        if home != point {
+            pointerWatch.sillMoved(to: point)
+            guard ScopedWheelPoster.warp(to: point, source: source) else { return }
+        }
+        let posted = ScopedPanelPointer.post(input, gate: gate, eligible: true, windowID: id, at: point, stillAllowed: {
+            allowsAction() && !IsSecureEventInputEnabled() && !ScopedWheelHit.buttonsDown()
+                && pointUncovered(point, windowID: id, pid: pid, expectedBounds: frame)
+                && ScopedWheelPoster.pointerLocation() == point
+        })
+        if home != point, ScopedWheelPoster.pointerLocation() == point, !ScopedWheelHit.buttonsDown() {
+            pointerWatch.sillMoved(to: home)
+            ScopedWheelPoster.warp(to: home, source: source)
+        }
+        if posted, let editor {
+            if let field {
+                editor.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+            } else {
+                editor.clear()
+            }
+        }
+    }
+
     /// `point` is strictly inside the shared window's live bounds and no window above it covers it.
     private func pointUncovered(_ point: CGPoint) -> Bool {
+        Self.pointUncovered(point, windowID: windowID, pid: pid)
+    }
+
+    private static func pointUncovered(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
+                                       expectedBounds: CGRect? = nil) -> Bool {
         guard let own = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
               let mine = own.first(where: { Self.windowNumber($0) == windowID }),
               Self.pid(mine) == pid,
               (mine[kCGWindowIsOnscreen as String] as? Bool) == true,
-              let bounds = Self.bounds(mine),
+              let bounds = Self.bounds(mine), expectedBounds.map({ $0 == bounds }) ?? true,
               ScopedPopupClick.strictlyInside(point, bounds),
               let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]]
         else { return false }

@@ -4856,6 +4856,8 @@ extension StreamCoordinator {
                 }
             }
         }
+        share.usesPanelPointer = pointer && !synthetic
+            && ScopedAXActions.usesPanelPointer(process: share.process, window: match)
         share.fitElement = pointer ? match : nil   // refits later need control granted, as the first fit
         if wantsFit, let match {
             guard controlCurrent() else { return abort() }
@@ -4898,7 +4900,7 @@ extension StreamCoordinator {
                         share?.actions?.dropWheel(why: "divider")
                     })
                 }
-            } else {
+            } else if !AXIsProcessTrusted() || !share.usesPanelPointer {
                 controlNote = AXIsProcessTrusted()
                     ? "AppShare couldn’t identify the window for control. Select it again with a unique title."
                     : "Enable AppShare in System Settings › Privacy & Security › Accessibility to control this window."
@@ -6219,7 +6221,12 @@ extension StreamCoordinator {
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }
-                share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: scopedActionAllowed(share))
+                if share.usesPanelPointer {
+                    ScopedAXActions.applyPanelPointer(event, share: share, pointerWatch: pointer,
+                                                      allowsAction: scopedActionAllowed(share))
+                } else {
+                    share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: scopedActionAllowed(share))
+                }
             case .scrollGesture(let phase, _, _):
                 share.actions?.scrollBoundary(phase)
             case .pointer, .scroll:
@@ -6231,6 +6238,11 @@ extension StreamCoordinator {
                 } else {
                     guard now - share.lastClick >= 0.08 else { return }
                     share.lastClick = now
+                }
+                if share.usesPanelPointer {
+                    ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
+                                                      pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
+                    return
                 }
                 share.actions?.apply(event, fieldTap: fieldTap, allowsAction: { [weak self, weak share] in
                     guard let self, let share else { return false }
