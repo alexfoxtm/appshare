@@ -278,7 +278,7 @@ extension StreamClient {
         if embeddedPairingID != nil { cancelPairing() }
         let dialing = remoteDial?.embeddedPeer != nil
         let hasSession = session?.embeddedPeerID != nil
-        if dialing || hasSession {
+        if dialing || hasSession || windowHandoffUsesEmbeddedRoute {
             afterPairingWatch?.cancel()
             afterPairingWatch = nil
             if case .paired = pairing { pairing = .idle }
@@ -304,7 +304,7 @@ extension StreamClient {
     }
 
     func connectEmbeddedAutomatically(_ peer: EmbeddedNetwork.Peer) {
-        guard !connected, connection == nil, remoteDial == nil, reconnect == nil, homeAsk == nil,
+        guard !connected, !reconnectingWindow, connection == nil, remoteDial == nil, reconnect == nil, homeAsk == nil,
               pairing == .idle, pendingLink == nil, let saved = embeddedSavedMac(peer.id),
               EmbeddedNetwork.shared.takeAutomaticSelection() else { return }
         dialSaved(saved.macID, why: .tap, embeddedPeer: peer)
@@ -640,7 +640,15 @@ extension StreamClient {
             savedMacs = next
             persistSavedMacs()
         }
-        if reconnectingWindow { failWindowSelection(); return }
+        if reconnectingWindow {
+            switch failure {
+            case .wrongMac, .revoked, .remoteOff, .notSill:
+                failWindowSelection()
+            default:
+                retryWindowSelection()
+            }
+            return
+        }
         #if DEBUG
         print("remote: dial of \(name) failed: \(failure)\(candidate.map { " (\($0.key)\($0.remembered ? ", remembered" : ""))" } ?? ""): “\(words)”")
         #endif

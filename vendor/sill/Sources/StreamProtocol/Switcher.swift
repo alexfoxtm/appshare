@@ -499,6 +499,17 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public static let maxDetail = 32
     public static let maxNote = 160
 
+    /// A choice from the waiting screen can complete on this socket. A choice made while
+    /// sharing a window waits for the handoff, even if a sibling becomes active first.
+    public static func endsWaitingChoice(source: StreamSource, macID: String?, launchID: String?,
+                                         currentMacID: String?, list: WindowList) -> Bool {
+        guard source == .none else { return false }
+        if let currentMacID, currentMacID != macID { return true }
+        if let launchID, let current = list.launchID, current != launchID { return true }
+        if case .window = list.active { return list.scopedWindow == true && list.locked != true }
+        return false
+    }
+
     public var version: Int
     public var state: Phase
     /// Lowercase UUID, only while `state` is ready.

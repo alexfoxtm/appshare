@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import QuartzCore
+import Security
 import UIKit
 import StreamProtocol
 
@@ -1031,6 +1032,7 @@ final class StreamClient: ObservableObject {
     @Published private var windowSelection: WindowSelection?
     private var pickerOpen = false
     private var pickerPages: WindowPickerPages?
+    private var pickerDeniedUntil: ContinuousClock.Instant?
 
     private struct WindowPickerPages {
         let offer: String
@@ -1041,26 +1043,49 @@ final class StreamClient: ObservableObject {
     }
 
     private struct WindowSelection {
+        // Both the host's pick and Galaxy's handoff expire after 20 seconds.
+        static let lifetime: TimeInterval = 20
         let token = UUID()
+        let deadline = DispatchTime.now() + lifetime
         let source: StreamSource
         let launchID: String?
         let macID: String?
         let pin: Data?
-        var reconnecting = false
+        var handoffRoute: WindowHandoffRoute?
+        var reconnecting: Bool { handoffRoute != nil }
+    }
+
+    private enum WindowHandoffRoute {
+        case embedded(String)
+        case remote(RemoteDialPolicy.Candidate)
+        case home(NWEndpoint, name: String, peerToPeer: Bool)
     }
 
     var switchingWindow: Bool { windowSelection != nil }
     var reconnectingWindow: Bool { windowSelection?.reconnecting == true }
     var windowSelectionMacID: String? { windowSelection?.macID }
+    var windowHandoffUsesEmbeddedRoute: Bool {
+        if case .embedded? = windowSelection?.handoffRoute { return true }
+        return false
+    }
 
-    @discardableResult
-    func requestWindowChoices() -> Bool {
-        guard let picker = windowPicker, !switchingWindow, let connection else { return false }
+    @MainActor
+    func requestWindowChoices() async -> Bool {
+        guard !Task.isCancelled, windowPicker != nil, !switchingWindow, let connection else { return false }
+        let host = sessionHost
+        pickerOpen = true
+        pickerPages = nil
+        // The host ignores a request for 3 s after denying it. Keep the reload on this sheet
+        // and connection until the cooldown is over, then start the reply timeout in the view.
+        while let until = pickerDeniedUntil, until > .now {
+            do { try await Task.sleep(until: until, clock: .continuous) }
+            catch { return false }
+            guard !Task.isCancelled, pickerOpen, self.connection === connection, sessionHost == host else { return false }
+        }
+        guard let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
         if picker.state != .pending,
            !sendWindowPicker(.init(action: .request, icons: icons), on: connection) { return false }
-        pickerOpen = true
-        pickerPages = nil
         if picker.state == .ready || picker.state == .denied {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons)
         }
@@ -1095,10 +1120,7 @@ final class StreamClient: ObservableObject {
         let selection = WindowSelection(source: active, launchID: sessionHost, macID: macID, pin: pin)
         windowSelection = selection
         closeWindowPicker()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-            guard let self, self.windowSelection?.token == selection.token else { return }
-            self.failWindowSelection()
-        }
+        expireWindowSelection(selection)
         return true
     }
 
@@ -1117,6 +1139,10 @@ final class StreamClient: ObservableObject {
             return
         }
         if picker.state != .ready {
+            if picker.state == .denied, windowPicker?.state != .denied {
+                // WindowPickerBroker.deniedCooldown, also used by Galaxy.
+                pickerDeniedUntil = .now.advanced(by: .seconds(3))
+            }
             pickerPages = nil
             setWindowPicker(WindowPickerState(state: picker.state, note: picker.state == .denied ? picker.note : nil,
                                               icons: picker.icons))
@@ -1175,6 +1201,13 @@ final class StreamClient: ObservableObject {
         }
     }
 
+    private func expireWindowSelection(_ selection: WindowSelection) {
+        DispatchQueue.main.asyncAfter(deadline: selection.deadline) { [weak self] in
+            guard let self, self.windowSelection?.token == selection.token else { return }
+            self.failWindowSelection()
+        }
+    }
+
     private func reconnectForWindowSelection() -> Bool {
         guard !appInBackground, let old = session, let reason = goodbye?.reason,
               GoodbyePolicy.acceptsWindowHandoff(reason, hasSelection: windowSelection != nil) else { return false }
@@ -1184,34 +1217,67 @@ final class StreamClient: ObservableObject {
            let launchID = sessionHost {
             pending = WindowSelection(source: active, launchID: launchID, macID: macID, pin: pin)
         }
-        guard var selection = pending, !selection.reconnecting, selection.source != .none,
+        guard var selection = pending, !selection.reconnecting, .now() < selection.deadline, selection.source != .none,
               let macID = selection.macID, old.macID == macID,
               let saved = savedMac(macID), let pin = selection.pin, saved.fingerprintData == pin,
               saved.revoked != true, saved.newKey != true else { return false }
-        selection.reconnecting = true
-        let name = hostName
+        if let peerID = old.embeddedPeerID {
+            selection.handoffRoute = .embedded(peerID)
+        } else if old.route.isRemote, let candidate = old.candidate {
+            selection.handoffRoute = .remote(candidate)
+        } else if let endpoint = old.endpoint, let trust = old.home, DiscoveryPolicy.pin(trust) == .key(pin) {
+            selection.handoffRoute = .home(endpoint, name: hostName, peerToPeer: old.route == .direct)
+        } else {
+            return false
+        }
+        windowSelection = selection
+        reconnect = nil
+        if reason == Goodbye.siblingFollow { expireWindowSelection(selection) }
+        resetWindowSelectionConnection()
+        dialWindowSelection(selection)
+        return true
+    }
+
+    private func resetWindowSelectionConnection() {
         let oldConnection = connection
         connection = nil
         oldConnection?.cancel()
-        tearDown(status: "Switching window…", restartSearch: false)
-        windowSelection = selection
-        if reason == Goodbye.siblingFollow {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-                guard let self, self.windowSelection?.token == selection.token else { return }
-                self.failWindowSelection()
-            }
-        }
+        tearDown(status: "Switching window…", restartSearch: false, preserveWindowSelection: true)
+    }
 
-        if let peerID = old.embeddedPeerID, let peer = EmbeddedNetwork.shared.snapshot.peers.first(where: { $0.id == peerID && $0.online }) {
-            dialSaved(macID, why: .tap, embeddedPeer: peer)
-        } else if old.embeddedPeerID == nil, old.route.isRemote, let candidate = old.candidate {
-            dialSaved(macID, why: .tap, handoffCandidate: candidate)
-        } else if old.embeddedPeerID == nil, let endpoint = old.endpoint, let trust = old.home,
-                  DiscoveryPolicy.pin(trust) == .key(pin) {
-            connect(to: endpoint, name: name, peerToPeer: old.route == .direct, macID: macID, trust: .saved(pin: pin))
+    func retryWindowSelection() {
+        guard let selection = windowSelection, selection.reconnecting else { return }
+        resetWindowSelectionConnection()
+        scheduleWindowSelectionRetry(selection)
+    }
+
+    private func scheduleWindowSelectionRetry(_ selection: WindowSelection) {
+        // Match Galaxy's retry spacing while keeping the original pick or follow deadline.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.dialWindowSelection(selection)
         }
-        if connection == nil, remoteDial == nil { failWindowSelection() }
-        return true
+    }
+
+    private func dialWindowSelection(_ selection: WindowSelection) {
+        guard windowSelection?.token == selection.token, connection == nil, remoteDial == nil else { return }
+        guard !appInBackground, .now() < selection.deadline, let route = selection.handoffRoute,
+              let macID = selection.macID, let pin = selection.pin, let saved = savedMac(macID),
+              saved.fingerprintData == pin, saved.revoked != true, saved.newKey != true else {
+            failWindowSelection()
+            return
+        }
+        switch route {
+        case .embedded(let peerID):
+            guard saved.embeddedPeerID == peerID else { failWindowSelection(); return }
+            if let peer = EmbeddedNetwork.shared.snapshot.peers.first(where: { $0.id == peerID && $0.online }) {
+                dialSaved(macID, why: .tap, embeddedPeer: peer)
+            }
+        case .remote(let candidate):
+            dialSaved(macID, why: .tap, handoffCandidate: candidate)
+        case .home(let endpoint, let name, let peerToPeer):
+            connect(to: endpoint, name: name, peerToPeer: peerToPeer, macID: macID, trust: .saved(pin: pin))
+        }
+        if connection == nil, remoteDial == nil { scheduleWindowSelectionRetry(selection) }
     }
 
     func cancelWindowSelection() {
@@ -2513,6 +2579,7 @@ final class StreamClient: ObservableObject {
             // "Connecting to…" never stays (a wired dial's fallback counts afresh from its own dial).
             DispatchQueue.main.asyncAfter(deadline: .now() + DiscoveryPolicy.tapDialDeadline) { [weak self] in
                 guard let self, self.connection === c, !self.connected, self.reconnect == nil else { return }
+                if self.reconnectingWindow { self.retryWindowSelection(); return }
                 #if DEBUG
                 print("session: \(name) not connected in \(DiscoveryPolicy.tapDialDeadline) s (\(c.state)); giving up")
                 #endif
@@ -3281,6 +3348,7 @@ final class StreamClient: ObservableObject {
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
+        pickerDeniedUntil = nil
         windowSelection = nil
         lastAutoDesktop = .distantPast
         desktopRecheck?.cancel()           // the new connection's first list decides afresh
@@ -4217,7 +4285,16 @@ final class StreamClient: ObservableObject {
         if let released = link.release(c) { fenceEnded(c, released, why: "the direct connection closed") }
         DispatchQueue.main.async {
             guard self.connection === c else { return }   // stale callback from a connection we already replaced
-            if self.reconnectingWindow { self.failWindowSelection(); return }
+            if self.reconnectingWindow {
+                let tls = error.flatMap { RemoteTLS.status(of: $0) }
+                let tlsRefused = tls.map { $0 != errSSLClosedAbort && $0 != errSSLClosedNoNotify } ?? false
+                if self.goodbye != nil || end == .notSill || tlsRefused {
+                    self.failWindowSelection()
+                } else {
+                    self.retryWindowSelection()
+                }
+                return
+            }
             if self.hostScopedWindow {
                 if self.reconnectForWindowSelection() { return }
                 if self.session?.embeddedPeerID != nil { EmbeddedNetwork.shared.suppressAutomaticSelection() }
@@ -4273,7 +4350,7 @@ final class StreamClient: ObservableObject {
     /// Clears everything the session owned. `restartSearch` false for a remote dial whose winner
     /// never delivered its window list: the connect screen never left, and its Remote rows must not
     /// vanish for another 3 s. Main thread.
-    func tearDown(status: String, restartSearch: Bool = true) {
+    func tearDown(status: String, restartSearch: Bool = true, preserveWindowSelection: Bool = false) {
         clearMacSignIn()
         macSignInIssue = nil
         sound.sessionEnded()
@@ -4329,8 +4406,9 @@ final class StreamClient: ObservableObject {
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
+        pickerDeniedUntil = nil
         windowPickerProblem = nil
-        windowSelection = nil
+        if !preserveWindowSelection { windowSelection = nil }
         hostTerminalInput = nil
         grantedScopedField = nil
         scopedFieldInsertDeadline?.cancel()
@@ -5380,7 +5458,7 @@ final class StreamClient: ObservableObject {
                 guard self.connection === from else { return }
                 self.macSignInListChanged(signInList, from: from, why: why)
                 if let selection = self.windowSelection, selection.reconnecting {
-                    guard let macID = selection.macID, self.session?.macID == macID,
+                    guard .now() < selection.deadline, let macID = selection.macID, self.session?.macID == macID,
                           let saved = self.savedMac(macID), saved.fingerprintData == selection.pin,
                           saved.revoked != true, saved.newKey != true,
                           list.scopedWindow == true, list.launchID == selection.launchID, why == nil,
@@ -5440,11 +5518,13 @@ final class StreamClient: ObservableObject {
                 if self.lockView != view { self.lockView = view }
                 self.updateWindowPicker(list, locked: why != nil)
                 if let selection = self.windowSelection {
-                    if list.windowPicker == nil || list.windowPicker?.state == .denied {
-                        self.failWindowSelection(note: list.windowPicker?.note)
-                    } else if why != nil || list.scopedWindow != true {
+                    if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
+                                                          launchID: selection.launchID,
+                                                          currentMacID: self.session?.macID, list: list) {
                         self.windowSelection = nil
-                    } else if case .window = list.active, list.active != selection.source {
+                    } else if list.windowPicker == nil || list.windowPicker?.state == .denied {
+                        self.failWindowSelection(note: list.windowPicker?.note)
+                    } else if why != nil || list.scopedWindow != true || list.active == .desktop {
                         self.windowSelection = nil
                     }
                 }

@@ -2626,6 +2626,9 @@ struct ScopedWindowHeader: View {
 
     private func windowTabs(_ tabs: [ScopedWindowTabs.Tab]) -> some View {
         ScrollViewReader { reader in
+            let revealActiveTab = {
+                if let selected = tabs.first(where: \.selected) { reader.scrollTo(selected.id) }
+            }
             ScrollView(.horizontal) {
                 HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                     ForEach(tabs) { tab in
@@ -2650,10 +2653,9 @@ struct ScopedWindowHeader: View {
                 }
             }
             .scrollIndicators(.hidden)
-            .onChange(of: tabs, initial: true) { _, updated in
-                if let selected = updated.first(where: \.selected) {
-                    reader.scrollTo(selected.id)
-                }
+            .onChange(of: tabs, initial: true) { _, _ in revealActiveTab() }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
+                revealActiveTab()
             }
         }
         .frame(minWidth: Self.minimumTabWidth, idealWidth: Self.minimumTabWidth, maxWidth: .infinity)
@@ -2706,15 +2708,13 @@ struct ScopedWindowHeader: View {
         return Menu {
             if client.canSwitchScopedWindow {
                 Menu("Switch Window", systemImage: "macwindow.on.rectangle") {
-                    ForEach(client.windows) { window in
-                        let current = client.active == .window(window.id)
+                    ForEach(client.scopedWindowTabs.tabs) { tab in
                         Button {
-                            client.selectScopedWindow(window.id)
+                            client.selectScopedWindow(tab.id)
                         } label: {
-                            Label(window.title.isEmpty ? "Untitled Window" : window.title,
-                                  systemImage: current ? "checkmark" : "macwindow")
+                            Label(tab.title, systemImage: tab.selected ? "checkmark" : "macwindow")
                         }
-                        .disabled(current)
+                        .disabled(tab.selected)
                     }
                 }
             }
@@ -2865,7 +2865,10 @@ private struct ScopedWindowPicker: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: close)
+                    Button("Cancel") {
+                        client.closeWindowPicker()
+                        close()
+                    }
                 }
             }
             .toolbarBackground(Palette.panel, for: .navigationBar)
@@ -2877,7 +2880,7 @@ private struct ScopedWindowPicker: View {
         .onDisappear { client.closeWindowPicker() }
         .onChange(of: client.windowPicker) { previous, current in
             if previous?.offer != current?.offer { path = [] }
-            if current?.state == .ready || current?.state == .denied {
+            if current?.state == .ready || (current?.state == .denied && previous?.state != .denied) {
                 loading = false
                 requestProblem = nil
             }
@@ -3034,7 +3037,9 @@ private struct ScopedWindowPicker: View {
     private func loadApps() async {
         loading = true
         requestProblem = nil
-        guard client.requestWindowChoices() else {
+        let requested = await client.requestWindowChoices()
+        guard !Task.isCancelled else { return }
+        guard requested else {
             loading = false
             requestProblem = "The connection is busy. Try again."
             return

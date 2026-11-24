@@ -413,6 +413,21 @@ let json = String(decoding: try! JSONEncoder().encode(list), as: UTF8.self)
 precondition(json.contains(#""windowPicker":{"#) && json.contains(#""state":"ready""#) && json.contains(#""pageCount":1"#))
 print("Window picker: no per-choice confirmation for a paired session, no picker for an unknown, unpaired, revoked or locked one, fixed pages of one snapshot, grouped app-instance catalog, per-key spacing and cooldown across reconnects, tickets voided by Stop and revocation during pending awaits, terminal denied with a note, bounded expiry, same-key same-route handoff, privacy-safe labels.")
 
+// A sibling publication completes a first pick, while a pick from an active window still
+// owns its pending handoff. A waiting pick cannot carry into a different host launch.
+var arrived = WindowList(macName: "Mac", windows: [], active: .window(2))
+arrived.scopedWindow = true
+arrived.launchID = "launch-a"
+func endsChoice(from source: StreamSource, launch: String = "launch-a", list: WindowList) -> Bool {
+    WindowPickerState.endsWaitingChoice(source: source, macID: "mac-a", launchID: launch,
+                                       currentMacID: "mac-a", list: list)
+}
+precondition(!endsChoice(from: .window(1), list: arrived) && endsChoice(from: .none, list: arrived))
+var restarted = arrived
+restarted.active = .none
+restarted.launchID = "launch-b"
+precondition(endsChoice(from: .none, list: restarted))
+
 // Denial cooldown is its own clock. A request inside it is ignored and the note stays. The next lookup is
 // accepted at exactly the cooldown, after spacing has already elapsed. This broker is not the one above.
 var cooled = WindowPickerBroker()

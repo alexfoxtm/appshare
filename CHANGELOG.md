@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **iPad:** Choose App keeps your selection while the shared app follows another window and waits out
+  the Mac’s cooldown before reloading. Window changes can recover from a brief connection drop.
+  Switch Window uses the same titles as the tabs, and the active tab scrolls into view when the header resizes.
+
 - **Galaxy and iPad:** Choose App opens a running Mac menu bar app such as Tailscale on the first try more reliably.
   It waits for the app's window after reopening it and after using its menu bar item. If a selected window moves
   during setup, AppShare retries sharing that exact window once.
