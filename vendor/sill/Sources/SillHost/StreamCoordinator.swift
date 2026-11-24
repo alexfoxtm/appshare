@@ -648,6 +648,7 @@ package final class StreamCoordinator {
         // screen, docs/pointer-visibility-plan.md Q10), the stage its warp home.
         server.pointerWatch = pointer
         injector.watch = pointer
+        injector.onForeignPointer = { [weak self] in self?.scopedShare?.actions?.dropWheel() }
         injector.dryRun = synthetic
         injector.testLog = synthetic && inputLog.on
         // A held key repeats (KeyRepeat) only while its device is heard from: a network can hold the
@@ -4870,6 +4871,9 @@ extension StreamCoordinator {
             if let match {
                 let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
                                               launched: share.launched, frame: share.frame)
+                actions.postWheelEvents = !synthetic
+                actions.pointerWatch = self.pointer
+                share.actions?.releaseWheel(why: "replaced")
                 share.actions = actions
                 actions.fieldEditor?.onSelectionChange = { [weak self, weak share] in
                     guard let self, let share, self.scopedShare === share,
@@ -4890,7 +4894,9 @@ extension StreamCoordinator {
                 // Claude's sidebar divider, dragged live (kind 205): offered for the exact Claude app only.
                 if share.process.bundleIdentifier == ScopedDividerDriver.claudeBundleID {
                     share.divider = ScopedDividerDriver(window: match, pid: pid, windowID: share.window.windowID,
-                                                        frame: share.frame)
+                                                        frame: share.frame, beforePointer: { [weak share] in
+                        share?.actions?.dropWheel(why: "divider")
+                    })
                 }
             } else {
                 controlNote = AXIsProcessTrusted()
@@ -5080,6 +5086,7 @@ extension StreamCoordinator {
         share.backgroundPaused = true
         server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
+        share.actions?.releaseWheel(why: "stop")
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
@@ -5212,6 +5219,9 @@ extension StreamCoordinator {
     private func stopScopedShare(windowSwitch: Bool, keepConnection: Bool = false, preserveOnScreenLock: Bool = false,
                                  keepFittedFrame: Bool = false) {
         guard let share = scopedShare else { return }
+        // Lock, privacy, disconnect, and a replacement all come through here. The wheel closes even
+        // when the share may no longer act.
+        share.actions?.releaseWheel(why: "stop")
         let id = share.publication.recipient
         let retain = preserveOnScreenLock && connections[id] === share.connection && share.connection.state == .ready
             && !revoked.contains(id) && routes[id]?.encrypted == true && sessionPaired(id)
@@ -5725,6 +5735,15 @@ extension StreamCoordinator {
             && share.connection.state == .ready && !share.refitting && share.liveBounds() == share.frame
     }
 
+    /// The gate a wheel post and its later restore read. The share is captured weakly: a watchdog may run after it
+    /// has gone.
+    private func scopedActionAllowed(_ share: ScopedWindowShare) -> () -> Bool {
+        { [weak self, weak share] in
+            guard let self, let share else { return false }
+            return self.allowsScopedAX(share)
+        }
+    }
+
     // MARK: AppShare: the shared window fitted to its recipient (`Viewport.fitSharedWindow`)
 
     /// A paired session's kind 9, waiting or active. Refused whole as anywhere (ViewportBounds). One that asks for
@@ -5964,6 +5983,7 @@ extension StreamCoordinator {
     /// watch holds its judgement while the bounds move; the picture and its input use the size read back.
     private func refitScopedShare(_ share: ScopedWindowShare) {
         guard let element = share.fitElement else { return }   // no exact match: the window stays as it is
+        share.actions?.releaseWheel(why: "refit")
         if share.refitting { share.refitAgain = true; return }
         share.refitting = true
         share.divider?.abortStroke()
@@ -6004,6 +6024,7 @@ extension StreamCoordinator {
     /// the window past its fitted width). Settle its new bounds, rebind input coordinates and
     /// restart capture when the size changed, without dropping the share.
     private func rebindScopedBounds(_ share: ScopedWindowShare) {
+        share.actions?.releaseWheel(why: "refit")
         if share.refitting { return }
         share.refitting = true
         share.divider?.abortStroke()
@@ -6198,10 +6219,7 @@ extension StreamCoordinator {
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }
-                share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: { [weak self, weak share] in
-                    guard let self, let share else { return false }
-                    return self.allowsScopedAX(share)
-                })
+                share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: scopedActionAllowed(share))
             case .scrollGesture(let phase, _, _):
                 share.actions?.scrollBoundary(phase)
             case .pointer, .scroll:
@@ -6488,6 +6506,7 @@ extension StreamCoordinator {
                             try? await Task.sleep(for: .milliseconds(55))
                         }
                         guard stillOn() else { return false }
+                        share.actions?.releaseWheel(why: "refit")
                         share.refitting = true
                         holdingITermFit = true
                         guard share.iTermFitFrame != nil else { return true }

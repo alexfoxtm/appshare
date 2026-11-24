@@ -50,6 +50,9 @@ final class InputInjector {
     /// after it was read, when the arrival's settle is long over. Keys and text note nothing: they
     /// do not move the pointer.
     var watch: PointerWatch?
+    /// A full-desktop pointer, scroll, or scroll gesture is about to post. A one-window wheel that
+    /// still has the cursor parked lets go without warping it home.
+    var onForeignPointer: () -> Void = {}
     /// A synthetic host (the plan's Q10): every event that would be posted is counted (`in.dry`,
     /// one per post: a pointer or scroll event one, a typed character or a Return two) and none
     /// reaches the Mac, since the test pattern is not the screen; the per-type counters stay at
@@ -139,6 +142,9 @@ final class InputInjector {
     /// was posted.
     private func post(_ event: CGEvent) -> Bool {
         if Self.isKeyboard(event.type) { lastKeyFlags = event.flags.rawValue & (KeyStrokes.capsLock | Self.modifierBits) }
+        // Every full-desktop pointer or scroll post, including the watchdog's closing wheel, drops a
+        // parked horizontal wheel here. Keys do not move that pointer. A dry run still drops it.
+        if ScopedWheelScroll.isForeignPointer(event.type) { onForeignPointer() }
         if dryRun {
             if testLog { logTest(event) }
             Stats.shared.bump("in.dry")

@@ -9,6 +9,10 @@ import StreamProtocol
 /// enter this adapter. A web popup that ignores `AXPress` is the exception: one foreground-verified
 /// left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
 /// session tap only after the shared window is frontmost, focused, and uncovered.
+///
+/// A horizontal scroll with no bar and no page action is the other exception, and only when the
+/// hit is web content: a phase-less pixel wheel (`ScopedWheelScroll`). The vertical axis stays on
+/// the scroll bar, the page action, or `AXScrollToVisible`. Native apps never move the pointer.
 @MainActor
 final class ScopedAXActions {
     private let window: AXUIElement
@@ -25,6 +29,16 @@ final class ScopedAXActions {
     private var pendingPopupRetry: Task<Void, Never>?
     private var openPopup: (trigger: AXUIElement, state: ScopedPopupClick.OpenPopup)?
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
+    /// A synthetic host (`--synthetic`) posts no wheel and does not move the pointer. A real host does, after the gate.
+    var postWheelEvents = true
+    weak var pointerWatch: PointerWatch?
+    private let wheelSource: CGEventSource? = {
+        let source = CGEventSource(stateID: .hidSystemState)
+        source?.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
+        return source
+    }()
+    private var wheel = ScopedWheelSession()
+    private var wheelTask: Task<Void, Never>?
 
     init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
         self.window = window
@@ -326,6 +340,8 @@ final class ScopedAXActions {
             return refusal
         }
         guard allowsAction() else { return .denied }
+        // The gates passed. The click is about to move the pointer. Leave a parked wheel where it is.
+        dropWheel(why: "click")
         let role = access.readString(target, kAXRoleAttribute) ?? "?"
         let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point)
@@ -438,10 +454,15 @@ final class ScopedAXActions {
     private var horizontalTarget: ScrollTarget?
     private var verticalTarget: ScrollTarget?
     private var verifiedAt: TimeInterval = 0
+    /// Horizontal target search for the current stroke. Unresolved does not mean "no bar".
+    private var wheelSearch = ScopedWheelSearch()
 
     /// A stroke's boundary from the device: `began` makes the next delta hit-test again under its anchor;
     /// `momentumEnded` ends the stroke. `ended` keeps it for the inertia that may follow.
+    /// `began` also puts a parked wheel back. The restore timer covers a quiet lease, so `ended`
+    /// does not. An idle call builds no wheel IO.
     func scrollBoundary(_ phase: ScrollPhase) {
+        if phase == .began { releaseWheel(why: "began") }
         if phase == .began || phase == .momentumEnded { endStroke() }
     }
 
@@ -451,6 +472,25 @@ final class ScopedAXActions {
         stroke = nil
         horizontalTarget = nil
         verticalTarget = nil
+        wheel.endGesture()
+        wheelSearch.begin()
+    }
+
+    /// Stop, disconnect, refit, or a share replacement. Restores the pointer when it is still parked.
+    /// Idle calls allocate nothing.
+    func releaseWheel(why: String = "stop") {
+        guard wheel.hasLease else { return }
+        wheel.release(why: why, io: makeWheelIO())
+        armWheel()
+    }
+
+    /// A click, a divider drag, or a full-desktop pointer or scroll post is about to move the pointer.
+    /// Leave it where it is. Idle calls allocate nothing.
+    func dropWheel(why: String = "foreign") {
+        guard wheel.hasLease else { return }
+        wheel.drop(why: why, io: makeWheelIO())
+        wheelTask?.cancel()
+        wheelTask = nil
     }
 
     /// One continuous delta: the content under the stroke's anchor moves `dx`, `dy` of the frame, natural sign, through
@@ -465,6 +505,11 @@ final class ScopedAXActions {
             endStroke()
             stroke = ScopedScroll.Stroke(x: x, y: y, frame: frame, last: now)
             resolveTargets(x: x, y: y, access: access)
+            verifiedAt = now
+        } else if wheelSearch.takeRetry(dx: dx, dy: dy) {
+            // One horizontal-only retry for this stroke. A vertical-dominant packet does not take it,
+            // and a timeout here leaves the vertical target that the first search already found.
+            resolveHorizontal(x: x, y: y, access: access)
             verifiedAt = now
         } else if now - verifiedAt >= Self.reverify {
             // A view replaced mid-stroke: its element no longer reaches the window, and the stroke stops acting.
@@ -488,21 +533,45 @@ final class ScopedAXActions {
                  access: access, allowsAction: allowsAction)
         }
         stroke = current
+        if postWheelEvents, let reason = ScopedWheelScroll.searchSkip(dx: dx, dy: dy, search: wheelSearch.result,
+                                                                       native: wheel.blocksWheel) {
+            wheel.noteSkip(reason, now: now) { print($0) }
+        }
+        guard postWheelEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
+                                                              native: wheel.blocksWheel) else { return }
+        let anchor = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
+        wheelAllows = allowsAction
+        wheel.horizontal(points: dx * frame.width, anchor: anchor, windowID: windowID, io: makeWheelIO())
+        armWheel()
     }
 
     /// The anchor's hit, its path to the window, and per axis the nearest ancestor that can move content that way.
+    /// A search that runs out of time leaves horizontal unresolved and is retried on the next horizontal delta.
+    /// A completed path with no `AXWebArea` is native for the rest of this stroke, so the wheel does not probe it.
     private func resolveTargets(x: Double, y: Double, access: ScopedAXAccess) {
+        horizontalTarget = nil
+        verticalTarget = nil
+        wheelSearch.begin()
         var hit: AXUIElement?
-        guard access.prepare(app),
-              AXUIElementCopyElementAtPosition(app, Float(frame.minX + x * frame.width),
-                                               Float(frame.minY + y * frame.height), &hit) == .success,
-              let hit, let path = access.path(from: hit, through: window, pid: pid) else { return }
-        for candidate in path.dropLast() {
-            guard access.hasTime, verticalTarget == nil || horizontalTarget == nil else { return }
-            if verticalTarget == nil { verticalTarget = target(in: candidate, vertical: true, access: access) }
-            if horizontalTarget == nil { horizontalTarget = target(in: candidate, vertical: false, access: access) }
+        guard access.prepare(app) else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
         }
-        // No scroll bar and no page action anywhere on the path (Chromium, Electron): reveal content out of view.
+        guard AXUIElementCopyElementAtPosition(app, Float(frame.minX + x * frame.width),
+                                               Float(frame.minY + y * frame.height), &hit) == .success,
+              let hit else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
+        }
+        let web = ScopedAXAccess.WebSeen()
+        guard let path = access.path(from: hit, through: window, pid: pid, web: web) else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
+        }
+        // Snapshot before `target` walks other paths. Those reads must not change this answer.
+        let sawWeb = web.saw
+        let horizontal = walkHorizontal(path, access: access, vertical: true)
+        finishHorizontal(horizontal, sawWeb: sawWeb, access: access)
         if verticalTarget == nil, access.hasTime,
            let scroller = ScopedRevealScroller(path: path, window: window, pid: pid, anchorX: frame.minX + x * frame.width, anchorY: frame.minY + y * frame.height,
                                                windowFrame: frame, access: access) {
@@ -510,27 +579,102 @@ final class ScopedAXActions {
         }
     }
 
+    /// The horizontal search alone. The vertical target this stroke already found stays.
+    private func resolveHorizontal(x: Double, y: Double, access: ScopedAXAccess) {
+        let vertical = verticalTarget
+        defer { verticalTarget = vertical }
+        guard access.prepare(app) else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
+        }
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(frame.minX + x * frame.width),
+                                               Float(frame.minY + y * frame.height), &hit) == .success,
+              let hit else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
+        }
+        let web = ScopedAXAccess.WebSeen()
+        guard let path = access.path(from: hit, through: window, pid: pid, web: web) else {
+            if !access.hasTime { wheelSearch.timedOut() }
+            return
+        }
+        let horizontal = walkHorizontal(path, access: access, vertical: false)
+        finishHorizontal(horizontal, sawWeb: web.saw, access: access)
+    }
+
+    /// Vertical is read only on the first search. A failed horizontal read is remembered and the walk
+    /// goes on outward, as `7a997e2b` did: an outer bar is still the target, and with none the search
+    /// is indeterminate. A read that fails after the budget ran out leaves it unresolved.
+    private func walkHorizontal(_ path: [AXUIElement], access: ScopedAXAccess, vertical: Bool) -> ScopedWheelSearch.WalkOutcome<ScrollTarget> {
+        let outcome = ScopedWheelSearch.walkTargets(
+            path,
+            vertical: vertical,
+            hasTime: { access.hasTime },
+            readVertical: { target(in: $0, vertical: true, access: access) },
+            readHorizontal: { readHorizontal(in: $0, access: access) }
+        )
+        if vertical { verticalTarget = outcome.vertical }
+        horizontalTarget = outcome.horizontal
+        return outcome
+    }
+
+    private func finishHorizontal(_ walk: ScopedWheelSearch.WalkOutcome<ScrollTarget>, sawWeb: Bool, access: ScopedAXAccess) {
+        if !sawWeb { wheel.rememberNative() }
+        wheelSearch.finishWalk(walk, hasTime: access.hasTime)
+    }
+
+    /// The horizontal bar, then the page action, as `target(in:vertical:)` reads them. A failed bar read
+    /// still reads the page action, as `7a997e2b` did, and reports the failure with it.
+    private func readHorizontal(in area: AXUIElement, access: ScopedAXAccess) -> ScopedWheelSearch.HorizontalHit<ScrollTarget> {
+        var bar = ScopedWheelSearch.Read.missing
+        switch access.copyElement(area, kAXHorizontalScrollBarAttribute as String) {
+        case .failed:
+            bar = .failed
+        case .value(let element):
+            if access.path(from: element, through: area, pid: pid) != nil, access.isScrollBar(element) {
+                return .init(target: barTarget(element, in: area, vertical: false, access: access), bar: .found, actions: .missing)
+            }
+        case .missing:
+            break
+        }
+        switch access.copyActionNames(area) {
+        case .failed:
+            return .init(target: nil, bar: bar, actions: .failed)
+        case .missing:
+            return .init(target: nil, bar: bar, actions: .missing)
+        case .value(let names):
+            guard names.contains("AXScrollRightByPage") else { return .init(target: nil, bar: bar, actions: .missing) }
+            return .init(target: .page(area: area), bar: bar, actions: .found)
+        }
+    }
+
     private func target(in area: AXUIElement, vertical: Bool, access: ScopedAXAccess) -> ScrollTarget? {
         let attribute = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
         if let bar = access.element(area, attribute), access.path(from: bar, through: area, pid: pid) != nil,
            access.isScrollBar(bar) {
-            guard let visible = access.size(of: area) else { return .step(bar: bar) }
-            let shown = vertical ? visible.height : visible.width
-            let whole: CGFloat
-            if let contents = access.firstContents(of: area), access.path(from: contents, through: area, pid: pid) != nil,
-               let document = access.size(of: contents), (vertical ? document.height : document.width) > shown {
-                whole = vertical ? document.height : document.width
-            } else if let ratio = access.scrollThumbRatio(bar, vertical: vertical) {
-                whole = shown / ratio
-            } else {
-                return .step(bar: bar)
-            }
-            // A known extent with nothing to scroll this way: the next area out may scroll.
-            guard ScopedScroll.valueStep(contentPoints: 1, visible: shown, document: whole) != nil else { return nil }
-            return .proportional(bar: bar, visible: shown, document: whole)
+            return barTarget(bar, in: area, vertical: vertical, access: access)
         }
         let probe = vertical ? "AXScrollDownByPage" : "AXScrollRightByPage"
         return access.supports(probe, on: area) ? .page(area: area) : nil
+    }
+
+    /// A scroll bar that cannot move this axis is nil, so the next area out may scroll.
+    /// The horizontal walk uses the same rule and does not treat that nil as a failed read.
+    private func barTarget(_ bar: AXUIElement, in area: AXUIElement, vertical: Bool, access: ScopedAXAccess) -> ScrollTarget? {
+        guard let visible = access.size(of: area) else { return .step(bar: bar) }
+        let shown = vertical ? visible.height : visible.width
+        let whole: CGFloat
+        if let contents = access.firstContents(of: area), access.path(from: contents, through: area, pid: pid) != nil,
+           let document = access.size(of: contents), (vertical ? document.height : document.width) > shown {
+            whole = vertical ? document.height : document.width
+        } else if let ratio = access.scrollThumbRatio(bar, vertical: vertical) {
+            whole = shown / ratio
+        } else {
+            return .step(bar: bar)
+        }
+        guard ScopedScroll.valueStep(contentPoints: 1, visible: shown, document: whole) != nil else { return nil }
+        return .proportional(bar: bar, visible: shown, document: whole)
     }
 
     private func move(_ target: ScrollTarget, axis: inout ScopedScroll.Axis, fraction: Double, extent: Double,
@@ -551,6 +695,76 @@ final class ScopedAXActions {
             scroller.move(fraction: fraction, extent: extent, allowsAction: allowsAction)
         }
     }
+
+    // MARK: Horizontal wheel
+
+    /// The share's grant, re-read inside the gate. Empty until a wheel packet sets it.
+    private var wheelAllows: () -> Bool = { false }
+
+    private func armWheel() {
+        wheelTask?.cancel()
+        wheelTask = nil
+        switch wheel.arm(now: ProcessInfo.processInfo.systemUptime) {
+        case .none:
+            return
+        case .due:
+            wheel.service(io: makeWheelIO())
+            armWheel()
+        case .sleep(let delay):
+            wheelTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.wheel.service(io: self.makeWheelIO())
+                self.armWheel()
+            }
+        }
+    }
+
+    private func makeWheelIO() -> ScopedWheelIO {
+        let io = ScopedWheelIO()
+        io.now = { ProcessInfo.processInfo.systemUptime }
+        io.pointer = { ScopedWheelPoster.pointerLocation() }
+        io.buttonsDown = { ScopedWheelHit.buttonsDown() }
+        io.snapshot = { [weak self] in
+            guard let self else { return .init(windows: [], liveFrame: nil) }
+            return ScopedWheelHit.snapshot(windowID: self.windowID, pid: self.pid)
+        }
+        io.displays = { ScopedWheelHit.displayFrames() }
+        io.grantedFrame = { [weak self] in self?.frame ?? .null }
+        io.grant = { [weak self] in
+            guard let self else { return false }
+            return self.wheelAllows() && self.wheelGrant()
+        }
+        io.localIdle = { cursor in ScopedWheelHit.localIdle(cursor: cursor) }
+        io.secureInput = { IsSecureEventInputEnabled() }
+        io.postAccess = { CGPreflightPostEventAccess() }
+        io.probeHit = { [weak self] point in
+            guard let self else { return .indeterminate }
+            return ScopedWheelHit.probe(at: point, pid: self.pid, window: self.window)
+        }
+        io.warp = { [weak self] point in
+            guard let self else { return false }
+            self.pointerWatch?.sillMoved(to: point)
+            return ScopedWheelPoster.warp(to: point, source: self.wheelSource)
+        }
+        io.post = { [weak self] wheel, at in
+            guard let self else { return false }
+            return ScopedWheelPoster.post(wheel, at: at, windowID: self.windowID, source: self.wheelSource)
+        }
+        io.log = { print($0) }
+        io.measure = { body in
+            let started = Date()
+            body()
+            return Date().timeIntervalSince(started) * 1000
+        }
+        return io
+    }
+
+    /// The process we placed is still the one the share was granted. The live frame is the gate's own read.
+    private func wheelGrant() -> Bool {
+        guard let running = NSRunningApplication(processIdentifier: pid), launched.matches(running) else { return false }
+        return AXIsProcessTrusted()
+    }
 }
 
 /// One time budget for the complete pointer action. Set a short timeout on the exact element
@@ -566,21 +780,27 @@ struct ScopedAXAccess {
         return AXUIElementSetMessagingTimeout(element, Float(min(0.025, remaining))) == .success
     }
 
-    func path(from leaf: AXUIElement, through root: AXUIElement, pid: pid_t) -> [AXUIElement]? {
+    /// Set when a path read already copied an `AXWebArea` role. The wheel uses it and does not read the role again.
+    final class WebSeen {
+        var saw = false
+    }
+
+    func path(from leaf: AXUIElement, through root: AXUIElement, pid: pid_t, web: WebSeen? = nil) -> [AXUIElement]? {
         ScopedAXPath.resolve(from: leaf, through: root, withinBudget: { hasTime }, allowed: { node in
             var owner: pid_t = 0
             return prepare(node) && AXUIElementGetPid(node, &owner) == .success && owner == pid
-                && Self.unprotected(node, prepare: prepare)
+                && Self.unprotected(node, prepare: prepare, web: web)
         }, parent: { element($0, kAXParentAttribute) })
     }
 
-    static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+    static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil) -> Bool {
         for attribute in [kAXRoleAttribute, kAXSubroleAttribute] {
             guard prepare(element) else { return false }
             var value: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
             if attribute == kAXSubroleAttribute, result == .attributeUnsupported || result == .noValue { continue }
             guard result == .success, let name = value as? String else { return false }
+            if name == "AXWebArea" { web?.saw = true }
             if ScopedPopupClick.roleIsProtected(name, subrole: nil, protectedContent: nil) { return false }
         }
         guard prepare(element) else { return false }
@@ -595,6 +815,33 @@ struct ScopedAXAccess {
     func element(_ node: AXUIElement, _ attribute: String) -> AXUIElement? {
         guard let value = read(node, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return unsafeBitCast(value, to: AXUIElement.self)
+    }
+
+    /// A horizontal bar or action-name read. `missing` is a completed empty answer. `failed` is an
+    /// error or a timeout, and must not be treated as "no bar". The walk counts it as a failed read
+    /// only while the search budget remains; past the budget it is the search timing out.
+    enum Fetch<Value> {
+        case value(Value)
+        case missing
+        case failed
+    }
+
+    func copyElement(_ node: AXUIElement, _ attribute: String) -> Fetch<AXUIElement> {
+        guard prepare(node) else { return .failed }
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(node, attribute as CFString, &value)
+        if result == .attributeUnsupported || result == .noValue { return .missing }
+        guard result == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .failed }
+        return .value(unsafeBitCast(value, to: AXUIElement.self))
+    }
+
+    func copyActionNames(_ node: AXUIElement) -> Fetch<[String]> {
+        guard prepare(node) else { return .failed }
+        var names: CFArray?
+        let result = AXUIElementCopyActionNames(node, &names)
+        if result == .attributeUnsupported || result == .noValue { return .missing }
+        guard result == .success, let names = names as? [String] else { return .failed }
+        return .value(names)
     }
 
     static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {

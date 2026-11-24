@@ -63,9 +63,12 @@ final class ScopedDividerDriver {
     private var strokeBegan: TimeInterval = 0
     private var strokeAllows: (() -> Bool)?
     private var watchdog: Task<Void, Never>?
+    /// Runs after the drag's gate and immediately before a pointer warp or post. Default does nothing.
+    private let beforePointer: () -> Void
 
     init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, frame: CGRect,
-         sink: ScopedDividerMouseSink? = nil, environment: ScopedDividerEnvironment? = nil) {
+         sink: ScopedDividerMouseSink? = nil, environment: ScopedDividerEnvironment? = nil,
+         beforePointer: @escaping () -> Void = {}) {
         self.window = window
         self.pid = pid
         self.frame = frame
@@ -74,6 +77,7 @@ final class ScopedDividerDriver {
         self.app = app
         self.sink = sink ?? LiveDividerSink(pid: pid, windowID: windowID)
         self.environment = environment ?? LiveDividerEnvironment(pid: pid, windowID: windowID)
+        self.beforePointer = beforePointer
         pinned = false
     }
 
@@ -81,7 +85,7 @@ final class ScopedDividerDriver {
     /// in its own window, its mouse sink, and optionally its environment. Nil for geometry that does not verify.
     init?(fixtureWindow window: AXUIElement, pid: pid_t, windowID: CGWindowID, splitter: AXUIElement,
           validated geometry: ScopedDividerRules.Geometry, sink: ScopedDividerMouseSink,
-          environment: ScopedDividerEnvironment? = nil) {
+          environment: ScopedDividerEnvironment? = nil, beforePointer: @escaping () -> Void = {}) {
         guard ScopedDividerRules.verified(geometry) else { return nil }
         self.window = window
         self.pid = pid
@@ -89,6 +93,7 @@ final class ScopedDividerDriver {
         self.app = AXUIElementCreateApplication(pid)
         self.sink = sink
         self.environment = environment ?? LiveDividerEnvironment(pid: pid, windowID: windowID)
+        self.beforePointer = beforePointer
         pinned = true
         self.splitter = splitter
         publish(geometry, now: ProcessInfo.processInfo.systemUptime)
@@ -279,16 +284,19 @@ final class ScopedDividerDriver {
             switch step {
             case .down(let point):
                 guard holds(), let splitter, environment.hits(point, splitter: splitter) else { return abortStroke() }
+                beforePointer()
                 sink.warp(to: point)
                 sink.post(step)
                 held = point
             case .drag(let point):
                 guard held != nil, holds(), let last = held, environment.pointer(at: last) else { return abortStroke() }
+                beforePointer()
                 sink.warp(to: point)
                 sink.post(step)
                 held = point
             case .up(let point):
                 guard held != nil else { continue }
+                beforePointer()
                 sink.post(.up(point))
                 held = nil
             }
@@ -306,6 +314,7 @@ final class ScopedDividerDriver {
     func abortStroke() {
         _ = stroke.abort(restore: false)
         if let point = held {
+            beforePointer()
             sink.post(.up(point))
             held = nil
         }

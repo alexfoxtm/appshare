@@ -276,6 +276,42 @@ enum ScopedPopupClick {
     }
 }
 
+/// The popup click shares the HID idle clock with the user's mouse. A mouse event dated inside
+/// the click window is ours only while the cursor is still on the click. In that case the
+/// user's pre-click time stands for the mouse class.
+enum AppShareOwnHID {
+    struct Click: Equatable {
+        var userMouseAt: TimeInterval
+        var t0: TimeInterval
+        var t1: TimeInterval
+        var point: CGPoint
+    }
+
+    private(set) static var click: Click?
+
+    static func userMouseTime(age: TimeInterval, now: TimeInterval) -> TimeInterval {
+        guard age.isFinite, now.isFinite else { return -.infinity }
+        return now - age
+    }
+
+    static func record(userMouseAt: TimeInterval, from t0: TimeInterval, to t1: TimeInterval, at point: CGPoint) {
+        click = Click(userMouseAt: userMouseAt, t0: t0, t1: t1, point: point)
+    }
+
+    /// The mouse-class age, with this click taken out when the cursor has not left its point. While the
+    /// wheel holds the pointer parked, `cursor` is that lease's home: the warp moved it, not the user.
+    static func adjust(mouseAge: TimeInterval, now: TimeInterval, cursor: CGPoint?) -> TimeInterval {
+        guard let click, mouseAge.isFinite, now.isFinite else { return mouseAge }
+        let dated = now - mouseAge
+        guard dated >= click.t0, dated <= click.t1 + ScopedWheelScroll.clickSlack,
+              let cursor, ScopedWheelScroll.near(cursor, click.point, slop: ScopedWheelScroll.anchorSlop)
+        else { return mouseAge }
+        let userAge = now - click.userMouseAt
+        guard userAge.isFinite, userAge >= 0 else { return mouseAge }
+        return userAge
+    }
+}
+
 /// Posts a real HID-level left click at `point` after `ScopedAXActions.pointerClick` has proved
 /// all 12 security gates (frontmost app, focused window, strictly inside window, uncovered by any
 /// other window, system-wide AX hit matches `pid`, unprotected target inside `window`).
@@ -287,6 +323,11 @@ enum ScopedPopupClick {
 enum ScopedPopupClickPoster {
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let userMouseAt = AppShareOwnHID.userMouseTime(age: ScopedWheelScroll.mouseAge(age: { type in
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        }, now: t0, cursor: CGEvent(source: nil)?.location), now: t0)
+        defer { AppShareOwnHID.record(userMouseAt: userMouseAt, from: t0, to: ProcessInfo.processInfo.systemUptime, at: point) }
         let source = CGEventSource(stateID: .hidSystemState)
         source?.localEventsSuppressionInterval = 0
         func send(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> Bool {

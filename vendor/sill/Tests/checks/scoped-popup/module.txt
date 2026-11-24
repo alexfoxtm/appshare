@@ -1,1 +1,2 @@
 Sources/SillHost/ScopedPopupClick.swift
+Sources/SillHost/ScopedWheelScroll.swift

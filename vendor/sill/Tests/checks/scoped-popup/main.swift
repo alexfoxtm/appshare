@@ -252,5 +252,12 @@ check(actions.contains("inOpenPopup"), "ScopedAXActions tracks open web popup st
 check(actions.contains("ancestors=\\(trail"), "ax.press logs ancestor summary")
 check(actions.components(separatedBy: "ScopedPopupClickPoster.click").count == 2,
       "ScopedPopupClickPoster.click is called from a single gated site")
+let posterSrc = try! String(contentsOfFile: "Sources/SillHost/ScopedPopupClick.swift", encoding: .utf8)
+let commentAt = posterSrc.range(of: "Posts a real HID-level left click")
+let posterAt = posterSrc.range(of: "enum ScopedPopupClickPoster")
+let hidAt = posterSrc.range(of: "enum AppShareOwnHID")
+check(commentAt != nil && posterAt != nil && hidAt != nil
+      && commentAt!.lowerBound > hidAt!.upperBound && commentAt!.upperBound <= posterAt!.lowerBound,
+      "the poster doc comment sits on ScopedPopupClickPoster")
 
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")
