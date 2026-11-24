@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Darwin
 import Foundation
 import StreamProtocol
@@ -16,6 +17,48 @@ func window(id: String, active: String = session, tiled: String = session) -> Da
     let window = Proto.bytes(1, tab) + field(2, id) + field(5, "5")
     return Proto.bytes(1, window)
 }
+
+func windowReply(_ entries: [NSAppleEventDescriptor], error: Int32? = nil) -> NSAppleEventDescriptor {
+    let reply = NSAppleEventDescriptor(eventClass: kAECoreSuite, eventID: kAEGetData,
+                                       targetDescriptor: .null(), returnID: AEReturnID(kAutoGenerateReturnID),
+                                       transactionID: AETransactionID(kAnyTransactionID))
+    let list = NSAppleEventDescriptor.list()
+    for (index, entry) in entries.enumerated() { list.insert(entry, at: index + 1) }
+    reply.setParam(list, forKeyword: keyDirectObject)
+    if let error { reply.setParam(.init(int32: error), forKeyword: keyErrorNumber) }
+    return reply
+}
+
+func resolve(_ reply: NSAppleEventDescriptor?, secureInput: Bool = false, binding: String? = "session") -> ITermBinding<String> {
+    ITermBinding.classify(windowID: 42, terminalWindowIDs: ITermLocalAPI.terminalWindowIDs(from: reply),
+                          secureInput: { secureInput }) { binding }
+}
+
+func unavailable(_ result: ITermBinding<String>) -> Bool {
+    if case .unavailable = result { return true }
+    return false
+}
+
+let idSpecifier = ITermLocalAPI.terminalWindowIDsSpecifier()
+precondition(idSpecifier?.descriptorType == typeObjectSpecifier)
+let idRecord = idSpecifier?.coerce(toDescriptorType: typeAERecord)
+let windowsRecord = idRecord?.paramDescriptor(forKeyword: AEKeyword(keyAEContainer))?.coerce(toDescriptorType: typeAERecord)
+let ordinal = windowsRecord?.paramDescriptor(forKeyword: AEKeyword(keyAEKeyData))
+precondition(ordinal?.descriptorType == typeAbsoluteOrdinal, "the window list uses the all-windows ordinal")
+let terminalWindows = windowReply([.init(int32: 42)])
+let nonTerminalWindows = windowReply([.init(int32: 7)])
+precondition(unavailable(resolve(nil)), "API failure or a thrown AppleEvent leaves the window kind unknown")
+for error in [errAETimeout, errAEEventNotPermitted] {
+    precondition(unavailable(resolve(windowReply([.init(int32: 7)], error: Int32(error)))))
+}
+precondition(unavailable(resolve(windowReply([.init(string: "42")]))), "malformed IDs leave the window kind unknown")
+precondition(unavailable(resolve(terminalWindows, secureInput: true)))
+precondition(unavailable(resolve(terminalWindows, binding: nil)))
+precondition(resolve(terminalWindows).input == "session")
+if case .nonTerminalWindow = resolve(nonTerminalWindows, secureInput: true) {} else {
+    preconditionFailure("a successful list proves the window kind before the Secure Input gate")
+}
+print("iTerm binding classification and request: 10 checks, 0 failed")
 
 let printed = "é العربية 👩🏾‍💻 ; % \" \\"
 precondition(ITermSessionInput.terminalInput(.text(printed)) == printed)

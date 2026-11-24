@@ -554,12 +554,6 @@ struct ScopedGrantPreflight {
         if !replacing { publish(note) }
     }
 
-    // An existing terminal route survives a failed binding to a verified terminal. Without a
-    // verified session in the target, a sibling can still use the ordinary scoped pointer path.
-    static func terminalFailureBlocksGrant(askPermission: Bool, hadTerminalInput: Bool, provenTerminal: Bool) -> Bool {
-        askPermission || (hadTerminalInput && provenTerminal)
-    }
-
     func commit(if ready: Bool, retire: () -> Void) -> Bool {
         guard ready else { return false }
         retire()

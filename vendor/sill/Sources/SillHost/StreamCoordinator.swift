@@ -4679,6 +4679,7 @@ extension StreamCoordinator {
                                     restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
                                                 defaultInputFromPicker: Bool)? = nil,
                                     validateReplacement: () -> Bool = { true },
+                                    terminalPreflightRefused: () -> Void = {},
                                     stillWanted: @escaping () -> Bool) async -> Bool {
         let grantLock = lockGate.snapshot
         func wanted() -> Bool {
@@ -4850,6 +4851,7 @@ extension StreamCoordinator {
             share.terminalRequested = true
             let connection = share.connection
             let previousGeneration = previous?.publication.generation
+            let hadTerminalInput = previous?.terminal != nil
             let resolution = await ITermSessionInput.resolve(
                 windowID: window.windowID, process: share.process, askPermission: requestAutomationPermission,
                 canResolve: { [publication, lockGate] in
@@ -4861,10 +4863,9 @@ extension StreamCoordinator {
                     publication.contains(startup) && lockGate.established && lockGate.reading == .unlocked
                         && connection.state == .ready
                 })
-            share.terminal = resolution.input
-            if share.terminal == nil, ScopedGrantPreflight.terminalFailureBlocksGrant(
-                askPermission: requestAutomationPermission, hadTerminalInput: previous?.terminal != nil,
-                provenTerminal: resolution.provenTerminal) {
+            if resolution.blocksGrant(askPermission: requestAutomationPermission,
+                                      hadTerminalInput: hadTerminalInput) {
+                terminalPreflightRefused()
                 if fitCurrent() {
                     notePreflight("Terminal input is unavailable. Check iTerm2’s API and Automation permissions, or turn off terminal input to share the window.")
                 }
@@ -4875,9 +4876,10 @@ extension StreamCoordinator {
                 }
                 return false
             }
+            share.terminalBinding = resolution
             share.terminal?.onFailure = { [weak self, weak share] in
                 guard let self, let share, self.scopedShare === share else { return }
-                share.terminal = nil
+                share.terminalBinding = .unavailable
                 self.scopedWindowNote = "Terminal input paused. Stop sharing and approve the iTerm2 window again."
                 self.sendScopedCatalog()
             }
@@ -5050,7 +5052,11 @@ extension StreamCoordinator {
         }
         switching = false
         clipboard.setEnabled(shareClipboard)
-        scopedWindowNote = share.terminalRequested && share.terminal == nil ? terminalUnavailableNote : controlNote
+        if let terminalBinding = share.terminalBinding {
+            scopedWindowNote = terminalBinding.note(controlNote: controlNote, unavailableNote: terminalUnavailableNote)
+        } else {
+            scopedWindowNote = controlNote
+        }
         if previous == nil {
             startScopedMicrophone(share, defaultInput: defaultInput,
                                   pickedOnDevice: restoring?.defaultInputFromPicker ?? keepConnectionOnAbort)
@@ -5596,6 +5602,7 @@ extension StreamCoordinator {
             let wasRouted = self.microphoneRoute?.isRouted == true
             let defaultInputFromPicker = self.microphoneRouteFromPicker
             var triggerWithdrawn = false
+            var terminalRefused = false
             let switched = await self.performScopedGrant(
                 choice, to: recipient, pointer: share.pointerRequested, terminal: share.terminalRequested,
                 clipboard: grant.clipboard, microphone: grant.microphone, appAudio: grant.appAudio,
@@ -5605,7 +5612,7 @@ extension StreamCoordinator {
                     let valid = validate()
                     if !valid { triggerWithdrawn = true }
                     return valid
-                }, stillWanted: wanted
+                }, terminalPreflightRefused: { terminalRefused = true }, stillWanted: wanted
             )
             share.switchingSibling = false
             if switched {
@@ -5655,7 +5662,7 @@ extension StreamCoordinator {
                 }
             }
             if let current = self.publishedScopedShare, current.connection === connection {
-                if !triggerWithdrawn && (explicit || !current.routesInputToField) {
+                if !triggerWithdrawn && (explicit || (!terminalRefused && !current.routesInputToField)) {
                     current.switchFailurePending = true
                 }
                 self.sendScopedCatalog()
@@ -5698,14 +5705,14 @@ extension StreamCoordinator {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)
             }
-            if share.terminal != nil {
-                list.terminalInput = 1
+            list.terminalInput = share.terminalBinding?.feedback(
+                supportsUnavailable: share.publication.recipient == id && terminalInputFeedbackHellos[id] === share.connection)
+            if list.terminalInput == 1 {
                 if !share.routesInputToField, share.publication.recipient == id,
                    terminalKeyExtrasHellos[id] === share.connection {
                     list.terminalKeyExtras = TerminalShortcut.generation
                 }
-            } else if share.terminalRequested, share.publication.recipient == id,
-                    terminalInputFeedbackHellos[id] === share.connection { list.terminalInput = 0 }
+            }
         }
         list.scopedField = share?.actions?.fieldEditor?.token
         if let share, let actions = share.actions {

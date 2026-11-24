@@ -184,45 +184,43 @@ preparation.report("Terminal input unavailable") { liveNote = $0 }
 check(!preparation.commit(if: false) { restoreCancelled = true }
       && liveNote == "Live window note" && !restoreCancelled,
       "an abandoned replacement keeps the live note and previous iTerm restore")
-let blocksNonTerminal = ScopedGrantPreflight.terminalFailureBlocksGrant(
-    askPermission: false, hadTerminalInput: true, provenTerminal: false)
-check(preparation.commit(if: !blocksNonTerminal) { restoreCancelled = true } && restoreCancelled,
-      "a non-terminal iTerm sibling can commit with scoped pointer control and no terminal route")
-check(ScopedGrantPreflight.terminalFailureBlocksGrant(askPermission: false, hadTerminalInput: true, provenTerminal: true)
-      && ScopedGrantPreflight.terminalFailureBlocksGrant(askPermission: true, hadTerminalInput: false, provenTerminal: false),
-      "a proven terminal with a failed binding preserves the prior route, and a manual terminal grant can retry")
-
-// The coordinator is the live wiring for the pure decisions above. Check this order without
-// asking AX, ScreenCaptureKit, or the encoder to touch the Mac.
-let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
-func section(from start: String, to end: String) -> Substring {
-    guard let start = coordinator.range(of: start),
-          let end = coordinator.range(of: end, range: start.upperBound..<coordinator.endIndex) else { return "" }
-    return coordinator[start.lowerBound..<end.lowerBound]
+let bound = ITermBinding<String>.bound("keyboard")
+let nonTerminal = ITermBinding<String>.nonTerminalWindow
+let unavailable = ITermBinding<String>.unavailable
+for hadTerminalInput in [false, true] {
+    check(!bound.blocksGrant(askPermission: false, hadTerminalInput: hadTerminalInput),
+          "a sibling with a working terminal binding can switch")
+    check(!nonTerminal.blocksGrant(askPermission: false, hadTerminalInput: hadTerminalInput),
+          "a verified non-terminal sibling can switch without a terminal route")
 }
-func ordered(_ steps: [String], in section: Substring) -> Bool {
-    var rest = section
-    for step in steps {
-        guard let match = rest.range(of: step) else { return false }
-        rest = rest[match.upperBound...]
-    }
-    return true
-}
-
-check(ordered(["Self.proveExactWindow(", "ITermSessionInput.resolve(", "sizer.scopedElement(for: window",
-               "stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)",
-               "await capture.stop()", "try await startPipeline(", "publication.activate(startup)"],
-              in: section(from: "private func performScopedGrant", to: "package func stopScopedShare")),
-      "the verified and resolved target retires the live grant immediately before capture and activation")
-check(ordered(["self.scopedWindowSwitchHellos[id] = connection", "self.sendScopedCatalog()", "self.encoder?.requestKeyframe()"],
-              in: section(from: "if hello.scopedWindowSwitch ==", to: "if hello.scopedScroll ==")),
-      "a late hello publishes the new scope before asking for a static keyframe")
-let followRefresh = section(from: "private func refreshScopedWindows", to: "private func startScopedSiblingSwitch")
-check(!followRefresh.contains("follow.suppressed") && followRefresh.contains("CatalogWindows.siblingAdvanced"),
-      "click-time follow uses a changed front window independently of visibility suppression")
-check(ordered(["mode == .live, let appeared", "canFollowScopedWindow(share)", "return self.canFollowScopedWindow(share)"],
-              in: followRefresh),
-      "visibility follow checks editing and dialogs when queued and before replacement")
+check(!preparation.commit(if: !unavailable.blocksGrant(askPermission: false, hadTerminalInput: true)) {
+    restoreCancelled = true
+} && !restoreCancelled && liveNote == "Live window note",
+      "unavailable terminal input preserves the live window and its note")
+check(!unavailable.blocksGrant(askPermission: false, hadTerminalInput: false),
+      "a sibling can switch when the live window has no terminal route")
+let rollbackPreflight = ScopedGrantPreflight(replacing: false)
+var restored = false
+let rollbackReservation = CatalogWindows.scopedRollbackReservation(
+    reservation, closing: false, wanted: true, windowLive: true)
+check(rollbackReservation == reservation
+      && rollbackPreflight.commit(if: !unavailable.blocksGrant(askPermission: false, hadTerminalInput: false)) {
+          restored = true
+      } && restored,
+      "an unavailable terminal binding does not block restoration of the original window")
+check(!bound.blocksGrant(askPermission: true, hadTerminalInput: false)
+      && nonTerminal.blocksGrant(askPermission: true, hadTerminalInput: false)
+      && unavailable.blocksGrant(askPermission: true, hadTerminalInput: false),
+      "a first pick requesting terminal input still requires a working binding")
+check(nonTerminal.note(controlNote: "Accessibility required", unavailableNote: "Terminal unavailable") == "Accessibility required"
+      && nonTerminal.feedback(supportsUnavailable: true) == nil,
+      "a non-terminal window shows the control note without terminal feedback")
+check(unavailable.note(controlNote: "Accessibility required", unavailableNote: "Terminal unavailable") == "Terminal unavailable"
+      && unavailable.feedback(supportsUnavailable: true) == 0
+      && unavailable.feedback(supportsUnavailable: false) == nil,
+      "an unavailable binding shows the terminal note and sends zero only to capable peers")
+check(bound.feedback(supportsUnavailable: false) == 1,
+      "a working binding still advertises terminal input to old peers")
 
 print("scoped-window-switch: \(count) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

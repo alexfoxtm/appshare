@@ -395,11 +395,17 @@ struct StreamScreen: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let message = fieldInsertionMessage, scenePhase == .active {
+                let terminalUnavailable = client.terminalInputUnavailable
+                let message = terminalUnavailable
+                    ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
+                    : fieldInsertionMessage
+                if let message, scenePhase == .active {
                     HStack(spacing: 12) {
                         Text(message).font(.callout)
-                        Button("Dismiss", systemImage: "xmark") { fieldInsertionMessage = nil }
-                            .labelStyle(.iconOnly)
+                        if !terminalUnavailable {
+                            Button("Dismiss", systemImage: "xmark") { fieldInsertionMessage = nil }
+                                .labelStyle(.iconOnly)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
@@ -694,6 +700,10 @@ struct StreamScreen: View {
             #if DEBUG
             runLaunchArguments()
             #endif
+        }
+        .onChange(of: client.scopedWindowSwitch) { _, _ in
+            keyboardAfterMenus = false
+            menusClosed()
         }
         .onChange(of: client.active) { _, source in
             if client.scopedWindowSwitch != nil, menusOpen {

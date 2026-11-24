@@ -1260,6 +1260,14 @@ final class StreamClient: ObservableObject {
         return connected && hostScopedWindow && hostTerminalInput == 1 && lockWhy == nil
             && scopedFieldTarget == nil && inlineFieldTarget == nil
     }
+
+    var terminalInputUnavailable: Bool {
+        guard connected, hostScopedWindow, hostTerminalInput == 0, lockWhy == nil,
+              scopedFieldTarget == nil, inlineFieldTarget == nil, case .window(let id) = active else { return false }
+        let matches = windows.filter { $0.id == id }
+        return matches.count == 1 && matches.first?.bundleID == "com.googlecode.iterm2"
+    }
+
     /// Which trackpad gestures this session's Mac takes (`WindowList.gestures`): 1 for kind 28's
     /// six, nil from a Mac before 2026-09-27, which is sent none (`sendGesture`). Cleared with the
     /// session.
@@ -2607,6 +2615,7 @@ final class StreamClient: ObservableObject {
         if paired {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
+            hello.terminalInputFeedback = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration

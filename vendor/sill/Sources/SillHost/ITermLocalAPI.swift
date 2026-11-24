@@ -51,14 +51,46 @@ final class ITermLocalAPI {
         self.process = process
     }
 
-    func binding(windowID: CGWindowID) -> (input: (Target, ITermTTY)?, provenTerminal: Bool) {
-        guard let session = session(in: windowID) else { return (nil, false) }
-        guard let terminal = sessionProperty(0x53747479, in: windowID),  // Stty: tty
-              let tty = ITermTTY(path: terminal), tty.acceptsInput,
-              self.session(in: windowID) == session,
-              let target = target(session: session),
-              secureKeyboardEntryIsOff() else { return (nil, true) }
-        return ((target, tty), true)
+    func binding(windowID: CGWindowID) -> ITermBinding<(Target, ITermTTY)> {
+        ITermBinding.classify(windowID: windowID, terminalWindowIDs: terminalWindowIDs(),
+                              secureInput: IsSecureEventInputEnabled) {
+            guard let session = session(in: windowID),
+                  let terminal = sessionProperty(0x53747479, in: windowID),  // Stty: tty
+                  let tty = ITermTTY(path: terminal), tty.acceptsInput,
+                  self.session(in: windowID) == session,
+                  let target = target(session: session),
+                  secureKeyboardEntryIsOff(), !IsSecureEventInputEnabled() else { return nil }
+            return (target, tty)
+        }
+    }
+
+    private func terminalWindowIDs() -> Set<CGWindowID>? {
+        guard let specifier = Self.terminalWindowIDsSpecifier() else { return nil }
+        return Self.terminalWindowIDs(from: get(specifier))
+    }
+
+    static func terminalWindowIDsSpecifier() -> NSAppleEventDescriptor? {
+        // iTerm2 exposes only its terminal windows in the scripting window collection.
+        // Its ID property is the CG window number.
+        var all = OSType(kAEAll)
+        guard let ordinal = NSAppleEventDescriptor(descriptorType: typeAbsoluteOrdinal, bytes: &all,
+                                                   length: MemoryLayout<OSType>.size),
+              let windows = specifier(classCode: cWindow, container: .null(),
+                                      form: OSType(formAbsolutePosition), data: ordinal) else { return nil }
+        return property(0x49442020, of: windows)  // 'ID  '
+    }
+
+    static func terminalWindowIDs(from reply: NSAppleEventDescriptor?) -> Set<CGWindowID>? {
+        guard let reply, reply.paramDescriptor(forKeyword: keyErrorNumber) == nil,
+              let list = reply.paramDescriptor(forKeyword: keyDirectObject),
+              list.descriptorType == typeAEList else { return nil }
+        var ids: Set<CGWindowID> = []
+        for index in 0..<list.numberOfItems {
+            guard let entry = list.atIndex(index + 1), entry.descriptorType == typeSInt32,
+                  let id = CGWindowID(exactly: entry.int32Value), id != 0,
+                  ids.insert(id).inserted else { return nil }
+        }
+        return ids
     }
 
     private func target(session: String) -> Target? {
@@ -156,13 +188,16 @@ final class ITermLocalAPI {
                                           data: NSAppleEventDescriptor(int32: number)),
               let session = Self.property(0x5763736e, of: window),  // Wcsn: current session
               let property = Self.property(code, of: session) else { return nil }
+        guard let reply = get(property), reply.paramDescriptor(forKeyword: keyErrorNumber) == nil else { return nil }
+        return reply.paramDescriptor(forKeyword: keyDirectObject)?.stringValue
+    }
+
+    private func get(_ property: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
         let event = NSAppleEventDescriptor(eventClass: kAECoreSuite, eventID: kAEGetData,
                                            targetDescriptor: process, returnID: AEReturnID(kAutoGenerateReturnID),
                                            transactionID: AETransactionID(kAnyTransactionID))
         event.setParam(property, forKeyword: keyDirectObject)
-        guard let reply = try? event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.15),
-              reply.paramDescriptor(forKeyword: keyErrorNumber) == nil else { return nil }
-        return reply.paramDescriptor(forKeyword: keyDirectObject)?.stringValue
+        return try? event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.15)
     }
 
     private static func property(_ code: OSType, of container: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {

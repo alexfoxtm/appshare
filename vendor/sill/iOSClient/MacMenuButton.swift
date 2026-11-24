@@ -108,22 +108,27 @@ struct MacMenuTrigger: UIViewRepresentable {
         update(button, context: context)
     }
 
+    static func dismantleUIView(_ button: MacMenuTriggerButton, coordinator: Coordinator) {
+        button.contextMenuInteraction?.dismissMenu()
+    }
+
     private func update(_ button: MacMenuTriggerButton, context: Context) {
+        let scope = client.scopedWindowSwitch
+        if context.coordinator.scopedWindowSwitch != scope {
+            button.contextMenuInteraction?.dismissMenu()
+        }
+        context.coordinator.scopedWindowSwitch = scope
         let binding = $open
         let onOpen = self.onOpen, onClose = self.onClose
-        button.onOpenChange = { isOpen in
+        button.onOpenChange = { [weak client] isOpen in
             // After the view update that UIKit's callback may land in.
             DispatchQueue.main.async {
+                guard let client, client.scopedWindowSwitch == scope else { return }
                 binding.wrappedValue = isOpen
                 if isOpen { onOpen() } else { onClose() }
             }
         }
         button.accessibilityLabel = "\(client.menus.app ?? "Mac") menus"
-        let scope = client.scopedWindowSwitch
-        if let previous = context.coordinator.scopedWindowSwitch, let scope, previous != scope {
-            button.contextMenuInteraction?.dismissMenu()
-        }
-        context.coordinator.scopedWindowSwitch = scope
         let top = client.menus.top
         guard context.coordinator.built != top else { return }
         context.coordinator.built = top

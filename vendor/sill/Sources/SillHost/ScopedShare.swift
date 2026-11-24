@@ -42,7 +42,8 @@ final class ScopedWindowShare {
     var taskUI: ScopedTaskUI?
     var pointerRequested = false
     var terminalRequested = false
-    var terminal: ITermSessionInput?
+    var terminalBinding: ITermBinding<ITermSessionInput>?
+    var terminal: ITermSessionInput? { terminalBinding?.input }
     var routesInputToField: Bool {
         actions?.fieldEditor?.hasFieldSelection == true || actions?.inlineEditor?.grant != nil
     }

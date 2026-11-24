@@ -107,10 +107,21 @@ detection depends on the parent exposing a matchable AX window and sheet evidenc
 - Ending the scoped publication fences microphone packets and playout. A retained
   socket keeps its microphone pairing through rollback, a return to the picker,
   and temporary microphone unavailability.
-- An iTerm2 sibling without a verified terminal session can use the existing
-  scoped pointer route if approved. A failed binding to a verified terminal
-  leaves the previous terminal grant live. Preflight failures and withdrawn
-  follows preserve the live note and pending iTerm restore.
+- After connecting to iTerm2’s local API, AppShare checks the scripting window
+  IDs. A successful list that omits the target allows the switch with the
+  existing pointer approval and keeps terminal input requested for the next
+  switch. This case shows the ordinary control note without the keyboard
+  unavailable signal.
+- An unavailable binding leaves a live terminal grant in place during switch
+  preflight. Automatic follow skips the sibling and leaves it in the switcher.
+  A rollback restores the original window even if terminal input is unavailable
+  and carries the keyboard unavailable note. If Secure Input prevents a reliable
+  window-kind reply, the binding is unavailable. For a first pick requesting
+  Automation permission, Secure Input still blocks the permission attempt.
+- Preflight failures and withdrawn follows preserve the live note and pending
+  iTerm restore. The iPad opts into the same keyboard unavailable signal as
+  Galaxy. It clears the open-menu state on a generation change, including
+  same-window rollback, and dismisses the UIKit menu on update or teardown.
 - View Only sheet detection reads the selected CG window's current title or uses
   the existing unique-frame match. The iPad limits failure alerts to the active
   scene and dismisses its open Menus pull-down when the scope changes.
@@ -134,3 +145,17 @@ detection depends on the parent exposing a matchable AX window and sheet evidenc
 
 Live app and device acceptance remains unverified, including exact AX matching,
 attached-sheet evidence, terminal session resolution and microphone playout.
+
+### Terminal availability and menu rebind verification
+
+- The iTerm input fixture passed 10 request and classification checks. It used
+  synthetic AppleEvent descriptors and the existing local socket fixture.
+- The scoped window switch fixture passed 49 checks, including grant retention,
+  rollback when terminal input is unavailable, and capability-gated feedback.
+  The committed microphone receiver fixture passed four dry-sink checks.
+- `Tests/checks/run-all.sh` passed 100 of 100 check folders. It reported
+  `Pure checks, 711 s in all:` and `All passed.`
+- `swift build -c release` reported `Build complete! (48.42 sec)`.
+  `./scripts/build-ipad.sh simulator` reported `** BUILD SUCCEEDED **` for an
+  unsigned arm64 and x86_64 bundle. The build output went to the worktree.
+- Live iTerm2 scripting replies and UIKit menu dismissal remain unverified.
