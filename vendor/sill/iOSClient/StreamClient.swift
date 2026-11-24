@@ -1132,15 +1132,15 @@ final class StreamClient: ObservableObject {
     }
 
     private func reconnectForWindowSelection() -> Bool {
-        guard !appInBackground, let old = session, let reason = goodbye?.reason else { return false }
+        guard !appInBackground, let old = session, let reason = goodbye?.reason,
+              GoodbyePolicy.acceptsWindowHandoff(reason, hasSelection: windowSelection != nil) else { return false }
         var pending = windowSelection
-        if reason == Goodbye.siblingFollow, pending == nil, hostScopedWindow, lockWhy == nil,
+        if reason == Goodbye.siblingFollow, hostScopedWindow, lockWhy == nil,
            case .window = active, let macID = old.macID, let pin = savedMac(macID)?.fingerprintData,
            let launchID = sessionHost {
             pending = WindowSelection(source: active, launchID: launchID, macID: macID, pin: pin)
         }
         guard var selection = pending, !selection.reconnecting, selection.source != .none,
-              reason == Goodbye.windowSwitch || reason == Goodbye.siblingFollow,
               let macID = selection.macID, old.macID == macID,
               let saved = savedMac(macID), let pin = selection.pin, saved.fingerprintData == pin,
               saved.revoked != true, saved.newKey != true else { return false }
@@ -2587,8 +2587,8 @@ final class StreamClient: ObservableObject {
                           audio: playsAudio ? AudioCodec.devicePlays : nil, offConsoleView: LockedMac.viewGeneration)
         if playsAudio { hello.scopedAudio = AudioFormat.scopedGeneration }
         hello.scopedScroll = 1
-        hello.scopedSiblingFollow = 1
         if paired {
+            hello.scopedSiblingFollow = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration

@@ -193,7 +193,7 @@ class WindowPickerTest {
 
         val waiting = WindowChoice()
         waiting.observe(list(advertised("available"), active = Source.None), 0, true, mac)
-        assertEquals(WindowChoice.Ending.Continue, waiting.onGoodbye(Goodbye.SIBLING_FOLLOW, 500))
+        assertEquals(WindowChoice.Ending.Stop, waiting.onGoodbye(Goodbye.SIBLING_FOLLOW, 500))
     }
 
     @Test fun socketFailureWhileChoosingStopsAndHandoffRetriesOnce() {

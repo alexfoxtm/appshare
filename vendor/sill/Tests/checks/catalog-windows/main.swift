@@ -38,6 +38,16 @@ check(scopedCandidates.allSatisfy { !CatalogWindows.scopedSibling($0, ownPID: ow
 
 let doc = win("Report.pages", app: "Pages", bundle: "com.apple.iWork.Pages")
 check(lists(doc), "an app's titled window on layer 0 is listed")
+// The live click sample includes a sibling even before it appears in the last published catalog.
+let liveAtClick: [UInt32] = [42, 41]
+let eligible: Set<UInt32> = [41, 42]
+check(!CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible, becameFocused: false),
+      "an already-front sibling does not look raised when the catalog first lists it")
+check(CatalogWindows.siblingAdvanced(front: 42, atClick: liveAtClick, eligible: eligible, becameFocused: true),
+      "a sibling that gained focus is followed even when it was already stacked above the shared panel")
+check(CatalogWindows.siblingAdvanced(front: 42, atClick: [41], eligible: eligible, becameFocused: false),
+      "a newly opened or raised sibling is followed without AX focus evidence")
+
 check(CatalogWindows.matchesPick(doc, ownPID: own, pid: doc.pid, title: "Report.pages"), "the current exact choice matches")
 check(!CatalogWindows.matchesPick(doc, ownPID: own, pid: doc.pid, title: "Draft.pages")
       && !CatalogWindows.matchesPick(doc, ownPID: own, pid: doc.pid + 1, title: "Report.pages"),

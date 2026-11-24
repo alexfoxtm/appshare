@@ -271,14 +271,26 @@ final class WindowSizer {
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
-    static func isFocused(_ element: AXUIElement, pid: pid_t) -> Bool {
-        guard AXIsProcessTrusted(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    enum Focus {
+        case noWindow
+        case window(AXUIElement)
+    }
+
+    static func focusedWindow(pid: pid_t) -> Focus? {
+        guard AXIsProcessTrusted(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        guard AXUIElementSetMessagingTimeout(app, 0.12) == .success else { return false }
+        guard AXUIElementSetMessagingTimeout(app, 0.12) == .success else { return nil }
         var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID(), CFEqual(focused, element) else { return false }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let result = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        if result == .noValue || result == .attributeUnsupported { return .noWindow }
+        guard result == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return .window(focused as! AXUIElement)
+    }
+
+    static func isFocused(_ element: AXUIElement, pid: pid_t) -> Bool {
+        guard case .window(let focused)? = focusedWindow(pid: pid) else { return false }
+        return CFEqual(focused, element)
     }
 
     /// A pick or a direct tap can focus the exact window already matched to the share.

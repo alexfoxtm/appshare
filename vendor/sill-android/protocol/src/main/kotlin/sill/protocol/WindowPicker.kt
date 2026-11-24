@@ -575,7 +575,7 @@ class WindowChoice {
             succeeded = false
             return Ending.Switch(pin, switchingUntil)
         }
-        if (sent != null || handoffPin != null || reason == Goodbye.WINDOW_SWITCH) {
+        if (sent != null || handoffPin != null || reason == Goodbye.WINDOW_SWITCH || reason == Goodbye.SIBLING_FOLLOW) {
             cancel()
             return Ending.Stop
         }

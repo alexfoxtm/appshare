@@ -47,7 +47,7 @@ final class ScopedWindowShare {
     }
     var lastScroll: TimeInterval = 0
     var siblings: [WindowInfo] = []
-    var frontAtClick: UInt32?
+    var siblingClick: (windowOrder: [UInt32], focus: WindowSizer.Focus?)?
     var lastClick: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
 

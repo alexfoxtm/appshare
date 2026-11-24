@@ -5331,16 +5331,19 @@ extension StreamCoordinator {
             share.siblings = siblings
             sendScopedCatalog()
         }
+        let eligible = Set(windows.map(\.id))
         guard !share.refitting, share.iTermFitFrame == nil, !share.routesInputToField,
-              let previous = share.frontAtClick, pickerNow - share.lastClick < 3,
-              let front = scopedFrontWindow(in: windows), front != previous,
-              let sibling = siblings.first(where: { $0.id == front }),
+              let click = share.siblingClick, pickerNow - share.lastClick < 3,
               let route = routes[share.publication.recipient], let key = route.fingerprint,
               scopedSiblingFollowHellos.contains(share.publication.recipient),
               pickerState(for: share.publication.recipient) != nil,
               pickerSessionCurrent(share.publication.recipient, share.connection, key: key),
+              let front = scopedWindowOrder(for: share)?.first(where: eligible.contains),
+              let sibling = siblings.first(where: { $0.id == front }),
+              CatalogWindows.siblingAdvanced(front: front, atClick: click.windowOrder, eligible: eligible,
+                                             becameFocused: scopedSiblingGainedFocus(sibling, pid: pid, before: click.focus)),
               let ticket = pickerBroker.beginFollow(from: share.publication.recipient, key: key, now: pickerNow) else { return }
-        share.frontAtClick = nil
+        share.siblingClick = nil
         let source = WindowPickerBroker.Source(windowID: sibling.id, pid: pid, launched: share.launched,
                                                app: sibling.appName, title: sibling.title, bundleID: sibling.bundleID)
         startPick(ticket) { [weak self, weak share] in
@@ -5353,7 +5356,11 @@ extension StreamCoordinator {
                     && self.pickerSessionCurrent(id, share.connection, key: key)
             }
             let (choice, _) = await self.pickedChoice(source, wanted: wanted)
-            guard let choice, wanted(), self.scopedFrontWindow(in: windows) == choice.id,
+            guard let choice, wanted(),
+                  self.scopedWindowOrder(for: share)?.first(where: eligible.contains) == choice.id,
+                  CatalogWindows.siblingAdvanced(front: choice.id, atClick: click.windowOrder, eligible: eligible,
+                                                 becameFocused: self.scopedSiblingGainedFocus(choice.info, pid: pid, before: click.focus)),
+                  wanted(),
                   self.pickerBroker.hold(ticket, source: Self.exactSource(choice, app: source.app),
                                          route: Self.handoffRoute(route), now: self.pickerNow) else {
                 self.pickerBroker.finish(ticket)
@@ -5370,11 +5377,24 @@ extension StreamCoordinator {
         }
     }
 
-    private func scopedFrontWindow(in windows: [WindowInfo]) -> UInt32? {
-        let ids = Set(windows.map(\.id))
-        let ordered = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                 kCGNullWindowID) as? [[String: Any]]
-        return ordered?.lazy.compactMap { $0[kCGWindowNumber as String] as? UInt32 }.first(where: ids.contains)
+    /// Live, front to back. The IDs here are local evidence only. The catalog decides which can be shared.
+    private func scopedWindowOrder(for share: ScopedWindowShare) -> [UInt32]? {
+        let pid = share.process.processIdentifier
+        guard let ordered = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]],
+              NSRunningApplication(processIdentifier: pid).map(share.launched.matches) == true else { return nil }
+        return ordered.compactMap {
+            guard ($0[kCGWindowOwnerPID as String] as? pid_t) == pid else { return nil }
+            return $0[kCGWindowNumber as String] as? UInt32
+        }
+    }
+
+    private func scopedSiblingGainedFocus(_ sibling: WindowInfo, pid: pid_t, before: WindowSizer.Focus?) -> Bool {
+        guard let before, let bounds = Self.liveBounds(of: sibling.id),
+              let element = WindowSizer.scopedElement(windowID: sibling.id, pid: pid, title: sibling.title, bounds: bounds),
+              WindowSizer.isFocused(element, pid: pid) else { return false }
+        if case .window(let previous) = before { return !CFEqual(previous, element) }
+        return true
     }
 
     private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
@@ -6318,7 +6338,12 @@ extension StreamCoordinator {
                 } else {
                     guard now - share.lastClick >= 0.08 else { return }
                     share.lastClick = now
-                    share.frontAtClick = scopedFrontWindow(in: [share.info] + share.siblings)
+                    share.siblingClick = nil
+                    if scopedSiblingFollowHellos.contains(id), let order = scopedWindowOrder(for: share) {
+                        let focus = share.usesPanelPointer
+                            ? WindowSizer.focusedWindow(pid: share.process.processIdentifier) : nil
+                        share.siblingClick = (order, focus)
+                    }
                 }
                 if share.usesPanelPointer {
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
@@ -6705,19 +6730,22 @@ extension StreamCoordinator {
                     return .init(windowID: info.id, pid: pid, launched: launched, app: info.appName,
                                  title: info.title, bundleID: info.bundleID)
                 }
-                let offScreen = mine.filter { !$0.isOnScreen && !($0.title ?? "").isEmpty }
-                let minimized = offScreen.isEmpty ? [] : ScopedReveal.uniquelyMinimizedTitles(pid: pid)
-                for title in minimized.sorted() {
-                    let matches = offScreen.filter { $0.title == title }
-                    guard matches.count == 1, let window = matches.first else { continue }
-                    choices.append(.init(windowID: window.windowID, pid: pid, launched: launched,
-                                         app: window.owningApplication?.applicationName ?? name,
-                                         title: title, bundleID: current.bundleIdentifier ?? "", kind: .minimized))
+                if WindowPickerBroker.Source.Kind.minimized.allowsOwner(isRegular: current.activationPolicy == .regular) {
+                    let offScreen = mine.filter { !$0.isOnScreen && !($0.title ?? "").isEmpty }
+                    let minimized = offScreen.isEmpty ? [] : ScopedReveal.uniquelyMinimizedTitles(pid: pid)
+                    for title in minimized.sorted() {
+                        let matches = offScreen.filter { $0.title == title }
+                        guard matches.count == 1, let window = matches.first else { continue }
+                        choices.append(.init(windowID: window.windowID, pid: pid, launched: launched,
+                                             app: window.owningApplication?.applicationName ?? name,
+                                             title: title, bundleID: current.bundleIdentifier ?? "", kind: .minimized))
+                    }
                 }
             }
-            if choices.isEmpty {
+            let appChoice = WindowPickerBroker.Source.Kind.app(hidden: current.isHidden)
+            if choices.isEmpty, appChoice.allowsOwner(isRegular: current.activationPolicy == .regular) {
                 choices.append(.init(windowID: 0, pid: pid, launched: launched, app: name, title: "",
-                                     bundleID: current.bundleIdentifier ?? "", kind: .app(hidden: current.isHidden)))
+                                     bundleID: current.bundleIdentifier ?? "", kind: appChoice))
             }
             if launched.matches(current) { sources.append(contentsOf: choices) }
         }
@@ -6837,7 +6865,7 @@ extension StreamCoordinator {
             return (choice, choice == nil ? failure ?? "That window is no longer available." : nil)
         }
         guard let app = NSRunningApplication(processIdentifier: source.pid), source.launched.matches(app),
-              app.activationPolicy == .regular else { return (nil, gone) }
+              source.kind.allowsOwner(isRegular: app.activationPolicy == .regular) else { return (nil, gone) }
         func sameInstance() -> Bool {
             !app.isTerminated && NSRunningApplication(processIdentifier: source.pid).map(source.launched.matches) == true
         }

@@ -84,6 +84,13 @@ enum CatalogWindows {
         sameLaunch && window.pid == pid && lists(window, ownPID: ownPID)
     }
 
+    /// Compare both orders against the same eligible IDs. A sibling can already be stacked above
+    /// a panel without being the focused window.
+    static func siblingAdvanced(front: UInt32, atClick: [UInt32], eligible: Set<UInt32>,
+                                becameFocused: @autoclosure () -> Bool) -> Bool {
+        atClick.first(where: eligible.contains) != front || becameFocused()
+    }
+
     /// A window the app still has open, so a device's pick of the app must not ask it to reopen.
     ///
     /// The catalog's own size (larger than 100 × 100) on layer 0 or above, with an owner, and not a

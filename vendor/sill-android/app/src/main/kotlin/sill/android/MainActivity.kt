@@ -2116,8 +2116,10 @@ class MainActivity : Activity() {
                         renderList()
                     }
                     holdReconnect()
-                    val words = if (goodbye.reason == Goodbye.WINDOW_SWITCH) "$name closed the connection."
-                        else goodbye.describe(name, "phone").first
+                    val words = when (goodbye.reason) {
+                        Goodbye.WINDOW_SWITCH, Goodbye.SIBLING_FOLLOW -> "$name closed the connection."
+                        else -> goodbye.describe(name, "phone").first
+                    }
                     setStatus(words)
                     return
                 }

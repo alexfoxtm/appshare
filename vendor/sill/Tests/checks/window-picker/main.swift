@@ -468,6 +468,23 @@ precondition(follow.hold(following, source: sibling, route: home, now: 1))
 let resumedSibling = follow.takeHandoff(for: keyA, route: home, now: 2)
 precondition(resumedSibling?.0 == sibling && resumedSibling?.0.windowID != one.windowID)
 var explicit = WindowPickerBroker()
-guard case .lookup = explicit.request(from: a, key: keyA, now: 0) else { fatalError("no explicit chooser") }
+guard case .lookup(let openRequest) = explicit.request(from: a, key: keyA, now: 0) else {
+    fatalError("no explicit chooser")
+}
 precondition(explicit.beginFollow(from: a, key: keyA, now: 1) == nil)
-print("Window picker: sibling follow hands off the exact ID even when titles match and respects an open chooser.")
+var timedOutLookup = explicit
+precondition(timedOutLookup.beginFollow(from: a, key: keyA, now: WindowPickerBroker.lookupTimeout) != nil)
+precondition(explicit.fill(openRequest, sources: [one, sibling], now: 1) == a)
+precondition(explicit.state(for: a, key: keyA).state == .ready)
+let offerDeadline = 1 + WindowPickerBroker.offerLifetime
+precondition(explicit.beginFollow(from: a, key: keyA, now: offerDeadline - 0.01) == nil)
+var elapsedOffer = explicit
+precondition(elapsedOffer.beginFollow(from: a, key: keyA, now: offerDeadline) != nil)
+precondition(explicit.expire(now: offerDeadline))
+precondition(explicit.beginFollow(from: a, key: keyA, now: offerDeadline) != nil)
+print("Window picker: exact sibling handoff, live chooser blocks, expired chooser allows follow.")
+
+let offeredKinds: [WindowPickerBroker.Source.Kind] = [.window, .minimized, .app(hidden: false), .app(hidden: true)]
+precondition(offeredKinds.filter { $0.allowsOwner(isRegular: false) } == [.window])
+precondition(offeredKinds.allSatisfy { $0.allowsOwner(isRegular: true) })
+print("Window picker: a scoped accessory owner can offer exact on-screen windows only.")

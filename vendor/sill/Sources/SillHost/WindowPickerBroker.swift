@@ -67,6 +67,9 @@ package struct WindowPickerBroker {
             case minimized
             /// A running app instance for which the catalog has no exact window choice.
             case app(hidden: Bool)
+
+            /// Exact on-screen picks don't need to reveal or activate a running app.
+            func allowsOwner(isRegular: Bool) -> Bool { isRegular || self == .window }
         }
         package let windowID: UInt32
         package let pid: Int32
@@ -316,7 +319,14 @@ package struct WindowPickerBroker {
 
     /// Reserve an exact sibling handoff without replacing an explicit chooser or pick.
     package mutating func beginFollow(from session: ObjectIdentifier, key: Data, now: TimeInterval) -> Ticket? {
-        guard entries[session] == nil, !reserved(against: key), picks[key] == nil, handoff == nil else { return nil }
+        if let entry = entries[session] {
+            switch entry.phase {
+            case .pending(_, let asked, _, _) where now - asked < Self.lookupTimeout: return nil
+            case .ready(let offer) where now < offer.expires: return nil
+            default: break
+            }
+        }
+        guard !reserved(against: key), picks[key] == nil, handoff == nil else { return nil }
         let ticket = Ticket(id: UUID(), key: key)
         picks[key] = (ticket.id, now + Self.pickLifetime)
         return ticket

@@ -14,6 +14,10 @@ import StreamProtocol
 /// a reconnect only when the Mac asks for one (`"reconnect":true`). Before this rule a reason the device did not know showed "‹Mac› disconnected…" and
 /// reconnected at once, so a Mac that refused the device was dialled again and again.
 enum GoodbyePolicy {
+    static func acceptsWindowHandoff(_ reason: String, hasSelection: Bool) -> Bool {
+        hasSelection ? reason == Goodbye.windowSwitch : reason == Goodbye.siblingFollow
+    }
+
     struct Outcome: Equatable {
         /// The connect screen's status line.
         var text: String

@@ -15,6 +15,14 @@ func g(_ reason: String, _ message: String? = nil, min: String? = nil, reconnect
     Goodbye(reason: reason, message: message, minimumVersion: min, reconnect: reconnect)
 }
 
+// Handoffs must match the device's intent on the retiring connection.
+check(GoodbyePolicy.acceptsWindowHandoff(Goodbye.windowSwitch, hasSelection: true)
+      && GoodbyePolicy.acceptsWindowHandoff(Goodbye.siblingFollow, hasSelection: false),
+      "explicit picks and idle sibling follows reconnect")
+check(!GoodbyePolicy.acceptsWindowHandoff(Goodbye.siblingFollow, hasSelection: true)
+      && !GoodbyePolicy.acceptsWindowHandoff(Goodbye.windowSwitch, hasSelection: false),
+      "an unexpected handoff cannot claim the reconnect")
+
 // No goodbye: the connection just ended.
 check(out(nil, saved: true) == O(text: "Mac mini disconnected. AppShare will reconnect when it can reach it.", reconnect: true, remoteAllowed: true, isNotice: false), "none, saved")
 check(out(nil) == O(text: "Mac mini disconnected. It will reconnect when the Mac is back.", reconnect: true, remoteAllowed: false, isNotice: false), "none, unsaved")
