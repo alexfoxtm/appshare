@@ -218,6 +218,19 @@ enum ScopedPopupClick {
         var ownerMatches: Bool
     }
 
+    static func isAgent(from value: Any?) -> Bool {
+        if let flag = value as? Bool { return flag }
+        if let number = value as? NSNumber { return number.boolValue }
+        guard let string = value as? String else { return false }
+        return ["1", "true", "yes"].contains(string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    static func uniqueWindow<Element>(bundleID: String?, windowID: CGWindowID,
+                                      sameFrameIDs: [CGWindowID?], candidates: [Element]) -> Element? {
+        guard bundleID?.isEmpty == false, sameFrameIDs == [windowID], candidates.count == 1 else { return nil }
+        return candidates.first
+    }
+
     static func permitsPanelRouting(bundleID: String?, accessory: Bool, agent: Bool, floatingWindow: Bool) -> Bool {
         bundleID?.isEmpty == false && (accessory || agent || floatingWindow)
     }

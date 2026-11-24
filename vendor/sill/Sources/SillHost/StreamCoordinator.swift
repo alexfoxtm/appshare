@@ -4900,7 +4900,7 @@ extension StreamCoordinator {
                         share?.actions?.dropWheel(why: "divider")
                     })
                 }
-            } else if !AXIsProcessTrusted() || !share.usesPanelPointer {
+            } else if !AXIsProcessTrusted() || !share.usesPanelPointer || ScopedReveal.hasAXWindows(pid: pid) != false {
                 controlNote = AXIsProcessTrusted()
                     ? "AppShare couldn’t identify the window for control. Select it again with a unique title."
                     : "Enable AppShare in System Settings › Privacy & Security › Accessibility to control this window."
@@ -6222,12 +6222,13 @@ extension StreamCoordinator {
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }
                 if share.usesPanelPointer {
-                    ScopedAXActions.applyPanelPointer(event, share: share, pointerWatch: pointer,
-                                                      allowsAction: scopedActionAllowed(share))
+                    ScopedAXActions.applyPanelPointer(event, share: share, continuousScroll: true,
+                                                      pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
                 } else {
                     share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: scopedActionAllowed(share))
                 }
             case .scrollGesture(let phase, _, _):
+                if phase == .began || phase == .momentumEnded { share.panelScrollStroke = nil }
                 share.actions?.scrollBoundary(phase)
             case .pointer, .scroll:
                 guard bounds == share.frame else { return }

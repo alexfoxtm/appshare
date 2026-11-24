@@ -268,6 +268,29 @@ var unbundled = bundledAgent
 unbundled.bundleID = nil
 check(CatalogWindows.lists(bundledAgent, ownPID: 2043), "an untitled bundled fixture can be shared")
 check(!CatalogWindows.lists(unbundled, ownPID: 2043), "an untitled unbundled fixture stays out")
+for flag: Any in [true, NSNumber(value: 1), "1", "true", " YES "] {
+    check(ScopedPopupClick.isAgent(from: flag), "a truthy LSUIElement value marks an agent")
+}
+for flag: Any in [false, NSNumber(value: 0), "false", "0", "no", "unexpected"] {
+    check(!ScopedPopupClick.isAgent(from: flag), "a false or unrecognized LSUIElement value refuses")
+}
+check(!ScopedPopupClick.isAgent(from: nil), "an absent LSUIElement value refuses")
+for bundleID in [nil, ""] as [String?] {
+    check(!ScopedPopupClick.permitsPanelRouting(bundleID: bundleID, accessory: true, agent: true, floatingWindow: true),
+          "panel routing requires a bundle ID")
+}
+check(ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: true, agent: false, floatingWindow: false),
+      "an accessory can use panel routing")
+check(ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: false, agent: false, floatingWindow: true),
+      "an AX floating window can use panel routing")
+check(ScopedPopupClick.uniqueWindow(bundleID: bundledAgent.bundleID, windowID: 812, sameFrameIDs: [812],
+                                   candidates: ["AX window"]) == "AX window", "a unique untitled geometry match succeeds")
+for (bundleID, ids, windows) in [(nil, [812], ["AX window"]), (bundledAgent.bundleID, [812, 813], ["AX window"]),
+                                 (bundledAgent.bundleID, [812], ["first AX window", "second AX window"]),
+                                 (bundledAgent.bundleID, [813], ["AX window"])] as [(String?, [CGWindowID?], [String])] {
+    check(ScopedPopupClick.uniqueWindow(bundleID: bundleID, windowID: 812, sameFrameIDs: ids, candidates: windows) == nil,
+          "unbundled, ambiguous and foreign untitled matches refuse")
+}
 let eligible = ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: false,
                                                    agent: true, floatingWindow: false)
 let regular = ScopedPopupClick.permitsPanelRouting(bundleID: bundledAgent.bundleID, accessory: false,
@@ -289,10 +312,19 @@ check(ScopedPopupClick.panelRefusal(refusedPanel, eligible: eligible) == .foreig
 refusedPanel = panelGate
 refusedPanel.unprotected = false
 check(ScopedPopupClick.panelRefusal(refusedPanel, eligible: eligible) == .protectedContent, "protected content refuses")
+for (key, reason) in [(\ScopedPopupClick.Gate.secureInput, ScopedPopupClick.Refusal.secureInput),
+                      (\.launchMatches, .launchMismatch), (\.pointInside, .outside), (\.allowsAction, .denied)] {
+    var blocked = panelGate
+    blocked[keyPath: key].toggle()
+    check(ScopedPopupClick.panelRefusal(blocked, eligible: eligible) == reason, "panel routing preserves \(reason)")
+}
 let panelPoint = CGPoint(x: 40, y: 45)
 var captured: [CGEventType] = []
 func capturePanelEvent(_ event: CGEvent, _ tap: CGEventTapLocation) {
     check(tap == .cgSessionEventTap && event.location == panelPoint, "panel input uses the scoped session point")
+    if event.type == .scrollWheel {
+        check(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -7, "panel scroll preserves the vertical delta")
+    }
     captured.append(event.type)
 }
 var panelTargets: [CGEventField] = []
@@ -300,16 +332,57 @@ func recordPanelTarget(_ event: CGEvent, _ field: CGEventField, _ value: Int64) 
     check(value == 812, "panel input identifies the granted CG window")
     panelTargets.append(field)
 }
-for input: ScopedPanelPointer.Input in [.click(.left), .scroll(.horizontal(4))] {
+var remainder = CGPoint.zero
+check(ScopedPanelPointer.scrollWheel(dx: 0.004, dy: -0.008, frame: frame, remainder: &remainder) == nil,
+      "a sub-point packet waits for more movement")
+check(ScopedPanelPointer.scrollWheel(dx: 0.004, dy: -0.008, frame: frame, remainder: &remainder) == nil,
+      "the remainder stays pending until it reaches a whole pixel")
+let accumulated = ScopedPanelPointer.scrollWheel(dx: 0.004, dy: -0.008, frame: frame, remainder: &remainder)
+check(accumulated?.wheel1 == -1 && accumulated?.wheel2 == 1, "fractional movement accumulates independently on both axes")
+var verticalWheel = ScopedWheelScroll.PostedWheel.horizontal(0)
+verticalWheel.wheel1 = -7
+for input: ScopedPanelPointer.Input in [.click(.left), .click(.right), .scroll(verticalWheel)] {
     check(ScopedPanelPointer.post(input, gate: panelGate, eligible: eligible, windowID: 812,
                                           at: panelPoint, stillAllowed: { true }, setWindowField: recordPanelTarget, send: capturePanelEvent),
           "the eligible fixture can post")
     check(!ScopedPanelPointer.post(input, gate: refusedPanel, eligible: eligible, windowID: 812,
                                            at: panelPoint, stillAllowed: { true }, setWindowField: recordPanelTarget, send: capturePanelEvent),
           "blocked input posts nothing")
+    for (route, allowed) in [(false, true), (true, false)] {
+        check(!ScopedPanelPointer.post(input, gate: passing(), eligible: route, windowID: 812, at: panelPoint,
+                                       stillAllowed: { allowed }, setWindowField: recordPanelTarget, send: capturePanelEvent),
+              "an ineligible route or a revoked final check dispatches nothing")
+    }
 }
-check(captured == [.leftMouseDown, .leftMouseUp, .scrollWheel], "click and scroll produce only the expected events")
+check(captured == [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel], "click and scroll produce only the expected events")
 check(panelTargets == Array(repeating: [.mouseEventWindowUnderMousePointer,
-                                       .mouseEventWindowUnderMousePointerThatCanHandleThisEvent], count: 3).flatMap { $0 },
+                                       .mouseEventWindowUnderMousePointerThatCanHandleThisEvent], count: 5).flatMap { $0 },
       "both window fields are set on every posted event")
+let idleSnapshot = ScopedWheelScroll.Snapshot(windows: [], liveFrame: frame)
+check(ScopedPanelPointer.canPlacePointer(localIdle: 2, snapshot: idleSnapshot, frame: frame), "an idle Mac admits placement")
+check(!ScopedPanelPointer.canPlacePointer(localIdle: 0, snapshot: idleSnapshot, frame: frame), "recent Mac input refuses placement")
+
+var menuSnapshot = idleSnapshot
+menuSnapshot.windows = [.init(id: 900, layer: ScopedWheelScroll.popupLayer, alpha: 1,
+                              bounds: CGRect(x: 130, y: 20, width: 50, height: 30), onScreen: true, owner: "Fixture")]
+check(!ScopedPanelPointer.canPlacePointer(localIdle: 2, snapshot: menuSnapshot, frame: frame),
+      "an open menu elsewhere on screen refuses placement")
+
+let home = CGPoint(x: 5, y: 5)
+let fractional = CGPoint(x: panelPoint.x + 0.7, y: panelPoint.y + 0.5)
+for (readback, revoke, expectPost) in [(fractional, false, true), (fractional, true, false),
+                                      (CGPoint(x: panelPoint.x + 1.4, y: panelPoint.y), false, false)] {
+    var cursor = home
+    var moves: [CGPoint] = []
+    let posted = ScopedPanelPointer.withPointer(at: panelPoint, in: frame, pointer: { cursor }, buttonsDown: { false },
+                                                canPost: { _ in !revoke || moves.isEmpty }, warp: { target in
+        moves.append(target)
+        cursor = target == panelPoint ? readback : target
+        return true
+    }, post: { position in
+        check(position == fractional, "the posted position uses the claimed readback")
+        return true
+    })
+    check(posted == expectPost && moves == [panelPoint, home], "placement restores home after a post or a refusal")
+}
 print("Scoped panel fixture passed.")

@@ -345,12 +345,8 @@ final class WindowSizer {
         guard let selected = overlapping.firstIndex(where: {
             ($0[kCGWindowNumber as String] as? CGWindowID) == windowID
         }) else { return nil }
-        if title.isEmpty {
-            guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.isEmpty == false,
-                  let all = windowsAtFrame(.optionAll), all.count == 1,
-                  (all[0][kCGWindowNumber as String] as? CGWindowID) == windowID else { return nil }
-        }
-        if overlapping.count > 1 {
+        let byGeometry = title.isEmpty
+        if !byGeometry, overlapping.count > 1 {
             // Same-frame windows need a title on the selected CG entry and on every competing entry.
             var missingTitle = false
             for (index, candidate) in overlapping.enumerated() {
@@ -383,17 +379,24 @@ final class WindowSizer {
             guard role == (kAXWindowRole as String) else { continue }
             guard let frame = Self.frame(of: candidate) else { return nil }
             guard frame == bounds else { continue }
-            let axTitle = Self.string(of: candidate, kAXTitleAttribute)
-            guard title.isEmpty || axTitle != nil else { return nil }
-            let name = axTitle ?? ""
+            if byGeometry {
+                sameFrame.append((candidate, ""))
+                continue
+            }
+            guard let name = Self.string(of: candidate, kAXTitleAttribute) else { return nil }
             sameFrame.append((candidate, name))
             guard name == title else { continue }
             guard match == nil else { return nil }
             match = candidate
         }
-        if title.isEmpty { return sameFrame.count == 1 ? sameFrame.first?.element : nil }
         let process = NSRunningApplication(processIdentifier: pid)
         let bundleID = process?.bundleIdentifier
+        if byGeometry {
+            guard let all = windowsAtFrame(.optionAll) else { return nil }
+            return ScopedPopupClick.uniqueWindow(bundleID: bundleID, windowID: windowID,
+                                                 sameFrameIDs: all.map { $0[kCGWindowNumber as String] as? CGWindowID },
+                                                 candidates: sameFrame.map(\.element))
+        }
         guard bundleID == "com.google.Chrome" || bundleID == "com.apple.mail" || bundleID == "com.apple.ActivityMonitor"
         else { return match }
         guard let process, !process.isTerminated, !process.isHidden,
