@@ -521,7 +521,7 @@ struct StreamScreen: View {
                     if usesScopedViewer {
                         let fold = posture.info(in: geo.size)
                         if fold.horizontalBand != nil {
-                            portrait(metrics: .regular, hidden: hidden, room: room, scoped: true)
+                            portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
                         } else {
                             scopedViewer(size: geo.size, hidden: hidden, room: room, fold: fold)
                         }
@@ -796,6 +796,7 @@ struct StreamScreen: View {
     }
 
     private func streamDisappeared() {
+        client.clearPendingScopedSwitch()
         pendingViewport?.cancel()
         pendingViewport = nil
         tourWait?.cancel()
@@ -2023,8 +2024,9 @@ struct StreamScreen: View {
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
     /// `preview`: full screen's, as `landscape`'s.
     private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil, hidden: Bool = false,
-                          room: CGRect = .zero, preview: Bool = false, scoped: Bool = false) -> some View {
-        PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
+                          room: CGRect = .zero, preview: Bool = false, scopedWidth: CGFloat? = nil) -> some View {
+        let scoped = scopedWidth != nil
+        return PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
                              inlineFieldKeyboard: inlineFieldKeyboard,
                              textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
@@ -2050,7 +2052,7 @@ struct StreamScreen: View {
                              chromeTransition: chromeTransition,
                              fullScreen: fullScreenRow,
                              showChrome: { showChrome(by: "an assistive technology") },
-                             scopedHeader: scoped ? scopedHeader() : nil,
+                             scopedHeader: scopedWidth.map { scopedHeader(width: $0) },
                              showsScopedTrackpad: scopedTrackpadShown,
                              chooseScopedWindow: scoped ? showWindowPicker : nil)
     }
@@ -2136,9 +2138,9 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat = 0) -> ScopedWindowHeader {
+    private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
         ScopedWindowHeader(
-            client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset,
+            client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
             leadingPageWidth: fold?.verticalBand?.minX,
             trailingPageWidth: fold?.verticalBand.map { width - $0.maxX },
             inlineFieldKeyboard: inlineFieldKeyboard,
@@ -2486,6 +2488,7 @@ struct ScopedWindowHeader: View {
     @ObservedObject var client: StreamClient
     let window: WindowInfo?
     let leadingInset: CGFloat
+    let barWidth: CGFloat
     let leadingPageWidth: CGFloat?
     let trailingPageWidth: CGFloat?
     let inlineFieldKeyboard: Bool
@@ -2501,6 +2504,7 @@ struct ScopedWindowHeader: View {
     let disconnect: () -> Void
 
     @State private var menuOpen = false
+    private static let minimumTabWidth: CGFloat = 96
 
     private var hostName: String { client.macName.isEmpty ? "Mac" : client.macName }
 
@@ -2515,18 +2519,27 @@ struct ScopedWindowHeader: View {
     }
 
     var body: some View {
+        let tabs = client.scopedWindowTabs.tabs
+        let identityLimit = min(220, barWidth * 0.35)
         HStack(spacing: 6) {
             if let leadingPageWidth, let trailingPageWidth {
-                identity
-                    .frame(width: max(0, leadingPageWidth - leadingInset), alignment: .leading)
-                Spacer(minLength: 0)
-                actions
-                    .frame(width: max(0, trailingPageWidth - 12), alignment: .trailing)
+                splitHeader(tabs: tabs, leadingWidth: max(0, leadingPageWidth - leadingInset),
+                            trailingWidth: max(0, trailingPageWidth - 12))
             } else {
-                identity
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-                actions
+                ViewThatFits(in: .horizontal) {
+                    if !tabs.isEmpty {
+                        HStack(spacing: 6) {
+                            identity.frame(maxWidth: identityLimit, alignment: .leading).layoutPriority(1)
+                            windowTabs(tabs)
+                            actions.fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        identity.layoutPriority(1)
+                        Spacer(minLength: 0)
+                        actions.fixedSize(horizontal: true, vertical: false)
+                    }
+                }
             }
         }
         .padding(.leading, leadingInset)
@@ -2534,6 +2547,56 @@ struct ScopedWindowHeader: View {
         .padding(.vertical, 6)
         .background(Palette.bar)
         .tint(Palette.accent)
+    }
+
+    @ViewBuilder
+    private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
+        let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
+        let target = CGFloat(AppShareDesign.MinTarget.ios)
+        let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
+        identity.frame(width: leadingWidth, alignment: .leading)
+        Spacer(minLength: 0)
+        HStack(spacing: 6) {
+            if showsTabs { windowTabs(tabs) }
+            actions.fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(width: trailingWidth, alignment: .trailing)
+    }
+
+    private func windowTabs(_ tabs: [ScopedWindowTabs.Tab]) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
+                    ForEach(tabs) { tab in
+                        Button {
+                            client.selectScopedWindow(tab.id)
+                        } label: {
+                            Text(tab.title)
+                                .font(.subheadline.weight(tab.selected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, CGFloat(AppShareDesign.Space.sm))
+                                .frame(minWidth: Self.minimumTabWidth, maxWidth: 160, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
+                                .foregroundStyle(Palette.text)
+                                .background(tab.selected ? Palette.controlOpen : Palette.control,
+                                            in: RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tab.title)
+                        .accessibilityAddTraits(tab.selected ? .isSelected : [])
+                        .id(tab.id)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: tabs, initial: true) { _, updated in
+                if let selected = updated.first(where: \.selected) {
+                    reader.scrollTo(selected.id)
+                }
+            }
+        }
+        .frame(minWidth: Self.minimumTabWidth, idealWidth: Self.minimumTabWidth, maxWidth: .infinity)
+        .disabled(!client.canSwitchScopedWindow)
     }
 
     private var actions: some View {

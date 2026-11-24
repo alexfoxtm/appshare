@@ -22,6 +22,18 @@ object WindowPicker {
         if (list?.scopedWindow == true && list.locked != true && list.active is Source.Window &&
             list.scopedWindowSwitch != null) list.windows else emptyList()
 
+    data class Tab(val id: Long, val title: String, val selected: Boolean)
+
+    fun scopedTabs(list: WindowList?): List<Tab> =
+        scopedWindows(list).takeIf { it.size > 1 }.orEmpty().sortedBy { it.id }.map { window ->
+            val title = SafeText.label(window.title, MAX_TITLE).ifBlank { "Untitled Window" }
+            Tab(window.id, title, list?.active == Source.Window(window.id))
+        }
+
+    fun isScopedSwitchPending(target: Long, scope: String?, list: WindowList): Boolean =
+        scope != null && scope == list.scopedWindowSwitch && !list.scopedWindowSwitchFailed &&
+            list.active != Source.Window(target) && scopedWindows(list).any { it.id == target }
+
     fun scopedSelection(list: WindowList?, id: Long): Map<String, Any?>? {
         val source = Source.Window(id)
         if (list?.active == source || scopedWindows(list).none { it.id == id }) return null

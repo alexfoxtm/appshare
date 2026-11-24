@@ -985,15 +985,32 @@ final class StreamClient: ObservableObject {
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
 
+    @Published private var pendingScopedSwitch: (request: UUID, target: UInt32)?
+
+    func clearPendingScopedSwitch() {
+        pendingScopedSwitch = nil
+    }
+
+    var scopedWindowTabs: ScopedWindowTabs {
+        ScopedWindowTabs(windows: windows, active: active,
+                         available: hostScopedWindow && scopedWindowSwitch != nil && lockWhy == nil)
+    }
+
     var canSwitchScopedWindow: Bool {
-        scopedWindowSwitch != nil && sceneInFront && !switchingWindow && lockWhy == nil && windows.count > 1
+        sceneInFront && !switchingWindow && pendingScopedSwitch == nil && !scopedWindowTabs.tabs.isEmpty
     }
 
     func selectScopedWindow(_ id: UInt32) {
         guard canSwitchScopedWindow, let scope = scopedWindowSwitch, active != .window(id),
               windows.contains(where: { $0.id == id }) else { return }
         let payload = ScopedWindowSwitch.encode(Wire.encode(StreamSource.window(id)), scope: scope)
+        let request = UUID()
+        pendingScopedSwitch = (request, id)
         sendAfterInput(.selectSource, payload)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.pendingScopedSwitch?.request == request else { return }
+            self.pendingScopedSwitch = nil
+        }
     }
 
     @Published private(set) var windowPicker: WindowPickerState? {
@@ -3247,6 +3264,7 @@ final class StreamClient: ObservableObject {
         lastRttMaxMs = nil
         connectedAt = Date()
         scopedWindowSwitch = nil
+        pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
         windowSelection = nil
@@ -4292,6 +4310,7 @@ final class StreamClient: ObservableObject {
         hostVersion = nil
         hostProtocol = nil
         scopedWindowSwitch = nil
+        pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
         windowPickerProblem = nil
@@ -5440,6 +5459,11 @@ final class StreamClient: ObservableObject {
                     self.windowPickerProblem = "Couldn’t switch to that window."
                 }
                 let previous = self.active
+                if let pending = self.pendingScopedSwitch,
+                   !ScopedWindowSwitch.isPending(target: pending.target, scope: self.scopedWindowSwitch,
+                                                 nextScope: switchScope, list: list) {
+                    self.pendingScopedSwitch = nil
+                }
                 if self.scopedWindowSwitch != switchScope {
                     if previous != list.active || (self.scopedWindowSwitch != nil && switchScope != nil) {
                         self.resetMenus()

@@ -32,6 +32,36 @@ class WindowPickerTest {
         assertNull(Payloads.hello("test", "1", "Tablet")["scopedWindowSwitch"])
     }
 
+    @Test fun tabsKeepIdOrderAcrossHostReorderingAndFollowSelection() {
+        val payload = """{"windows":[{"id":42,"title":"First"},{"id":41}],"active":{"window":{"_0":41}},
+            "scopedWindow":true,"scopedWindowSwitch":"$offer"}"""
+        val list = assertNotNull(WindowList.parse(payload.toByteArray()))
+        assertEquals(listOf(WindowPicker.Tab(41, "Untitled Window", true), WindowPicker.Tab(42, "First", false)),
+            WindowPicker.scopedTabs(list))
+        assertEquals(listOf(WindowPicker.Tab(41, "Untitled Window", false), WindowPicker.Tab(42, "First", true)),
+            WindowPicker.scopedTabs(list.copy(windows = list.windows.reversed(), active = Source.Window(42))))
+        val next = list.copy(windows = list.windows.drop(1) + list.windows.first().copy(id = 43, title = "New"),
+            active = Source.Window(43))
+        assertEquals(listOf(WindowPicker.Tab(41, "Untitled Window", false), WindowPicker.Tab(43, "New", true)),
+            WindowPicker.scopedTabs(next))
+        assertTrue(WindowPicker.scopedTabs(next.copy(windows = next.windows.takeLast(1))).isEmpty())
+        assertTrue(WindowPicker.scopedTabs(next.copy(locked = true)).isEmpty())
+        assertTrue(WindowPicker.scopedTabs(next.copy(scopedWindowSwitch = null)).isEmpty())
+        assertTrue(WindowPicker.scopedTabs(next.copy(scopedWindow = false, active = Source.Desktop)).isEmpty())
+    }
+
+    @Test fun pendingSiblingClearsWhenTheTargetIsGoneActiveOrOutOfScope() {
+        val payload = """{"windows":[{"id":41},{"id":42}],"active":{"window":{"_0":41}},
+            "scopedWindow":true,"scopedWindowSwitch":"$offer"}"""
+        val list = assertNotNull(WindowList.parse(payload.toByteArray()))
+        assertTrue(WindowPicker.isScopedSwitchPending(42, offer, list))
+        assertFalse(WindowPicker.isScopedSwitchPending(42, offer, list.copy(windows = list.windows.take(1))))
+        assertFalse(WindowPicker.isScopedSwitchPending(42, offer, list.copy(active = Source.Window(42))))
+        assertFalse(WindowPicker.isScopedSwitchPending(42, offer, list.copy(scopedWindowSwitch = first)))
+        assertFalse(WindowPicker.isScopedSwitchPending(42, offer, list.copy(scopedWindowSwitch = null)))
+        assertFalse(WindowPicker.isScopedSwitchPending(42, offer, list.copy(scopedWindowSwitchFailed = true)))
+    }
+
     @Test fun malformedPickerDoesNotFailTheList() {
         val list = WindowList.parse("""{"macName":"Office","windows":[],"active":{"none":{}},"windowPicker":{"version":9,"state":"ready"}}""".toByteArray())
         assertNotNull(list)

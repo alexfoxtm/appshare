@@ -97,6 +97,11 @@ package struct WindowPickerBroker {
             }
         }
 
+        /// The activation policy can change while the chooser is open. Identity follows the launch.
+        func matchesOwner(bundle: String?, launchMatches: Bool) -> Bool {
+            launchMatches && (bundle ?? "") == bundleID
+        }
+
         var detail: String? {
             switch kind {
             case .window: return nil
@@ -132,7 +137,7 @@ package struct WindowPickerBroker {
     /// A pick in flight that never finished (a grant that hung) frees the slot after this.
     // Both native viewers wait 20 seconds for a pick to become a stream.
     package static let pickLifetime: TimeInterval = 20
-    private static let timeoutNote = "The Mac took too long to open this app. Choose it again to retry."
+    static let timeoutNote = "The Mac took too long to open this app. Choose it again to retry."
     /// Bound on the per-key spacing and denial tables.
     package static let maxKeys = 64
     /// Most choices one offer holds (its pages).

@@ -8,11 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Galaxy and iPad:** Tabs in the stream header, one per window of the shared Mac app, switch windows on the current connection.
+  The active tab is highlighted, tabs keep their order, and windows that open or close appear and disappear.
+  With one window, or when the header is too narrow, the tabs hide and Switch Window stays in the overflow menu.
+
 - **Galaxy and iPad:** Switch Window lists the shared Mac app's windows and changes the picture on the existing connection.
 
 ### Fixed
 
+- **Galaxy and iPad:** Choose App opens a running Mac menu bar app such as Tailscale on the first try more reliably.
+  It waits for the app's window after reopening it and after using its menu bar item. If a selected window moves
+  during setup, AppShare retries sharing that exact window once.
+
 - **Galaxy and iPad:** Choose App now tries to open the main window of a running Mac menu bar app when it has no window.
+
+- **Galaxy and iPad:** Switch Window becomes available again when the target closes or the Mac declines the switch.
+
+- **Mac:** the log line for a failed Choose App selection or window switch includes the note sent to the device and the stage that failed.
 
 - **Galaxy and iPad:** AppShare follows newly visible windows of the shared Mac app, including reopened windows and windows that Accessibility cannot list.
 

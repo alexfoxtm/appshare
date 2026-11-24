@@ -79,6 +79,39 @@ enum ScopedReveal {
         return nil
     }
 
+    /// WindowServer can retain an ordered-out surface after an agent closes its window.
+    /// A same-owner AX standard window still represents an open window, even on another Space.
+    static func hasDocumentWindow(pid: pid_t, until: TimeInterval) -> Bool? {
+        guard AXIsProcessTrusted() else { return nil }
+        let root = AXUIElementCreateApplication(pid)
+        return hasDocumentWindow(root, pid: pid) { element, attribute in
+            let remaining = until - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0, AXUIElementSetMessagingTimeout(element, min(timeout, Float(remaining))) == .success else {
+                return nil
+            }
+            return value(element, attribute)
+        }
+    }
+
+    private static func hasDocumentWindow(_ root: AXUIElement, pid: pid_t,
+                                          read: (AXUIElement, String) -> CFTypeRef?) -> Bool? {
+        guard let windows = read(root, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        var complete = windows.count <= maxWindows
+        for window in windows.prefix(maxWindows) {
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(window, &owner) == .success, owner == pid,
+                  let role = read(window, kAXRoleAttribute) as? String else {
+                complete = false
+                continue
+            }
+            guard role == kAXWindowRole as String else { continue }
+            let subrole = read(window, kAXSubroleAttribute) as? String
+            if AgentAppReveal.isDocumentWindow(role: role, subrole: subrole) { return true }
+            if subrole == nil { complete = false }
+        }
+        return complete ? false : nil
+    }
+
     /// The app's reopen (as a click on its Dock icon would send), only while this exact instance is the one
     /// running copy of its bundle. Start the bounded window lookup immediately: LaunchServices completion
     /// can be late and does not establish that a window opened.
@@ -182,7 +215,8 @@ enum ScopedReveal {
 
     /// Inspect the closed status menus by Accessibility. Some apps only publish their
     /// commands once a menu is shown. Leave those menus alone and use the picker note.
-    static func showStatusItemWindow(_ app: NSRunningApplication, until: TimeInterval, allowed: () -> Bool) -> Bool {
+    static func showStatusItemWindow(_ app: NSRunningApplication, until: TimeInterval, agentApp: Bool,
+                                     allowed: () -> Bool) -> Bool {
         let pid = app.processIdentifier
         let end = min(until, ProcessInfo.processInfo.systemUptime + AgentAppReveal.Budget.menuReadLimit)
         func isCurrent(windowless: @autoclosure () -> Bool = true) -> Bool {
@@ -211,8 +245,7 @@ enum ScopedReveal {
             return list
         }
         func windowless(_ root: AXUIElement) -> Bool {
-            let hasAXWindows = (read(root, kAXWindowsAttribute) as? [AXUIElement]).map { !$0.isEmpty }
-            return AgentAppReveal.canOpenWindow(hasAXWindows: hasAXWindows, visibleIDs: visibleWindowIDs(app))
+            canOpenWindow(app, hasDocument: hasDocumentWindow(root, pid: pid) { read($0, $1) }, agentApp: agentApp)
         }
         let root = AXUIElementCreateApplication(pid)
         guard isCurrent(windowless: windowless(root)), let extra = read(root, kAXExtrasMenuBarAttribute),
@@ -283,7 +316,15 @@ enum ScopedReveal {
         return result == .success || result == .cannotComplete
     }
 
-    private static func visibleWindowIDs(_ app: NSRunningApplication) -> Set<CGWindowID>? {
+    static func canOpenWindow(_ app: NSRunningApplication, hasDocument: Bool?, agentApp: Bool) -> Bool {
+        // Preserve the ordinary document-app safeguard when AX cannot describe an off-screen
+        // window. Agent apps may retain ordered-out surfaces that are not open documents.
+        return AgentAppReveal.canOpenWindow(hasAXWindows: hasDocument, agentApp: agentApp,
+                                            knownWindow: hasKnownWindow(pid: app.processIdentifier),
+                                            visibleIDs: visibleWindowIDs(app))
+    }
+
+    static func visibleWindowIDs(_ app: NSRunningApplication) -> Set<CGWindowID>? {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return nil }
         var facts: [(CGWindowID, CatalogWindows.Window, Bool)] = []

@@ -4675,11 +4675,12 @@ extension StreamCoordinator {
                                     microphone shareMicrophone: Bool, appAudio shareAppAudio: Bool,
                                     defaultInput: Bool, keepConnectionOnAbort: Bool, requestAutomationPermission: Bool = true,
                                     focusPickedWindow: Bool = false, refreshPickedInfo: Bool = false,
-                                    replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
+                                    retryPickerCatalog: Bool = false, replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
                                     restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
                                                 defaultInputFromPicker: Bool)? = nil,
                                     validateReplacement: () -> Bool = { true },
                                     terminalPreflightRefused: () -> Void = {},
+                                    reportFailure: (AgentAppReveal.Stage) -> Void = { _ in },
                                     stillWanted: @escaping () -> Bool) async -> Bool {
         let grantLock = lockGate.snapshot
         func wanted() -> Bool {
@@ -4714,12 +4715,16 @@ extension StreamCoordinator {
             case .route:
                 note = "The device connection changed. Reconnect to choose a window."
             case .access:
+                reportFailure(captureGate.verdict == .denied ? .captureDenied : .unavailable)
                 note = keepConnectionOnAbort ? captureReadiness.deviceNote : captureReadiness.detail
             case .vanished:
+                reportFailure(.grantVanished)
                 note = ExactWindowGrant.staleNote
             case .retitled:
+                reportFailure(.staleWindow)
                 note = "The window’s title changed. Refresh the list to choose it again."
             case .bounds:
+                reportFailure(.grantProofBounds)
                 note = "The Mac couldn’t confirm the window’s position. Refresh the list to try again."
             }
             notePreflight(note)
@@ -4735,9 +4740,25 @@ extension StreamCoordinator {
             if mayLook() { notePicker(.access) } else { noteExactStop() }
             return false
         }
-        let (content, note) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: mayLook)
+        func noteLookup(_ failure: AgentAppReveal.Failure?) {
+            if let failure { reportFailure(failure.stage) }
+            notePreflight(failure?.note)
+        }
+        let initial: (content: SCShareableContent?, failure: AgentAppReveal.Failure?)
+        if retryPickerCatalog {
+            let look: AgentAppReveal.Look<SCShareableContent, Never> = await AgentAppReveal.poll(
+                until: pickerNow + CaptureAccessGate.probeTimeout, probeTimeout: CaptureAccessGate.probeTimeout,
+                now: { pickerNow }, current: mayLook, pause: { try? await Task.sleep(for: .seconds($0)) }
+            ) { timeout in
+                let (content, failure) = await lookupPickerContent(timeout: timeout, wanted: mayLook)
+                return .init(choice: content, failure: failure, retryLookup: content == nil && captureAllowed())
+            }
+            initial = (look.choice, look.failure)
+        } else {
+            initial = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: mayLook)
+        }
         guard mayLook() else { noteExactStop(); return false }
-        guard var content else { notePreflight(note); return false }
+        guard var content = initial.content else { noteLookup(initial.failure); return false }
         // The disclosed window only. A lock, a lost route, or a capture refusal is not "that window is gone",
         // and a transient miss retries this same id. Another window of the same app is never substituted.
         // The budget is monotonic (pickerNow). A re-read cannot run past the time still left in it.
@@ -4756,10 +4777,10 @@ extension StreamCoordinator {
             guard mayLook() else { noteExactStop(); return false }
             let budget = settleUntil - pickerNow
             guard budget > 0 else { return nil }
-            let (next, nextNote) = await lookupPickerContent(timeout: min(CaptureAccessGate.probeTimeout, budget),
+            let (next, failure) = await lookupPickerContent(timeout: min(CaptureAccessGate.probeTimeout, budget),
                                                             wanted: mayLook)
             guard mayLook() else { noteExactStop(); return false }
-            guard let next else { notePreflight(nextNote); return false }
+            guard let next else { noteLookup(failure); return false }
             content = next
             return true
         }
@@ -4831,7 +4852,12 @@ extension StreamCoordinator {
                 }
             }
         }
-        func abort() -> Bool {
+        func abort(_ stage: AgentAppReveal.Stage? = nil) -> Bool {
+            if let stage {
+                reportFailure(stage)
+            } else if captureGate.verdict == .denied {
+                reportFailure(.captureDenied)
+            }
             if scopedShare === share {
                 stopScopedShare(windowSwitch: false,
                                 keepConnection: keepConnectionOnAbort && lockReading == .unlocked
@@ -4845,7 +4871,14 @@ extension StreamCoordinator {
             return wanted() && scopedShare === share && !share.backgroundPaused && captureAllowed()
                 && publication.contains(startup)
         }
-        func controlCurrent() -> Bool { fitCurrent() && share.liveBounds() == share.frame }
+        func controlFailure() -> AgentAppReveal.Stage? {
+            guard fitCurrent() else {
+                return captureGate.verdict == .denied ? .captureDenied : .unavailable
+            }
+            guard let bounds = share.liveBounds() else { return .grantVanished }
+            return bounds == share.frame ? nil : .grantBounds
+        }
+        func controlCurrent() -> Bool { controlFailure() == nil }
         let terminalUnavailableNote = "iTerm2 keyboard unavailable. Reopen the share and check iTerm2’s Python API and AppShare’s Automation permission if it still won’t open."
         if terminal {
             share.terminalRequested = true
@@ -4893,16 +4926,16 @@ extension StreamCoordinator {
         } ?? false)
         var match: AXUIElement?
         if pointer {
-            guard controlCurrent() else { return abort() }
+            if let failure = controlFailure() { return abort(failure) }
             ScopedAXActions.enableManualAccessibility(for: share.process, allowsAction: controlCurrent)
             var previous: AXUIElement?
             var titleRetryUntil: ContinuousClock.Instant?
             while true {
-                guard controlCurrent() else { return abort() }
+                if let failure = controlFailure() { return abort(failure) }
                 if let titleRetryUntil, ContinuousClock.now >= titleRetryUntil { break }
                 var missingCGTitle = false
                 let sample = sizer.scopedElement(for: window, onMissingCGTitle: { missingCGTitle = true })
-                guard controlCurrent() else { return abort() }
+                if let failure = controlFailure() { return abort(failure) }
                 if let titleRetryUntil, ContinuousClock.now >= titleRetryUntil { break }
                 if let previous, let sample {
                     if CFEqual(previous, sample) { match = sample }
@@ -4920,7 +4953,7 @@ extension StreamCoordinator {
             if focusPickedWindow, let element = match, !WindowSizer.isFocused(element, pid: pid) {
                 WindowSizer.focusPickedWindow(element, app: share.process, allowsAction: controlCurrent)
                 try? await Task.sleep(for: .milliseconds(150))
-                guard controlCurrent() else { return abort() }
+                if let failure = controlFailure() { return abort(failure) }
                 if let live = sizer.scopedElement(for: window), CFEqual(live, element) {
                     match = live
                     if !WindowSizer.isFocused(live, pid: pid) {
@@ -4933,7 +4966,9 @@ extension StreamCoordinator {
         }
         // Recheck the trigger and the exact frame after the last preparation await. The
         // previous picture, input and publication stay live until this point.
-        let prepared = preflight.commit(if: validateReplacement() && controlCurrent()) {
+        guard validateReplacement() else { return abort() }
+        let preparationFailure = controlFailure()
+        let prepared = preflight.commit(if: preparationFailure == nil) {
             stoppedITermRestore?.cancel()
             stoppedITermRestore = nil
             if let previous {
@@ -4944,7 +4979,7 @@ extension StreamCoordinator {
                 bind()
             }
         }
-        guard prepared else { return abort() }
+        guard prepared else { return abort(preparationFailure) }
         if let restoring {
             share.follow = restoring.follow
         }
@@ -4954,13 +4989,13 @@ extension StreamCoordinator {
         if shareAppAudio { audio.prepare() }
         share.fitElement = pointer ? match : nil   // refits later need control granted, as the first fit
         if wantsFit, let match {
-            guard controlCurrent() else { return abort() }
+            if let failure = controlFailure() { return abort(failure) }
             share.refitting = true
             let bounds = await fitScopedWindow(share, element: match, allowed: fitCurrent)
             share.refitting = false
             guard let bounds else { return abort() }
             share.frame = bounds
-            guard controlCurrent() else { return abort() }
+            if let failure = controlFailure() { return abort(failure) }
         }
         if pointer {
             let pid = share.process.processIdentifier
@@ -4996,14 +5031,14 @@ extension StreamCoordinator {
                 }
             }
         }
-        guard controlCurrent() else {
+        if let failure = controlFailure() {
             share.terminal?.revoke()
-            return abort()
+            return abort(failure)
         }
 
         if previous != nil || restoring != nil {
             await capture.stop()
-            guard controlCurrent() else { return abort() }
+            if let failure = controlFailure() { return abort(failure) }
         }
         fps = min(60, effectiveFPS)
         lastParameterSets = nil
@@ -5047,9 +5082,8 @@ extension StreamCoordinator {
         }
         // The first real sample is ready, but activation still depends on the exact window,
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
-        guard controlCurrent(), publication.activate(startup) else {
-            return abort()
-        }
+        if let failure = controlFailure() { return abort(failure) }
+        guard publication.activate(startup) else { return abort() }
         switching = false
         clipboard.setEnabled(shareClipboard)
         if let terminalBinding = share.terminalBinding {
@@ -6579,13 +6613,17 @@ extension StreamCoordinator {
             return
         }
         if message.kind == .selectSource {
-            guard let share = publishedScopedShare, share.connection === connection,
-                  let scope = scopedSwitchMode(share).scope(share.publication.generation),
-                  let requested = ScopedWindowSwitch.selection(message.payload, scope: scope),
-                  scopedSwitchMode(share).acceptsPick(requested, active: share.window.windowID,
-                                                    listed: Set(share.siblings.map(\.id))),
-                  let sibling = share.siblings.first(where: { $0.id == requested }) else { return }
-            _ = startScopedSiblingSwitch(sibling, from: share, explicit: true)
+            guard let share = publishedScopedShare, share.connection === connection else { return }
+            let mode = scopedSwitchMode(share)
+            guard let scope = mode.scope(share.publication.generation),
+                  let requested = ScopedWindowSwitch.selection(message.payload, scope: scope) else { return }
+            guard mode.acceptsPick(requested, active: share.window.windowID, listed: Set(share.siblings.map(\.id))),
+                  let sibling = share.siblings.first(where: { $0.id == requested }),
+                  startScopedSiblingSwitch(sibling, from: share, explicit: true) else {
+                share.switchFailurePending = true
+                sendScopedCatalog()
+                return
+            }
             return
         }
         if message.kind == .fetchMenu, message.payload.count <= 4096,
@@ -6964,8 +7002,10 @@ extension StreamCoordinator {
                             self.refitScopedShare(share)
                         }
                     }
-                    let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: true)
-                    let (picked, note) = await self.resolvePick(source, budget: budget, wanted: stillOn, beforeReveal: { deadline in
+                    let agentApp = Self.pickerAgentApp(source)
+                    let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: true, agentApp: agentApp)
+                    let (picked, failure) = await self.resolvePick(source, budget: budget, agentApp: agentApp,
+                                                                   wanted: stillOn, beforeReveal: { deadline in
                         guard share.process.bundleIdentifier == ITermAutomation.bundleIdentifier,
                               let element = share.fitElement else { return stillOn() }
                         // Let an existing fit settle. Keep later viewports from borrowing the style
@@ -6990,8 +7030,10 @@ extension StreamCoordinator {
                           self.pickerBroker.hold(ticket, source: Self.exactSource(picked, app: source.app),
                                                  route: Self.handoffRoute(route), now: self.pickerNow,
                                                  revealedWindow: budget == nil ? nil : picked.info) else {
-                        if self.pickerBroker.fail(ticket, note: note, now: self.pickerNow) {
-                            print("Choose App: window switch failed.")
+                        let now = self.pickerNow
+                        let reason = now >= expires ? AgentAppReveal.Failure(WindowPickerBroker.timeoutNote, .timeout) : failure
+                        if self.pickerBroker.fail(ticket, note: reason?.note, now: now) {
+                            print(AgentAppReveal.failureLine("window switch", failure: reason))
                         }
                         self.pickerChanged()
                         return
@@ -7018,7 +7060,7 @@ extension StreamCoordinator {
 
     /// A live answer for a device request, independent of the local catalog's last successful refresh.
     private func lookupPickerContent(timeout: TimeInterval, wanted: @MainActor () -> Bool) async
-        -> (content: SCShareableContent?, note: String?) {
+        -> (content: SCShareableContent?, failure: AgentAppReveal.Failure?) {
         guard wanted() else { return (nil, nil) }
         _ = captureAllowed()
         let captureEpoch = captureGate.epoch
@@ -7030,19 +7072,20 @@ extension StreamCoordinator {
         let newerVerdict = (captureGate.verdictAt ?? -.infinity) >= began
         if lookup.outcome == .refused, captureGate.epoch == captureEpoch, !newerVerdict { captureRefused() }
         if newerVerdict && captureGate.verdict == .denied {
-            return (nil, CaptureReadiness.denied.deviceNote)
+            return (nil, .init(CaptureReadiness.denied.deviceNote, .captureDenied))
         }
         guard captureGate.epoch == captureEpoch else {
-            return (nil, captureReadiness.deviceNote ?? CaptureReadiness.unchecked.deviceNote)
+            return (nil, .init(captureReadiness.deviceNote ?? CaptureReadiness.unchecked.deviceNote,
+                               captureGate.verdict == .denied ? .captureDenied : .unavailable))
         }
         switch lookup.outcome {
         case .content(let count) where count > 0: return (lookup.content, nil)
-        case .content: return (nil, CaptureReadiness.unavailable(.emptyCatalog).deviceNote)
+        case .content: return (nil, .init(CaptureReadiness.unavailable(.emptyCatalog).deviceNote, .emptyCatalog))
         case .timedOut:
             print("Choose App: window lookup timed out.")
-            return (nil, CaptureReadiness.unavailable(.timedOut).deviceNote)
-        case .failed(let code): return (nil, CaptureReadiness.unavailable(.failed(code: code)).deviceNote)
-        case .refused: return (nil, CaptureReadiness.denied.deviceNote)
+            return (nil, .init(CaptureReadiness.unavailable(.timedOut).deviceNote, .timeout))
+        case .failed(let code): return (nil, .init(CaptureReadiness.unavailable(.failed(code: code)).deviceNote, .catalogFailed))
+        case .refused: return (nil, .init(CaptureReadiness.denied.deviceNote, .captureDenied))
         }
     }
 
@@ -7052,6 +7095,14 @@ extension StreamCoordinator {
     private func isScopedOwner(_ app: NSRunningApplication) -> Bool {
         guard let share = publishedScopedShare else { return false }
         return app.processIdentifier == share.process.processIdentifier && share.launched.matches(app)
+    }
+
+    private static func pickerAgentApp(_ source: WindowPickerBroker.Source) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: source.pid),
+              source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app)) else { return false }
+        if app.activationPolicy == .accessory { return true }
+        let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
+        return ScopedPopupClick.isAgent(from: bundle?.object(forInfoDictionaryKey: "LSUIElement"))
     }
 
     private func pickerCatalog(wanted: @MainActor () -> Bool) async -> [WindowPickerBroker.Source] {
@@ -7172,113 +7223,131 @@ extension StreamCoordinator {
 
     /// The disclosed window if the current lookup finds the same window of the same process launch.
     private func pickedChoice(_ source: WindowPickerBroker.Source, timeout: TimeInterval = CaptureAccessGate.probeTimeout,
-                              wanted: @MainActor () -> Bool) async -> (choice: ScopedWindowChoice?, failure: String?) {
+                              wanted: @MainActor () -> Bool) async -> (choice: ScopedWindowChoice?, failure: AgentAppReveal.Failure?) {
         guard source.windowID != 0 else { return (nil, nil) }
         let (content, failure) = await lookupPickerContent(timeout: timeout, wanted: wanted)
         guard wanted(), let content, let owner = NSRunningApplication(processIdentifier: source.pid),
-              source.launched.matches(owner), !owner.isHidden,
+              source.launched.matches(owner), (owner.bundleIdentifier ?? "") == source.bundleID, !owner.isHidden,
               let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
-                                                 title: source.title) else { return (nil, failure) }
+                                                 title: source.title),
+              (window.owningApplication?.bundleIdentifier ?? "") == source.bundleID else { return (nil, failure) }
         return (ScopedWindowChoice(info: WindowCatalog.info(window), owner: owner, launched: source.launched), nil)
     }
 
     private static func genericRevealBudget(_ source: WindowPickerBroker.Source, expires: TimeInterval,
-                                            switchingWindow: Bool) -> AgentAppReveal.Budget? {
-        guard case .app = source.kind, AgentAppReveal.firstStep(bundleID: source.bundleID) == .reopen else { return nil }
+                                            switchingWindow: Bool, agentApp: Bool) -> AgentAppReveal.Budget? {
+        guard AgentAppReveal.firstStep(bundleID: source.bundleID) == .reopen else { return nil }
+        switch source.kind {
+        case .app: break
+        case .window where !switchingWindow && agentApp: break
+        case .window, .minimized: return nil
+        }
         return AgentAppReveal.Budget(pickExpires: expires, switchingWindow: switchingWindow)
     }
 
-    /// The exact window a pick streams. A window on screen must still be it; a minimized one is unminimized
-    /// (that one window, by its unique title) and must come back as the same window; an app instance is shown
-    /// (unhidden, activated, else reopened when no window appears) and one of its own windows chosen: its only
-    /// one, else its main window by a unique title, else its first. Only the same process and launch, only on
-    /// this explicit pick, never another app or the desktop; nil with the reason the device may show.
-    private func resolvePick(_ source: WindowPickerBroker.Source, budget: AgentAppReveal.Budget?,
+    /// Resolve an explicit pick against the same process, bundle and launch. For a first pick
+    /// of a menu-bar app whose chosen window vanished, reopen can reveal its replacement.
+    /// A minimized pick and an on-screen pick with an existing window stay exact.
+    private func resolvePick(_ source: WindowPickerBroker.Source, budget: AgentAppReveal.Budget?, agentApp: Bool,
                              wanted: @escaping () -> Bool,
-                             beforeReveal: ((TimeInterval) async -> Bool)? = nil) async -> (ScopedWindowChoice?, String?) {
+                             beforeReveal: ((TimeInterval) async -> Bool)? = nil) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
         let first = AgentAppReveal.firstStep(bundleID: source.bundleID)
         let revealDeadline = budget?.deadline ?? .infinity
-        guard wanted(), lockReading == .unlocked, pickerNow < revealDeadline else { return (nil, nil) }
+        guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+        guard pickerNow < revealDeadline else { return (nil, .init(nil, .timeout)) }
         // An authenticated device's explicit pick: ScreenCaptureKit decides when preflight alone says no.
         guard await requalifyCapture(until: revealDeadline) else {
             guard wanted(), lockReading == .unlocked else { return (nil, nil) }
-            return (nil, captureReadiness.deviceNote ?? CaptureReadiness.denied.deviceNote)
+            return (nil, .init(captureReadiness.deviceNote ?? CaptureReadiness.denied.deviceNote,
+                               captureGate.verdict == .denied ? .captureDenied : .unavailable))
         }
         guard wanted(), lockReading == .unlocked else { return (nil, nil) }
-        let gone = "\(source.app) is no longer open."
+        let gone = AgentAppReveal.Failure("\(source.app) is no longer open.", .gone)
         let appPick = switch source.kind {
         case .app: true
         default: false
         }
-        let unavailable = AgentAppReveal.unavailable(bundleID: source.bundleID, app: source.app,
-                                                      appPick: appPick)
-        if source.kind == .window {
-            let (choice, failure) = await pickedChoice(source, wanted: wanted)
-            return (choice, choice == nil ? failure ?? "That window is no longer available." : nil)
-        }
-        guard let app = NSRunningApplication(processIdentifier: source.pid), source.launched.matches(app),
-              source.kind.allowsOwner(isRegular: app.activationPolicy == .regular) else { return (nil, gone) }
+        guard let app = NSRunningApplication(processIdentifier: source.pid),
+              source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app))
+        else { return (nil, gone) }
         func sameInstance() -> Bool {
             guard !app.isTerminated, let current = NSRunningApplication(processIdentifier: source.pid) else { return false }
-            return source.launched.matches(current) && (current.bundleIdentifier ?? "") == source.bundleID
+            return source.matchesOwner(bundle: current.bundleIdentifier, launchMatches: source.launched.matches(current))
         }
-        @MainActor func revealFailure() async -> String? {
-            guard wanted(), sameInstance() else { return gone }
+        func current() -> Bool { wanted() && sameInstance() && lockReading == .unlocked }
+        let staleWindow = AgentAppReveal.Failure("That window is no longer available.", .staleWindow)
+        let recoverExact = source.kind == .window && first == .reopen && budget != nil && agentApp
+        let unavailable = recoverExact || source.kind != .window
+            ? AgentAppReveal.Failure(AgentAppReveal.unavailable(bundleID: source.bundleID, app: source.app,
+                                                               appPick: appPick || recoverExact), .unavailable)
+            : staleWindow
+        if source.kind == .window {
+            let remaining = revealDeadline - pickerNow
+            guard remaining >= AgentAppReveal.Budget.pollInterval else { return (nil, .init(unavailable.note, .timeout)) }
+            let timeout = recoverExact ? AgentAppReveal.Budget.initialWait : CaptureAccessGate.probeTimeout
+            let (choice, failure) = await pickedChoice(source, timeout: min(remaining, timeout), wanted: current)
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
+            if let choice { return (choice, nil) }
+            guard recoverExact, captureAllowed() else { return (nil, failure ?? staleWindow) }
+        }
+        @MainActor func prepareReveal() async -> (ready: Bool, failure: AgentAppReveal.Failure?) {
+            guard current() else { return (false, sameInstance() ? nil : gone) }
             if let beforeReveal, !(await beforeReveal(revealDeadline)) {
-                return "AppShare couldn’t restore the shared iTerm2 window. Try again."
+                guard current() else { return (false, sameInstance() ? nil : gone) }
+                return (false, .init("AppShare couldn’t restore the shared iTerm2 window. Try again.", .unavailable))
             }
-            return wanted() && sameInstance() ? nil : gone
+            return (current(), sameInstance() ? nil : gone)
         }
-        @MainActor func waitForExact(_ exact: WindowPickerBroker.Source, seconds: TimeInterval) async -> (ScopedWindowChoice?, String?) {
+        @MainActor func waitForExact(_ exact: WindowPickerBroker.Source, seconds: TimeInterval) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
             let end = min(pickerNow + seconds, revealDeadline)
-            while wanted(), sameInstance() {
+            while current() {
                 let remaining = end - pickerNow
                 guard remaining >= 0.15 else { break }
-                let (choice, failure) = await pickedChoice(exact, timeout: remaining, wanted: wanted)
+                let (choice, failure) = await pickedChoice(exact, timeout: remaining, wanted: current)
                 guard pickerNow < revealDeadline else { break }
                 if choice != nil || failure != nil { return (choice, failure) }
                 if end - pickerNow < 0.15 { break }
                 try? await Task.sleep(for: .milliseconds(150))
             }
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
             return (nil, unavailable)
         }
         switch source.kind {
-        case .window:
-            return (nil, unavailable)
         case .minimized:
-            if let failure = await revealFailure() { return (nil, failure) }
+            let preparation = await prepareReveal()
+            guard preparation.ready else { return (nil, preparation.failure) }
             if !ScopedReveal.unminimize(pid: source.pid, title: source.title) {
-                let (choice, failure) = await pickedChoice(source, wanted: wanted)
+                let (choice, failure) = await pickedChoice(source, wanted: current)
+                guard current() else { return (nil, sameInstance() ? nil : gone) }
                 return (choice, choice == nil ? failure ?? unavailable : nil)
             }
             app.activate()
             return await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
-        case .app(let hidden):
-            let pick: ([ScopedWindowChoice]) -> ScopedWindowChoice? = { mine in
-                guard let first = mine.first else { return nil }
-                if mine.count == 1 { return first }
-                if let main = ScopedReveal.mainWindowTitle(pid: source.pid) {
-                    let named = mine.filter { $0.info.title == main }
-                    if named.count == 1 { return named[0] }
-                }
-                return first
-            }
+        case .app, .window:
             typealias AppLook = AgentAppReveal.Look<ScopedWindowChoice, WindowPickerBroker.Source>
-            func current() -> Bool { wanted() && sameInstance() }
-            @MainActor func inspect(_ timeout: TimeInterval, newWindowAfter previous: Set<CGWindowID>? = nil) async -> AppLook {
-                let (content, note) = await lookupPickerContent(timeout: timeout, wanted: current)
+            @MainActor func inspect(_ timeout: TimeInterval, newWindowAfter previous: Set<CGWindowID>? = nil,
+                                    checkDocument: Bool = false) async -> AppLook {
+                let (content, failure) = await lookupPickerContent(timeout: timeout, wanted: current)
                 guard current(), pickerNow < revealDeadline else { return AppLook() }
-                guard let content else { return AppLook(note: note ?? gone) }
-                let mine = content.windows.filter { $0.owningApplication?.processID == source.pid }
+                guard let content else {
+                    return AppLook(failure: failure, retryLookup: first == .reopen && captureAllowed())
+                }
+                let mine = content.windows.filter {
+                    $0.owningApplication?.processID == source.pid && ($0.owningApplication?.bundleIdentifier ?? "") == source.bundleID
+                }
                 let visibleIDs = AgentAppReveal.visibleIDs(in: mine.map {
                     ($0.windowID, WindowCatalog.plain($0), $0.isOnScreen)
                 }, ownPID: WindowCatalog.ownPID)
                 let newIDs = AgentAppReveal.newlyVisibleIDs(visibleIDs, after: previous)
-                let eligible = app.isHidden ? [] : mine.filter {
-                    newIDs.contains($0.windowID) && ($0.owningApplication?.bundleIdentifier ?? "") == source.bundleID
-                }
-                func choice(_ window: SCWindow) -> ScopedWindowChoice {
-                    ScopedWindowChoice(info: WindowCatalog.info(window), owner: app, launched: source.launched)
+                let eligible = app.isHidden ? [] : mine.filter { newIDs.contains($0.windowID) }
+                func pick(_ windows: [SCWindow]) -> ScopedWindowChoice? {
+                    let original = recoverExact ? (source.windowID, source.title) : nil
+                    let main = original == nil && windows.count > 1 ? ScopedReveal.mainWindowTitle(pid: source.pid) : nil
+                    let id = AgentAppReveal.chooseWindow(in: windows.map { ($0.windowID, $0.title ?? "") },
+                                                         original: original, afterReveal: previous != nil,
+                                                         preferredMainTitle: main)
+                    guard let window = windows.first(where: { $0.windowID == id }) else { return nil }
+                    return ScopedWindowChoice(info: WindowCatalog.info(window), owner: app, launched: source.launched)
                 }
                 if first == .finder {
                     if previous != nil && eligible.count != 1 { return AppLook() }
@@ -7287,16 +7356,16 @@ extension StreamCoordinator {
                         return ScopedReveal.isStandardFinderWindow(windowID: $0.windowID, pid: source.pid,
                                                                    title: title, frame: $0.frame)
                     }
-                    guard wanted(), sameInstance() else { return AppLook(note: gone) }
-                    return AppLook(choice: pick(standardWindows.map(choice)), hasWindow: !standardWindows.isEmpty)
+                    guard wanted(), sameInstance() else { return AppLook(failure: gone) }
+                    return AppLook(choice: pick(standardWindows), hasWindow: !standardWindows.isEmpty)
                 }
                 let windowLike = mine.filter { CatalogWindows.countsAsOpen(WindowCatalog.plain($0)) }
                 let hasWindow: Bool
                 if first == .reopen {
-                    // A title can survive orderOut. Minimized windows and windows on another
-                    // Space still block reopen when AX lists them. An incomplete AX read with a
-                    // plausible off-screen window is insufficient evidence to reopen.
-                    hasWindow = !visibleIDs.isEmpty || (ScopedReveal.hasAXWindows(pid: source.pid) ?? !windowLike.isEmpty)
+                    // A real AX standard window can be minimized or on another Space. A
+                    // menu-bar element or a retained off-screen WindowServer surface cannot prove that.
+                    hasWindow = !visibleIDs.isEmpty || (checkDocument && ScopedReveal.hasDocumentWindow(
+                        pid: source.pid, until: min(revealDeadline, pickerNow + 0.15)) == true)
                 } else {
                     hasWindow = windowLike.contains { $0.isOnScreen || $0.title?.isEmpty == false }
                         || (!windowLike.isEmpty && ScopedReveal.hasAXWindows(pid: source.pid) != false)
@@ -7311,8 +7380,8 @@ extension StreamCoordinator {
                                                app: source.app, title: name, bundleID: source.bundleID)
                     }
                 }
-                let picked = pick(eligible.map(choice))
-                guard pickerNow < revealDeadline else { return AppLook() }
+                let picked = pick(eligible)
+                guard current(), pickerNow < revealDeadline else { return AppLook() }
                 return AppLook(choice: picked, hasWindow: hasWindow, activityWindow: activityWindow, onScreenIDs: visibleIDs)
             }
             @MainActor func inspectWhileAppearing(until end: TimeInterval,
@@ -7326,20 +7395,21 @@ extension StreamCoordinator {
             }
             let initialWait = first == .reopen ? AgentAppReveal.Budget.initialWait : CaptureAccessGate.probeTimeout
             let remaining = revealDeadline - pickerNow
-            guard remaining >= AgentAppReveal.Budget.pollInterval else { return (nil, unavailable) }
-            let initial = await inspect(min(initialWait, remaining))
-            guard current() else { return (nil, gone) }
-            if let note = initial.note { return (nil, note) }
-            guard pickerNow < revealDeadline else { return (nil, unavailable) }
-            if let failure = await revealFailure() { return (nil, failure) }
-            guard pickerNow < revealDeadline else { return (nil, unavailable) }
-            if hidden || app.isHidden { app.unhide() }
+            guard remaining >= AgentAppReveal.Budget.pollInterval else { return (nil, .init(unavailable.note, .timeout)) }
+            let initial = await inspect(min(initialWait, remaining), checkDocument: true)
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
+            if let failure = initial.failure, !initial.retryLookup { return (nil, failure) }
+            guard pickerNow < revealDeadline else { return (nil, .init(unavailable.note, .timeout)) }
+            let preparation = await prepareReveal()
+            guard preparation.ready else { return (nil, preparation.failure) }
+            guard pickerNow < revealDeadline else { return (nil, .init(unavailable.note, .timeout)) }
+            if source.kind == .app(hidden: true) || app.isHidden { app.unhide() }
             app.activate()
             if let found = initial.choice { return (found, nil) }
             let activationWait = first == .reopen ? AgentAppReveal.Budget.activationWait : 1.5
             let revealed = await inspectWhileAppearing(until: min(pickerNow + activationWait, revealDeadline))
             if let found = revealed.choice { return (found, nil) }
-            if let note = revealed.note { return (nil, note) }
+            if let failure = revealed.failure, !revealed.retryLookup { return (nil, failure) }
             if let exact = revealed.activityWindow {
                 _ = ScopedReveal.showActivityMonitorWindow(app, launched: source.launched,
                                                            windowID: exact.windowID, title: exact.title,
@@ -7347,18 +7417,16 @@ extension StreamCoordinator {
                                                                && pickerNow + AgentAppReveal.Budget.pollInterval < revealDeadline })
                 return await waitForExact(exact, seconds: 2.5)
             }
-            // A timed-out or partial inventory is not a reason to ask the app to reopen its documents.
-            guard first == .finder || (!initial.hasWindow && !revealed.hasWindow && wanted() && sameInstance()) else {
-                return (nil, sameInstance() ? unavailable : gone)
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
+            guard first == .finder || (!initial.hasWindow && !revealed.hasWindow) else {
+                return (nil, recoverExact ? staleWindow : unavailable)
             }
-            func canReveal() -> Bool {
-                wanted() && sameInstance() && lockReading == .unlocked
-            }
+            func canReveal() -> Bool { current() && pickerNow < revealDeadline }
             let previouslyVisible = first == .reopen ? initial.onScreenIDs.union(revealed.onScreenIDs) : nil
             var finderWindowIDs: Set<CGWindowID>?
-            return await AgentAppReveal.resolve(first: first, budget: budget, previouslyVisible: previouslyVisible,
+            let result = await AgentAppReveal.resolve(first: first, budget: budget, previouslyVisible: previouslyVisible,
                                                 now: { pickerNow }, allowed: canReveal,
-                                                unavailable: { sameInstance() ? unavailable : gone }) { step in
+                                                unavailable: { current() ? unavailable : (sameInstance() ? nil : gone) }) { step in
                 switch step {
                 case .finder:
                     finderWindowIDs = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: {
@@ -7368,14 +7436,20 @@ extension StreamCoordinator {
                 case .textEdit:
                     return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: canReveal)
                 case .reopen:
-                    return canReveal() && captureAllowed() && ScopedReveal.reopen(app, launched: source.launched)
+                    guard canReveal(), captureAllowed() else { return false }
+                    let document = ScopedReveal.hasDocumentWindow(pid: source.pid, until: min(revealDeadline, pickerNow + 0.3))
+                    guard ScopedReveal.canOpenWindow(app, hasDocument: document, agentApp: agentApp),
+                          canReveal(), captureAllowed() else { return false }
+                    return ScopedReveal.reopen(app, launched: source.launched)
                 case .statusMenu:
                     return ScopedReveal.showStatusItemWindow(app, until: revealDeadline - AgentAppReveal.Budget.pollInterval,
-                                                             allowed: { canReveal() && captureAllowed() })
+                                                             agentApp: agentApp, allowed: { canReveal() && captureAllowed() })
                 }
             } wait: { _, end, previous in
                 await inspectWhileAppearing(until: end, newWindowAfter: finderWindowIDs ?? previous)
             }
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
+            return result
         }
     }
 
@@ -7393,9 +7467,11 @@ extension StreamCoordinator {
                 && self.pickerSessionCurrent(id, connection, key: ticket.key)
         }
         var granted = false
-        var note: String?
+        var failure: AgentAppReveal.Failure?
         for _ in 0..<20 where sharingOneWindow && wanted() { try? await Task.sleep(for: .milliseconds(100)) }
         if wanted(), !sharingOneWindow, let expires = pickerBroker.deadline(for: ticket) {
+            let agentApp = revealedWindow == nil && Self.pickerAgentApp(source)
+            let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: false, agentApp: agentApp)
             let picked: ScopedWindowChoice?
             if let revealedWindow {
                 // The ticket's handoff already chose this window. The grant verifies its title, owner,
@@ -7405,11 +7481,10 @@ extension StreamCoordinator {
                     picked = ScopedWindowChoice(info: revealedWindow, owner: owner, launched: source.launched)
                 } else {
                     picked = nil
-                    note = "\(source.app) is no longer open."
+                    failure = .init("\(source.app) is no longer open.", .gone)
                 }
             } else {
-                let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: false)
-                (picked, note) = await resolvePick(source, budget: budget, wanted: wanted)
+                (picked, failure) = await resolvePick(source, budget: budget, agentApp: agentApp, wanted: wanted)
             }
             if let choice = picked, wanted(), !sharingOneWindow,
                let recipient = scopedRecipients.first(where: { $0.id == id }), recipient.connection === connection {
@@ -7422,22 +7497,78 @@ extension StreamCoordinator {
                     controls.defaultInput = controls.defaultInput && limit.defaultInput
                     controls.appAudio = controls.appAudio && limit.appAudio
                 }
-                let iTerm = controls.terminal && choice.info.bundleID == ITermAutomation.bundleIdentifier
-                granted = await performScopedGrant(choice, to: recipient, pointer: controls.pointer, terminal: iTerm,
-                                                   clipboard: controls.clipboard, microphone: controls.microphone,
-                                                   appAudio: controls.appAudio, defaultInput: controls.defaultInput,
-                                                   keepConnectionOnAbort: true, requestAutomationPermission: false,
-                                                   focusPickedWindow: true, refreshPickedInfo: revealedWindow != nil,
-                                                   stillWanted: wanted)
-                if !granted, note == nil { note = scopedWindowNote ?? "\(source.app) couldn’t be shared. Try again." }
+                let menuBarPick = agentApp && AgentAppReveal.firstStep(bundleID: source.bundleID) == .reopen
+                let lock = lockGate.snapshot
+                var grantStage: AgentAppReveal.Stage?
+                func grant(_ choice: ScopedWindowChoice, stillWanted: @escaping () -> Bool) async -> Bool {
+                    grantStage = nil
+                    let iTerm = controls.terminal && choice.info.bundleID == ITermAutomation.bundleIdentifier
+                    return await performScopedGrant(choice, to: recipient, pointer: controls.pointer, terminal: iTerm,
+                                                    clipboard: controls.clipboard, microphone: controls.microphone,
+                                                    appAudio: controls.appAudio, defaultInput: controls.defaultInput,
+                                                    keepConnectionOnAbort: true, requestAutomationPermission: false,
+                                                    focusPickedWindow: true, refreshPickedInfo: revealedWindow != nil,
+                                                    retryPickerCatalog: menuBarPick,
+                                                    reportFailure: { grantStage = $0 }, stillWanted: stillWanted)
+                }
+                func grantFailure(previous: AgentAppReveal.Failure? = nil) -> AgentAppReveal.Failure {
+                    .init(scopedWindowNote ?? previous?.note ?? "\(source.app) couldn’t be shared. Try again.",
+                          grantStage ?? .unavailable)
+                }
+                func recoveryCurrent() -> Bool {
+                    wanted() && lockGate.snapshot == lock && lock.reading == .unlocked
+                        && scopedRecipientIsCurrent(recipient) && captureAllowed()
+                }
+                granted = await grant(choice, stillWanted: wanted)
+                if !granted {
+                    failure = grantFailure()
+                    if grantStage == .grantBounds {
+                        // Reprove the same id, owner, launch and title before the one retry.
+                        // Never take the reveal path after a bounds change.
+                        while scopedCleanup && recoveryCurrent() {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        if recoveryCurrent(), !sharingOneWindow, pickerNow < expires {
+                            let exact = Self.exactSource(choice, app: source.app)
+                            let (same, _) = await pickedChoice(exact, timeout: min(expires - pickerNow, CaptureAccessGate.probeTimeout),
+                                                               wanted: recoveryCurrent)
+                            if let same, recoveryCurrent(), !sharingOneWindow,
+                               AgentAppReveal.canRetryGrantBounds(stage: grantStage, alreadyRetried: false,
+                                                                  original: exact, candidate: Self.exactSource(same, app: source.app),
+                                                                  now: pickerNow, expires: expires) {
+                                granted = await grant(same, stillWanted: recoveryCurrent)
+                                if !granted { failure = grantFailure(previous: failure) }
+                            }
+                        }
+                    } else if menuBarPick, recoveryCurrent(), let budget, budget.actionFits(.reopen, now: pickerNow),
+                              ScopedReveal.visibleWindowIDs(choice.owner)?.contains(choice.id) == false {
+                        while scopedCleanup && recoveryCurrent() && budget.actionFits(.reopen, now: pickerNow) {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        if recoveryCurrent(), !sharingOneWindow, budget.actionFits(.reopen, now: pickerNow) {
+                            let (recovered, why) = await resolvePick(source, budget: budget, agentApp: agentApp,
+                                                                     wanted: recoveryCurrent)
+                            if let recovered, recoveryCurrent() {
+                                granted = await grant(recovered, stillWanted: recoveryCurrent)
+                                if !granted { failure = grantFailure(previous: failure) }
+                            } else if let why {
+                                failure = why
+                            }
+                        }
+                    }
+                }
             }
         }
         if granted {
             pickerBroker.finish(ticket)
             print("Choose App: selection granted.")
         } else {
-            if pickerBroker.fail(ticket, note: note, now: pickerNow) {
-                print("Choose App: selection failed.")
+            let now = pickerNow
+            if let expires = pickerBroker.deadline(for: ticket), now >= expires {
+                failure = .init(WindowPickerBroker.timeoutNote, .timeout)
+            }
+            if pickerBroker.fail(ticket, note: failure?.note, now: now) {
+                print(AgentAppReveal.failureLine("selection", failure: failure))
             }
             endHeldMicrophoneRoute()
         }

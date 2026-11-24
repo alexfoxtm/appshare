@@ -16,6 +16,11 @@ public enum ScopedWindowSwitch {
         return scope
     }
 
+    public static func isPending(target: UInt32, scope: String?, nextScope: String?, list: WindowList) -> Bool {
+        scope != nil && scope == nextScope && list.scopedWindowSwitchFailed != true
+            && list.active != .window(target) && list.windows.contains { $0.id == target }
+    }
+
     public static let scopeKey = "scopedWindowSwitch"
 
     public static func encode(_ payload: Data, scope: String?) -> Data {
@@ -34,6 +39,29 @@ public enum ScopedWindowSwitch {
         guard payload.count <= 512, matches(payload, scope: scope),
               case .window(let id)? = Wire.decode(StreamSource.self, from: payload) else { return nil }
         return id
+    }
+}
+
+/// The ordered tabs for a scoped session. Selection follows the host's active source.
+public struct ScopedWindowTabs: Equatable {
+    public struct Tab: Identifiable, Equatable {
+        public let id: UInt32
+        public let title: String
+        public let selected: Bool
+    }
+
+    public let tabs: [Tab]
+
+    public init(windows: [WindowInfo], active: StreamSource, available: Bool) {
+        guard available, case .window(let id) = active, windows.count > 1 else {
+            tabs = []
+            return
+        }
+        tabs = windows.sorted { $0.id < $1.id }.map { window in
+            let title = window.title.pickerBounded(WindowPickerState.maxTitle)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return Tab(id: window.id, title: title.isEmpty ? "Untitled Window" : title, selected: window.id == id)
+        }
     }
 }
 

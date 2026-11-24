@@ -48,6 +48,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import sill.protocol.ClipboardWire
 import sill.protocol.DesignTokens
 import sill.protocol.Composer
@@ -164,9 +165,23 @@ class StreamView(
     private var fieldStamp = 0L
     private var writingComposer = false
     private val cursorModel = RelativeCursor()
-    private val bar = LinearLayout(context)
+    private val bar = object : LinearLayout(context) {
+        var availableWidth = 0
+            private set
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            availableWidth = MeasureSpec.getSize(widthMeasureSpec)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
     private val appIcon = ImageView(context)
     private val titleGroup = LinearLayout(context)
+    private val minimumWindowTabWidth get() = dp(96)
+    private val windowTabsScroll = HorizontalScrollView(context)
+    private val windowTabsRow = LinearLayout(context)
+    private var windowTabs = emptyList<WindowPicker.Tab>()
+    private data class PendingScopedSwitch(val target: Long, val timeout: Runnable)
+    private var pendingScopedSwitch: PendingScopedSwitch? = null
     private val appTitle = TextView(context)
     private val windowTitle = TextView(context)
     private val menusButton = ImageButton(context)
@@ -271,7 +286,7 @@ class StreamView(
     var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
-    var onSwitchWindow: (WindowList, Long) -> Unit = { _, _ -> }
+    var onSwitchWindow: (WindowList, Long) -> Boolean = { _, _ -> false }
     var onUnlockMac: () -> Unit = {}
     var windowPickerOffered = false
         set(value) {
@@ -466,8 +481,36 @@ class StreamView(
             when (slot.id) {
                 "identity" -> {
                     bar.addView(appIcon, LinearLayout.LayoutParams(iconSize, iconSize))
-                    bar.addView(titleGroup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    val center = object : LinearLayout(context) {
+                        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                            // The fixed icon and actions are measured before this weighted slot.
+                            val centerWidth = MeasureSpec.getSize(widthMeasureSpec)
+                            val gap = dp(DesignTokens.Space.SM_DP)
+                            val identityCap = (minOf(dp(220), (bar.availableWidth * 0.35f).toInt()) -
+                                iconSize - dp(DesignTokens.Layout.ICON_GAP_DP)).coerceIn(0, centerWidth)
+                            var showsTabs = false
+                            if (windowTabs.isNotEmpty() && centerWidth >= minimumWindowTabWidth + gap) {
+                                titleGroup.measure(MeasureSpec.makeMeasureSpec(identityCap, MeasureSpec.AT_MOST),
+                                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                                showsTabs = centerWidth - titleGroup.measuredWidth - gap >= minimumWindowTabWidth
+                            }
+                            titleGroup.layoutParams.width = if (showsTabs) titleGroup.measuredWidth else LayoutParams.WRAP_CONTENT
+                            windowTabsScroll.visibility = if (showsTabs) VISIBLE else GONE
+                            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                        }
+                    }.apply { gravity = Gravity.CENTER_VERTICAL }
+                    bar.addView(center, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginStart = dp(DesignTokens.Layout.ICON_GAP_DP)
+                    })
+                    center.addView(titleGroup, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+                    windowTabsScroll.isHorizontalScrollBarEnabled = false
+                    windowTabsScroll.isFocusable = false
+                    windowTabsScroll.addView(windowTabsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+                    windowTabsScroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                        if (right - left != oldRight - oldLeft) revealActiveTab()
+                    }
+                    center.addView(windowTabsScroll, LinearLayout.LayoutParams(0, dp(DesignTokens.MinTarget.ANDROID), 1f).apply {
+                        marginStart = dp(DesignTokens.Space.SM_DP)
                     })
                 }
                 "macMenus" -> headerAction(menusButton, ViewerGlyph.APP_MENU, slot.label, onMenus)
@@ -806,6 +849,12 @@ class StreamView(
             previous.scopedField != list.scopedField) {
             controlsMenu?.dismiss()
             settingsDialog?.dismiss()
+        }
+        pendingScopedSwitch?.let { pending ->
+            if (sessionStamp != fieldStamp ||
+                !WindowPicker.isScopedSwitchPending(pending.target, previous?.scopedWindowSwitch, list)) {
+                clearPendingScopedSwitch()
+            }
         }
         hostList = list
         fieldStamp = sessionStamp
@@ -1308,6 +1357,7 @@ class StreamView(
         clearInlineField()
         field.disconnect()
         hostList = null
+        clearPendingScopedSwitch()
         updateInputNotice()
         menuReady = false
         controlsMenu?.dismiss()
@@ -1355,6 +1405,7 @@ class StreamView(
     /** Covers the picture until the new scoped stream is confirmed. Does not drop [windowPickerOffered]. */
     fun showSwitching(on: Boolean) {
         switching = on
+        updateWindowTabs()
         val list = hostList
         setScope(list?.scopedWindow == true, list?.active == Source.None, HostScope.allowsText(list))
     }
@@ -1510,6 +1561,7 @@ class StreamView(
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
         menusButton.visibility = if (slots.any { it.id == "macMenus" }) VISIBLE else GONE
         keyboardButton.visibility = if (slots.any { it.id == "compose" }) VISIBLE else GONE
+        updateWindowTabs()
         val showPointerToggle = hasPicture() && !waiting && !signInOpen
         trackpadButton.visibility = if (showPointerToggle) VISIBLE else GONE
         val padActive = trackpadVisible()
@@ -1536,6 +1588,77 @@ class StreamView(
         }
     }
 
+    private fun updateWindowTabs() {
+        val tabs = WindowPicker.scopedTabs(hostList)
+        if (tabs != windowTabs) {
+            if (tabs.map { it.id } != windowTabs.map { it.id }) {
+                windowTabsRow.removeAllViews()
+                for (tab in tabs) {
+                    val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+                        isAllCaps = false
+                        isSingleLine = true
+                        ellipsize = TextUtils.TruncateAt.END
+                        textSize = 14f
+                        setTextColor(DesignTokens.Neutral.TEXT)
+                        background = null
+                        minWidth = minimumWindowTabWidth
+                        maxWidth = dp(160)
+                        val inset = dp(DesignTokens.Space.SM_DP)
+                        setPaddingRelative(inset, 0, inset, 0)
+                        setOnClickListener { hostList?.let { requestScopedSwitch(it, tab.id) } }
+                    }
+                    windowTabsRow.addView(button, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                        marginEnd = dp(DesignTokens.Space.XS_DP)
+                    })
+                }
+            }
+            tabs.forEachIndexed { index, tab ->
+                val button = windowTabsRow.getChildAt(index) as Button
+                if (button.text != tab.title) {
+                    button.text = tab.title
+                    button.contentDescription = tab.title
+                }
+                if (button.background == null || button.isSelected != tab.selected) {
+                    button.isSelected = tab.selected
+                    val radius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
+                    val fill = if (tab.selected) DesignTokens.Neutral.DIVIDER else DesignTokens.Neutral.CONTROL
+                    button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+                        pill(fill, radius), null)
+                }
+            }
+            windowTabs = tabs
+            bar.requestLayout()
+            windowTabsRow.doOnLayout { revealActiveTab() }
+        }
+        for (index in tabs.indices) {
+            windowTabsRow.getChildAt(index).isEnabled = !switching && pendingScopedSwitch == null
+        }
+    }
+
+    private fun revealActiveTab() {
+        val active = windowTabs.indexOfFirst { it.selected }
+        if (active < 0) return
+        val tab = windowTabsRow.getChildAt(active) ?: return
+        windowTabsScroll.requestChildRectangleOnScreen(windowTabsRow,
+            android.graphics.Rect(tab.left, 0, tab.right, tab.height), true)
+    }
+
+    private fun clearPendingScopedSwitch() {
+        pendingScopedSwitch?.timeout?.let(::removeCallbacks)
+        pendingScopedSwitch = null
+    }
+
+    private fun requestScopedSwitch(list: WindowList, id: Long) {
+        if (switching || pendingScopedSwitch != null || list.active == Source.Window(id) || !onSwitchWindow(list, id)) return
+        val timeout = Runnable {
+            pendingScopedSwitch = null
+            updateWindowTabs()
+        }
+        pendingScopedSwitch = PendingScopedSwitch(id, timeout)
+        postDelayed(timeout, WindowPicker.GRANT_MS)
+        updateWindowTabs()
+    }
+
     fun refreshAppIcon(bundle: String?) {
         val selected = activeWindow()?.bundleID
         if (bundle != null && bundle != selected) return
@@ -1560,7 +1683,7 @@ class StreamView(
         }
         val list = hostList
         val windows = WindowPicker.scopedWindows(list)
-        if (!switching && list != null && windows.size > 1) {
+        if (!switching && pendingScopedSwitch == null && list != null && windows.size > 1) {
             val submenu = popup.menu.addSubMenu("Switch Window")
             submenu.item.setIcon(viewerIcon(ViewerGlyph.WINDOW))
             for (window in windows) {
@@ -1569,7 +1692,7 @@ class StreamView(
                     isCheckable = true
                     isChecked = active
                     isEnabled = !active
-                    setOnMenuItemClickListener { onSwitchWindow(list, window.id); true }
+                    setOnMenuItemClickListener { requestScopedSwitch(list, window.id); true }
                 }
             }
         }
@@ -1740,6 +1863,8 @@ class StreamView(
     fun stopGestures() = touch.cancelGesture()
 
     override fun onDetachedFromWindow() {
+        clearPendingScopedSwitch()
+        updateWindowTabs()
         stopGestures()
         dismissTerminalKeyboard()
         controlsMenu?.dismiss()

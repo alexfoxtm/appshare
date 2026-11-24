@@ -2302,7 +2302,7 @@ class MainActivity : Activity() {
         )
         sv.onSwitchWindow = { expected, id ->
             val bound = session
-            if (inForeground && bound != null && listedSession === bound) bound.selectScopedWindow(expected, id)
+            inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
         }
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
         sv.drawMode = prefs.getBoolean("drawMode", false)
