@@ -142,11 +142,11 @@ class Session(
      * Dials and handshakes; blocks. Throws on failure (Tls.PinRefused among them).
      * [prepared] is a loopback socket that already has the embedded preamble. LAN dials pass null.
      */
-    fun connect(prepared: Socket? = null) {
+    fun connect(prepared: Socket? = null, directTimeoutMs: Int = Tls.DIAL_TIMEOUT_MS) {
         val conn = when {
             prepared != null -> Tls.handshake(prepared, identity, Tls.SESSION_ALPN, target.pin, Tls.EMBEDDED_HANDSHAKE_MS)
             target.plain -> Tls.connectPlain(target.host, target.port)
-            else -> Tls.connect(target.host, target.port, identity, Tls.SESSION_ALPN, target.pin)
+            else -> Tls.connect(target.host, target.port, identity, Tls.SESSION_ALPN, target.pin, directTimeoutMs)
         }
         macFingerprint = conn.macFingerprint
         connectedAt = System.nanoTime()

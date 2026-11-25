@@ -404,15 +404,24 @@ class EmbeddedNetTest {
         }
     }
 
-    @Test fun reconnectWaitsForTheExactOnlinePeerAndBacksOffAtMostTenTimes() {
+    @Test fun reconnectWaitsForTheExactOnlinePeerAndKeepsRetryingWithJitter() {
         val peers = listOf(NetPeer("paired", "Known Mac", true), NetPeer("other", "Known Mac", true))
         val running = AccountSnapshot("running", null, null, null, peers, null, false)
         assertFalse(AppShareRoute.embeddedReady("paired", running.copy(state = "starting")))
         assertFalse(AppShareRoute.embeddedReady("paired", running.copy(peers = peers.drop(1))))
         assertTrue(AppShareRoute.embeddedReady("paired", running))
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L) + List(6) { 15_000L },
-            (1..10).map { AppShareRoute.reconnectDelay(it) })
-        assertNull(AppShareRoute.reconnectDelay(11))
+            (1..10).map { AppShareRoute.reconnectDelay(it, 0.0) })
+        assertEquals(12_000L, AppShareRoute.reconnectDelay(11, -1.0))
+        assertEquals(18_000L, AppShareRoute.reconnectDelay(100, 1.0))
+    }
+
+    @Test fun directDialShortensOnlyForTheSavedOnlineEmbeddedPeer() {
+        val peers = listOf(NetPeer("paired", "Known Mac", true), NetPeer("other", "Known Mac", true))
+        val running = AccountSnapshot("running", null, null, null, peers, null, false)
+        assertEquals(2_000, AppShareRoute.directDialTimeout("paired", running))
+        assertEquals(Tls.DIAL_TIMEOUT_MS, AppShareRoute.directDialTimeout("paired", running.copy(peers = peers.drop(1))))
+        assertEquals(Tls.DIAL_TIMEOUT_MS, AppShareRoute.directDialTimeout("paired", running.copy(remoteRevoked = true)))
     }
 
     @Test fun onlyVerifiedReplacementClearsAnotherMacsNodeAlias() {

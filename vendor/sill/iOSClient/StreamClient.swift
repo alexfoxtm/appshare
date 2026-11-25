@@ -929,6 +929,7 @@ final class StreamClient: ObservableObject {
         var rowListing: Double?
         var rowDials = 0
         var lastRowDialAt: Double?
+        var rowRetryJitter = 0.0
         /// An unsaved Mac on an open door (`p=0`): the key its lost session saw, which every dial of
         /// its row pins (DiscoveryPolicy.reconnectKey, reconnectTrust: the security scan's finding 3,
         /// 2026-10-29); another key ends the reconnect, and a tap takes any key. A plain door under the
@@ -4351,7 +4352,8 @@ final class StreamClient: ObservableObject {
     }
 
     private func retryReconnect(chain: Int, after seconds: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+        let delay = DiscoveryPolicy.retryDelay(seconds, jitter: .random(in: -1...1))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, chain == self.reconnectRetryChain, !self.connected, self.reconnect != nil else { return }
             self.reconnectIfListed()
             self.retryReconnect(chain: chain, after: min(seconds * 2, 10))

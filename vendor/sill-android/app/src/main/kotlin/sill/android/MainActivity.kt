@@ -468,7 +468,7 @@ class MainActivity : Activity() {
             if (holdValid || heldFor == 0L) {
                 if (hadBackgroundHold) resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
                 current?.let { c ->
-                    if (c.nodeId == null) startSession(c)
+                    if (c.nodeId == null) startSession(c, networkFallback = c.mac != null)
                     else if (!autoHold) {
                         userEnded = false
                         reconnectAttempt = maxOf(1, reconnectAttempt)
@@ -476,7 +476,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        resumeEmbeddedIfReady()
+        scheduleReconnect()
         tryRedeem()
     }
 
@@ -1880,6 +1880,9 @@ class MainActivity : Activity() {
         val ticket = ++connectionGeneration
         current = c
         setStatus(if (reconnectAttempt > 0) "Reconnecting to ${c.name}…" else "Connecting to ${c.name}…")
+        val timeout = if (networkFallback) AppShareRoute.directDialTimeout(c.mac?.nodeID, netSnap)
+            else Tls.DIAL_TIMEOUT_MS
+        val canFallBack = networkFallback && (!retry || timeout < Tls.DIAL_TIMEOUT_MS)
         lateinit var s: Session
         s = Session(c.target, store.identity, store.deviceName, BuildInfo.VERSION, BuildInfo.BUILD,
             listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null)
@@ -1895,13 +1898,13 @@ class MainActivity : Activity() {
                             return@post
                         }
                         val saved = c.mac?.let(::savedMac)
-                        if (!networkFallback || saved == null || !routeSaved(saved, reportUnavailable = true)) {
-                            setStatus("No path to ${c.name}.")
+                        if (!canFallBack || saved == null || !routeSaved(saved, reportUnavailable = true)) {
+                            if (retry) scheduleReconnect() else setStatus("No path to ${c.name}.")
                         }
                     }
                     return@execute
                 }
-                s.connect()
+                s.connect(directTimeoutMs = timeout)
                 main.post {
                     if (ticket != connectionGeneration || current !== c) { s.close(); return@post }
                     connectPending = false
@@ -1942,7 +1945,7 @@ class MainActivity : Activity() {
                         setStatus(networkWords(e, c.name))
                         return@post
                     }
-                    if (networkFallback && e is IOException) {
+                    if (canFallBack && e is IOException) {
                         val saved = c.mac?.let(::savedMac)
                         if (saved != null && routeSaved(saved, reportUnavailable = false)) return@post
                     }
@@ -2280,7 +2283,7 @@ class MainActivity : Activity() {
         if (reconnectAttempt > 0 && c.nodeId != null && embeddedReady(c)) scheduleReconnect()
     }
 
-    /** Dial again after 1, 2, 4, 8, then every 15 s, ten times at most. */
+    /** Dial again while foregrounded after 1, 2, 4, 8 and then 15 s, with jitter. */
     private fun scheduleReconnect() {
         if (windowChoice.handoffPin != null) return
         val c = current ?: return
@@ -2290,13 +2293,7 @@ class MainActivity : Activity() {
             setStatus("Waiting for ${c.name}…")
             return
         }
-        val delay = AppShareRoute.reconnectDelay(reconnectAttempt)
-        if (delay == null) {
-            setStatus("Couldn't reach ${c.name}. Tap it to try again.")
-            reconnectAttempt = 0
-            if (c.nodeId == null) waitForRegistration(c)
-            return
-        }
+        val delay = AppShareRoute.reconnectDelay(reconnectAttempt, kotlin.random.Random.nextDouble(-1.0, 1.0))
         setStatus("Reconnecting to ${c.name}…")
         val r = Runnable {
             reconnectRunnable = null
@@ -2306,12 +2303,12 @@ class MainActivity : Activity() {
                 holdReconnect()
                 return@Runnable
             }
-            reconnectAttempt++
+            reconnectAttempt = minOf(reconnectAttempt + 1, 5)
             // A Mac whose address changed: the listed row with its tag wins over the old address.
             val listed = c.mac?.let { m -> found.firstOrNull { f -> matchPaired(f, listOf(m)) != null } }
             val target = if (c.nodeId != null) c.target
                 else listed?.let { Target(it.host, it.port, c.mac.fingerprint) } ?: c.target
-            startSession(c.copy(target = target), retry = true)
+            startSession(c.copy(target = target), retry = true, networkFallback = c.mac != null)
         }
         reconnectRunnable = r
         main.postDelayed(r, delay)

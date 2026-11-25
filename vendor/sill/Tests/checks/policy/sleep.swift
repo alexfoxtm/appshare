@@ -133,6 +133,11 @@ func afterSleepPolicy() {
           && redial(3, 10, fg: false, 1000) == (false, nil))
 
     let mini = "Mac mini"
+    let jittered = DiscoveryPolicy.redialRow(failed: 1, lastDialAt: 10, foreground: true, now: 15, jitter: 1)
+    check("reconnect: the sampled delay changes the due time and stays stable across checks",
+          !jittered.dial && jittered.recheckAt == 16 &&
+          DiscoveryPolicy.redialRow(failed: 1, lastDialAt: 10, foreground: true, now: 16, jitter: 1).dial)
+
     let quiet = "Mac mini isn\u{2019}t answering. It may be asleep. AppShare keeps trying, or tap it to try now."
     let stopped = "Stopped trying to reach Mac mini. Tap it to try again."
     check("reconnectLine: the first three dials say Reconnecting, as before",

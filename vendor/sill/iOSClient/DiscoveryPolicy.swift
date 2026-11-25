@@ -738,10 +738,12 @@ enum DiscoveryPolicy {
     /// the first at once; each next `reconnectRetry` after the last started; none after
     /// `reconnectDials`; none in the background, whose end looks again. Which row, and when a
     /// Direct row or a row after a goodbye `quit` may be taken at all, is `reconnectRow`'s.
-    static func redialRow(failed: Int, lastDialAt: Double?, foreground: Bool, now: Double) -> (dial: Bool, recheckAt: Double?) {
+    static func redialRow(failed: Int, lastDialAt: Double?, foreground: Bool, now: Double,
+                          jitter: Double = 0) -> (dial: Bool, recheckAt: Double?) {
         guard foreground, failed < reconnectDials else { return (false, nil) }
         guard failed > 0, let last = lastDialAt else { return (true, nil) }
-        let due = last + reconnectRetry[min(failed, reconnectRetry.count) - 1]
+        let delay = reconnectRetry[min(failed, reconnectRetry.count) - 1]
+        let due = last + retryDelay(delay, jitter: jitter)
         return now >= due ? (true, nil) : (false, due)
     }
 
@@ -863,8 +865,12 @@ enum DiscoveryPolicy {
     }
 
     /// The wait before the next automatic remote dial after `failures` failed ones.
-    static func remoteRetryDelay(afterFailures failures: Int) -> Double {
-        remoteRetry[min(max(failures, 1), remoteRetry.count) - 1]
+    static func remoteRetryDelay(afterFailures failures: Int, jitter: Double = 0) -> Double {
+        retryDelay(remoteRetry[min(max(failures, 1), remoteRetry.count) - 1], jitter: jitter)
+    }
+
+    static func retryDelay(_ delay: Double, jitter: Double) -> Double {
+        delay * (1 + jitter * 0.2)
     }
 
     // MARK: Pairing at home (docs/home-pairing-plan.md §7.3–7.5)

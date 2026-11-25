@@ -46,8 +46,11 @@ object Tls {
         val raw = Socket()
         try {
             raw.tcpNoDelay = true
+            val started = System.nanoTime()
             raw.connect(endpoint, timeoutMs)
-            raw.soTimeout = timeoutMs
+            val remaining = timeoutMs - (System.nanoTime() - started) / 1_000_000
+            if (remaining <= 0) throw java.net.SocketTimeoutException("direct dial timed out")
+            raw.soTimeout = remaining.toInt()
             return layer(raw, identity, alpn, pin)
         } catch (e: Exception) {
             try { raw.close() } catch (_: Exception) {}

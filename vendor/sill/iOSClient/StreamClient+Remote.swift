@@ -662,7 +662,8 @@ extension StreamClient {
                 if embedded { reconnect = nil; discoveryChanged(); return }
             default:
                 r.remoteFailures += 1
-                r.nextRemoteAt = ProcessInfo.processInfo.systemUptime + DiscoveryPolicy.remoteRetryDelay(afterFailures: r.remoteFailures)
+                r.nextRemoteAt = ProcessInfo.processInfo.systemUptime + DiscoveryPolicy.remoteRetryDelay(
+                    afterFailures: r.remoteFailures, jitter: .random(in: -1...1))
                 status = embedded ? "Reconnecting to \(name) through Tailscale…" : "Reconnecting to \(name) remotely…"
             }
             reconnect = r
@@ -874,7 +875,8 @@ extension StreamClient {
                     r.lastRowDialAt = nil
                 }
                 let line = DiscoveryPolicy.reconnectLine(mac: r.name, failed: r.rowDials, direct: mac.direct)
-                let due = DiscoveryPolicy.redialRow(failed: r.rowDials, lastDialAt: r.lastRowDialAt, foreground: appInForeground, now: now)
+                let due = DiscoveryPolicy.redialRow(failed: r.rowDials, lastDialAt: r.lastRowDialAt, foreground: appInForeground, now: now,
+                                                    jitter: r.rowRetryJitter)
                 guard due.dial else {
                     // Listed, and not dialled now: the line for the dials so far ("…may be asleep…",
                     // "Stopped trying…"), and the next look. No remote dial while a row lists the Mac.
@@ -900,6 +902,7 @@ extension StreamClient {
                 cancelRemoteDial()
                 r.rowDials += 1
                 r.lastRowDialAt = now
+                r.rowRetryJitter = .random(in: -1...1)
                 reconnect = r        // kept until the row's connection is ready (a TLS one's: its first window list)
                 #if DEBUG
                 lastRedialNote = nil
