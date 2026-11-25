@@ -14,9 +14,13 @@ frame age without synchronized clocks.
 
 The Mac limits outstanding video, sound packets and catalog transfers using
 the receiver's acknowledgements. It may send a complete access unit by itself
-when it exceeds the window. An opted-in viewer drops stale pictures and resumes
-display at a fresh keyframe. A peer that omits the capability or gets no offer
-keeps its existing wire and pacing behavior.
+when it exceeds the window. A bounded amount of dependent video can follow
+that access unit. The viewer can accept a slow keyframe when starting or
+recovering its picture and can request recovery with kind 44. If the offer
+goes unconfirmed, the Mac falls back to legacy pacing and continues stamping
+pongs so a viewer that did read the offer can still estimate picture age.
+A peer that omits the capability or gets no offer keeps its existing wire and
+pacing behavior.
 
 ## Compact away quality
 

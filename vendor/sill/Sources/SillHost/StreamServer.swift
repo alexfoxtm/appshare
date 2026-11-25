@@ -1497,18 +1497,10 @@ final class StreamServer {
                    scopedPublication == nil || scopedPublication?.grant?.recipient == ObjectIdentifier(client.connection) {
                     request = true
                 }
-                let queued = client.bulk
-                client.bulk.removeAll(keepingCapacity: true)
-                client.bulkBytes = 0
-                if !client.firstPictureQueued {
-                    client.deferredCatalog = (client.deferredCatalog ?? []) + queued
-                } else {
-                    let id = ObjectIdentifier(client.connection)
-                    for (kind, data) in queued {
-                        if !lockGate.withholds(kind), scopedPublication?.allows(kind, to: id) != false {
-                            sendCatalogAware(data, kind: kind, to: client)
-                        }
-                    }
+                if !client.bulk.isEmpty {
+                    client.deferredCatalog = (client.deferredCatalog ?? []) + client.bulk
+                    client.bulk.removeAll(keepingCapacity: true)
+                    client.bulkBytes = 0
                 }
             }
             if var credit = client.credit {
@@ -1613,6 +1605,7 @@ final class StreamServer {
                 client.waitingFrames.removeAll(keepingCapacity: true)
                 client.sentThisSecond = 0
                 client.withheldThisSecond = 0
+                client.takenThisSecond = 0
                 client.credit?.acknowledgedThisSecond = 0
                 client.credit?.congestedSeconds = 0
                 if client.credit != nil { client.pacing.wantsKeyframe = true }
@@ -2159,12 +2152,14 @@ final class StreamServer {
     private func drainCreditFrames(for client: Client, now: TimeInterval) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused else { return }
         while let frame = client.waitingFrames.first, let credit = client.credit {
-            // Keep a bounded sequence behind a keyframe that is still crossing the wire.
-            if credit.advancingKeyframe(now: now), now - frame.queuedAt > 0.15 { return }
             if lockGate.withholds(.frame, picture: frame.picture)
-                || scopedPublication?.allows(.frame, to: ObjectIdentifier(client.connection), generation: frame.generation) == false
-                || now - frame.queuedAt > 0.15 {
+                || scopedPublication?.allows(.frame, to: ObjectIdentifier(client.connection), generation: frame.generation) == false {
                 requireFreshPicture(client)
+                return
+            }
+            if now - frame.queuedAt > 0.15 {
+                // Keep a bounded sequence behind a keyframe that is still crossing the wire.
+                if !credit.advancingKeyframe(now: now) { requireFreshPicture(client) }
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
@@ -2402,7 +2397,7 @@ final class StreamServer {
                 client.frameTimes.removeOldest()
                 client.lastFrameDrainAt = client.frameTimes.oldest == nil ? nil : Date().timeIntervalSince1970
             }
-            if firstPicture, error == nil { self?.releaseCatalog(for: client) }
+            if isKeyframe, client.deferredCatalog != nil, error == nil { self?.releaseCatalog(for: client) }
         })
     }
 }
