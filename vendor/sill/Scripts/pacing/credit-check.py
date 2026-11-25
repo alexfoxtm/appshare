@@ -160,7 +160,7 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
     door = b"Remote" if confirmed_away else b"Home"
     host = await asyncio.create_subprocess_exec(
         str(binary.resolve()), "--synthetic", "--seconds", "15", "--plain", *route,
-        "--credit-check", "--kf", "50000", "--delta", "300000", "--fps", "12",
+        "--credit-check", "--kf", "50000", "--delta", "1000" if profile else "300000", "--fps", "12",
         "--icons", "91" if profile else "1" if catalog_fixture or volume_catalog else "0",
         "--thumbs", "1" if confirmed_away else "0",
         *([catalog_fixture] if catalog_fixture else []), *(["--volume-catalog"] if volume_catalog else []),
