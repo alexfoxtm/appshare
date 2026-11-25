@@ -295,5 +295,14 @@ let firstShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queu
 let secondShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2)
 check(firstShort == nil && secondShort?.fps == 15, "two short seconds return the ladder to the deliverable rung")
 
+var collapse = AwayVideoQuality(ceiling: ceiling, compact: false)
+let immediate = collapse.sample(offered: 60, withheld: 39, carried: 3_950_000, queuedFor: 1.1, rtt: 0.2,
+                                staleDelivery: true)
+check(immediate?.bitrate == 2_500_000, "severe live pressure on stale video steps down in one sample")
+
+var queued = AwayVideoQuality(ceiling: ceiling, compact: true)
+for _ in 0..<8 { _ = queued.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.4, rtt: 0.3) }
+check(queued.target.bitrate == CompactQuality.bitrate, "high RTT cannot relax the age limit for an upstep")
+
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

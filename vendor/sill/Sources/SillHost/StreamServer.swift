@@ -1508,16 +1508,15 @@ final class StreamServer {
                 let carried = credit.acknowledgedThisSecond * 8
                 let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
                 let stale = credit.staleVideo(now: now)
-                // An inactive viewer or a dead path can withhold every frame. Keep the
-                // recovery fence, but train the send window and ladder on live delivery.
-                let sampling = !client.backgroundPaused && credit.confirmed && carried > 0 && !stale
+                // A live link can turn over bytes while it is still draining old video.
+                let sampling = credit.shouldSample(backgroundPaused: client.backgroundPaused)
                 let offered = sampling ? client.sentThisSecond + client.withheldThisSecond : 0
                 credit.observeThroughput(carried: carried, offered: offered, withheld: client.withheldThisSecond)
                 if !client.backgroundPaused, stale { requireFreshPicture(client) }
                 if var quality = client.awayVideo {
                     let target = quality.sample(offered: client.pacing.awaitingFirst ? 0 : offered,
                                                 withheld: client.withheldThisSecond,
-                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt)
+                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale)
                     client.awayVideo = quality
                     if let target {
                         credit.measuredBitrate = nil
@@ -1593,7 +1592,8 @@ final class StreamServer {
         queue.async { [weak self] in
             guard let client = self?.clients[id] else { return }
             client.backgroundPaused = paused
-            if !paused { client.lastHeardAt = Date().timeIntervalSince1970 }
+            if paused { client.credit?.wasStalled = true }
+            else { client.lastHeardAt = Date().timeIntervalSince1970 }
             if client.credit != nil { self?.requireFreshPicture(client) }
         }
     }

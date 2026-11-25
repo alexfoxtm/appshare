@@ -303,7 +303,8 @@ struct AwayVideoQuality {
         if compact { target = rungs[0] }
     }
 
-    mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval) -> Target? {
+    mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval,
+                         staleDelivery: Bool = false) -> Target? {
         guard offered > 0 else { clean = 0; congested = 0; return nil }
         let crowded = withheld >= 3 && withheld * 5 >= offered
         let late = queuedFor > max(0.45, rtt * 2.5) && withheld > 0
@@ -311,11 +312,12 @@ struct AwayVideoQuality {
             clean = 0
             congested += 1
             defer { previousCarried = carried }
-            guard congested >= 2, target != rungs[0] else { return nil }
+            // A full second of age and severe pressure despite advancing ACKs is
+            // enough evidence of a live collapse. Ordinary pressure needs two samples.
+            let collapse = staleDelivery && withheld * 2 >= offered && carried < target.bitrate / 3
+            guard congested >= 2 || collapse, target != rungs[0] else { return nil }
             let lower = rungs.filter { $0.bitrate < target.bitrate }
-            // Pick using both pressure samples. A delivery batch that straddles
-            // the sweep boundary should not cut the cadence by itself.
-            let capacity = Int(Double(carried + previousCarried) * 0.375)
+            let capacity = congested >= 2 ? Int(Double(carried + previousCarried) * 0.375) : carried * 3 / 4
             let next = lower.last { $0.bitrate <= capacity } ?? lower[0]
             congested = 0
             upwardWait = min(60, upwardWait * 2)
@@ -323,7 +325,8 @@ struct AwayVideoQuality {
             return next
         }
         congested = 0
-        guard withheld == 0, queuedFor < max(0.36, rtt * 2.3) else { clean = 0; return nil }
+        // A high RTT can include queueing. Do not use it to widen the age limit for a quality increase.
+        guard withheld == 0, queuedFor < 0.36 else { clean = 0; return nil }
         clean += 1
         guard clean >= upwardWait, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
         clean = 0

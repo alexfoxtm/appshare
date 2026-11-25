@@ -136,4 +136,15 @@ _ = changedRTT.acknowledge(0, now: 0.02)
 for second in 1...28 { changedRTT.observeRTT(milliseconds: 180, now: Double(second)) }
 check(changedRTT.minimumRTT == 0.18 && changedRTT.rtt > 0.16, "RTT baseline learns a persistent path change")
 
+var resuming = ViewerCredit(now: 0, away: true)
+_ = resuming.acknowledge(0, now: 0.1)
+resuming.handed(90_000, frameAt: 0.2)
+check(!resuming.shouldSample(backgroundPaused: false), "a second with no progress on queued video is stalled")
+_ = resuming.acknowledge(30_000, now: 2)
+check(!resuming.shouldSample(backgroundPaused: false), "the first advancing second skips stall withholds")
+resuming.acknowledgedThisSecond = 0
+_ = resuming.acknowledge(60_000, now: 3)
+check(resuming.staleVideo(now: 3) && resuming.shouldSample(backgroundPaused: false),
+      "ongoing delivery trains the ladder even with old video still in flight")
+
 print("\(passed) frame-pacing checks passed")

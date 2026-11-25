@@ -141,6 +141,7 @@ struct ViewerCredit {
     var measuredBitrate: Int?
     var congestedSeconds = 0
     private var priorCarried = 0
+    var wasStalled = false
     var minimumRTT: TimeInterval { rttSamples.map(\.rtt).min() ?? 0.15 }
     private var indivisibleKeyframe: (start: UInt64, end: UInt64, progressAt: TimeInterval)?
     var video = FramePacing.FrameTimes()
@@ -221,6 +222,13 @@ struct ViewerCredit {
         // Don't size the send window to a transient queue behind a single pong.
         let limited = min(sample, minimumRTT * 2 + 0.035)
         rtt = rtt * 0.75 + limited * 0.25
+    }
+
+    mutating func shouldSample(backgroundPaused: Bool) -> Bool {
+        let stalled = backgroundPaused || (acknowledgedThisSecond == 0 && (video.oldest != nil || wasStalled))
+        // The first advancing interval can include frames withheld during the stall.
+        defer { wasStalled = stalled }
+        return confirmed && acknowledgedThisSecond > 0 && !stalled && !wasStalled
     }
 
     mutating func observeThroughput(carried: Int, offered: Int, withheld: Int) {
