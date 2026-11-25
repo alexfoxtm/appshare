@@ -160,7 +160,7 @@ struct ViewerCredit {
         return min(1 << 20, max(8192, Int(bytes)))
     }
 
-    func fits(_ bytes: Int, bitrate: Int, followingKeyframe: Bool = false) -> Bool {
+    func fits(_ bytes: Int, bitrate: Int, followingKeyframe: Bool = false, reservingAudio: Bool = false) -> Bool {
         guard confirmed else { return false }
         // An indivisible keyframe has its own allowance. Let dependent frames follow it
         // within the ordinary window so they need not wait an extra feedback round trip.
@@ -168,7 +168,10 @@ struct ViewerCredit {
         if followingKeyframe, let frame = indivisibleKeyframe {
             outstanding -= Int(frame.end - max(frame.start, acknowledged))
         }
-        return pending == 0 || outstanding + bytes <= budget(bitrate: bitrate)
+        let window = budget(bitrate: bitrate)
+        // Leave space for sound during a feedback round trip without shrinking small video windows too far.
+        let reserve = reservingAudio ? min(window / 4, 12 << 10) : 0
+        return pending == 0 || outstanding + bytes <= window - reserve
     }
 
     // Keep one large keyframe's serialization separate from dependent-frame credit.

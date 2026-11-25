@@ -159,6 +159,7 @@ final class StreamServer {
         var audioEpochSent: Int?
         /// Sound messages handed to its connection and not taken yet (`audioCap`).
         var audioUnsent = 0
+        var lastAudioSentAt: TimeInterval = 0
         /// AppShare: its hello's `scopedAudio` (0 for none), and the grant and epoch whose format it was sent.
         var scopedAudio = 0
         var scopedAudioSent: (stamp: ScopedAudioStamp, epoch: Int)?
@@ -2115,7 +2116,8 @@ final class StreamServer {
 
     private func audioFitsCredit(_ packets: Data, for client: Client) -> Bool {
         guard let credit = client.credit else { return true }
-        return !client.backgroundPaused && credit.fits(packets.count, bitrate: creditBitrate(client))
+        return !client.backgroundPaused
+            && credit.fits(packets.count, bitrate: creditBitrate(client), followingKeyframe: true)
     }
 
     /// On `queue`: one sound message to one device, counted as the section above says.
@@ -2124,6 +2126,7 @@ final class StreamServer {
         guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
         client.credit?.handed(data.count)
         client.audioUnsent += 1
+        client.lastAudioSentAt = now
         client.lastSentAt = now
         client.pendingBytes += data.count
         client.connection.send(content: data, completion: .contentProcessed { [weak client] _ in
@@ -2166,6 +2169,7 @@ final class StreamServer {
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
+            let isDelta = frame.format == nil
             let startBeforeConfirmation = !client.firstPictureQueued
                 && (!client.route.isAway || client.compactProbe?.path == .standard)
             let bitrate = creditBitrate(client)
@@ -2173,7 +2177,8 @@ final class StreamServer {
             let separateKeyframe = frame.format != nil && credit.canSendKeyframe(packetBytes, bitrate: bitrate, now: now)
             let indivisible = frame.format != nil && emptyVideo
             guard indivisible || separateKeyframe || credit.fits(packetBytes, bitrate: bitrate,
-                                                                 followingKeyframe: frame.format == nil) else { return }
+                                                                 followingKeyframe: isDelta,
+                                                                 reservingAudio: isDelta && now - client.lastAudioSentAt < 1) else { return }
             client.waitingFrames.removeFirst()
             if let format = frame.format { send(format, to: client) }
             client.pacing.awaitingFirst = false

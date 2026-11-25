@@ -92,6 +92,15 @@ check(fast.fits(fastWindow / 2, bitrate: fastBitrate, followingKeyframe: true)
       && !fast.canSendKeyframe(largeKey, bitrate: fastBitrate, now: 151.11),
       "dependent frames retain their credit and a second large keyframe waits")
 
+let remaining = fastWindow - fastWindow / 3
+check(fast.fits(remaining, bitrate: fastBitrate, followingKeyframe: true)
+      && !fast.fits(remaining, bitrate: fastBitrate, followingKeyframe: true, reservingAudio: true),
+      "a dependent frame cannot consume the audio reserve behind a large keyframe")
+fast.handed(remaining - (12 << 10), frameAt: 151.12)
+check(fast.fits(200, bitrate: fastBitrate, followingKeyframe: true)
+      && !fast.fits(200, bitrate: fastBitrate, followingKeyframe: true, reservingAudio: true),
+      "audio can use the remaining ordinary credit behind a large keyframe")
+
 // The replacement socket probes through macInfo. Legacy messages ahead of the offer
 // are outside the window. Both buffered and live bytes after it count on this socket.
 var replacement = ViewerCredit(now: 200, away: false)
@@ -110,7 +119,7 @@ check(replacement.acknowledge(replayAck.readBigEndian(UInt64.self, at: 0), now: 
 replacement.handed(80_014, frameAt: 200.03, indivisibleAt: 200.15)
 check(!replacement.fits(1000, bitrate: 650_000)
       && replacement.fits(1000, bitrate: 650_000, followingKeyframe: true),
-      "only dependent video can follow an indivisible keyframe outside its own allowance")
+      "ordinary credit remains available behind an indivisible keyframe")
 reader.receivedBytes(20_000, now: 500.8)
 let partial = reader.acknowledgement(now: 500.8)!
 check(replacement.acknowledge(partial.readBigEndian(UInt64.self, at: 0), now: 200.8)
