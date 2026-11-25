@@ -92,6 +92,12 @@ final class HEVCEncoder {
     /// so a client that connects while the window is static would otherwise never get a keyframe.
     private var lastFrame: CVPixelBuffer?
     private var lastFrameAt: CFTimeInterval = 0
+    private static func applyBitrate(_ bitrate: Int, to session: VTCompressionSession?) {
+        guard let session else { return }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: [bitrate / 8, 1] as CFArray)
+    }
+
     /// The watchdog gave up on this session (not `abandon`): its deinit says whether the frame came back.
     private var hungReported = false
     /// Watches the stream's session for the slow state; nil when it is never replaced (a quiet probe,
@@ -181,18 +187,14 @@ final class HEVCEncoder {
     func updateBitrate(_ newBitrate: Int) {
         let clamped = min(max(newBitrate, CompactQuality.bitrate), 200_000_000)
         encodeQueue.async { [weak self] in
-            guard let self, clamped != self.bitrate else { return }
-            self.bitrate = clamped
-            func apply(to s: VTCompressionSession?) {
-                guard let s else { return }
-                VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: clamped as CFNumber)
-                VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: [clamped / 8, 1] as CFArray)
-            }
-            apply(to: self.session)
+            guard let self else { return }
             self.lock.lock()
+            guard clamped != self.bitrate else { self.lock.unlock(); return }
+            self.bitrate = clamped
             let spare = self.replacement
             self.lock.unlock()
-            apply(to: spare)
+            Self.applyBitrate(clamped, to: self.session)
+            Self.applyBitrate(clamped, to: spare)
         }
     }
 
@@ -480,15 +482,25 @@ final class HEVCEncoder {
     /// on (making one takes tens of ms, which must count against no frame's clock); `submit` hands
     /// the next frame to it. One that cannot be made leaves the stream on the old one.
     private func makeReplacement() {
-        let (w, h, fps, bitrate, speed) = (width, height, fps, bitrate, prioritizeSpeed)
+        let (w, h, fps, speed) = (width, height, fps, prioritizeSpeed)
+        lock.lock()
+        let bitrate = self.bitrate
+        lock.unlock()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let made = try? HEVCEncoder.makeSession(width: w, height: h, fps: fps, bitrate: bitrate, prioritizeSpeed: speed, software: false)
             guard let self else { if let made { HEVCEncoder.retire(made) }; return }
-            self.lock.lock()
-            let taken = made != nil && !self.mailbox.dead
-            if taken { self.replacement = made } else { self.slowState?.replacementFailed(at: CACurrentMediaTime()) }
-            self.lock.unlock()
-            if !taken, let made { HEVCEncoder.retire(made) }
+            self.encodeQueue.async { [weak self] in
+                guard let self else { if let made { HEVCEncoder.retire(made) }; return }
+                self.lock.lock()
+                let current = self.bitrate
+                self.lock.unlock()
+                if current != bitrate { Self.applyBitrate(current, to: made) }
+                self.lock.lock()
+                let taken = made != nil && !self.mailbox.dead
+                if taken { self.replacement = made } else { self.slowState?.replacementFailed(at: CACurrentMediaTime()) }
+                self.lock.unlock()
+                if !taken, let made { HEVCEncoder.retire(made) }
+            }
         }
     }
 

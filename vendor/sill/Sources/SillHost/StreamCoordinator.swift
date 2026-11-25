@@ -3014,7 +3014,10 @@ package final class StreamCoordinator {
         }
         encoder = enc
         resetAdaptiveRemoteBitrate()
-        if scopedTarget == nil, startingBitrate < streamBitrate { adaptiveRemoteBitrate = startingBitrate }
+        if scopedTarget == nil, startingBitrate < streamBitrate, let share = scopedShare {
+            adaptiveRemoteBitrate = startingBitrate
+            scheduleAdaptiveRecovery(for: share)
+        }
         placeholderStreams = picture == .placeholder
         active = source
         streamDisplayScale = displayScale
@@ -3022,7 +3025,7 @@ package final class StreamCoordinator {
         print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
-                                                  mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
+                                                  mbps: bitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
                                                   softwareEncoder: useSoftwareEncoder)
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
@@ -4932,6 +4935,7 @@ extension StreamCoordinator {
                 }
                 if scopedShare === share {
                     // The manual terminal grant can be retried on the current connection.
+                    sessionLog.notice("share.stop reason=terminal.preflight win=\(share.window.windowID, privacy: .public) cutConnection=false")
                     publication.revoke(startup)
                     scopedShare = nil
                 }
@@ -5156,8 +5160,14 @@ extension StreamCoordinator {
                 if !share.switchingSibling, let target = share.awayVideoTarget, target != share.appliedAwayVideoTarget,
                    self.publication.grant == share.publication, self.lockReading == .unlocked,
                    !self.switching, !self.shuttingDown, share.connection.state == .ready, self.captureAllowed() {
-                    share.refitting = true
                     self.sessionLog.notice("net.adapt \(target.bitrate / 1000)k \(target.fps)fps scale=\(target.scale)")
+                    if let applied = share.appliedAwayVideoTarget, applied.fps == target.fps,
+                       applied.scale == target.scale, let encoder = self.encoder {
+                        encoder.updateBitrate(target.bitrate)
+                        share.appliedAwayVideoTarget = target
+                        continue
+                    }
+                    share.refitting = true
                     _ = await self.restartScopedCapture(for: share, bounds: share.frame, current: {
                         self.scopedShare === share && self.publication.grant == share.publication
                             && self.lockReading == .unlocked && !self.shuttingDown && !Task.isCancelled
@@ -6661,6 +6671,8 @@ extension StreamCoordinator {
             if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
                 else { stopScopedShare(reason: "capture.restartFailed", windowSwitch: false) }
+            } else if scopedShare === share, share.backgroundPaused, share.captureEpoch == nil {
+                await capture.stop()
             } else if scopedShare == nil, !switching {
                 finishScopedCapture()
             }
