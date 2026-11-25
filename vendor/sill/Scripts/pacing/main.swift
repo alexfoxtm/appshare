@@ -41,6 +41,8 @@ import StreamProtocol
 //   the same sizes (a window picked, a rotation: the quality kept, so the links keep their
 //   judgement), so its first keyframe goes out while that keyframe may still be crossing the link.
 //   It prints "Restart: …".
+// --idle-connect: negotiate credit and send a list with no active source. Start the fake encoder
+//   when the viewer picks Desktop (device.py --pick-on-list).
 // --log: the host's lines with Sill.log's timestamps (HostLog), which summarize.py reads.
 // --audio: Send Audio on (docs/audio-plan.md H6): while a device plays the sound (device.py --audio), the
 //   test tone goes through the real AudioPipeline and StreamServer's send path, as SillHost --synthetic
@@ -88,6 +90,7 @@ let followTargets = args.contains("--follow-targets")
 let legacyTargets = args.contains("--legacy-targets")
 let creditCheck = args.contains("--credit-check")
 let stoppedCatalog = args.contains("--stopped-catalog")
+let idleConnect = args.contains("--idle-connect")
 let catalogOnly = stoppedCatalog || args.contains("--catalog-only")
 #if !FOLLOW_TARGETS
 if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
@@ -151,11 +154,24 @@ final class FakeEncoder {
 
 let encoder = FakeEncoder(kf: keyBytes, delta: deltaBytes)
 let server = try StreamServer(advertise: false)
+let captureQueue = DispatchQueue(label: "harness.capture", qos: .userInteractive)
+var picking = false     // network queue, for the idle-connect fixture's one pick
+var picked = false      // capture queue
 let psPayload = ParameterSets(nalUnitHeaderLength: 4, sets: [Data(count: 24), Data(count: 40), Data(count: 8)]).encoded()
 
 server.onKeyframeNeeded = { encoder.requestKeyframe() }
 server.onMessage = { message, _, _ in
     if message.kind == .keyframeRequest { encoder.requestKeyframe() }
+    if idleConnect, !picking, message.kind == .selectSource,
+       Wire.decode(StreamSource.self, from: message.payload) == .desktop {
+        picking = true
+        server.setStreaming(true)
+        server.resetForNewStream()
+        captureQueue.async {
+            encoder.requestKeyframe()
+            picked = true
+        }
+    }
 }
 #if LINK_JUDGE
 server.onClientLinkChanged = { _, v in
@@ -211,7 +227,17 @@ func sendFixtureCatalog(to connection: NWConnection) {
     DispatchQueue.main.async {
         let now = Date().timeIntervalSince1970
         print("Catalog → \(connection.endpoint): 11 windows, \(icons) icons, 119 apps")
-        server.send(StreamMessage(kind: .windowList, timestamp: now, isKeyframe: false, payload: Data(count: 3000)), to: connection)
+        var listPayload = Data(count: 3000)
+        if idleConnect {
+            let windows = (1...11).map {
+                WindowInfo(id: UInt32($0), title: "Window \($0)", appName: "Harness", bundleID: "test.harness",
+                           width: 800, height: 600)
+            }
+            listPayload = Wire.encode(WindowList(macName: "Harness", windows: windows, active: .none))
+            // Keep the existing fixture's catalog sizes across the two startup paths.
+            listPayload.append(Data(repeating: 32, count: max(0, 3000 - listPayload.count)))
+        }
+        server.send(StreamMessage(kind: .windowList, timestamp: now, isKeyframe: false, payload: listPayload), to: connection)
         server.send(StreamMessage(kind: .hostSettings, timestamp: now, isKeyframe: false, payload: Data(count: 400)), to: connection)
         server.send(StreamMessage(kind: .macInfo, timestamp: now, isKeyframe: false, payload: Data(count: 900)), to: connection)
         for _ in 0..<icons {
@@ -225,10 +251,14 @@ func sendFixtureCatalog(to connection: NWConnection) {
 }
 
 server.onClientConnected = { connection, _, _ in
-    if !creditCheck { sendFixtureCatalog(to: connection) }
+    if !creditCheck && !idleConnect { sendFixtureCatalog(to: connection) }
 }
-if creditCheck {
-    server.onClientHello = { connection, _ in sendFixtureCatalog(to: connection) }
+if creditCheck || idleConnect {
+    let onClientHello = server.onClientHello
+    server.onClientHello = { connection, hello in
+        sendFixtureCatalog(to: connection)
+        onClientHello?(connection, hello)
+    }
 }
 
 func sendThumbnails() {
@@ -301,13 +331,12 @@ if stoppedCatalog {
     server.broadcast(StreamMessage(kind: .parameterSets, timestamp: Date().timeIntervalSince1970,
                                    isKeyframe: true, payload: psPayload))
     server.setStreaming(false)
-} else {
+} else if !idleConnect {
     server.setStreaming(true)
 }
 door.start(queue: server.queue)
 
 // The fake encoder's output, one frame per 1/fps on its own queue (the VT callback thread's role).
-let captureQueue = DispatchQueue(label: "harness.capture", qos: .userInteractive)
 let started = Date()
 var nextSizes = schedule
 var nextRestarts = restarts
@@ -316,9 +345,9 @@ var stillSince: Double?            // when the current still spell began
 var nextFrameAt = 0.0
 var lastFrameStamp = 0.0           // the last frame's timestamp (the header's)
 let frameTimer = DispatchSource.makeTimerSource(queue: captureQueue)
-frameTimer.schedule(deadline: .now() + 0.5, repeating: 1.0 / Double(fps), leeway: .milliseconds(1))
+frameTimer.schedule(deadline: .now() + (idleConnect ? 0 : 0.5), repeating: 1.0 / Double(fps), leeway: .milliseconds(1))
 frameTimer.setEventHandler {
-    guard !catalogOnly else { return }
+    guard !catalogOnly, !idleConnect || picked else { return }
     let t = Date().timeIntervalSince(started)
     #if FOLLOW_TARGETS
     if followTargets {

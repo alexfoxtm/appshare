@@ -19,7 +19,7 @@ it; default the repository's .build/pacing), never in the repository.
 With --audio it plays the Mac's sound (docs/audio-plan.md H6): its hello, the first message, lists
 "aac-eld", and each second's line adds the kind 43 packets that came and their age (arrival minus stamp,
 median/max: the host runs on this Mac, so one clock), and the seq gaps.
-usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio] [--pause-read-at T:D] [--tag NAME]"""
+usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio] [--pause-read-at T:D] [--pick-on-list] [--tag NAME]"""
 import asyncio, json, os, ssl, struct, subprocess, sys, time
 
 def opt(name, default=None):
@@ -36,6 +36,7 @@ BYTES_LIVENESS = "--liveness-bytes" in sys.argv
 PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-read-at" in sys.argv else None
 AUDIO = "--audio" in sys.argv
 CREDIT = "--viewer-credit" in sys.argv
+PICK_ON_LIST = "--pick-on-list" in sys.argv
 LEGACY_CREDIT = "--legacy-credit-reader" in sys.argv
 NEWEST = [0.0]      # the newest frame's stamp (the header's), across sessions
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,6 +103,8 @@ async def session(ctx, deadline, number):
         nonlocal credit_clock, credit_offset, wait_key, has_picture, waiting_since, credit_last_bytes_at, recovery_floor
         buf = bytearray()
         need = None   # (kind, ts, key, length) once a header is complete
+        picked = False
+        catalog_bytes = 0
         while st["open"]:
             data = await reader.read(262144)
             if not data: st["why"] = st["why"] or "host closed"; break
@@ -157,6 +160,17 @@ async def session(ctx, deadline, number):
                                 if waiting_since is None: waiting_since = now
                             if waiting_since is not None: continue
                             recovery_floor = None
+                if PICK_ON_LIST and not st["frames"]:
+                    if kind == 2 and not picked and json.loads(payload)["active"] == {"none": {}}:
+                        if credit_clock is not None:
+                            ack(force=True)
+                        writer.write(msg(6, b'{"desktop":{}}'))
+                        picked = True
+                        say(f"picked from window list at {time.monotonic():.6f}, {n + 14} bytes on wire")
+                    if kind in (3, 4, 5):
+                        catalog_bytes += n + 14
+                    if kind == 1 and key:
+                        say(f"deferred catalog bytes before first key: {catalog_bytes}")
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)

@@ -285,12 +285,13 @@ final class StreamServer {
     private static let tickInterval = 0.030
     private static let inputRecency = 3.0
 
-    /// The coordinator flips this with the active source. Thread-safe.
+    /// The coordinator flips this when a source starts or stops. Thread-safe.
     func setStreaming(_ on: Bool) {
         queue.async { [self] in
+            let stopped = streaming && !on
             streaming = on
             updateTicking()
-            if !on {
+            if stopped {
                 for client in clients.values {
                     if client.deferredCatalog != nil { releaseCatalog(for: client) }
                     else { drainBulk(for: client) }
@@ -1162,9 +1163,17 @@ final class StreamServer {
             }
         }
         guard register(client) else { return }
-        if route.isAway, scopedPublication == nil, streaming {
+        if route.isAway, scopedPublication == nil {
             client.deferredCatalog = []
-            scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
+            if streaming {
+                scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
+            } else {
+                // Allow the initial window list and its pick to cross a lossy link before sending bulk.
+                queue.asyncAfter(deadline: .now() + 1.5) { [weak self, weak client] in
+                    guard let self, let client, !self.streaming, !client.firstPictureQueued else { return }
+                    self.releaseCatalog(for: client)
+                }
+            }
         }
         receiveLoop(client)
         onClientConnected?(connection, route, client.link)

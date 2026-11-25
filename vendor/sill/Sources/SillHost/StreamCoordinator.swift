@@ -2420,6 +2420,9 @@ package final class StreamCoordinator {
         case .stay: return
         }
         switching = true
+        let starting = active == .none && source != .none
+        // A pick can take longer to start capture than the idle catalog grace.
+        if starting { server.setStreaming(true) }
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
         restartOf = (source == active && source != .none) ? source : nil
         defer {
@@ -2455,7 +2458,11 @@ package final class StreamCoordinator {
             if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) { Task { @MainActor in await self.applyPending() } }
             // A stream that did not start (its window gone, capture refused): nothing streams, so
             // the links have nothing to be judged at, and a window sized for it goes back.
-            if active == .none { judgeLinks(nil); restoreFits(keeping: nil) }
+            if active == .none {
+                if starting { server.setStreaming(false) }
+                judgeLinks(nil)
+                restoreFits(keeping: nil)
+            }
             // Locked while this switch was under way, and what started is a picture of the Mac (a window,
             // the display): the placeholder now (LockPolicy). The gate withheld its frames meanwhile.
             // The off-console view: the placeholder that started meanwhile gives way to this session's picture.

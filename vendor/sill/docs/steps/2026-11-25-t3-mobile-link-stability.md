@@ -873,3 +873,42 @@ throughput and reducing median age by 42.51 ms.
 
 The results, raw logs and final-HEAD build and check receipts are in
 `~/orca/tmp/appshare-mobile-net/round6.Z53gtY/`.
+
+## Round 7 · 2026-11-25
+
+A standard away session starts with the window list (kind 2) even
+when the Mac has no active source. iOS uses that list for Desktop
+auto-pick and to validate and retry a saved source after a move.
+Android's session uses the same list for its initial Desktop pick.
+The synthetic viewer sends a Desktop selection as soon as it reads
+the idle list. The fixture list is 3,014 bytes on the wire, including
+the header. Production size varies with the available windows.
+
+Kind 2, settings and picker messages still go out immediately.
+Kind 3 thumbnails, kind 4 app icons and kind 5 app lists wait through
+an idle away admission. An accepted pick marks streaming before
+capture setup can suspend. The first keyframe's send completion
+releases the catalog. With no pick, a 1.5-second grace releases it
+for an idle viewer. In the bad-profile replay, the list-triggered
+pick crossed the link after the initial one-second trial grace.
+The three-second fallback for a viewer arriving
+while a stream is active still applies. Scoped publication, lock,
+background, revoke and viewer-credit checks continue to govern
+catalog delivery. Volumes sent as app icons and app lists through
+the existing sender follow the same rule.
+
+After `setStreaming(false)` releases the deferred catalog, a later
+pick can wait behind at most the bytes already released to the
+transport. The confirmed-credit drain uses budget/3, with the
+existing allowance for one larger message on an empty window.
+The Round 6 paired 5G-ok presentation delta of 19.5 ms is recorded
+as noise. Its cause was unverified and the changed R7 branch of the
+sender does not run on the streaming-at-connect matrix path.
+
+The `confirmed away idle pick` credit check confirms viewer credit,
+selects Desktop from the first window list, and requires zero
+kind 3–5 bytes before the first keyframe and all three kinds after it.
+The existing stopped-catalog check still requires all three kinds
+within two seconds with no video. Loopback replays and final-HEAD
+qualification receipts are in
+`~/orca/tmp/appshare-mobile-net/round7.5KdG2O/`.
