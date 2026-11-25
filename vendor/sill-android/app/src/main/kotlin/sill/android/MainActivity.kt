@@ -498,6 +498,8 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         micPermission = null
+        discovery.stop()
+        found = emptyList()
         if (isChangingConfigurations) return
         inForeground = false
         if (cover == Cover.AUTH) {
@@ -510,7 +512,6 @@ class MainActivity : Activity() {
         cancelDeferredNetworkStart()
         pendingNetworkMac = null
         clearOffer()
-        discovery.stop()
         if ((session != null || connectPending) && !userEnded) {
             // Keep the shared app held for 5 minutes while the user switches to another Android app,
             // pausing live video/mic/audio/input immediately. Pause liveness timeout before Android's
