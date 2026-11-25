@@ -869,11 +869,11 @@ package final class StreamCoordinator {
                         self.startBackgroundHold(for: share, fingerprint: fp, route: route,
                                                  viewport: savedViewport ?? self.backgroundHold?.viewport,
                                                  preserveExpiry: remaining)
-                        self.stopScopedShare(windowSwitch: false, keepFittedFrame: true)
+                        self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false, keepFittedFrame: true)
                     } else {
                         self.sessionLog.notice("disconnect.stop win=\(share.window.windowID) manual=\(manualDisconnect) hasRoute=\(route != nil) paired=\(paired)")
                         self.cancelBackgroundHold(restore: false)
-                        self.stopScopedShare()
+                        self.stopScopedShare(reason: "disconnect", windowSwitch: false)
                     }
                 }
                 self.routes[id] = nil
@@ -2004,7 +2004,7 @@ package final class StreamCoordinator {
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
                 cancelBackgroundHold(restore: true)
-                stopScopedShare(windowSwitch: false, preserveOnScreenLock: keepRecipient)
+                stopScopedShare(reason: "lock", windowSwitch: false, preserveOnScreenLock: keepRecipient)
                 cancelPicker(resetForLock: true)
             } else {
                 republishPickers()
@@ -2409,7 +2409,7 @@ package final class StreamCoordinator {
     /// a pick forgets the window that would have come back.
     func select(_ source: StreamSource, bringForward: Bool = false) async {
         if scopedWindowMode {
-            if source == .none { stopScopedShare() }
+            if source == .none { stopScopedShare(reason: "source.none", windowSwitch: false) }
             return
         }
         guard !switching, !shuttingDown else { return }
@@ -2977,14 +2977,14 @@ package final class StreamCoordinator {
             let publication = self.publication
             let waitsForFirstFrame = scopedGeneration.map { scopedStarting == $0 } ?? false
             let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(2) }
-            let onUnavailable: (() -> Void)? = scopedGeneration.map { generation in
-                { [weak self] in
+            let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
+                { [weak self] loss in
                     guard publication.revoke(generation) else { return }
                     Task { @MainActor in
                         // Initial capture failure is handled by the grant's abort path.
                         guard let self, let share = self.scopedShare,
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
-                        await self.scopedWindowDisappeared(share)
+                        await self.scopedWindowDisappeared(share, trigger: loss.logReason)
                     }
                 }
             }
@@ -3141,7 +3141,7 @@ package final class StreamCoordinator {
         if let connection = scopedLockedRecipient, ObjectIdentifier(connection) == id { scopedLockedRecipient = nil }
         screenSignInGone(id)
         forgetPicker(id)
-        if scopedShare?.publication.recipient == id { stopScopedShare() }
+        if scopedShare?.publication.recipient == id { stopScopedShare(reason: "recipient.revoked", windowSwitch: false) }
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.
         menus.clientRevoked(id)
         // Its microphone is no longer Sill Microphone's (its kind 48 was dropped as revoked already).
@@ -4885,8 +4885,8 @@ extension StreamCoordinator {
                 reportFailure(.captureDenied)
             }
             if scopedShare === share {
-                stopScopedShare(windowSwitch: false,
-                                keepConnection: keepConnectionOnAbort && lockReading == .unlocked
+                stopScopedShare(reason: stage?.rawValue ?? (captureGate.verdict == .denied ? "capture.denied" : "startup.aborted"),
+                                windowSwitch: false, keepConnection: keepConnectionOnAbort && lockReading == .unlocked
                                     && scopedRecipientIsCurrent(recipient),
                                 preserveOnScreenLock: lockReading == .screenLocked)
             }
@@ -5000,7 +5000,7 @@ extension StreamCoordinator {
             if let previous {
                 share.follow = previous.follow
                 share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
-                stopScopedShare(windowSwitch: false, keepConnection: true, replacingWith: choice.id)
+                stopScopedShare(reason: "sibling.replacement", windowSwitch: false, keepConnection: true, replacingWith: choice.id)
                 scopedWindowNote = nil
                 bind()
             }
@@ -5165,9 +5165,13 @@ extension StreamCoordinator {
                     if share.refitAgain, self.scopedShare === share { self.refitScopedShare(share) }
                     continue
                 }
-                guard self.lockReading == .unlocked, self.scopedCaptureStillAllowed(),
-                      self.scopedRecipientIsCurrent(recipient) else {
-                    self.stopScopedShare()
+                let stopReason: String?
+                if self.lockReading != .unlocked { stopReason = "watch.locked" }
+                else if !self.scopedCaptureStillAllowed() { stopReason = "watch.captureAccess" }
+                else if !self.scopedRecipientIsCurrent(recipient) { stopReason = "watch.recipient" }
+                else { stopReason = nil }
+                if let stopReason {
+                    self.stopScopedShare(reason: stopReason, windowSwitch: false)
                     return
                 }
                 guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
@@ -5203,7 +5207,7 @@ extension StreamCoordinator {
     }
 
     package func stopScopedShare() {
-        stopScopedShare(windowSwitch: false, preserveOnScreenLock: lockReading == .screenLocked)
+        stopScopedShare(reason: "request", windowSwitch: false, preserveOnScreenLock: lockReading == .screenLocked)
     }
 
     /// The granted app's reads of AppShare Microphone become demand; with the opt-in, the Mac's default input
@@ -5256,7 +5260,7 @@ extension StreamCoordinator {
         screenSignInStopAll()
         closeScopedLockedRecipient()
         cancelPicker()
-        stopScopedShare(windowSwitch: false)
+        stopScopedShare(reason: "mac.stop", windowSwitch: false)
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
@@ -5290,7 +5294,7 @@ extension StreamCoordinator {
             self.sessionLog.notice("bg.holdExpired win=\(hold.windowID)")
             if let live = self.scopedShare, live.backgroundPaused {
                 self.cancelBackgroundHold(restore: false)
-                self.stopScopedShare(windowSwitch: false)
+                self.stopScopedShare(reason: "background.expired", windowSwitch: false)
             } else {
                 self.cancelBackgroundHold(restore: true)
             }
@@ -5330,9 +5334,12 @@ extension StreamCoordinator {
         share.backgroundPaused = false
         server.setBackgroundPaused(false, for: share.connection)
         cancelBackgroundHold(restore: false)
-        guard lockReading == .unlocked, captureAllowed(),
-              let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            stopScopedShare(windowSwitch: false)
+        guard lockReading == .unlocked, captureAllowed() else {
+            stopScopedShare(reason: lockReading == .unlocked ? "resume.captureAccess" : "resume.locked", windowSwitch: false)
+            return
+        }
+        guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
+            stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
             return
         }
         share.frame = bounds
@@ -5435,8 +5442,9 @@ extension StreamCoordinator {
     /// retired (StreamServer.retireForWindowSwitch) instead of cut, after the grant is already revoked.
     /// `keepConnection` preserves a waiting session after a failed pick. With a proved sibling
     /// replacement it also keeps the existing app's clipboard, microphone route and menu subscription.
-    private func stopScopedShare(windowSwitch: Bool, keepConnection: Bool = false, preserveOnScreenLock: Bool = false,
-                                 keepFittedFrame: Bool = false, replacingWith sibling: UInt32? = nil) {
+    private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
+                                 preserveOnScreenLock: Bool = false, keepFittedFrame: Bool = false,
+                                 replacingWith sibling: UInt32? = nil) {
         guard let share = scopedShare else { return }
         // Lock, privacy, disconnect, and a replacement all come through here. The wheel closes even
         // when the share may no longer act.
@@ -5446,6 +5454,7 @@ extension StreamCoordinator {
             && !revoked.contains(id) && routes[id]?.encrypted == true && sessionPaired(id)
         let cutConnection = ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
                                                              retainForLock: retain)
+        sessionLog.notice("share.stop reason=\(reason, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=\(cutConnection, privacy: .public)")
         publication.revoke(share.publication.generation)
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if windowSwitch {
@@ -5536,18 +5545,19 @@ extension StreamCoordinator {
         }.map(WindowCatalog.info)
     }
 
-    private func scopedWindowDisappeared(_ share: ScopedWindowShare) async {
+    private func scopedWindowDisappeared(_ share: ScopedWindowShare, trigger: String = "window.boundsUnavailable") async {
         guard scopedShare === share, !share.switchingSibling, !share.backgroundPaused else { return }
+        sessionLog.notice("share.windowUnavailable trigger=\(trigger, privacy: .public) win=\(share.window.windowID, privacy: .public)")
         if scopedSwitchMode(share) == .live, captureAllowed() {
             publication.revoke(share.publication.generation)
             await refreshScopedWindows(share, closing: true)
         } else {
-            stopScopedShare()
+            stopScopedShare(reason: trigger, windowSwitch: false)
         }
     }
 
-    private func stopClosedScopedShare(_ share: ScopedWindowShare) {
-        stopScopedShare(windowSwitch: false, keepConnection: true)
+    private func stopClosedScopedShare(_ share: ScopedWindowShare, reason: String) {
+        stopScopedShare(reason: reason, windowSwitch: false, keepConnection: true)
         publishPicker(share.publication.recipient)
     }
 
@@ -5578,7 +5588,7 @@ extension StreamCoordinator {
         guard current() else { return }
         let mode = scopedSwitchMode(share)
         guard let content, let order = scopedWindowOrder(for: share) else {
-            if closing { stopClosedScopedShare(share) }
+            if closing { stopClosedScopedShare(share, reason: "window.closing.lookupFailed") }
             return
         }
         let visible = Set(order)
@@ -5593,7 +5603,7 @@ extension StreamCoordinator {
             if let fallback = share.follow.fallback(order: order.filter(eligible.contains), active: activeID),
                let sibling = siblings.first(where: { $0.id == fallback }),
                startScopedSiblingSwitch(sibling, from: share, closing: true) { return }
-            stopClosedScopedShare(share)
+            stopClosedScopedShare(share, reason: "window.closed.noSibling")
             return
         }
         if changed && !closing { sendScopedCatalog() }
@@ -5604,7 +5614,7 @@ extension StreamCoordinator {
                return self.canFollowScopedWindow(share)
            }) { return }
         if closing {
-            stopClosedScopedShare(share)
+            stopClosedScopedShare(share, reason: "window.captureLost")
             return
         }
         guard !share.refitting else { return }
@@ -5657,7 +5667,7 @@ extension StreamCoordinator {
                                                 clipboard: grant.clipboard, microphone: grant.microphone,
                                                 defaultInput: self.microphoneRouteFromPicker, appAudio: grant.appAudio)
             self.pickerHandoffRoute = (key, route, controls)
-            self.stopScopedShare(windowSwitch: true)
+            self.stopScopedShare(reason: "sibling.handoff", windowSwitch: true)
             self.markRevoked(id)
             self.pickerChanged()
         }
@@ -5747,7 +5757,7 @@ extension StreamCoordinator {
                     return
                 }
                 if closing || (self.publication.grant != grant && !share.backgroundPaused) {
-                    self.stopScopedShare(windowSwitch: false, keepConnection: true)
+                    self.stopScopedShare(reason: "sibling.switchFailed", windowSwitch: false, keepConnection: true)
                 } else if share.refitAgain, !share.backgroundPaused {
                     self.refitScopedShare(share)
                 }
@@ -6542,7 +6552,7 @@ extension StreamCoordinator {
         guard let bounds = fitted else {
             if current() {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
-                else { stopScopedShare() }
+                else { stopScopedShare(reason: "refit.failed", windowSwitch: false) }
             }
             return false
         }
@@ -6604,7 +6614,7 @@ extension StreamCoordinator {
         if let element = share.fitElement {
             var owner: pid_t = 0
             guard AXUIElementGetPid(element, &owner) == .success, owner == share.process.processIdentifier else {
-                if scopedShare === share { stopScopedShare() }
+                if scopedShare === share { stopScopedShare(reason: "refit.windowOwnerChanged", windowSwitch: false) }
                 return false
             }
         }
@@ -6645,7 +6655,7 @@ extension StreamCoordinator {
         } catch {
             if scopedShare === share, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
-                else { stopScopedShare() }
+                else { stopScopedShare(reason: "capture.restartFailed", windowSwitch: false) }
             } else if scopedShare == nil, !switching {
                 finishScopedCapture()
             }
@@ -6675,7 +6685,7 @@ extension StreamCoordinator {
                     explicitDisconnects.insert(id)
                     cancelBackgroundHold(restore: true)
                     if scopedShare?.publication.recipient == id {
-                        stopScopedShare(windowSwitch: false)
+                        stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
                     }
                 case "background":
                     if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
@@ -6769,9 +6779,11 @@ extension StreamCoordinator {
             }
             return
         }
-        guard captureAllowed() else { stopScopedShare(); return }
+        guard captureAllowed() else { stopScopedShare(reason: "message.captureAccess", windowSwitch: false); return }
         guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            if !share.switchingSibling, scopedSwitchMode(share) != .live { stopScopedShare() }
+            if !share.switchingSibling, scopedSwitchMode(share) != .live {
+                stopScopedShare(reason: "message.windowBounds", windowSwitch: false)
+            }
             return
         }
         if bounds != share.frame {
@@ -7136,7 +7148,7 @@ extension StreamCoordinator {
                         return
                     }
                     self.pickerHandoffRoute = (key, route, nil)
-                    self.stopScopedShare(windowSwitch: true)
+                    self.stopScopedShare(reason: "picker.handoff", windowSwitch: true)
                     self.markRevoked(id)
                     self.pickerChanged()
                 }

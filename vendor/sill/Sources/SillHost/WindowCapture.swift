@@ -15,7 +15,19 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
     /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
     var onStopped: ((Error) -> Void)?
-    private var scopedUnavailable: (() -> Void)?
+    enum ScopedLoss {
+        case frameStatus(Int)
+        case streamError(Int)
+
+        var logReason: String {
+            switch self {
+            case .frameStatus(let status): return "capture.frameStatus.\(status)"
+            case .streamError(let code): return "capture.streamError.\(code)"
+            }
+        }
+    }
+
+    private var scopedUnavailable: ((ScopedLoss) -> Void)?
     var hasCompleteFrame: Bool { stateLock.withLock { stream != nil && completeFrameSeen } }
     /// The stream stopped because macOS refused capture (SCStreamError.userDeclined). Called on an SCK
     /// thread, before the stop is handled.
@@ -41,7 +53,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
                scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
-               scopedUnavailable: (() -> Void)? = nil) async throws {
+               scopedUnavailable: ((ScopedLoss) -> Void)? = nil) async throws {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -126,7 +138,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 // An initial suspension can clear before any pixels are available. The grant
                 // waits for a complete frame; a suspension after one is a loss of capture.
                 if status == .suspended, waitsForFirstFrame, !completeFrameSeen { return }
-                scopedUnavailable?()
+                scopedUnavailable?(.frameStatus(statusRaw))
             }
         }
         // .idle frames (nothing changed) are skipped, which is what we want.
@@ -148,7 +160,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let (current, scoped) = stateLock.withLock { () -> (Bool, Bool) in
             guard stream === self.stream else { return (false, false) }
             self.stream = nil
-            scopedUnavailable?()
+            scopedUnavailable?(.streamError((error as NSError).code))
             return (true, scopedUnavailable != nil)
         }
         print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")
