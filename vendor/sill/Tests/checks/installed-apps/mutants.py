@@ -10,6 +10,13 @@ listing a folder in its own order (by a hash of each name), which puts the fixtu
 import os, subprocess, sys, tempfile
 WT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(WT, "Sources/SillHost/InstalledApps.swift")
+ROOT_REACH = """            if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: requested.path) {
+                let named = URL(fileURLWithPath: link, relativeTo: requested.deletingLastPathComponent()).standardizedFileURL
+                guard reach.allows(named.path) else { continue }
+            }
+            let folder = requested.resolvingSymlinksInPath()
+            guard reach.allows(folder.path) else { continue }
+"""
 MUTANTS = [
     ("one level down only (the rule before #135's depth)",
      "            level = next\n", "            level = level == [dir] ? next : []\n"),
@@ -30,7 +37,7 @@ MUTANTS = [
     ("the next level walked backwards",
      "            level = next\n", "            level = next.reversed()\n"),
     ("a folder given as a link not followed",
-     "URL(fileURLWithPath: dir).resolvingSymlinksInPath()", "URL(fileURLWithPath: dir)"),
+     "requested.resolvingSymlinksInPath()", "requested"),
     ("two bundles with one ID both listed",
      ", !seen.contains(id) else", " else"),
     ("sorted backwards",
@@ -51,7 +58,11 @@ MUTANTS = [
     ("/private/var and /var counted as two folders",
      'path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path', "path"),
     ("the first look reads a folder given that leads into the volumes",
-     "if reach.volumes == nil && !reach.allows(folder.path) { continue }", ""),
+     ROOT_REACH, "            let folder = requested.resolvingSymlinksInPath()\n"),
+    ("a linked Applications root on a network share read on the second look",
+     ROOT_REACH, """            let folder = requested.resolvingSymlinksInPath()
+            if reach.volumes == nil && !reach.allows(folder.path) { continue }
+"""),
     # #370: which volumes, and which of their folders.
     ("a network share read",
      "volume.local && ", ""),
@@ -92,8 +103,9 @@ MUTANTS = [
     ("the second look stays out of the home folder too",
      "if volumes == nil && InstalledApps.inside(path, home) &&", "if InstalledApps.inside(path, home) &&"),
     ("the first look reads a folder given that leads into the home folder (the volumes alone left to the second)",
-     "if reach.volumes == nil && !reach.allows(folder.path) { continue }",
-     "if reach.volumes == nil && inside(folder.path, reach.volumesRoot) { continue }"),
+     ROOT_REACH, """            let folder = requested.resolvingSymlinksInPath()
+            if inside(folder.path, reach.volumesRoot) && !reach.allows(folder.path) { continue }
+"""),
     # Review of #405: rules the check did not reach.
     ("a relative link's text read against the current folder, not its own",
      "relativeTo: link.deletingLastPathComponent())", "relativeTo: nil)"),

@@ -160,6 +160,7 @@ link("Applications/Rel hop", to: "../Volumes/Drive/Hop/RelHop.app")
 alias("Applications/Data alias", to: "Volumes/Old Mac - Data/Applications/DataOnly.app")
 // ~/Applications on the drive: a folder given that is a link into the volumes.
 link("HomeApps", to: volume("Drive/MyApps"))
+link("NetworkApps", to: volume("Share/Applications"))
 // The home folder: the first look reads its Applications folder alone. A link or an alias into the rest of
 // it (Desktop, Documents, Downloads, iCloud Drive: macOS may ask whether Sill may, or fetch from the cloud)
 // waits for the second look, as does a folder given that leads there.
@@ -187,7 +188,7 @@ let mounted = [
 let own = InstalledApps.volumes(mounted, root: volumesRoot)
 let read = InstalledApps.applicationFolders(on: own)
 let given = [root.appendingPathComponent("Applications").path, root.appendingPathComponent("HomeApps").path,
-             root.appendingPathComponent("CloudApps").path]
+             root.appendingPathComponent("CloudApps").path, root.appendingPathComponent("NetworkApps").path]
 let first = InstalledApps.find(in: given, reach: InstalledApps.Reach(volumesRoot: volumesRoot, home: home))
 let second = InstalledApps.find(in: given + read, reach: InstalledApps.Reach(volumesRoot: volumesRoot, home: home, volumes: own))
 let firstIDs = Set(first.map(\.bundleID)), secondIDs = second.map(\.bundleID)
