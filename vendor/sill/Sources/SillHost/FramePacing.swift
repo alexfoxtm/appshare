@@ -141,6 +141,8 @@ struct ViewerCredit {
     var measuredBitrate: Int?
     var congestedSeconds = 0
     private var priorCarried = 0
+    private var lastAckAt: TimeInterval?
+    private var longestAckGap: TimeInterval = 0
     var wasStalled = false
     var minimumRTT: TimeInterval { rttSamples.map(\.rtt).min() ?? 0.15 }
     private var indivisibleKeyframe: (start: UInt64, end: UInt64, progressAt: TimeInterval)?
@@ -224,10 +226,16 @@ struct ViewerCredit {
         rtt = rtt * 0.75 + limited * 0.25
     }
 
-    mutating func shouldSample(backgroundPaused: Bool) -> Bool {
-        let stalled = backgroundPaused || (acknowledgedThisSecond == 0 && (video.oldest != nil || wasStalled))
+    mutating func shouldSample(backgroundPaused: Bool, now: TimeInterval) -> Bool {
+        // Count gaps across sweep boundaries, including an open gap while video is owed.
+        let openGap = video.oldest.flatMap { _ in lastAckAt.map { now - $0 } } ?? 0
+        let stalled = backgroundPaused || max(longestAckGap, openGap) >= 0.5
+            || (acknowledgedThisSecond == 0 && (video.oldest != nil || wasStalled))
         // The first advancing interval can include frames withheld during the stall.
-        defer { wasStalled = stalled }
+        defer {
+            wasStalled = stalled
+            longestAckGap = 0
+        }
         return confirmed && acknowledgedThisSecond > 0 && !stalled && !wasStalled
     }
 
@@ -256,6 +264,10 @@ struct ViewerCredit {
             confirmed = true
         } else {
             guard offset > acknowledged else { return false }
+        }
+        if offset > acknowledged {
+            if let lastAckAt { longestAckGap = max(longestAckGap, now - lastAckAt) }
+            lastAckAt = now
         }
         acknowledgedThisSecond += Int(offset - acknowledged)
         acknowledged = offset

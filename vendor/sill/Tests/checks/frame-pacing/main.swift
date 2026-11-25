@@ -139,13 +139,31 @@ check(changedRTT.minimumRTT == 0.18 && changedRTT.rtt > 0.16, "RTT baseline lear
 var resuming = ViewerCredit(now: 0, away: true)
 _ = resuming.acknowledge(0, now: 0.1)
 resuming.handed(90_000, frameAt: 0.2)
-check(!resuming.shouldSample(backgroundPaused: false), "a second with no progress on queued video is stalled")
+check(!resuming.shouldSample(backgroundPaused: false, now: 1), "a second with no progress on queued video is stalled")
 _ = resuming.acknowledge(30_000, now: 2)
-check(!resuming.shouldSample(backgroundPaused: false), "the first advancing second skips stall withholds")
+check(!resuming.shouldSample(backgroundPaused: false, now: 2), "the first advancing second skips stall withholds")
 resuming.acknowledgedThisSecond = 0
-_ = resuming.acknowledge(60_000, now: 3)
-check(resuming.staleVideo(now: 3) && resuming.shouldSample(backgroundPaused: false),
+for i in 1...4 { _ = resuming.acknowledge(30_000 + UInt64(i) * 1000, now: 2 + Double(i) / 4) }
+check(resuming.staleVideo(now: 3) && resuming.shouldSample(backgroundPaused: false, now: 3),
       "ongoing delivery trains the ladder even with old video still in flight")
+
+var straddling = ViewerCredit(now: 0, away: true)
+_ = straddling.acknowledge(0, now: 0.1)
+straddling.handed(90_000, frameAt: 0.5)
+_ = straddling.acknowledge(10_000, now: 0.6)
+check(straddling.shouldSample(backgroundPaused: false, now: 1), "a short open ACK gap still allows sampling")
+straddling.acknowledgedThisSecond = 0
+_ = straddling.acknowledge(20_000, now: 1.9)
+check(straddling.staleVideo(now: 2) && !straddling.shouldSample(backgroundPaused: false, now: 2),
+      "stale video with ACKs in both sweeps still skips the cross-sweep stall")
+for sweep in 3...4 {
+    straddling.acknowledgedThisSecond = 0
+    for i in 1...5 {
+        _ = straddling.acknowledge(UInt64(sweep * 10_000 + i), now: Double(sweep - 1) + Double(i) / 5)
+    }
+    check(straddling.shouldSample(backgroundPaused: false, now: Double(sweep)) == (sweep == 4),
+          "skip one advancing sweep after the cross-sweep stall")
+}
 
 var changedRung = ViewerCredit(now: 0, away: true)
 changedRung.observeThroughput(carried: 4_000_000, offered: 60, withheld: 30)

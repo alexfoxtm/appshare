@@ -1512,7 +1512,7 @@ final class StreamServer {
                 let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
                 let stale = credit.staleVideo(now: now)
                 // A live link can turn over bytes while it is still draining old video.
-                let sampling = credit.shouldSample(backgroundPaused: client.backgroundPaused)
+                let sampling = credit.shouldSample(backgroundPaused: client.backgroundPaused, now: now)
                 let offered = sampling ? client.sentThisSecond + client.withheldThisSecond : 0
                 credit.observeThroughput(carried: carried, offered: offered, withheld: client.withheldThisSecond)
                 if !client.backgroundPaused, stale { requireFreshPicture(client) }
