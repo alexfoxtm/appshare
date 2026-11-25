@@ -1763,6 +1763,7 @@ struct StreamScreen: View {
     private func tourFeatures(offersLarger: Bool) -> TourFeatures {
         TourFeatures(menus: tourTargets[.menus] != nil,
                      gestures: StreamClient.gesturesOn && (client.hostGestures ?? 0) >= TrackpadGesture.generation,
+                     holdThenDrag: !client.hostScopedWindow && TouchHold.enabled,
                      virtualDisplay: client.settings.displayed?.virtualDisplay == true,
                      clipboard: ClipboardPolicy.hostTakes(client.hostClipboard),
                      pasteRightAway: !client.hostScopedWindow && StreamClient.pasteRightAwayOn,

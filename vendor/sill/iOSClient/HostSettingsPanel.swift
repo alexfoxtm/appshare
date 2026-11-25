@@ -69,6 +69,7 @@ struct HostSettingsPanel: View {
     /// This device's switch for Reverse Scrolling (issue #143): off unless turned on, read by the
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
+    @AppStorage(TouchHold.key) private var holdThenDrag = TouchHold.defaultOn
     @AppStorage(StreamClient.reverseScrollKey) private var reverseScroll = false
     /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
     /// on (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent.
@@ -844,6 +845,15 @@ struct HostSettingsPanel: View {
             Footnote(text: ClipboardPolicy.Copy.footnote(on: clipboardOn, rightAway: !client.hostScopedWindow && pasteRightAway, mac: mac, device: device))
         }
         microphoneRows
+        if !client.hostScopedWindow {
+            Rows {
+                Toggle(isOn: $holdThenDrag) {
+                    Text(TouchHold.title).foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+            }
+            Footnote(text: TouchHold.footnote)
+        }
         Rows {
             Toggle(isOn: $reverseScroll) {
                 Text("Reverse Scrolling").foregroundStyle(Palette.text)

@@ -968,7 +968,7 @@ check(duoGrid == 3360, "the Duo's grid: \(duoGrid) placements (five screens of f
 /// Every feature there (an up-to-date Mac with menus, gestures on, Virtual Display on, an iPhone that
 /// offers Larger Picture), none of it (an older Mac on a device with gestures off), and all 128 ways.
 let allOn = TourFeatures(menus: true, gestures: true, virtualDisplay: true, clipboard: true, pasteRightAway: true, sound: true, largerPicture: true)
-let allOff = TourFeatures(menus: false, gestures: false, virtualDisplay: false, clipboard: false, pasteRightAway: false, sound: false, largerPicture: false)
+let allOff = TourFeatures(menus: false, gestures: false, holdThenDrag: false, virtualDisplay: false, clipboard: false, pasteRightAway: false, sound: false, largerPicture: false)
 let everyFeatures: [TourFeatures] = (0..<128).map { i in
     TourFeatures(menus: i & 1 != 0, gestures: i & 2 != 0, virtualDisplay: i & 4 != 0, clipboard: i & 8 != 0,
                  pasteRightAway: i & 16 != 0, sound: i & 32 != 0, largerPicture: i & 64 != 0)
@@ -989,6 +989,7 @@ func texts(_ c: TourCopy) -> [String] { c.rows.map(\.text) }
 // Every row of every card, as the plan's table has it (docs/first-run-walkthrough-plan.md, "The tour
 // once more, for 0.6"), for Mac mini and an iPad unless said.
 let T1 = "Tap to click.", T2 = "Touch and hold to right-click.", T3 = "Drag to scroll.", T4 = "Apple Pencil works as a mouse."
+let T2drag = "Touch and hold to right-click, or hold, then drag, to move a window or select text."
 let T5 = "New: Pinch to zoom the picture here, up to 5×. Zoomed in, two fingers move it, and one finger still taps, holds and drags on Mac mini."
 let T6 = "New: Swipe with three fingers: up for Mission Control, down for App Exposé, and sideways between Spaces."
 let B1 = "Touch and hold a window to close, minimize or go full screen. Keep holding and drag to move it."
@@ -1022,14 +1023,14 @@ func onIPhone(_ s: String) -> String { s.replacingOccurrences(of: "this iPad", w
 // The picture's card: a fifth row, the pinch, for everyone; the gestures' only while on and taken.
 let touchPad = words(.touch, L, first: true)
 check(touchPad.title == "Tap, Hold, Drag and Pinch" && touchPad.subtitle == "What you do here happens on Mac mini.", "touch: title and subtitle")
-check(texts(touchPad) == [T1, T2, T3, T4, T5, T6], "touch on iPad: \(texts(touchPad))")
+check(texts(touchPad) == [T1, T2drag, T3, T4, T5, T6], "touch on iPad: \(texts(touchPad))")
 check(touchPad.rows.map(\.symbol) == ["hand.tap", "contextualmenu.and.cursorarrow", "hand.draw", "applepencil", "plus.magnifyingglass", "hand.raised.fingers.spread"],
       "touch's symbols")
 check(touchPad.rows[0].spans == [TourSpan(text: "Tap", strong: true), TourSpan(text: " to click.", strong: false)], "the control's name semibold")
 check(touchPad.hint == "The picture of Mac mini fills the screen below the bar.", "touch's hint sideways")
 check(words(.touch, P).hint == "The picture of Mac mini fills the top half of the screen.", "touch's hint upright")
-check(texts(words(.touch, L, device: "iPhone")) == [T1, T2, T3, T5, T6], "no Pencil row on iPhone, the pinch's for both")
-check(texts(words(.touch, L, features: with { $0.gestures = false })) == [T1, T2, T3, T4, T5], "the gestures off, or a Mac that takes none: no swipe row")
+check(texts(words(.touch, L, device: "iPhone")) == [T1, T2drag, T3, T5, T6], "no Pencil row on iPhone, the pinch's for both")
+check(texts(words(.touch, L, features: with { $0.gestures = false })) == [T1, T2drag, T3, T4, T5], "the gestures off, or a Mac that takes none: no swipe row")
 check(texts(words(.touch, F, device: "iPhone", features: allOff)) == [T1, T2, T3, T5], "the pinch row whatever the Mac")
 check(texts(words(.touch, P, mac: "Studio")).contains("New: Pinch to zoom the picture here, up to 5×. Zoomed in, two fingers move it, and one finger still taps, holds and drags on Studio."),
       "the Mac's name in the pinch row")
@@ -1123,7 +1124,7 @@ check(laptopFirst.rows[2].spans.filter(\.strong).map(\.text) == ["New:", "A hard
 check(laptopFirst.rows.map(\.symbol) == ["command", "keyboard", "keyboard.badge.ellipsis", "cursorarrow.click.2", "hand.draw"], "laptop's symbols")
 check(laptopFirst.hint == "Below the bar: the row of keys, then the trackpad.", "laptop's hint")
 check(everyFeatures.allSatisfy { words(.laptop, P, first: true, features: $0) == laptopFirst }, "the halves' laptop card is the same for every Mac")
-check(touchPad.rows[1].spoken == "Touch and hold to right-click.", "a row is spoken as it reads")
+check(touchPad.rows[1].spoken == T2drag, "a row is spoken as it reads")
 
 // The iPhone Duo open: its keys and trackpad come with the device on its side (the laptop pose, open
 // flat upright), so the words say so where an iPhone's and the Duo's cover's say upright.

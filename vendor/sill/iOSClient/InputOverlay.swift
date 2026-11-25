@@ -27,7 +27,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     var videoSize: CGSize = .zero
     var send: (InputEvent) -> Void = { _ in }
     var scopedWindow = false {
-        didSet { if scopedWindow != oldValue { twoFingerTap?.isEnabled = scopedWindow } }
+        didSet {
+            if scopedWindow != oldValue {
+                _ = hold.cancelled()
+                twoFingerTap?.isEnabled = scopedWindow
+            }
+        }
     }
     var makeScopedScrollInput: () -> ScopedScrollInput? = { nil }
     var scopedDivider: ScopedDivider? {
@@ -135,6 +140,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// of the stroke reaches the Mac but its gesture (`strokes.silent`, each finger handler's first
     /// line).
     private let strokes = StrokeObserver()
+    private var hold = TouchHold()
     /// The finger pan, for where a scroll that a stroke's silence closes ends.
     private weak var scrollPan: UIPanGestureRecognizer?
     private weak var twoFingerTap: UITapGestureRecognizer?
@@ -192,7 +198,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         self.twoFingerTap = twoFingerTap
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
-        longPress.minimumPressDuration = 0.45
+        longPress.minimumPressDuration = TouchHold.press
+        longPress.numberOfTouchesRequired = 1
         longPress.allowedTouchTypes = directOnly
         addGestureRecognizer(longPress)
 
@@ -355,10 +362,36 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         sendPointer(.leftUp, at: point, clamped: false)
     }
 
-    /// Long press and a two-finger tap are secondary clicks on the shared picture.
+    /// Whole-host direct touch can drag. A scoped grant only accepts completed clicks.
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard !strokes.silent, gesture.state == .began else { return }
-        secondaryClick(at: gesture.location(in: self))
+        let point = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            guard !strokes.silent else { return }
+            if scopedWindow || !TouchHold.enabled {
+                secondaryClick(at: point)
+                return
+            }
+            setOwnPointer(nil, .none)
+            guard sendPointer(.move, at: point, clamped: false) != nil else { return }
+            forgetTyped()
+            sendHeld(hold.began(at: point, drags: true))
+        case .changed: sendHeld(hold.moved(to: point))
+        case .ended: sendHeld(hold.ended(at: point))
+        case .cancelled, .failed: sendHeld(hold.cancelled())
+        default: break
+        }
+    }
+
+    private func sendHeld(_ events: [TouchHold.Send]) {
+        for event in events {
+            switch event {
+            case .leftDown(let point): sendPointer(.leftDown, at: point, clamped: true)
+            case .move(let point): sendPointer(.move, at: point, clamped: true)
+            case .leftUp(let point): sendPointer(.leftUp, at: point, clamped: true)
+            case .rightClick(let point): secondaryClick(at: point)
+            }
+        }
     }
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
@@ -643,6 +676,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// than `chordTravel`. Nothing else of the stroke goes out but its gesture, and a picture its first
     /// two fingers had pinched goes back to how the stroke found it (StreamZoom.Stroke).
     private func strokeSilenced() {
+        sendHeld(hold.cancelled())
         lastPanTranslation = .zero
         fingerScroll = false
         defer {
@@ -679,7 +713,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { dividerPan.stop() }
+        if window == nil { dividerPan.stop(); sendHeld(hold.cancelled()) }
         if window == nil { momentum.stop(); releaseForwardedKeys(); commitComposition("left its window"); pencilTouching = false }
         // A session's start, a rotation's other layout, a reconnect's new screen: the proxy takes the
         // keyboard for a hardware keyboard (on the next turn, once this view is settled in the window).
