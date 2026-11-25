@@ -79,7 +79,7 @@ Tokens make the screens look alike; `design/surfaces.json` makes them *say and o
 
 | Surface | What it covers |
 | --- | --- |
-| `chooser` | Your Macs: title, list/tile switch, status, Mac rows, AppShare Network card (status, Sign In / Sign Out / Cancel, hint, peer rows, Cancel Connection), Search Nearby, Add a Mac… |
+| `chooser` | Your Macs: title, list/tile switch, status, platform permission guidance when available, Mac rows, AppShare Network card (status, Sign In / Sign Out / Cancel, hint, peer rows, Cancel Connection), Search Nearby, Add a Mac… |
 | `session.header` | Over a shared window: identity heading, the app's menus, Compose, Session controls |
 | `session.more` | Session controls: Fit Window, Zoom In, Zoom Out, Show/Hide Trackpad, Settings, Disconnect |
 
@@ -91,7 +91,7 @@ The Mac is the host, not a viewer, so its screens aren't compared slot by slot. 
 
 ```
 python3 scripts/surface_parity.py check            # spec rules, binding freshness, every capture
-python3 scripts/surface_parity.py check --strict   # also fails a state with no iPad or Galaxy capture
+python3 scripts/surface_parity.py check --strict   # also fails a state missing a required capture
 python3 scripts/surface_parity.py expect chooser.one-paired-signed-out
 python3 scripts/surface_parity.py compare session.more.scoped design/parity/captures/session.more.scoped/*.uia.xml
 python3 scripts/surface_parity.py self-test         # the parser and matcher's own tests (not captures)
@@ -107,7 +107,7 @@ The comparison runs on real accessibility trees from production builds, never ha
 - **Galaxy**: `adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml galaxy.uia.xml`, with the popup open for `session.more`. A future DEBUG dump in the same `ax:` format is also accepted.
 - **Provenance** is required: `# build: <git sha>`, `# device: <model, OS>` and `# captured: <date, who>` at the top of an `.ax.txt` file, or as `key: value` lines in `<viewer>.meta` beside the capture. The check refuses a capture without them.
 
-Each capture is reduced to contract slots and compared with the contract and with the iPad capture of the same state. The check reports missing and extra elements, order, duplicates, changed words, and the action-or-text role. When a dump carries `traits button,header,primary`, it also catches a second or misplaced primary. A state with no capture is reported as PENDING, never as passing.
+Each capture is reduced to contract slots and compared with the contract and with the iPad capture of the same state. The check reports missing and extra elements, order, duplicates, changed words, and the action-or-text role. When a dump carries `traits button,header,primary`, it also catches a second or misplaced primary. States require iPad and Galaxy captures by default. Platform-specific states list their required viewers in `captureViewers`. A state missing a required capture is reported as PENDING.
 
 
 ## AppShare Network icon

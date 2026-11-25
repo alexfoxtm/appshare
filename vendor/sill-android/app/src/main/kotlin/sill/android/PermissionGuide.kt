@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 
-internal const val PERMISSION_ALLOWED_COLOR = 0xff76df91.toInt()
-
 internal enum class ViewerPermission(val platformName: String, val title: String, val reason: String) {
     CAMERA(Manifest.permission.CAMERA, "Camera", "AppShare uses the camera to scan the pairing code on your Mac."),
     MICROPHONE(Manifest.permission.RECORD_AUDIO, "Microphone", "AppShare uses the microphone when you start voice chat or share it with a Mac app.");

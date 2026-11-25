@@ -688,7 +688,7 @@ private struct PermissionsPane: View {
             if checklist.ready {
                 Section {
                     Label("Ready to share. Open AppShare on your device.", systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppShareAppearance.ink)
                 }
             }
         }
@@ -754,7 +754,7 @@ private struct PermissionRow: View {
         LabeledContent {
             if allowed {
                 Label(status ?? "Allowed", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(AppShareAppearance.ink)
             } else if let button {
                 Button(button, action: action)
                     .appShareSecondaryAction()

@@ -600,6 +600,7 @@ enum MockCatalog {
         case hint      // nothing listed after the network's 3 s: the hint and Search Nearby
         case nearby    // searching nearby: a Wi-Fi row, then Direct rows (one with a long name)
         case methods   // every word a row can end in: Wired, Wi-Fi, none, long names with Wired and Wi-Fi, Direct
+        case localnetwork // Local Network allowed, no Macs found yet
         case denied    // Local Network access denied: the status says what to do, and no hint
         case update    // a Mac refused this version: its words, a Wi‑Fi row, the App Store link (with -SillAppStoreURL)
         case notice    // a goodbye reason this build does not know: the Mac's two-line message, no link
@@ -689,6 +690,9 @@ enum MockCatalog {
         case .looking:
             break
         case .hint:
+            client.showsNearbyHint = true
+        case .localnetwork:
+            client.localNetworkAccess = .ready
             client.showsNearbyHint = true
         case .nearby:
             client.searchingNearby = true

@@ -751,7 +751,7 @@ struct HostSettingsPanel: View {
                 } else if microphoneSwitch.permission == .granted {
                     RowDivider()
                     Label("Microphone allowed", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(WorkspacePalette.text)
                         .rowFrame()
                 }
             }

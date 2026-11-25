@@ -240,10 +240,10 @@ internal object ChooserScreen {
                     actionRow(context, DiscoveryStyle.Copy.ADD_MAC, DiscoveryStyle.plusMark(scale), model.onAddMac, scale),
                     DesignTokens.Space.SM_DP,
                 )
+                "permissionSetup" -> model.onPermissions?.let {
+                    add(plain(context, slot.label, it, scale), DesignTokens.Space.SM_DP)
+                }
             }
-        }
-        model.onPermissions?.let {
-            add(plain(context, "Set up app permissions", it, scale), DesignTokens.Space.SM_DP)
         }
         bindFooter(footer, model, scale, stacked)
         if (restoreToggleFocus) column.findViewWithTag<View>(styleToggle)?.requestFocus()

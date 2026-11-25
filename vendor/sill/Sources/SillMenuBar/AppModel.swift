@@ -83,7 +83,7 @@ final class AppModel {
     /// changing then (the older-device item's 10 minutes).
     @ObservationIgnored private var presentationExpiry: Task<Void, Never>?
     @ObservationIgnored private var presentationExpiryAt: Date?
-    @ObservationIgnored private var lastMissingPermissions: Set<PermissionStep>?
+    @ObservationIgnored private var lastMissingCoreGrants: Set<PermissionStep>?
 
     init() {
         let scopedApp = Self.isAppShare && Self.usesScopedWindows
@@ -445,8 +445,8 @@ final class AppModel {
     /// once, before the change lands, so each change hops to the next main-actor turn, re-reads
     /// the permissions (a revoked one shows with the status change it causes) and re-arms.
     private func observePresentation() {
-        let (next, missing) = withObservationTracking {
-            (currentPresentation(), permissions.checklist.missing)
+        let (next, missingCoreGrants) = withObservationTracking {
+            (currentPresentation(), permissions.checklist.missingCoreGrants)
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.permissions.refresh()
@@ -454,7 +454,7 @@ final class AppModel {
             }
         }
         publish(next)
-        if let lastMissingPermissions, missing != lastMissingPermissions { onboardIfNeeded() }
+        if let lastMissingCoreGrants, missingCoreGrants != lastMissingCoreGrants { onboardIfNeeded() }
     }
 
     private func currentPresentation() -> StatusPresentation {
@@ -537,13 +537,14 @@ final class AppModel {
         }
     }
 
-    /// A new gap can reopen the checklist after launch. Closing it dismisses the current gaps.
+    /// A newly missing core grant can reopen the checklist. Closing it dismisses the current gaps.
     private func onboardIfNeeded() {
         permissions.refresh()
         let checklist = permissions.checklist
-        lastMissingPermissions = checklist.missing
-        guard checklist.shouldOnboard(dismissed: settings.dismissedPermissionSteps, synthetic: synthetic,
-                                      settingsVisible: visibleSettingsTab != nil) else { return }
+        let previous = lastMissingCoreGrants ?? []
+        lastMissingCoreGrants = checklist.missingCoreGrants
+        guard checklist.shouldOnboard(previous: previous, dismissed: settings.dismissedPermissionSteps,
+                                      synthetic: synthetic, settingsVisible: visibleSettingsTab != nil) else { return }
         showSettings?(.permissions)
     }
 }

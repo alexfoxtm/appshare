@@ -20,7 +20,7 @@ design/parity/captures/<state>/<viewer>.ax.txt or <viewer>.uia.xml:
 
 Every capture needs provenance (`build`, `device`, `captured`), as `# key: value` lines at the top of
 an ax file or in a `<viewer>.meta` file beside it. A capture without it is refused, so a hand-written
-tree cannot pass for a device. A state with no capture is PENDING; `--strict` fails it.
+tree cannot pass for a device. A state missing a required viewer capture is PENDING; `--strict` fails it.
 
 Each capture is reduced to the sequence of contract slots it shows, and then compared to the iPad
 contract for that state and to the iPad's own capture: missing or extra elements, order, duplicates,
@@ -76,6 +76,10 @@ def validate(spec):
             if slot.get("repeat") and len(PLACEHOLDER.findall(slot["label"])) != 1:
                 errors.append(f"{where}: a repeated slot's label is exactly one placeholder")
     for name, state in spec.get("states", {}).items():
+        if "captureViewers" in state:
+            viewers = state["captureViewers"]
+            if not viewers or any(viewer not in spec["viewers"] for viewer in viewers):
+                errors.append(f"state {name}: captureViewers must list supported viewers")
         surface = surfaces.get(state.get("surface"))
         if surface is None:
             errors.append(f"state {name}: unknown surface {state.get('surface')!r}")
@@ -407,6 +411,8 @@ def check_capture(spec, state_name, path, viewer=None):
     problems = []
     if viewer not in spec["viewers"]:
         problems.append(f"unknown viewer {viewer!r} (file names start with ipad, iphone or galaxy)")
+    elif viewer not in spec["states"][state_name].get("captureViewers", spec["viewers"]):
+        problems.append(f"{viewer} does not expose this state")
     missing = [k for k in PROVENANCE if k not in meta]
     if missing:
         problems.append("no provenance (" + ", ".join(missing) + "); captures come from a device or simulator build, see design/README.md")
@@ -541,7 +547,8 @@ def cmd_check(strict):
     for state in spec["states"]:
         paths = find_captures(state)
         viewers = {viewer_of(p) for p in paths}
-        need = [v for v in ("ipad", "galaxy") if v not in viewers]
+        required = spec["states"][state].get("captureViewers", ("ipad", "galaxy"))
+        need = [v for v in required if v not in viewers]
         out = []
         if paths:
             failed |= report_state(spec, state, paths, out)
@@ -551,7 +558,7 @@ def cmd_check(strict):
         if need:
             pending.append(state)
     if pending:
-        print(f"PENDING {len(pending)} state(s) without an iPad and a Galaxy capture" + (" (fails with --strict)" if strict else ""))
+        print(f"PENDING {len(pending)} state(s) missing required captures" + (" (fails with --strict)" if strict else ""))
         failed |= strict
     print("surface parity: " + ("FAIL" if failed else "ok"))
     return 1 if failed else 0

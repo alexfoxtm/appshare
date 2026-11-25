@@ -15,7 +15,7 @@ import java.io.FileOutputStream
  * adb shell am start -n dev.appshare.android.debug/sill.android.ChooserCaptureActivity \
  *   --es state both --es output /sdcard/Android/data/dev.appshare.android.debug/files/chooser
  *
- * state: remote-timeout (default) | empty | paired | both | signed-in | authorizing | connecting.
+ * state: remote-timeout (default) | empty | paired | both | permission-setup | signed-in | authorizing | connecting.
  * Writes chooser-<state>-820.png and chooser-<state>-375.png, plus a large-text cover for remote-timeout.
  */
 class ChooserCaptureActivity : Activity() {
@@ -36,6 +36,10 @@ class ChooserCaptureActivity : Activity() {
         }
         if (state == ChooserFixture.STATE_EMPTY || state == ChooserFixture.STATE_BOTH) {
             models["empty"] = ChooserFixture.signedOutEmpty()
+        }
+        if (state == "permission-setup") {
+            val empty = ChooserFixture.signedOutEmpty()
+            models[state] = empty.copy(caps = empty.caps + "permissionSetup", onPermissions = {})
         }
         if (state == "signed-in" || state == "authorizing" || state == "connecting") {
             val authorizing = state == "authorizing"

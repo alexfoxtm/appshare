@@ -99,7 +99,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if model.visibleSettingsTab == .permissions {
             model.permissions.refresh()
-            model.settings.dismissedPermissionSteps.formUnion(model.permissions.checklist.missing)
+            model.settings.dismissedPermissionSteps.formUnion(model.permissions.checklist.missingCoreGrants)
         }
         return true
     }

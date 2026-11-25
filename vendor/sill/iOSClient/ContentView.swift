@@ -1525,15 +1525,16 @@ struct ConnectScreen: View {
             Text(StreamClient.allowLocalNetwork)
                 .font(.subheadline)
                 .foregroundStyle(WorkspacePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: AppShareDesign.MinTarget.ios)
             .accessibilityLabel("Open Settings for Local Network")
         } else if client.localNetworkAccess == .ready {
             Label("Local Network available", systemImage: "checkmark.circle.fill")
                 .font(.footnote)
-                .foregroundStyle(.green)
+                .foregroundStyle(WorkspacePalette.supporting)
         }
 
         if let notice = client.notice, notice.storeLink, notice.text == client.status, let url = SillLinks.appStore {

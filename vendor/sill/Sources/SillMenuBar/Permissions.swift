@@ -89,7 +89,7 @@ final class PermissionsModel {
         if ax != accessibility { accessibility = ax }
         let clipboard = checks.clipboard()
         if clipboard != clipboardAccess { clipboardAccess = clipboard }
-        let dismissed = checklist.retainedDismissals(settings.dismissedPermissionSteps)
+        let dismissed = settings.dismissedPermissionSteps.intersection(checklist.missingCoreGrants)
         if dismissed != settings.dismissedPermissionSteps { settings.dismissedPermissionSteps = dismissed }
     }
 

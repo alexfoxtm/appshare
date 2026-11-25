@@ -92,7 +92,7 @@ struct CodeScanner: View {
             if !needsAccess {
                 HStack(alignment: .firstTextBaseline, spacing: AppShareDesign.Space.xs) {
                     if notSill { Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true) }
-                    else if mode == .live { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true) }
+                    else if mode == .live { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
                     Text(notSill ? invalidCode : retryNeedsTap ? "Tap the code to try again."
                          : mac.map(DiscoveryPolicy.HomeCopy.viewfinderCaption) ?? "Point at the code on your Mac")
                         .fixedSize(horizontal: false, vertical: true)

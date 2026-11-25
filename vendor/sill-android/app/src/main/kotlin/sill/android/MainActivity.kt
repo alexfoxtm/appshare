@@ -721,6 +721,9 @@ class MainActivity : Activity() {
             if (onlinePeers.isEmpty()) caps.add("networkPeersEmpty")
             if (peers.isNotEmpty()) caps.add("networkPeers")
         }
+        val permissions = viewerPermissions()
+        val needsPermissions = permissions.any { it.action(this) != PermissionAction.ALLOWED }
+        if (needsPermissions) caps.add("permissionSetup")
         BuildInfo.version(this)
         return ChooserModel(
             caps = caps,
@@ -757,9 +760,7 @@ class MainActivity : Activity() {
             },
             onAddMac = { showAddMac() },
             onToggleStyle = { setTilesShown(!tilesShown()) },
-            onPermissions = viewerPermissions().takeIf { permissions ->
-                permissions.any { it.action(this) != PermissionAction.ALLOWED }
-            }?.let { permissions -> { if (!busy) showPermissionGuide(permissions) } },
+            onPermissions = if (needsPermissions) { { if (!busy) showPermissionGuide(permissions) } } else null,
         )
     }
 
@@ -802,7 +803,6 @@ class MainActivity : Activity() {
             val title = TextView(this).apply {
                 DiscoveryStyle.styleBody(this)
                 text = if (action == PermissionAction.ALLOWED) "${permission.title} · Allowed" else permission.title
-                if (action == PermissionAction.ALLOWED) setTextColor(PERMISSION_ALLOWED_COLOR)
                 isAccessibilityHeading = true
             }
             rows.addView(title, lp(top = DesignTokens.Space.MD_DP))

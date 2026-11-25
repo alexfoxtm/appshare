@@ -28,19 +28,26 @@ same(Fit.minimumContent, 200, "the least a pane is given")
 // The checklist consumes fake capture, Accessibility, Bonjour, clipboard and Automation answers.
 var permissionsState = PermissionChecklist()
 check(permissionsState.steps == [.screenRecording, .accessibility, .localNetwork, .automation], "Clipboard is conditional and iTerm2 is situational")
-check(permissionsState.missing == [.screenRecording, .accessibility], "Only definite gaps trigger initial guidance")
+check(permissionsState.missingCoreGrants == [.screenRecording, .accessibility], "Only definite gaps trigger initial guidance")
 check(permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: false), "First run opens the checklist")
 check(!permissionsState.shouldOnboard(dismissed: [], synthetic: true, settingsVisible: false), "Synthetic host does not onboard")
 check(!permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: true), "An open Settings window stays on its current tab")
 check(!permissionsState.offersRelaunch(returnedFromScreenSetup: false), "Relaunch is absent before a Screen Recording setup attempt")
 check(permissionsState.offersRelaunch(returnedFromScreenSetup: true), "Returning from Screen Recording setup with no access offers relaunch")
 
-let dismissed = permissionsState.missing
+let dismissed = permissionsState.missingCoreGrants
 check(!permissionsState.shouldOnboard(dismissed: dismissed, synthetic: false, settingsVisible: false), "Closing the checklist dismisses current gaps")
+permissionsState.screenRecording = true
+permissionsState.accessibility = true
+permissionsState.network = .discoverable
+check(permissionsState.ready, "Discovery and core grants mark the checklist ready")
+let previous = permissionsState.missingCoreGrants
 permissionsState.network = .unavailable
 permissionsState.clipboardEnabled = true
-check(permissionsState.missing == [.screenRecording, .accessibility, .localNetwork, .clipboard], "Discovery and enabled clipboard also require attention")
-check(permissionsState.shouldOnboard(dismissed: dismissed, synthetic: false, settingsVisible: false), "New gaps reopen the checklist after dismissal")
+check(!permissionsState.ready && !permissionsState.isAllowed(.localNetwork) && !permissionsState.isAllowed(.clipboard),
+      "Discovery and clipboard gaps stay visible in the checklist")
+check(!permissionsState.shouldOnboard(previous: previous, dismissed: [], synthetic: false, settingsVisible: false),
+      "A discovery outage or device enabling clipboard does not open Settings")
 check(permissionsState.steps == PermissionStep.allCases, "Core rows appear before optional feature permissions")
 check(
     permissionsState.steps.map(\.settingsURL) == [
@@ -53,20 +60,21 @@ check(
     "Each action has an exact Privacy & Security destination"
 )
 
-let allDismissed = permissionsState.missing
-permissionsState.screenRecording = true
-permissionsState.accessibility = true
 permissionsState.network = .discoverable
 permissionsState.clipboardAllowed = true
 permissionsState.automation = .allowed
 check(permissionsState.ready, "Live grants and discovery success mark the checklist ready")
-check(permissionsState.steps.allSatisfy(permissionsState.isAllowed), "Each live-granted row shows its green state")
+check(permissionsState.steps.allSatisfy(permissionsState.isAllowed), "Each live-granted row shows its allowed state")
 check(!permissionsState.offersRelaunch(returnedFromScreenSetup: true), "Current working capture hides relaunch")
-check(permissionsState.retainedDismissals(allDismissed).isEmpty, "New grants clear the corresponding dismissals")
-permissionsState.network = .checking
-check(permissionsState.retainedDismissals(allDismissed) == [.localNetwork], "An unresolved network at launch keeps the previous dismissal")
 permissionsState.accessibility = false
-check(permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: false), "A later revocation opens the checklist again")
+check(permissionsState.shouldOnboard(previous: previous, dismissed: [], synthetic: false, settingsVisible: false),
+      "A later Accessibility revocation opens the checklist again")
+permissionsState.screenRecording = false
+check(!permissionsState.shouldOnboard(previous: [.screenRecording, .accessibility], dismissed: [], synthetic: false, settingsVisible: false),
+      "An unchanged missing grant does not reopen Settings")
+permissionsState.screenRecording = true
+check(!permissionsState.shouldOnboard(previous: [.screenRecording, .accessibility], dismissed: [], synthetic: false, settingsVisible: false),
+      "Granting one permission does not reopen Settings for another existing gap")
 
 // The title bar and the toolbar of Sill's Settings window as macOS 27.0.1 draws them: 80 pt
 // (-SillSettingsAfter's "chrome"; the plan's probe, with a toolbar of its own, had 88).

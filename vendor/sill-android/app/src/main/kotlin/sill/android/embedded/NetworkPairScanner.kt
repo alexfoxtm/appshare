@@ -27,10 +27,10 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import java.util.UUID
 import java.util.concurrent.Executors
-import sill.android.PERMISSION_ALLOWED_COLOR
 import sill.android.PermissionAction
 import sill.android.ViewerPermission
 import sill.android.openPermissionSettings
+import sill.protocol.DesignTokens
 import sill.protocol.PairLink
 
 /** Decodes pairing QR codes on the device and returns only an in-memory result handle. */
@@ -91,7 +91,7 @@ internal class NetworkPairScanner : ComponentActivity() {
         }
         statusView = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.WHITE)
+            setTextColor(DesignTokens.Neutral.TEXT)
             gravity = Gravity.CENTER
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setPadding(0, dp(16), 0, dp(12))
@@ -139,7 +139,7 @@ internal class NetworkPairScanner : ComponentActivity() {
         cameraAction.visibility = if (action == PermissionAction.ALLOWED) View.GONE else View.VISIBLE
         cameraAction.text = action.button
         if (action == PermissionAction.ALLOWED) {
-            message("Camera allowed. Point it at the pairing code on your Mac.", allowed = true)
+            message("Camera allowed. Point it at the pairing code on your Mac.")
             startCamera()
         } else {
             message("${ViewerPermission.CAMERA.reason} You can also enter the code.")
@@ -241,9 +241,8 @@ internal class NetworkPairScanner : ComponentActivity() {
         }
     }
 
-    private fun message(text: String, allowed: Boolean = false) {
+    private fun message(text: String) {
         if (statusView.text != text) statusView.text = text
-        statusView.setTextColor(if (allowed) PERMISSION_ALLOWED_COLOR else Color.WHITE)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

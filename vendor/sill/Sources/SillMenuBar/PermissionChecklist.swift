@@ -37,26 +37,19 @@ struct PermissionChecklist: Equatable {
         }
     }
 
-    var missing: Set<PermissionStep> {
-        Set(steps.filter { step in
-            switch step {
-            case .localNetwork: network == .unavailable
-            case .automation: false // Permission is needed only when the user chooses iTerm2 input.
-            default: !isAllowed(step)
-            }
-        })
+    // Discovery failures also occur offline. Clipboard and Automation are feature-specific.
+    // Only missing system grants for window sharing can bring Settings to the front.
+    var missingCoreGrants: Set<PermissionStep> {
+        Set([.screenRecording, .accessibility].filter { !isAllowed($0) })
     }
 
-    var ready: Bool { missing.isEmpty && network == .discoverable }
-
-    func shouldOnboard(dismissed: Set<PermissionStep>, synthetic: Bool, settingsVisible: Bool) -> Bool {
-        !synthetic && !settingsVisible && !missing.isSubset(of: dismissed)
+    var ready: Bool {
+        missingCoreGrants.isEmpty && network == .discoverable && (!clipboardEnabled || clipboardAllowed)
     }
 
-    func retainedDismissals(_ dismissed: Set<PermissionStep>) -> Set<PermissionStep> {
-        var unresolved = missing
-        if network == .checking { unresolved.insert(.localNetwork) }
-        return dismissed.intersection(unresolved)
+    func shouldOnboard(previous: Set<PermissionStep> = [], dismissed: Set<PermissionStep>,
+                       synthetic: Bool, settingsVisible: Bool) -> Bool {
+        !synthetic && !settingsVisible && !missingCoreGrants.subtracting(previous).isSubset(of: dismissed)
     }
 
     func offersRelaunch(returnedFromScreenSetup: Bool) -> Bool {

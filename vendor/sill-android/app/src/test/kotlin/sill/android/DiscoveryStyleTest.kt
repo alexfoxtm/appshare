@@ -71,6 +71,16 @@ class DiscoveryStyleTest {
         assertEquals(18, compact.second)
     }
 
+    @Test fun permissionSetupFollowsAddMacAndPrecedesTheFooter() {
+        val empty = ChooserFixture.signedOutEmpty()
+        val setup = empty.copy(caps = empty.caps + "permissionSetup", onPermissions = {})
+        val spoken = ChooserContract.spoken(setup)
+        assertEquals(
+            listOf("Add a Mac…", "Set up app permissions", "Requires AppShare on your Mac."),
+            spoken.takeLast(4).dropLast(1),
+        )
+    }
+
     @Test fun emptySignedOutFollowsTheChooserContract() {
         val spoken = ChooserContract.spoken(ChooserFixture.signedOutEmpty())
         assertEquals(

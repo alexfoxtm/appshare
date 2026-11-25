@@ -28,6 +28,9 @@
   },
   "capabilities": {
     "windowPicker":       "A paired, scoped Mac offers device-initiated window selection",
+    "localNetworkAvailable": "The viewer can browse Bonjour for Macs on the local network",
+    "localNetworkDenied": "The viewer detected that its OS denied Local Network access",
+    "permissionSetup":     "The viewer offers a setup guide for missing camera or microphone grants",
     "macs":               "At least one Mac row is listed under Your Macs (nearby or saved)",
     "statusLine":         "The client has a status other than the idle Looking… line",
     "updateNotice":       "The status is an update notice with a store link",
@@ -55,9 +58,12 @@
         { "id": "title",            "role": "heading",     "label": "Your Macs" },
         { "id": "styleToggle",      "role": "toggle",      "label": "Show as tiles", "when": ["macs"], "note": "Shown in list style; the tile style reads 'Show as list'." },
         { "id": "status",           "role": "text",        "label": "{status}", "when": ["statusLine"] },
+        { "id": "localNetworkAvailable", "role": "text",  "label": "Local Network available", "when": ["localNetworkAvailable"] },
+        { "id": "localNetworkDenied", "role": "text",     "label": "To find your Mac, allow Local Network for AppShare in Settings.", "when": ["localNetworkDenied"] },
+        { "id": "localNetworkSettings", "role": "secondary", "label": "Open Settings for Local Network", "when": ["localNetworkDenied"] },
         { "id": "updateLink",       "role": "secondary",   "label": "Update AppShare in the App Store", "when": ["updateNotice"] },
         { "id": "macRow",           "role": "row",         "label": "{rows}", "repeat": true, "when": ["macs"] },
-        { "id": "looking",          "role": "text",        "label": "{looking}", "when": ["!macs", "!statusLine"] },
+        { "id": "looking",          "role": "text",        "label": "{looking}", "when": ["!macs", "!statusLine", "!localNetworkDenied"] },
         { "id": "networkTitle",     "role": "heading",     "label": "AppShare Network" },
         { "id": "networkStatus",    "role": "text",        "label": "{networkStatus}" },
         { "id": "networkAccount",   "role": "text",        "label": "{networkAccount}", "when": ["networkRunning", "networkAccount"] },
@@ -71,6 +77,7 @@
         { "id": "searchNearby",     "role": "secondary",   "label": "Search Nearby", "when": ["nearbyHint", "!searchingNearby"] },
         { "id": "alsoLooking",      "role": "text",        "label": "Also looking nearby", "when": ["nearbyHint", "searchingNearby"] },
         { "id": "addMac",           "role": "secondary",   "label": "Add a Mac…" },
+        { "id": "permissionSetup",  "role": "secondary",   "label": "Set up app permissions", "when": ["permissionSetup"] },
         { "id": "requirement",      "role": "text",        "label": "Requires AppShare on your Mac." },
         { "id": "version",          "role": "text",        "label": "AppShare version {*}, build {*}" }
       ]
@@ -123,6 +130,27 @@
       "describe": "Nothing nearby; signed in to AppShare Network with no Mac online.",
       "caps": { "networkRunning": true, "networkPeersEmpty": true },
       "values": { "looking": "Looking for Macs on this network", "networkStatus": "Connected through Tailscale" }
+    },
+    "chooser.local-network-available": {
+      "surface": "chooser",
+      "describe": "Local discovery is available, with no Macs found and AppShare Network signed out.",
+      "captureViewers": ["ipad", "iphone"],
+      "caps": { "networkSignedOut": true, "nearbyHint": true, "localNetworkAvailable": true },
+      "values": { "looking": "Looking for Macs on this network", "networkStatus": "Signed out" }
+    },
+    "chooser.local-network-denied": {
+      "surface": "chooser",
+      "describe": "iOS denied Local Network access. AppShare Network is signed out.",
+      "captureViewers": ["ipad", "iphone"],
+      "caps": { "networkSignedOut": true, "localNetworkDenied": true },
+      "values": { "networkStatus": "Signed out" }
+    },
+    "chooser.permission-setup": {
+      "surface": "chooser",
+      "describe": "No Macs found. AppShare Network is signed out, and Galaxy offers camera or microphone setup.",
+      "captureViewers": ["galaxy"],
+      "caps": { "networkSignedOut": true, "nearbyHint": true, "permissionSetup": true },
+      "values": { "looking": "Looking for Macs on this network", "networkStatus": "Signed out" }
     },
     "session.header.scoped-menus-composer": {
       "surface": "session.header",
