@@ -4,10 +4,12 @@ AppShare is developed and shipped under its own product identities. The referenc
 
 | Reference | Baseline | Upstream | Notices retained with source |
 |---|---|---|---|
-| Mac host and Apple viewer | c33d1057bd8886fe088741b557dfcaa4a1d194b6 | [Saffsanity/sill](https://github.com/Saffsanity/sill) | [Apache-2.0](vendor/sill/LICENSE) |
-| Android viewer | 1c415deb1d4c3cd702283b97eef83bd68f2a40f9 | [rahimnathwani/sill-android](https://github.com/rahimnathwani/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
+| Mac host and Apple viewer | 22ab5a3e36ca59cf08dcdc1587010a735ac87a28 | [Saffsanity/sill](https://github.com/Saffsanity/sill) | [Apache-2.0](vendor/sill/LICENSE) |
+| Android viewer | 20ab07abd0688813456fc7d81286a29957f43bd5 | [aminehmida/sill-android](https://github.com/aminehmida/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
 | Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
+
+Sill #432, #406, #427 and the encoder changes #122, #295 and #71 are outstanding on the mobile-net branch. The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
 
