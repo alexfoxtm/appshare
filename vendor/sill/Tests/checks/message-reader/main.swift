@@ -468,10 +468,28 @@ func stopMid() {
     rig.close()
 }
 
+func viewerCreditClock() {
+    var credit = ViewerCreditReader(hostTime: 1000, now: 10)
+    func frame(_ time: Double, key: Bool = false) -> StreamHeader {
+        let bytes = StreamMessage(kind: .frame, timestamp: time, isKeyframe: key, payload: Data()).serialized()
+        return StreamMessage.parseHeader(bytes)!
+    }
+    check(credit.allowsFrame(frame(1000, key: true), now: 12), "credit: the first slow keyframe starts the picture")
+    check(!credit.allowsFrame(frame(1000.1), now: 12.1), "credit: stale deltas are skipped")
+    check(!credit.shouldRequestKeyframe(now: 13) && credit.shouldRequestKeyframe(now: 13.2)
+          && !credit.shouldRequestKeyframe(now: 13.3), "credit: kind 44 is requested while a recovery picture is overdue")
+    check(credit.allowsFrame(frame(1000.2, key: true), now: 13.4)
+          && !credit.shouldRequestKeyframe(now: 14.5), "credit: a slow recovery keyframe ends the wait")
+    credit.observePong(hostTime: 900.1, now: 14.8, pingSentAt: 14.6)
+    check(credit.allowsFrame(frame(900.15), now: 14.9), "credit: a backward host clock step resets offset bounds")
+    credit.observePong(hostTime: 1100.1, now: 15.2, pingSentAt: 15)
+    check(credit.allowsFrame(frame(1100.15), now: 15.3), "credit: a forward host clock step supplies the new offset")
+}
+
 let cases: [(String, () -> Void)] = [
     ("random", random), ("burst", burst), ("slow", slow), ("eof", eof), ("eofheader", eofAfterHeader), ("eofbetween", eofBetween), ("eoflater", eofLater),
     ("toobig", { tooBigCase(.frame, 40 << 20, "a frame announcing 40 MB"); tooBigCase(.windowList, (4 << 20) + 1, "a window list announcing 4 MB + 1") }),
-    ("caps", caps), ("stop", stop), ("stopend", stopAtEnd), ("stopmid", stopMid),
+    ("viewer-credit", viewerCreditClock), ("caps", caps), ("stop", stop), ("stopend", stopAtEnd), ("stopmid", stopMid),
 ]
 let wanted = Set(CommandLine.arguments.dropFirst())
 for (name, run) in cases where wanted.isEmpty || wanted.contains(name) { run() }

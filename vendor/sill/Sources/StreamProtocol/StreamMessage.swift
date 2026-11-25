@@ -245,11 +245,17 @@ public struct ViewerCreditReader {
     private var sent: UInt64 = 0
     private var lastAck: Double
     private var clockOffset: Double
-    private var waitingForKeyframe = false
+    private var hasPicture = false
+    private var waitingSince: Double?
+    private var lastKeyframeRequest: Double?
 
     public init(hostTime: Double, now: Double) {
         lastAck = now
         clockOffset = now - hostTime
+    }
+
+    public mutating func receivedBufferedMessage(payloadBytes: Int) {
+        receivedBytes(StreamMessage.headerLength + payloadBytes)
     }
 
     public mutating func receivedBytes(_ count: Int) {
@@ -265,12 +271,24 @@ public struct ViewerCreditReader {
 
     /// Compare on the monotonic client clock using the best observed host timestamp sample.
     public mutating func allowsFrame(_ header: StreamHeader, now: Double) -> Bool {
-        if now - header.timestamp - clockOffset > 1 {
-            waitingForKeyframe = true
-            return false
+        let stale = now - header.timestamp - clockOffset > 1
+        if header.isKeyframe && (!hasPicture || waitingSince != nil || !stale) {
+            hasPicture = true
+            waitingSince = nil
+            return true
         }
-        if header.isKeyframe { waitingForKeyframe = false }
-        return !waitingForKeyframe
+        if !hasPicture || stale {
+            if waitingSince == nil { waitingSince = now }
+        }
+        return waitingSince == nil
+    }
+
+    /// Give an in-flight recovery picture time to arrive, then retry once a second until it does.
+    public mutating func shouldRequestKeyframe(now: Double) -> Bool {
+        guard let waitingSince, now - (lastKeyframeRequest ?? waitingSince) >= 1,
+              now - waitingSince >= 1 else { return false }
+        lastKeyframeRequest = now
+        return true
     }
 
     public mutating func acknowledgement(now: Double, force: Bool = false) -> Data? {

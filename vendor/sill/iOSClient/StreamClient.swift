@@ -3376,7 +3376,12 @@ final class StreamClient: ObservableObject {
         let paired = Self.isPaired(session?.home)
         queue.async {
             self.startMeasuring(c, remote: false)
-            for m in kept { self.handle(m.header, m.payload, from: c, paired: paired) }
+            for m in kept {
+                self.deliver(m.header, m.payload, from: c, paired: paired, replaying: true)
+            }
+            if self.connection === c, self.creditConnection === c {
+                self.sendViewerCredit(on: c, now: CACurrentMediaTime(), force: true)
+            }
             self.startReading(c, paired: paired)
         }
         // The Mac keeps a frame rate per connection: this one's viewport is the first thing the new
@@ -5373,7 +5378,8 @@ final class StreamClient: ObservableObject {
     /// On the network queue. A message from the session's connection is handled. One from the
     /// direct connection a move is leaving only matters if it is the fence's pong, which says the
     /// Mac has read everything sent there; the network connection brings all the rest.
-    private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection, paired: Bool) {
+    private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection, paired: Bool,
+                         replaying: Bool = false) {
         if c === connection {
             if creditConnection !== c {
                 creditConnection = c
@@ -5386,6 +5392,7 @@ final class StreamClient: ObservableObject {
                 return
             }
             if viewerCredit != nil {
+                if replaying { viewerCredit?.receivedBufferedMessage(payloadBytes: data.count) }
                 if header.kind == .pong, data.count == 8 {
                     viewerCredit?.observePong(hostTime: header.timestamp, now: now,
                                               pingSentAt: Double(bitPattern: data.readBigEndianUInt64()))
@@ -5966,7 +5973,15 @@ final class StreamClient: ObservableObject {
         default: break
         }
         guard c === connection, checkLiveness(c) else { return }
-        if creditConnection === c { sendViewerCredit(on: c, now: CACurrentMediaTime()) }
+        if creditConnection === c {
+            let now = CACurrentMediaTime()
+            sendViewerCredit(on: c, now: now)
+            if viewerCredit?.shouldRequestKeyframe(now: now) == true {
+                let request = StreamMessage(kind: .keyframeRequest, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: Data())
+                c.send(content: request.serialized(), completion: .contentProcessed { _ in })
+            }
+        }
         var payload = Data(capacity: 8)
         var v = CACurrentMediaTime().bitPattern.bigEndian
         Swift.withUnsafeBytes(of: &v) { payload.append(contentsOf: $0) }

@@ -774,7 +774,9 @@ class Session(
     private var creditSent = 0L
     private var creditLastAck = 0L
     private var creditClockOffset = Double.NaN
-    private var creditNeedsKeyframe = false
+    private var creditHasPicture = false
+    private var creditWaitingSince: Long? = null
+    private var creditLastKeyframeRequest: Long? = null
 
     private fun sendViewerCredit(now: Long, force: Boolean = false) {
         if (!force && (creditOffset == creditSent || now - creditLastAck < 25_000_000)) return
@@ -802,12 +804,16 @@ class Session(
         }
         sendViewerCredit(now, force = m.kind == Kind.FRAME && m.isKeyframe)
         if (m.kind != Kind.FRAME) return@synchronized true
-        if (seconds - m.timestamp - creditClockOffset > 1) {
-            creditNeedsKeyframe = true
-            return@synchronized false
+        val stale = seconds - m.timestamp - creditClockOffset > 1
+        if (m.isKeyframe && (!creditHasPicture || creditWaitingSince != null || !stale)) {
+            creditHasPicture = true
+            creditWaitingSince = null
+            return@synchronized true
         }
-        if (m.isKeyframe) creditNeedsKeyframe = false
-        !creditNeedsKeyframe
+        if (!creditHasPicture || stale) {
+            if (creditWaitingSince == null) creditWaitingSince = now
+        }
+        creditWaitingSince == null
     }
 
     private fun handle(m: Message) {
@@ -944,7 +950,16 @@ class Session(
             end(null, IOException("The Mac stopped answering."))
             return
         }
-        synchronized(creditLock) { sendViewerCredit(System.nanoTime()) }
+        synchronized(creditLock) {
+            val now = System.nanoTime()
+            sendViewerCredit(now)
+            val waiting = creditWaitingSince
+            if (waiting != null && now - waiting >= 1_000_000_000L &&
+                now - (creditLastKeyframeRequest ?: waiting) >= 1_000_000_000L) {
+                creditLastKeyframeRequest = now
+                send(Kind.KEYFRAME_REQUEST)
+            }
+        }
         val b = ByteBuffer.allocate(8).putDouble(System.nanoTime() / 1e9).array()
         send(Kind.PING, b)
     }
