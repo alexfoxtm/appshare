@@ -144,6 +144,9 @@ MUTANTS = [
     ("Reverse Scrolling and the hold under VoiceOver", "if !voiceOver {\n                rows.append(row(\"arrow.up.arrow.down\"", "if true {\n                rows.append(row(\"arrow.up.arrow.down\""),
     ("Larger Picture's row where it is not offered", "if layout == .phone && features.largerPicture {", "if layout == .phone {"),
     ("Larger Picture's row in the halves", "if layout == .phone && features.largerPicture {", "if features.largerPicture {"),
+    ("Hold, Then Drag off unless set (a new person's hold row the right click alone)", "var holdThenDrag = true", "var holdThenDrag = false"),
+    ("the hold's row with the drag while Hold, Then Drag is off", 'features.holdThenDrag\n                            ? row("contextualmenu', 'true\n                            ? row("contextualmenu'),
+    ("the hold's row ignoring Hold, Then Drag (the right click alone, as before #292)", 'features.holdThenDrag\n                            ? row("contextualmenu', 'false\n                            ? row("contextualmenu'),
     # …and "New:".
     ("New: dropped", 'let mark = new ? [TourSpan(text: newPrefix, strong: true, isNew: true), TourSpan(text: " ")] : []', "let mark: [TourSpan] = []"),
     ("the mark not marked", "TourSpan(text: newPrefix, strong: true, isNew: true)", "TourSpan(text: newPrefix, strong: true, isNew: false)"),

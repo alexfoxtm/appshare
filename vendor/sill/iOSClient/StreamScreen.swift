@@ -1795,7 +1795,7 @@ struct StreamScreen: View {
         func has(_ on: Bool, _ name: String) -> String { on ? name : "no " + name }
         let what = [has(f.menus, "Menus button"), has(f.gestures, "gestures"), has(f.virtualDisplay, "Virtual Display"),
                     has(f.clipboard, "clipboard"), has(f.pasteRightAway, "paste right away"), has(f.sound, "sound"),
-                    has(f.largerPicture, "Larger Picture")]
+                    has(f.largerPicture, "Larger Picture"), has(f.holdThenDrag, "hold then drag")]
         return "tour: card \(run.at.rawValue) (\(copy.title)): \(copy.rows.count) rows, \(copy.rows.filter(\.isNew).count) New; "
             + what.joined(separator: ", ")
     }

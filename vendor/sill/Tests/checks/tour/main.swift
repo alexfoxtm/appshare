@@ -1036,6 +1036,42 @@ check(texts(words(.touch, P, mac: "Studio")).contains("New: Pinch to zoom the pi
       "the Mac's name in the pinch row")
 check(words(.touch, L, mac: "").subtitle == "What you do here happens on your Mac." && words(.touch, P, mac: "").hint == "The picture of your Mac fills the top half of the screen.",
       "the “your Mac” fallback")
+// Hold, Then Drag (TouchHold, PR #292): the hold's row follows this device's switch, on unless turned off (Noah,
+// 2026-11-20: the drag beside the right click, what a new person sees), off the right click alone, as before; the
+// same symbol and place, never "New:", read whole; nothing else on any card changes with it, in every layout, on
+// either device, under VoiceOver or not, for all 128.
+let holdOff = with { $0.holdThenDrag = false }
+check(TourFeatures(menus: false, gestures: false, virtualDisplay: false, clipboard: false, pasteRightAway: false, sound: false, largerPicture: false).holdThenDrag
+      && allOn.holdThenDrag && everyFeatures.allSatisfy { $0.holdThenDrag } && !allOff.holdThenDrag, "Hold, Then Drag on unless turned off (Noah, 2026-11-20)")
+check(texts(words(.touch, L, features: holdOff)) == [T1, T2, T3, T4, T5, T6], "Hold, Then Drag off: the right click alone in the hold's row, as before: \(texts(words(.touch, L, features: holdOff)))")
+check(touchPad.rows[1].spans == [TourSpan(text: "Touch and hold", strong: true),
+                                 TourSpan(text: " to right-click, or hold, then drag, to move a window or select text.", strong: false)]
+      && words(.touch, L, features: holdOff).rows[1].spans == [TourSpan(text: "Touch and hold", strong: true), TourSpan(text: " to right-click.", strong: false)],
+      "the hold's row, on and off: the control's name semibold")
+check(texts(words(.touch, F, device: "iPhone", features: with(allOff) { $0.holdThenDrag = true })) == [T1, T2drag, T3, T5], "Hold, Then Drag on, on a phone with nothing else on")
+for f in everyFeatures {
+    let off = with(f) { $0.holdThenDrag = false }
+    for layout in [L, P, F] {
+        for device in ["iPad", "iPhone"] {
+            let label = "\(layout) \(device) \(f)"
+            let drag = words(.touch, layout, device: device, first: true, features: f), right = words(.touch, layout, device: device, first: true, features: off)
+            check(drag.rows[1].text == T2drag && right.rows[1].text == T2, "the hold's row follows Hold, Then Drag, on unless turned off: \(label)")
+            check(drag.rows[1].symbol == right.rows[1].symbol && !drag.rows[1].isNew && drag.rows[1].spoken == T2drag,
+                  "the drag's row: the hold's symbol, no New, read whole: \(label)")
+            var same = drag
+            same.rows[1] = right.rows[1]
+            check(same == right, "nothing else on the picture's card changes with it: \(label)")
+            for voiceOver in [false, true] {
+                for step in TourPolicy.steps(layout, voiceOver: voiceOver) where step != .touch {
+                    check(words(step, layout, device: device, voiceOver: voiceOver, first: true, features: f)
+                          == words(step, layout, device: device, voiceOver: voiceOver, first: true, features: off),
+                          "no other card changes with Hold, Then Drag: \(step) vo \(voiceOver) \(label)")
+                }
+            }
+        }
+    }
+}
+check(TourPolicy.steps(L, voiceOver: true).allSatisfy { $0 != .touch }, "under VoiceOver no picture card, so no hold's row of either form")
 for f in everyFeatures {
     check(words(.touch, L, features: f).rows.contains { $0.symbol == "hand.raised.fingers.spread" } == f.gestures, "the swipe row follows the gestures: \(f)")
 }
