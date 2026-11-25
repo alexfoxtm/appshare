@@ -57,6 +57,9 @@ GROUPS = {
           for name, delay in (("idle-pick", 0), ("late2", 2), ("late3", 3), ("no-pick", None))),
         catalog("late2-5g-poor-credit", POOR, delay=2),
         catalog("no-pick-5g-poor-credit", POOR),
+        *(catalog(f"early{tenths}-80ms-2m-{mode}", "--rate-mbps 2 --delay-ms 80",
+                  credit=credit, delay=tenths / 10)
+          for mode, credit in (("credit", True), ("legacy", False)) for tenths in (10, 12)),
         *(catalog(f"no-pick-lan-{mode}", LAN, credit=credit, host="--idle-connect --home-paired")
           for mode, credit in (("credit", True), ("legacy", False))),
         *(catalog(f"stopped-{profile}", relay, host="--stopped-catalog")

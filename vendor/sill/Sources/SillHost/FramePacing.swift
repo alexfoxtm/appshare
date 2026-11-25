@@ -4,9 +4,18 @@ import Foundation
 enum FramePacing {
     static let ceiling = 64 << 20
     static let idleBytes = 16 << 10
+    static let defaultIdleCatalogGrace: TimeInterval = 4.5
     private static let awayBudget = 256 << 10
     private static let awaySlack = 128 << 10
     private static let awayKeyframeHold = 512 << 10
+
+    /// A quick round trip alone says little about downlink capacity. Above LAN RTT,
+    /// keep at least the original picker grace even on a short-delay path.
+    static func idleCatalogGrace(rtt: TimeInterval?) -> TimeInterval {
+        guard let rtt, rtt < 0.20 else { return defaultIdleCatalogGrace }
+        if rtt <= 0.035 { return 0.35 }
+        return max(1.5, 1.3 + (rtt - 0.13) * (3.2 / 0.07))
+    }
 
     struct State {
         var needsKeyframe = true

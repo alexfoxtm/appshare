@@ -2436,7 +2436,7 @@ final class StreamServer {
             let sentAt = DispatchTime.now()
             client.idleCatalogListSentAt = sentAt
             scheduleMeasuredIdleCatalog(for: client)
-            scheduleIdleCatalog(for: client, at: sentAt + 4.5)
+            scheduleIdleCatalog(for: client, at: sentAt + FramePacing.defaultIdleCatalogGrace)
         }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             guard catalogFits(data, for: client) else { return }
@@ -2518,10 +2518,8 @@ final class StreamServer {
     private func scheduleMeasuredIdleCatalog(for client: Client) {
         guard !streaming, client.deferredCatalog != nil, let sentAt = client.idleCatalogListSentAt else { return }
         let measuredRTT = client.credit.flatMap { $0.confirmed ? $0.minimumRTT : nil } ?? client.legacyCatalogRTT
-        guard let rtt = measuredRTT, rtt < 0.20 else { return }
-        // Start with the LAN grace, then allow a fast mobile path up to 1.3 s.
-        // Between 130 and 200 ms, ramp to the full late-pick window.
-        let grace = rtt <= 0.13 ? max(0.35, rtt * 10) : 1.3 + (rtt - 0.13) * (3.2 / 0.07)
+        let grace = FramePacing.idleCatalogGrace(rtt: measuredRTT)
+        guard grace < FramePacing.defaultIdleCatalogGrace else { return }
         scheduleIdleCatalog(for: client, at: sentAt + grace)
     }
 

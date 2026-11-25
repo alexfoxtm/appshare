@@ -173,4 +173,14 @@ check(changedRung.measuredBitrate == nil, "the first pressure second on a new ru
 changedRung.observeThroughput(carried: 2_000_000, offered: 60, withheld: 30)
 check(changedRung.measuredBitrate == 2_000_000, "the new rung's estimate uses its own two pressure samples")
 
+let pickerGraces: [(Int?, TimeInterval)] = [
+    (0, 0.35), (35, 0.35), (36, 1.5), (80, 1.5), (130, 1.5),
+    (165, 2.9), (200, 4.5), (nil, 4.5),
+]
+for (rttMs, expected) in pickerGraces {
+    let rtt = rttMs.map { Double($0) / 1000 }
+    check(abs(FramePacing.idleCatalogGrace(rtt: rtt) - expected) < 0.000_001,
+          "idle catalog grace at \(rttMs.map(String.init) ?? "unknown") ms is \(expected) s")
+}
+
 print("\(passed) frame-pacing checks passed")
