@@ -806,9 +806,12 @@ package final class StreamCoordinator {
         }
         server.onAwayVideoTargets = { [weak self] connection, scope, target in
             Task { @MainActor in
-                guard let share = self?.scopedShare, share.connection === connection,
+                guard let self, let share = self.scopedShare, share.connection === connection,
                       share.publication.generation == scope else { return }
                 share.awayVideoTarget = target
+                // A long-path trial's pulse lasts under half a second: a bitrate alone goes to the
+                // encoder now, not at the watch's next 350 ms look.
+                self.applyAwayBitrateOnly(share)
             }
         }
         server.onKeyframeNeeded = { [weak self] in
@@ -4626,6 +4629,22 @@ extension StreamCoordinator {
             if scopedShare != nil { publication.revokeCurrent() }
             return false
         }
+    }
+
+    /// A bitrate-only away-video change (same fps and scale) goes to the encoder as it arrives, not on the next
+    /// 350 ms watch tick, so an upward probe's pulse and its rollback start when the link judge decides them.
+    /// Anything else (fps, scale, a refit, a paused or switching share) is left to the watch.
+    @discardableResult
+    private func applyAwayBitrateOnly(_ share: ScopedWindowShare) -> Bool {
+        guard scopedShare === share, !share.refitting, !share.backgroundPaused, !share.switchingSibling,
+              let target = share.awayVideoTarget, target != share.appliedAwayVideoTarget,
+              let applied = share.appliedAwayVideoTarget, applied.fps == target.fps, applied.scale == target.scale,
+              publication.grant == share.publication, lockReading == .unlocked, !switching, !shuttingDown,
+              share.connection.state == .ready, captureAllowed(), let encoder else { return false }
+        sessionLog.notice("net.adapt \(target.bitrate / 1000)k \(target.fps)fps scale=\(target.scale)")
+        encoder.updateBitrate(target.bitrate)
+        share.appliedAwayVideoTarget = target
+        return true
     }
 
     /// The guard for a live share's watch: `captureAllowed`, and while the share stands on a live `.ready`
