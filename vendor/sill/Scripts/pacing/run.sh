@@ -21,6 +21,8 @@
 #   Scripts/pacing/run.sh --full           the plan's H3 matrix and H4: every case, real24, kf25m32
 #                                          and bigkf8 three times each (about 40 minutes)
 #   Scripts/pacing/run.sh --cases real24,dip [--repeat 3]
+#   Scripts/pacing/run.sh --mobile --new-only --follow-targets
+#                                          the new host on six mobile profiles, seeds 1–3 on thin links
 #   Scripts/pacing/run.sh --base 8b0d418   compare with another commit (default origin/main)
 #   Scripts/pacing/run.sh --sound --cases real24,kf25m32,restartkf,stillend
 #                                          the working tree without the Mac's sound (as "base") against
@@ -78,7 +80,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/.build/pacing"
-base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0
+base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 mobile_matrix=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) base="$2"; shift 2 ;;
@@ -86,11 +88,12 @@ while [ $# -gt 0 ]; do
         --repeat) repeat="$2"; shift 2 ;;
         --cases) only="$2"; shift 2 ;;
         --list) list=1; shift ;;
+        --mobile) mobile_matrix=1; shift ;;
         --follow-targets) follow=1; shift ;;
         --new-only) new_only=1; shift ;;
         --sound) sound=1; shift ;;
         -h|--help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--list]" >&2; exit 2 ;;
+        *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--mobile] [--new-only] [--follow-targets] [--list]" >&2; exit 2 ;;
     esac
 done
 
@@ -130,8 +133,8 @@ bad="--rate-mbps 2 --delay-ms 300 --jitter-ms 100 --loss 0.05"
 mobile_cases=(
   "lan|40|1|Remote|bottleneck|$mobile -- --rate-mbps none --delay-ms 0 -- --reconnect --liveness-bytes"
   "5g-ok|40|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes"
-  "5g-poor|40|1|Remote|bottleneck|$mobile -- $poor -- --reconnect --liveness-bytes"
-  "bad|40|1|Remote|bottleneck|$mobile -- $bad -- --reconnect --liveness-bytes"
+  "5g-poor|40|3|Remote|bottleneck|$mobile -- $poor -- --reconnect --liveness-bytes"
+  "bad|40|3|Remote|bottleneck|$mobile -- $bad -- --reconnect --liveness-bytes"
   "switch|55|1|Remote|bottleneck|$mobile -- $ok --blackhole-at 30 -- --reconnect --liveness-bytes"
   "bg|50|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes --pause-read-at 15:15"
 )
@@ -149,6 +152,8 @@ if [ -n "$only" ]; then
         [ -n "$hit" ] || { echo "run.sh: no case '$w' (--list)" >&2; exit 2; }
         selected+=("$hit")
     done
+elif [ "$mobile_matrix" = 1 ]; then
+    selected=("${mobile_cases[@]}")
 elif [ "$full" = 1 ]; then
     selected=("${all[@]}")
 else
@@ -183,7 +188,7 @@ missed=0
 trap 'exit 130' INT TERM
 for c in "${selected[@]}"; do
     IFS='|' read -r name secs reps door relay rest <<< "$c"
-    n="$repeat"; if [ "$full" = 1 ] && [ -z "$only" ]; then n="$reps"; fi
+    n="$repeat"; if { [ "$full" = 1 ] || [ "$mobile_matrix" = 1 ]; } && [ -z "$only" ]; then n="$reps"; fi
     read -r -a argv <<< "$rest"
     for i in $(seq 1 "$n"); do
         for side in base new; do
@@ -193,6 +198,14 @@ for c in "${selected[@]}"; do
             # --sound: new's build both times; the sound on the host (its args come first) and the device (last).
             if [ "$sound" = 1 ]; then build=new; [ "$side" = new ] && args=(--audio "${argv[@]}" --audio); fi
             if [ "$side" = new ] && [ "$follow" = 1 ]; then args=(--follow-targets "${args[@]}" --viewer-credit); fi
+            if [ "$mobile_matrix" = 1 ]; then
+                for j in "${!args[@]}"; do
+                    if [ "${args[j]}" = -- ]; then
+                        args=("${args[@]:0:j+1}" --seed "$i" "${args[@]:j+1}")
+                        break
+                    fi
+                done
+            fi
             for try in 1 2 3; do
                 if ! calm; then
                     echo "$(date +%T) skipped $run: load $(load1)" | tee -a "$runs/load.txt"

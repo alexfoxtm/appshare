@@ -5340,7 +5340,15 @@ final class StreamClient: ObservableObject {
     private func startReading(_ c: NWConnection, paired: Bool) {
         MessageReader(connection: c,
                       stillReads: { [weak self] in self?.link.reads(c) ?? false },
-                      onBytes: { [weak self] _ in self?.lastReceivedAt = CACurrentMediaTime() },
+                      onBytes: { [weak self] count in
+                          guard let self else { return }
+                          let now = CACurrentMediaTime()
+                          self.lastReceivedAt = now
+                          if c === self.connection, c === self.creditConnection {
+                              self.viewerCredit?.receivedBytes(count)
+                              self.sendViewerCredit(on: c, now: now)
+                          }
+                      },
                       onMessage: { [weak self] header, data in self?.deliver(header, data, from: c, paired: paired) },
                       onEnd: { [weak self] end in self?.readingEnded(c, end) }).start()
     }
@@ -5377,10 +5385,11 @@ final class StreamClient: ObservableObject {
                 sendViewerCredit(on: c, now: now, force: true)
                 return
             }
-            let pingSentAt = header.kind == .pong && data.count == 8
-                ? Double(bitPattern: data.readBigEndianUInt64()) : nil
-            viewerCredit?.received(header, now: now, pingSentAt: pingSentAt)
             if viewerCredit != nil {
+                if header.kind == .pong, data.count == 8 {
+                    viewerCredit?.observePong(hostTime: header.timestamp, now: now,
+                                              pingSentAt: Double(bitPattern: data.readBigEndianUInt64()))
+                }
                 let keyframe = header.kind == .frame && header.isKeyframe
                 sendViewerCredit(on: c, now: now, force: keyframe)
                 if header.kind == .frame, viewerCredit?.allowsFrame(header, now: now) == false { return }

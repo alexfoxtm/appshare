@@ -1193,7 +1193,7 @@ final class StreamServer {
             guard let client = clients[ObjectIdentifier(connection)], !client.revoked, !client.evicted,
                   let probe = client.compactProbe else { return nil }
             if let credit = client.credit, credit.confirmed {
-                if credit.minimumRTT <= 0.135 { return .standard }
+                if credit.minimumRTT < 0.20 { return .standard }
                 let elapsed = Date().timeIntervalSince1970 - credit.openedAt
                 if elapsed >= 0.75 { return credit.minimumRTT >= 0.225 ? .relayed : .standard }
             }

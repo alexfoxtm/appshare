@@ -239,7 +239,7 @@ extension Data {
 }
 
 /// Reader-side state for a host that offered kind 208. The offset excludes the
-/// offer and includes each subsequently completed message, even one we skip.
+/// offer and includes subsequent bytes, even those from pictures we skip.
 public struct ViewerCreditReader {
     public private(set) var offset: UInt64 = 0
     private var sent: UInt64 = 0
@@ -252,13 +252,15 @@ public struct ViewerCreditReader {
         clockOffset = now - hostTime
     }
 
-    public mutating func received(_ header: StreamHeader, now: Double, pingSentAt: Double? = nil) {
-        offset += UInt64(StreamMessage.headerLength + header.payloadLength)
-        if let pingSentAt, pingSentAt.isFinite, pingSentAt <= now, header.timestamp.isFinite {
-            let upper = now - header.timestamp
-            // If the two offset bounds no longer intersect, the host wall clock moved backwards.
-            clockOffset = pingSentAt - header.timestamp > clockOffset ? upper : min(clockOffset, upper)
-        }
+    public mutating func receivedBytes(_ count: Int) {
+        offset += UInt64(count)
+    }
+
+    public mutating func observePong(hostTime: Double, now: Double, pingSentAt: Double) {
+        guard pingSentAt.isFinite, pingSentAt <= now, hostTime.isFinite else { return }
+        let upper = now - hostTime
+        // If the two offset bounds no longer intersect, the host wall clock moved backwards.
+        clockOffset = pingSentAt - hostTime > clockOffset ? upper : min(clockOffset, upper)
     }
 
     /// Compare on the monotonic client clock using the best observed host timestamp sample.

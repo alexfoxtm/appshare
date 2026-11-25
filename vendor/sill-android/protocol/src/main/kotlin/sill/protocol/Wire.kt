@@ -103,7 +103,7 @@ object Wire {
 }
 
 /** Reads whole messages from a stream; calls [onBytes] as bytes arrive (for liveness). */
-class MessageReader(input: InputStream, private val onBytes: () -> Unit = {}) {
+class MessageReader(input: InputStream, private val onBytes: (Int) -> Unit = {}) {
     private val input = DataInputStream(input)
     private val header = ByteArray(Wire.HEADER_LENGTH)
 
@@ -128,7 +128,7 @@ class MessageReader(input: InputStream, private val onBytes: () -> Unit = {}) {
             val n = input.read(payload, off, minOf(256 * 1024, payload.size - off))
             if (n < 0) throw EOFException("stream ended inside a message")
             off += n
-            onBytes()
+            onBytes(n)
         }
         return Message(kind, ts, key, payload)
     }
@@ -142,7 +142,7 @@ class MessageReader(input: InputStream, private val onBytes: () -> Unit = {}) {
                 throw EOFException("stream ended inside a header")
             }
             off += n
-            onBytes()
+            onBytes(n)
         }
         return true
     }

@@ -747,7 +747,15 @@ class Session(
     private fun readLoop() {
         try {
             val s = socket ?: return
-            val reader = MessageReader(s.getInputStream()) { lastReceived = System.nanoTime() }
+            val reader = MessageReader(s.getInputStream()) { count ->
+                lastReceived = System.nanoTime()
+                synchronized(creditLock) {
+                    if (!creditClockOffset.isNaN()) {
+                        creditOffset += count
+                        sendViewerCredit(lastReceived)
+                    }
+                }
+            }
             while (!ended.get()) {
                 val m = reader.next() ?: break
                 handle(m)
@@ -784,7 +792,6 @@ class Session(
             return@synchronized false
         }
         if (creditClockOffset.isNaN()) return@synchronized true
-        creditOffset += Wire.HEADER_LENGTH + m.payload.size
         if (m.kind == Kind.PONG && m.payload.size == 8 && m.timestamp.isFinite()) {
             val sent = ByteBuffer.wrap(m.payload).double
             val upper = seconds - m.timestamp

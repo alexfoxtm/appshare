@@ -4,8 +4,8 @@
 
 An authenticated paired viewer may advertise `Hello.viewerCredit = 1`. The Mac
 can answer with an empty kind 208. Starting after that offer, kind 208 from the
-viewer is a big-endian unsigned 64-bit count of complete host message bytes
-received on this connection, including headers and discarded pictures. The
+viewer is a big-endian unsigned 64-bit count of host message bytes received
+on this connection, including partial messages, headers and discarded pictures. The
 first acknowledgement can be zero. The Mac ignores decreasing counts and counts
 past the bytes it sent. The count continues across share changes and resets
 on a different socket. An ordinary eight-byte pong keeps its echo payload and

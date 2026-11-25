@@ -281,6 +281,7 @@ struct AwayVideoQuality {
     private(set) var target: Target
     private var clean = 0
     private var congested = 0
+    private var upwardWait = 8
 
     private var rungs: [Target] {
         [
@@ -312,13 +313,14 @@ struct AwayVideoQuality {
             let lower = rungs.filter { $0.bitrate < target.bitrate }
             let next = lower.last { $0.bitrate <= Int(Double(carried) * 0.72) } ?? lower[0]
             congested = 0
+            upwardWait = min(60, upwardWait * 2)
             target = next
             return next
         }
         congested = 0
         guard withheld == 0, queuedFor < max(0.36, rtt * 2.3) else { clean = 0; return nil }
         clean += 1
-        guard clean >= 8, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
+        guard clean >= upwardWait, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
         clean = 0
         target = next
         return next

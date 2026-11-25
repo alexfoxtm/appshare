@@ -99,6 +99,9 @@ async def session(ctx, deadline, number):
             data = await reader.read(262144)
             if not data: st["why"] = st["why"] or "host closed"; break
             st["bytes"] += len(data)
+            if credit_clock is not None:
+                credit_offset += len(data)
+                ack()
             if BYTES_LIVENESS: st["last"] = time.monotonic()      # any byte counts
             buf += data
             while True:
@@ -115,9 +118,9 @@ async def session(ctx, deadline, number):
                 if kind == 208 and n == 0 and CREDIT and credit_clock is None:
                     credit_clock = now - ts
                     ack(force=True)
+                    credit_offset += len(buf)
                     continue
                 if credit_clock is not None:
-                    credit_offset += 14 + n
                     if kind == 11 and n == 8:
                         sent = struct.unpack(">d", payload)[0]
                         upper = now - ts
@@ -192,7 +195,7 @@ async def session(ctx, deadline, number):
         writer.transport.resume_reading()
         st["last"] = time.monotonic()
         st["paused"] = False
-        say("reading resumed")
+        say(f"reading resumed at {time.monotonic():.6f}")
 
     tasks = [asyncio.ensure_future(t()) for t in (read, ping, window)]
     if PAUSE and number == 1:
