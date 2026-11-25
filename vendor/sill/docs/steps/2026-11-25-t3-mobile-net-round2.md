@@ -143,3 +143,25 @@ passed. macOS Release and unsigned iPad Release built.
 
 The B1 results and regression receipts are in
 `~/orca/tmp/appshare-mobile-net/net2-int.SColRK/b1/b1-results.md`.
+
+### Fast +2 s credit pick
+
+Both builds already cap idle non-LAN catalog bulk at one-third of the credit
+budget. With credit confirmed and no earlier video owed, the first keyframe
+uses its indivisible allowance. In two matched seed 1 traces, base was still
+delivering catalog to the viewer and owed 61,940 B and 8,014 B at the pick.
+The candidate had just completed delivery and owed zero catalog bytes when
+the pick arrived. In both pairs the hosts handed off the key without waiting
+for another ACK.
+
+The slower matched trace measured 358.9 → 424.0 ms. Host key handoff moved
+by 5.1 ms and modeled tail repair wait rose by 61.6 ms. Another trace
+showed a 100 ms uplink repair hold even though both catalogs had finished.
+At fixed jitter and serialization, the relay can add up to 100 ms of
+ordered repair wait per direction on this profile. Across the 24 traces,
+encode to host send took at most 0.24 ms.
+
+The +50 ms timing gate still has sampled misses. This pass leaves the
+catalog and credit policy in place. The 12 paired traces and their credit
+snapshots are in
+`~/orca/tmp/appshare-mobile-net/net2-int.SColRK/fastpick/fastpick-results.md`.
