@@ -65,8 +65,9 @@ let thumbs = Int(value("--thumbs", "11"))!
 let thumbBytes = Int(value("--thumb-bytes", "8000"))!
 let seconds = Double(value("--seconds", "60"))!
 let logPath = value("--log", "")
-let home = args.contains("--home")
-let plain = home || args.contains("--plain")
+let pairedHome = args.contains("--home-paired")
+let home = args.contains("--home") || pairedHome
+let plain = args.contains("--home") || args.contains("--plain")
 /// "T:kf:delta,T:kf:delta": at T seconds, the sizes change (a settings change: Pro → Low).
 let schedule: [(t: Double, kf: Int, delta: Int)] = value("--sizes-at", "").split(separator: ",").compactMap {
     let p = $0.split(separator: ":"); guard p.count == 3 else { return nil }
@@ -84,6 +85,7 @@ let restarts = pairs("--restart-at")
 let linkBitrate = Int(value("--bitrate", "40000000"))!
 let withAudio = args.contains("--audio")
 let followTargets = args.contains("--follow-targets")
+let legacyTargets = args.contains("--legacy-targets")
 #if !FOLLOW_TARGETS
 if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
 #endif
@@ -116,7 +118,7 @@ final class FakeEncoder {
         let height = Int(720 * value.scale) & ~1
         let scaleRatio = sqrt(Double(width * height) / (2560 * 1440))
         let bytesPerGOP = Double(value.bitrate) / 8 * gop
-        kf = max(256, Int(Double(keyBytes) * Double(value.bitrate) / Double(linkBitrate) * scaleRatio))
+        kf = max(Int(100_000 * scaleRatio), Int(Double(keyBytes) * Double(value.bitrate) / Double(linkBitrate) * scaleRatio))
         delta = max(128, Int((bytesPerGOP - Double(kf)) / max(1, Double(value.fps) * gop - 1)))
         forced = true
         print("Targets: \(value.bitrate) bit/s \(value.fps) fps \(width)x\(height), key \(kf) B delta \(delta) B")
@@ -149,6 +151,9 @@ let server = try StreamServer(advertise: false)
 let psPayload = ParameterSets(nalUnitHeaderLength: 4, sets: [Data(count: 24), Data(count: 40), Data(count: 8)]).encoded()
 
 server.onKeyframeNeeded = { encoder.requestKeyframe() }
+server.onMessage = { message, _, _ in
+    if message.kind == .keyframeRequest { encoder.requestKeyframe() }
+}
 #if LINK_JUDGE
 server.onClientLinkChanged = { _, v in
     let suggestion = LinkJudge.suggestion(carriedKbps: v.carriedKbps, bitrate: linkBitrate, fps: fps, captureScale: 1)
@@ -164,14 +169,14 @@ if followTargets {
     let ceiling = AwayVideoQuality.Target(bitrate: linkBitrate, fps: fps, scale: 2)
     server.onClientHello = { connection, _ in
         Task { @MainActor in
-            encoder.update(nil)
+            if legacyTargets { encoder.update(nil) }
             var path = server.compactPath(for: connection)
             while path == .probing, connection.state == .ready {
                 try? await Task.sleep(for: .milliseconds(50))
                 path = server.compactPath(for: connection)
             }
             guard let target = server.configureAwayVideo(for: connection, ceiling: ceiling,
-                                                         compact: path == .relayed) else { return }
+                                                         compact: path == .relayed) else { encoder.update(ceiling); return }
             server.resetForNewStream()
             encoder.update(target)
         }
@@ -261,7 +266,8 @@ door.newConnectionHandler = { c in
                 #if PACING_SERVE_BEFORE_HOME_PAIRING
                 server.serve(c, route: .home(.loopback))
                 #else
-                server.serve(c, route: .home(.loopback, peer: nil), hello: nil)
+                let peer = pairedHome ? ClientRoute.Peer(fingerprint: Data([1, 2, 3]), name: "harness", cableDevice: nil) : nil
+                server.serve(c, route: .home(.loopback, peer: peer), hello: nil)
                 #endif
                 print("Home client connected: \(c.endpoint)")
             } else {

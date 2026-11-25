@@ -80,7 +80,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="${PACING_OUT:-$root/.build/pacing}"
-base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 mobile_matrix=0
+base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 base_only=0 base_follow=0 mobile_matrix=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) base="$2"; shift 2 ;;
@@ -91,9 +91,11 @@ while [ $# -gt 0 ]; do
         --mobile) mobile_matrix=1; shift ;;
         --follow-targets) follow=1; shift ;;
         --new-only) new_only=1; shift ;;
+        --base-only) base_only=1; shift ;;
+        --base-follow-targets) base_follow=1; shift ;;
         --sound) sound=1; shift ;;
         -h|--help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--mobile] [--new-only] [--follow-targets] [--list]" >&2; exit 2 ;;
+        *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--mobile] [--new-only|--base-only] [--follow-targets] [--base-follow-targets] [--list]" >&2; exit 2 ;;
     esac
 done
 
@@ -131,11 +133,12 @@ ok="--rate-mbps 20 --delay-ms 80 --jitter-ms 20 --loss 0.01"
 poor="--rate-mbps 5 --delay-ms 200 --jitter-ms 60 --loss 0.03"
 bad="--rate-mbps 2 --delay-ms 300 --jitter-ms 100 --loss 0.05"
 mobile_cases=(
-  "lan|40|1|Remote|bottleneck|$mobile -- --rate-mbps none --delay-ms 0 -- --reconnect --liveness-bytes"
+  "lan|40|1|Home|bottleneck|$mobile --home-paired -- --rate-mbps none --delay-ms 0 -- --reconnect --liveness-bytes"
   "5g-ok|40|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes"
   "5g-poor|40|3|Remote|bottleneck|$mobile -- $poor -- --reconnect --liveness-bytes"
   "bad|40|3|Remote|bottleneck|$mobile -- $bad -- --reconnect --liveness-bytes"
   "switch|55|1|Remote|bottleneck|$mobile -- $ok --blackhole-at 30 -- --reconnect --liveness-bytes"
+  "switch-1s|55|1|Remote|bottleneck|$mobile -- $ok --blackhole-at 30 -- --reconnect --liveness-bytes --retry-delay 1"
   "bg|50|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes --pause-read-at 15:15"
 )
 all=("${cases[@]}" "${full_cases[@]}" "${mobile_cases[@]}")
@@ -170,7 +173,7 @@ export PACING_OUT="$out" PACING_RUNS="$runs"
     echo "base: $base = $(git -C "$root" rev-parse --short "$base"), StreamServer.swift md5 $(md5 -q "$out/base/Sources/Harness/StreamServer.swift")"
     dirty=""; git -C "$root" diff --quiet HEAD -- Sources/SillHost Sources/StreamProtocol Scripts/pacing || dirty=" with uncommitted changes"
     echo "new:  the working tree at $(git -C "$root" rev-parse --short HEAD)$dirty, StreamServer.swift md5 $(md5 -q "$out/new/Sources/Harness/StreamServer.swift")"
-    if [ "$follow" = 1 ]; then echo "base: fixed frames; new: target-following frames and negotiated credit"; fi
+    echo "target-following and viewer credit: base=$base_follow new=$follow"
     if [ "$sound" = 1 ]; then echo "--sound: both runs are new's build; base's without the Mac's sound, new's with it (--audio on the host and the device)"; fi
 } > "$runs/matrix.txt"
 
@@ -193,11 +196,13 @@ for c in "${selected[@]}"; do
     for i in $(seq 1 "$n"); do
         for side in base new; do
             if [ "$side" = base ] && [ "$new_only" = 1 ]; then continue; fi
+            if [ "$side" = new ] && [ "$base_only" = 1 ]; then continue; fi
             run="$name-$i-$side"
             build="$side" args=("${argv[@]}")
             # --sound: new's build both times; the sound on the host (its args come first) and the device (last).
             if [ "$sound" = 1 ]; then build=new; [ "$side" = new ] && args=(--audio "${argv[@]}" --audio); fi
             if [ "$side" = new ] && [ "$follow" = 1 ]; then args=(--follow-targets "${args[@]}" --viewer-credit); fi
+            if [ "$side" = base ] && [ "$base_follow" = 1 ]; then args=(--follow-targets --legacy-targets "${args[@]}" --viewer-credit --legacy-credit-reader); fi
             if [ "$mobile_matrix" = 1 ]; then
                 for j in "${!args[@]}"; do
                     if [ "${args[j]}" = -- ]; then
@@ -229,7 +234,7 @@ for c in "${selected[@]}"; do
 done
 echo
 report_args=()
-if [ "$mobile_matrix" = 1 ] && [ "$follow" = 1 ]; then report_args=(--mobile); fi
+if [ "$mobile_matrix" = 1 ]; then report_args=(--mobile); fi
 python3 "$here/summarize.py" "$runs" "${report_args[@]}" | tee "$runs/summary.txt"
 status=$?
 echo

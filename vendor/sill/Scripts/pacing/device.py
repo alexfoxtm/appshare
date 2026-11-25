@@ -36,6 +36,7 @@ BYTES_LIVENESS = "--liveness-bytes" in sys.argv
 PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-read-at" in sys.argv else None
 AUDIO = "--audio" in sys.argv
 CREDIT = "--viewer-credit" in sys.argv
+LEGACY_CREDIT = "--legacy-credit-reader" in sys.argv
 NEWEST = [0.0]      # the newest frame's stamp (the header's), across sessions
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("PACING_OUT") or os.path.join(HERE, "..", "..", ".build", "pacing")
@@ -84,6 +85,9 @@ async def session(ctx, deadline, number):
     credit_offset = credit_sent = 0
     last_ack = 0.0
     wait_key = False
+    has_picture = False
+    waiting_since = None
+    last_request = 0.0
 
     def ack(force=False):
         nonlocal credit_sent, last_ack
@@ -93,7 +97,7 @@ async def session(ctx, deadline, number):
             credit_sent, last_ack = credit_offset, now
 
     async def read():
-        nonlocal credit_clock, credit_offset, wait_key
+        nonlocal credit_clock, credit_offset, wait_key, has_picture, waiting_since
         buf = bytearray()
         need = None   # (kind, ts, key, length) once a header is complete
         while st["open"]:
@@ -128,12 +132,20 @@ async def session(ctx, deadline, number):
                         credit_clock = upper if sent - ts > credit_clock else min(credit_clock, upper)
                     ack(force=kind == 1 and key)
                     if kind == 1:
-                        if now - ts - credit_clock > 1:
-                            wait_key = True
-                            say(f"discarded stale frame age {(time.time() - ts) * 1000:.3f}")
-                            continue
-                        if key: wait_key = False
-                        if wait_key: continue
+                        stale = now - ts - credit_clock > 1
+                        if LEGACY_CREDIT:
+                            if stale:
+                                wait_key = True
+                                say(f"discarded stale frame age {(time.time() - ts) * 1000:.3f}")
+                                continue
+                            if key: wait_key = False
+                            if wait_key: continue
+                        elif key and (not has_picture or waiting_since is not None or not stale):
+                            has_picture, waiting_since = True, None
+                        else:
+                            if not has_picture or stale:
+                                if waiting_since is None: waiting_since = now
+                            if waiting_since is not None: continue
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)
@@ -155,6 +167,7 @@ async def session(ctx, deadline, number):
         st["open"] = False
 
     async def ping():
+        nonlocal last_request
         while st["open"]:
             await asyncio.sleep(0.25)
             now = time.monotonic()
@@ -164,6 +177,9 @@ async def session(ctx, deadline, number):
                 say(f"connection silent for {int(now - st['last'])} s: lost")
                 st["why"] = "liveness"; st["open"] = False; break
             ack()
+            if waiting_since is not None and now - max(waiting_since, last_request) >= 1:
+                writer.write(msg(44))
+                last_request = now
             writer.write(msg(10, struct.pack(">d", time.monotonic())))
 
     async def window():

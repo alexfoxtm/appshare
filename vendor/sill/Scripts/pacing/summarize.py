@@ -66,6 +66,9 @@ def one(name):
     first_exact = first - connects[0][1] if first is not None else None
     seconds = [(secs(m.group(1)), int(m.group(2)), m.group(3), m.group(4), int(m.group(6))) for m in map(DEV.match, dev) if m]
     steady = first + 10 if first is not None and name.startswith(("5g-poor-", "bad-")) else cutoff
+    after_switch = next((t for n, t, _, _ in frames if death is not None and n > 1 and t >= death), None)
+    if after_switch is not None:
+        steady = after_switch
     steady_wall = t0 + steady - connects[0][1] if connects else lo
     steady_frames = [age for _, t, _, age in frames if t >= steady]
     # Device samples describe the preceding second. Use whole intervals after the cutoff.
@@ -86,9 +89,9 @@ def one(name):
     after_key = [f for t, f, *_ in seconds if first_key is not None and t > first_key]
     # The longest run of seconds without a frame, from the second after the first keyframe arrived.
     gap = stretch = 0
-    for t, frames, *_ in seconds:
+    for t, frame_count, *_ in seconds:
         if first_key is None or t <= first_key: continue
-        stretch = stretch + 1 if frames == 0 else 0
+        stretch = stretch + 1 if frame_count == 0 else 0
         gap = max(gap, stretch)
     lost = sum("silent" in l for l in dev)
     sent = drop = wait = wait_after_key = n = evict = 0
@@ -150,6 +153,8 @@ def one(name):
             "mobileAge50": statistics.median(steady_frames) if steady_frames else None,
             "mobileAge95": pct(steady_frames, 95),
             "mobileRTT50": statistics.median(steady_rtt) if steady_rtt else None,
+            "mobileKeys": sum(1 for _, t, key, _ in frames if key and t >= steady) * 60 /
+                          (arrivals[-1] - steady) if arrivals and arrivals[-1] > steady else None,
             "mobileMbps": statistics.mean(rate_samples) * 0.008 if rate_samples else None,
             "bgMax": bg_max, "bgKey": bg_first[1] if bg_first else None,
             "bgRecovery": bg_first[0] - resume if bg_first else None}
@@ -180,12 +185,12 @@ def f(v, fmt):
 
 if MOBILE:
     print(f"{'run':24} {'first key (s)':>13} {'fps':>6} {'age p50 (ms)':>12} {'age p95 (ms)':>12} "
-          f"{'RTT p50 (ms)':>12} {'gap (s)':>9} {'switch (s)':>10} {'Mbit/s':>8} {'resume max (ms)':>15}")
+          f"{'RTT p50 (ms)':>12} {'gap (s)':>9} {'keys/min':>9} {'switch (s)':>10} {'Mbit/s':>8} {'resume max (ms)':>15}")
     failed = []
     for name, r in runs.items():
         metrics = [r[k] for k in ("firstExact", "mobileFps", "mobileAge50", "mobileAge95", "mobileRTT50",
-                                  "frameGap", "redial", "mobileMbps", "bgMax")]
-        print(f"{name:24} " + " ".join(f(v, ".2f").rjust(w) for v, w in zip(metrics, (13, 6, 12, 12, 12, 9, 10, 8, 15))))
+                                  "frameGap", "mobileKeys", "redial", "mobileMbps", "bgMax")]
+        print(f"{name:24} " + " ".join(f(v, ".2f").rjust(w) for v, w in zip(metrics, (13, 6, 12, 12, 12, 9, 9, 10, 8, 15))))
         if not name.endswith("-new"): continue
         if name.startswith(("5g-ok-", "5g-poor-", "bad-")):
             limits = next((limits for case, limits in (("5g-ok", (55, 150, float("inf"))),
@@ -193,15 +198,20 @@ if MOBILE:
             good = (r["mobileFps"] is not None and r["mobileFps"] >= limits[0] and
                     r["mobileAge50"] is not None and r["mobileAge50"] <= limits[1] and
                     r["mobileAge95"] <= limits[2])
+            if name.startswith(("5g-ok-", "bad-")):
+                first_limit = 0.70 if name.startswith("5g-ok-") else 3.5
+                good = good and r["firstExact"] is not None and r["firstExact"] <= first_limit
         elif name.startswith("bg-"):
-            good = r["bgMax"] is not None and r["bgMax"] <= 1500 and r["bgKey"] == 1
+            good = (r["firstExact"] is not None and r["firstExact"] <= 0.70
+                    and r["bgMax"] is not None and r["bgMax"] <= 1500 and r["bgKey"] == 1)
             print(f"{'':24} first frame after resume: {f(r['bgRecovery'], '.2f')} s, keyframe={r['bgKey'] == 1}")
         elif name.startswith("switch-"):
-            good = r["redial"] is not None and r["redial"] <= 9.5
+            good = (r["redial"] is not None and r["redial"] <= 9.5
+                    and r["mobileFps"] is not None and r["mobileFps"] >= 50)
         else:
             continue
         if not good: failed.append(name)
-    print("Thin-link samples begin 10 s after the first keyframe. Other samples begin 5 s after connect.")
+    print("Thin-link samples begin 10 s after the first keyframe. Switch samples begin at recovery. Other samples begin 5 s after connect.")
     print("Mbit/s is mean host message bytes received per second, including control and catalog.")
     if failed:
         print("Mobile targets missed: " + ", ".join(failed))
