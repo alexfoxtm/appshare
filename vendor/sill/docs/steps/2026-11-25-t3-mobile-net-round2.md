@@ -59,11 +59,17 @@ The pre-integration qualification, paired reruns, and follow-up receipts are in
 
 ## Follow-up
 
-The initial picker grace now uses the credit handshake or the minimum valid RTT
-reported by a legacy viewer. The measured grace rises from 350 ms at LAN speed
-to 1.3 s at 130 ms RTT and to 4.5 s at 200 ms. An idle viewer without an RTT
-still uses 4.5 s. The stopped fixture clears the capture format as the coordinator
-does. Legacy batches recheck the lock per item and use monotonic time.
+The initial picker grace uses the credit handshake or the minimum valid RTT
+reported by a legacy viewer. After the B1 follow-up it is 350 ms through 35 ms
+RTT, 1.5 s immediately above that through roughly 134 ms, and rises to 4.5 s
+at 200 ms. An idle viewer without an RTT uses 4.5 s. The stopped fixture clears
+the capture format as the coordinator does. Legacy batches recheck the lock
+per item and use monotonic time.
+
+On fast away links below roughly 134 ms RTT, picks after the grace may receive
+catalog bytes ahead of the key. Their performance gate is pick-to-key within
+50 ms of the paired base. Picks during the grace and the measured bad-profile
+late picks still require zero catalog bytes ahead of the first key.
 
 The pictureless-pick fallback also fires when the idle release has already moved
 work to the bulk queue. Credit and legacy fixtures completed at about three
@@ -71,7 +77,7 @@ seconds after the pick. Both stalled on the previous tip. The dedicated legacy
 batch check saw 60,140 bytes ahead of the key. The bad-profile late picks
 require zero. The 5G-ok cases check pick-to-key and report pre-key catalog bytes.
 
-In paired replays the idle credit catalog arrived in 1.43–1.47 s on 5G-ok and
+Before the B1 grace floor, the idle credit catalog arrived in 1.43–1.47 s on 5G-ok and
 about 1.01 s on LAN. The two primary late-pick timing misses cleared on rerun.
 All bad-profile late picks had zero pre-key catalog bytes. The 5G-poor cases
 record where the timing lands between the fast and bad profiles.
@@ -115,3 +121,25 @@ and unsigned generic iOS device Release built.
 The 3 s retry and bad +3 s credit timing gates remain open. The per-seed
 Round 2 rows, paired reruns and suite receipts are in
 `~/orca/tmp/appshare-mobile-net/net2-int.SColRK/int-results.md`.
+
+## B1 picker-grace verification
+
+The 80 ms RTT, 2 Mbit/s fixture tested picks at +1.0 s and +1.2 s with both
+credit and legacy viewers. All eight paired rows had zero pre-key catalog
+bytes and met the +50 ms timing gate. The previous host put catalog bytes
+ahead of the key in three of four focused credit-check cases.
+
+5G-ok idle delivery passed at 2.054–2.055 s, and idle LAN delivery was about
+1.01 s. Bad late picks, idle picks and both volume fixture startups kept
+zero pre-key catalog bytes. The fast +2 s credit pick on seed 1 exceeded
+the +50 ms timing gate in the primary pair and its rerun. The candidate
+catalog was complete about 36 ms before both picks. A separate trace pair
+measured 427.0 → 426.8 ms with no catalog bytes crossing after the pick.
+
+The grace curve passed eight boundary and ramp checks. Credit-check
+uses an RTT and key-serialization deadline and an explicit pre-key byte
+allowance for fast late picks. All 29 credit cases and 108 pure check groups
+passed. macOS Release and unsigned iPad Release built.
+
+The B1 results and regression receipts are in
+`~/orca/tmp/appshare-mobile-net/net2-int.SColRK/b1/b1-results.md`.
