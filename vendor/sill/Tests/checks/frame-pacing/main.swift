@@ -94,6 +94,9 @@ let replayAck = reader.acknowledgement(now: 500, force: true)!
 check(replacement.acknowledge(replayAck.readBigEndian(UInt64.self, at: 0), now: 200.02)
       && replacement.pending == 0, "buffer replay acknowledges the exact cumulative offset")
 replacement.handed(80_014, frameAt: 200.03, indivisibleAt: 200.15)
+check(!replacement.fits(1000, bitrate: 650_000)
+      && replacement.fits(1000, bitrate: 650_000, followingKeyframe: true),
+      "only dependent video can follow an indivisible keyframe outside its own allowance")
 reader.receivedBytes(20_000)
 let partial = reader.acknowledgement(now: 500.8)!
 check(replacement.acknowledge(partial.readBigEndian(UInt64.self, at: 0), now: 200.8)

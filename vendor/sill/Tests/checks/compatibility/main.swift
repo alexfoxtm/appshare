@@ -370,6 +370,8 @@ check(StreamMessage.parseHeader(nextMessage).map { $0.kind == .nextDisplay && $0
       && nextMessage[nextMessage.startIndex] == 47, "kind 47's header parses, its payload empty")
 
 var creditedReader = ViewerCreditReader(hostTime: 1_000, now: 10)
+let shownPicture = StreamHeader(kind: .frame, timestamp: 1_000, isKeyframe: true, payloadLength: 100)
+_ = creditedReader.allowsFrame(shownPicture, now: 10)
 let delayedPicture = StreamHeader(kind: .frame, timestamp: 1_001, isKeyframe: true, payloadLength: 100)
 let freshDelta = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: false, payloadLength: 40)
 let freshKey = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: true, payloadLength: 120)

@@ -160,8 +160,15 @@ struct ViewerCredit {
         return min(1 << 20, max(8192, Int(bytes)))
     }
 
-    func fits(_ bytes: Int, bitrate: Int) -> Bool {
-        confirmed && (pending == 0 || pending + bytes <= budget(bitrate: bitrate))
+    func fits(_ bytes: Int, bitrate: Int, followingKeyframe: Bool = false) -> Bool {
+        guard confirmed else { return false }
+        // An indivisible keyframe has its own allowance. Let dependent frames follow it
+        // within the ordinary window so they need not wait an extra feedback round trip.
+        var outstanding = pending
+        if followingKeyframe, let frame = indivisibleKeyframe {
+            outstanding -= Int(frame.end - max(frame.start, acknowledged))
+        }
+        return pending == 0 || outstanding + bytes <= budget(bitrate: bitrate)
     }
 
     func advancingKeyframe(now: TimeInterval) -> Bool {

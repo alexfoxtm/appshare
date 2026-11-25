@@ -2172,7 +2172,8 @@ final class StreamServer {
                 && (!client.route.isAway || client.compactProbe?.path == .standard)
             let indivisible = frame.format != nil && credit.video.oldest == nil
                 && (credit.confirmed || startBeforeConfirmation)
-            guard indivisible || credit.fits(packetBytes, bitrate: creditBitrate(client)) else { return }
+            guard indivisible || credit.fits(packetBytes, bitrate: creditBitrate(client),
+                                             followingKeyframe: frame.format == nil) else { return }
             client.waitingFrames.removeFirst()
             if let format = frame.format { send(format, to: client) }
             client.pacing.awaitingFirst = false
