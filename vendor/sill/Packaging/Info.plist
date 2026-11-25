@@ -38,6 +38,8 @@
 	<string>AppShare is free and open source.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AppShare makes this Mac visible to paired devices on the local network so they can find and stream a shared window.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>AppShare lists applications on external drives when a viewer connects to a Mac that offers its installed apps.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key>

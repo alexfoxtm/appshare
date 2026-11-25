@@ -1274,7 +1274,9 @@ package final class StreamCoordinator {
             if !hardwareResponds { enterSoftwareFallback(afterHang: false) }
         }
         if virtualDisplay { enableVirtualDisplay() }
-        catalog.start()
+        let scanExternalApps = !scopedWindowMode && !synthetic
+        catalog.start(volumes: scanExternalApps)
+        if appKitLoop && scanExternalApps { catalog.watchVolumes() }
         if scopedWindowMode {
             let publication = self.publication
             scopedSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -1727,7 +1729,8 @@ package final class StreamCoordinator {
             await catalog.refreshWindows()      // show the result now, not at the next poll
         case .launchApp:
             guard let req = Wire.decode(LaunchApp.self, from: message.payload),
-                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID) else { return }
+                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID)
+                    ?? catalog.installedAppURL(for: req.bundleID) else { return }
             gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
             pendingLaunch = req.bundleID
             let config = NSWorkspace.OpenConfiguration()

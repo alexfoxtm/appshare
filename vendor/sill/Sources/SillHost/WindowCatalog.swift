@@ -12,7 +12,7 @@ import StreamProtocol
 /// Idle means idle: with no client connected nothing here runs on a timer. The window list is
 /// read once at startup (the coordinator's `refreshWindows()`, so the CLI can print a count) and
 /// then only while at least one client is connected, every `pollInterval`, together with the
-/// thumbnails. The installed-app scan runs once at startup, off the main thread. So after a spell
+/// thumbnails. The installed-app scan runs off the main thread, with other volumes deferred until a device connects. So after a spell
 /// with no client the last look can be hours old and its display gone: the coordinator looks again
 /// before it builds a capture from it (CatalogLook, `lookAge`).
 @MainActor
@@ -64,7 +64,12 @@ final class WindowCatalog {
     /// them for the unlock, which the coordinator sends). The window list is still read, so the unlock
     /// finds the windows as they are. Unlocked again: every thumbnail is taken and sent afresh.
     var locked = false {
-        didSet { if oldValue && !locked { resendAllThumbnails() } }
+        didSet {
+            if oldValue && !locked {
+                resendAllThumbnails()
+                lookAtVolumesIfDue()
+            }
+        }
     }
     /// The lock's gate now (SessionLock's, set on its own queue the moment a witness says locked): asked
     /// before each thumbnail, so none is taken after the lock even before the coordinator has set `locked`.
@@ -221,14 +226,15 @@ final class WindowCatalog {
     /// is the test pattern anyway. Read off the main actor by the bounded lookup below.
     nonisolated(unsafe) static var screenless = false
 
-    /// Starts the one-time installed-app scan, and polling if a client is already connected.
-    /// Does not read the window list itself: the coordinator awaits `refreshWindows()` right after.
     var localWindowsOnly = false
 
-    func start() {
+    /// Starts the installed-app scan and polling if a client is already connected.
+    /// The coordinator separately awaits the first window refresh.
+
+    func start(volumes: Bool) {
         guard !started else { return }
         started = true
-        if !localWindowsOnly && !Self.screenless { scanInstalledApps() }
+        if !localWindowsOnly && !Self.screenless { scanInstalledApps(volumes: volumes) }
         if clientCount > 0 { startPolling() }
     }
 
@@ -434,6 +440,7 @@ final class WindowCatalog {
     /// A device is connected again after none was: a choice older than its span is forgotten, so the
     /// session begins on the main display (DesktopDisplays.keepsChoice).
     private func devicesArrived() {
+        lookAtVolumesIfDue()
         defer { devicesLeftAt = nil }
         guard desktopDisplayUUID != nil, let left = devicesLeftAt else { return }
         let gone = CatalogLook.seconds(ContinuousClock.now - left)
@@ -526,38 +533,128 @@ final class WindowCatalog {
 
     // MARK: Installed apps
 
-    /// Once at startup. Listing ~100 bundles and rendering their icons takes 150–300 ms, which on
-    /// the main actor would hold up startup and the first window refresh, so all of it runs on a
-    /// utility-priority thread and only the results hop back.
-    private func scanInstalledApps() {
-        Task.detached(priority: .utility) { [weak self] in
+    /// At startup: this Mac's own disk, at once. The second look, with the volumes of one's own too
+    /// (InstalledApps, #370), waits for a device (`lookAtVolumesIfDue`), and a test host never takes it:
+    /// macOS would ask the app that runs it (Terminal, an agent's) whether it may read a removable volume.
+    private func scanInstalledApps(volumes: Bool) {
+        readsVolumes = volumes
+        lookAtApps(volumes: nil, cause: nil)
+        lookAtVolumesIfDue()
+    }
+
+    /// The second look, when it is due (InstalledApps.secondLookDue): a device is connected, and the
+    /// volumes of one's own are not the ones the last second look was asked with. So macOS's question
+    /// whether AppShare may read a removable volume comes when a device connects, never at a login. The
+    /// mount table and the I/O Registry: nothing on a volume is read here.
+    private func lookAtVolumesIfDue() {
+        guard readsVolumes, clientCount > 0, !withholding else { return }
+        let own = InstalledApps.volumes(InstalledApps.mounted())
+        guard InstalledApps.secondLookDue(devices: clientCount, own: own, asked: volumesAsked) else { return }
+        let cause: String? = volumesAsked == nil ? nil : "the volumes changed"
+        volumesAsked = own
+        lookAtApps(volumes: own, cause: cause)
+    }
+
+    /// The looks run here, one after another, in the order asked. A queue of its own rather than the
+    /// cooperative pool: a look at a removable volume can wait for as long as macOS's question whether
+    /// AppShare may read it goes unanswered (the first look reads no other volume, so the Mac's own apps
+    /// never wait for it).
+    private let appsQueue = DispatchQueue(label: "appshare.installed-apps", qos: .utility)
+    /// Each look's number, and the newest one that landed: a look that lands after a newer one is dropped.
+    private var appsLooks = 0
+    private var appsLookLanded = 0
+    /// Where each listed app is, from the look that landed: a launch's way to an app Launch Services
+    /// does not know (one on another disk it never registered, #370).
+    private var installedPaths: [String: String] = [:]
+    /// This host takes the second look (`start(volumes:)`): not a test host.
+    private var readsVolumes = false
+    /// The volumes of one's own (InstalledApps.volumes) when the newest look at them was asked for, nil
+    /// before one was: a change that leaves them as they were brings no look, also while a look waits
+    /// on macOS's question (Time Machine mounts its snapshots every hour).
+    private var volumesAsked: [String]?
+    private var volumeObservers: [NSObjectProtocol] = []
+    private var volumesSettle: Task<Void, Never>?
+    /// How long after a volume mounts, unmounts or is renamed the volumes are looked at: a disk with
+    /// several volumes mounts them one by one.
+    static let volumesSettleTime: Duration = .seconds(2)
+
+    /// This Mac's applications folders, read by every look in this order (the first bundle with an ID wins).
+    /// Both Utilities folders are read twice, as a folder inside /Applications or /System/Applications and as
+    /// given: harmless, since the first bundle with an ID wins and the second read finds the same ones.
+    nonisolated private static var applicationFolders: [String] {
+        ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
+         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+    }
+
+    /// One look, off the main thread: listing ~100 bundles and rendering their icons takes 150–300 ms,
+    /// which on the main actor would hold up startup and the first window refresh, so all of it runs on
+    /// `appsQueue` and only the results hop back. Without `volumes` it reads this Mac's own disk alone;
+    /// with them, also the Applications folder at the top of each volume of one's own, and what a link
+    /// or an alias points at there. `cause`: why it looks again, nil for the first look of each kind.
+    private func lookAtApps(volumes own: [String]?, cause: String?) {
+        appsLooks += 1
+        let look = appsLooks
+        let knownIcons = announcedIcons
+        appsQueue.async { [weak self] in
             let t0 = Date()
-            let found = WindowCatalog.findInstalledApps()
-            let t1 = Date()
-            let rendered: [(bundleID: String, png: Data)] = found.compactMap { app in
-                WindowCatalog.png(NSWorkspace.shared.icon(forFile: app.path), size: 64).map { (app.bundleID, $0) }
+            let read = InstalledApps.applicationFolders(on: own ?? [])
+            let found = InstalledApps.find(in: Self.applicationFolders + read, reach: InstalledApps.Reach(volumes: own))
+            let rendered = found.compactMap { app -> (String, Data)? in
+                guard !knownIcons.contains(app.bundleID),
+                      let icon = Self.png(NSWorkspace.shared.icon(forFile: app.path), size: 64) else { return nil }
+                return (app.bundleID, icon)
             }
-            let t2 = Date()
-            print("installed apps: \(found.count) in \(Int(t1.timeIntervalSince(t0) * 1000)) ms"
-                  + " (+ icons \(Int(t2.timeIntervalSince(t1) * 1000)) ms, off the main thread)")
-            await self?.installedAppsFound(found.map { AppInfo(name: $0.name, bundleID: $0.bundleID) }, icons: rendered)
+            if own == nil || !read.isEmpty || cause != nil {
+                print("installed apps: \(found.count) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms, off the main thread")
+            }
+            Task { @MainActor in self?.installedAppsFound(found, icons: rendered, look: look) }
         }
     }
 
-    private func installedAppsFound(_ apps: [AppInfo], icons rendered: [(bundleID: String, png: Data)]) {
-        installedApps = apps
+    private func installedAppsFound(_ found: [InstalledApps.App], icons rendered: [(bundleID: String, png: Data)], look: Int) {
+        guard look > appsLookLanded else { return }
         // A running app's icon, announced by a window refresh meanwhile, wins over the file icon.
         for (id, png) in rendered where !announcedIcons.contains(id) { announce(bundleID: id, png: png) }
+        let first = appsLookLanded == 0
+        appsLookLanded = look
+        let apps = found.map { AppInfo(name: $0.name, bundleID: $0.bundleID) }
+        let changed = apps != installedApps
+        installedApps = apps
+        installedPaths = Dictionary(found.map { ($0.bundleID, $0.path) }, uniquingKeysWith: { kept, _ in kept })
+        // The first look always goes out (a device that connected before it saw an empty list), a later
+        // one when it changed the list.
+        guard first || changed else { return }
         if clientCount > 0 && !withholding { onInstalledAppsReady?(apps) } else if withholding { appsWithheld = true }   // the unlock sends them
     }
 
-    /// Sorted by display name, first bundle ID wins. Thread-safe (FileManager + Bundle only).
-    nonisolated private static func findInstalledApps() -> [(name: String, bundleID: String, path: String)] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        // Both Utilities folders are read twice, as a folder inside /Applications or /System/Applications
-        // and as given: harmless, since the first bundle with an ID wins and the second read finds the same ones.
-        return InstalledApps.find(in: ["/Applications", "/Applications/Utilities", "/System/Applications",
-                                       "/System/Applications/Utilities", home.appendingPathComponent("Applications").path])
+    /// Where the Apps list found the app with this bundle ID, if it did: a launch's way to an app Launch
+    /// Services does not know (one on another disk it never registered, #370).
+    func installedAppURL(for bundleID: String) -> URL? {
+        installedPaths[bundleID].map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Under the AppKit loop (AppShare.app; the CLI's dispatchMain never delivers these): a volume mounted,
+    /// unmounted or renamed brings a look at the volumes again, `volumesSettleTime` after the last of a
+    /// burst, when it is due (`lookAtVolumesIfDue`): while a device is connected, and when the volumes of
+    /// one's own are not the ones the newest look was asked for with. A disk image, a share or Recovery
+    /// coming and going brings none; a change with no device connected waits for the next one.
+    func watchVolumes() {
+        guard volumeObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            volumeObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in self?.volumesChanged() }
+            })
+        }
+    }
+
+    private func volumesChanged() {
+        volumesSettle?.cancel()
+        volumesSettle = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.volumesSettleTime)
+            guard !Task.isCancelled, let self else { return }
+            self.lookAtVolumesIfDue()
+        }
     }
 
     // MARK: Image encoding (thread-safe)
