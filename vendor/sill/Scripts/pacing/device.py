@@ -30,6 +30,7 @@ PORT = int(sys.argv[1])
 SECONDS = float(opt("--seconds", "60"))
 PLAIN = "--plain" in sys.argv
 RECONNECT = "--reconnect" in sys.argv
+RETRY_DELAY = float(opt("--retry-delay", "3"))
 TAG = opt("--tag", "dev")
 BYTES_LIVENESS = "--liveness-bytes" in sys.argv
 PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-read-at" in sys.argv else None
@@ -219,6 +220,6 @@ async def main():
         except (OSError, ssl.SSLError, asyncio.IncompleteReadError) as e:
             say(f"error: {e}"); why = "error"
         if why == "done" or not RECONNECT: break
-        await asyncio.sleep(3)
+        await asyncio.sleep(RETRY_DELAY)
 
 asyncio.run(main())

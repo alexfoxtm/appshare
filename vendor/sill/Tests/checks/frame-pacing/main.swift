@@ -73,6 +73,8 @@ let window = credit.budget(bitrate: 1_000_000)
 credit.handed(window, frameAt: 101)
 check(!credit.fits(1, bitrate: 1_000_000) && !credit.acknowledge(UInt64(window + 1), now: 101.5)
       && credit.video.oldest == 101, "transport completion cannot spend receiver credit")
+check(credit.acknowledge(UInt64(window / 2), now: 101.55) && credit.video.oldest == 101
+      && credit.fits(window / 2, bitrate: 1_000_000), "a partial keyframe acknowledgement frees bytes but keeps the frame pending")
 check(credit.acknowledge(UInt64(window), now: 101.6) && credit.video.oldest == nil
       && credit.fits(window + 1, bitrate: 1_000_000), "a drained wire permits one indivisible access unit")
 
