@@ -2178,7 +2178,7 @@ class MainActivity : Activity() {
 
     private fun sessionEnded(goodbye: Goodbye?, error: Throwable?) {
         val now = SystemClock.uptimeMillis()
-        val refreshNearby = sessionLive && inForeground && !stopped
+        val wasLive = sessionLive
         val ending = if (userEnded) WindowChoice.Ending.Stop
             else if (goodbye != null) windowChoice.onGoodbye(goodbye.reason, now)
             else windowChoice.onSocketFailure(now)
@@ -2192,6 +2192,7 @@ class MainActivity : Activity() {
         // so the Mac's 5-minute background hold resumes the exact same shared app.
         val inBgHold = !inForeground && backgroundHoldSince > 0L
         val inResumeGrace = inForeground && SystemClock.elapsedRealtime() < resumeGraceUntil
+        val refreshNearby = DiscoveryRetry.refreshAfterDrop(wasLive, inForeground, stopped, inResumeGrace)
         if ((inBgHold || inResumeGrace) && error !is Session.Refused &&
             (goodbye == null || (goodbye.reason != Goodbye.REMOVED && goodbye.reason != Goodbye.PAIRING_REQUIRED))) {
             if (inBgHold) {
