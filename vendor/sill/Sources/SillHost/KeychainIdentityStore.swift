@@ -132,7 +132,7 @@ package final class KeychainIdentityStore: IdentityStore, Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() {
-            return item as! SecKey      // the type was just checked
+            return (item as! SecKey)    // the type was just checked
         }
         if try Self.missing("host key lookup", status) { return nil }
         throw IdentityStoreError("the keychain returned an invalid host key")

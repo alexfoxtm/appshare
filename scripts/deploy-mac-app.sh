@@ -18,27 +18,38 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
-if [[ -z "$app" ]]; then app="$("$here/build-mac-app.sh")"; fi
+build_dir=
+lock=
+discard=1
+cleanup() {
+    if [[ -n "$lock" ]]; then
+        if [[ "$discard" == 1 ]]; then
+            rm -rf "$lock/AppShare.app"
+            rmdir "$lock"
+        else
+            printf 'AppShare Mac deploy: preserved the deployment copy in %s\n' "$lock" >&2
+        fi
+    fi
+    if [[ -n "$build_dir" ]]; then rm -rf "$build_dir"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ -z "$app" ]]; then
+    app="$("$here/build-mac-app.sh")"
+    if [[ "$app" == "$HOME/orca/tmp"/appshare-mac-build.??????/AppShare.app ]]; then
+        build_dir="${app%/AppShare.app}"
+    fi
+fi
 "$here/check-mac-signature.sh" "$app"
 
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd -P)"
 installed="$dest/AppShare.app"
-lock="$dest/.AppShare-deploy"
-mkdir "$lock" || fail "Could not lock $dest for deployment."
+lock_path="$dest/.AppShare-deploy"
+mkdir "$lock_path" || fail "Could not lock $dest for deployment."
+lock="$lock_path"
 staged="$lock/AppShare.app"
-discard=1
-cleanup() {
-    if [[ "$discard" == 1 ]]; then
-        rm -rf "$staged"
-        rmdir "$lock"
-    else
-        printf 'AppShare Mac deploy: preserved the deployment copy in %s\n' "$lock" >&2
-    fi
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 [[ ! -L "$installed" && ( ! -e "$installed" || -d "$installed" ) ]] ||
     fail "Expected a bundle directory or an unused path at $installed."
 
@@ -49,28 +60,36 @@ if [[ "$quit" == 1 ]]; then
     # Select only the running app at the destination; it may still have the old ad hoc signature.
     /usr/bin/osascript -l JavaScript - "$mac_bundle_id" "$installed" <<'JXA'
 ObjC.import('AppKit')
+ObjC.bindFunction('getpgid', ['int', ['int']])
+// Read process liveness from the kernel. AppKit's terminated flag needs a run loop to update.
+function isAlive(pid) {
+    return $.getpgid(pid) >= 0
+}
 function run(argv) {
     const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier($(argv[0]))
     const matches = []
     for (let i = 0; i < apps.count; i++) {
         const app = apps.objectAtIndex(i)
-        if (app.terminated || !app.bundleURL) continue
+        const pid = app.processIdentifier
+        if (pid <= 0 || !isAlive(pid) || !app.bundleURL) continue
         if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) === argv[1]) {
-            matches.push(app)
+            matches.push({app, pid})
             app.terminate
         }
     }
     function waitForExit(seconds) {
         const deadline = Date.now() + seconds * 1000
-        while (matches.some(app => !app.terminated)) {
+        while (matches.some(({pid}) => isAlive(pid))) {
             if (Date.now() >= deadline) return false
             delay(0.2)
         }
         return true
     }
     if (!waitForExit(10)) {
-        for (const app of matches) {
-            if (!app.terminated) app.forceTerminate
+        for (const {app, pid} of matches) {
+            if (!isAlive(pid)) continue
+            const current = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
+            if (current && current.isEqual(app)) current.forceTerminate
         }
         if (!waitForExit(5)) throw Error('AppShare did not quit after force termination.')
     }
