@@ -734,6 +734,7 @@ struct StreamScreen: View {
             menusClosed()
         }
         .onChange(of: client.active) { _, source in
+            overlay.view?.cancelHold()
             if client.scopedWindowSwitch != nil, menusOpen {
                 keyboardAfterMenus = false
                 menusClosed()
@@ -1102,7 +1103,7 @@ struct StreamScreen: View {
             // `-SillSettingsCloseAt <s>`: closed again s seconds in, as Done does (the clipboard's chip
             // waiting under it, then showing: docs/clipboard-plan.md).
             let closeAt = defaults.double(forKey: "SillSettingsCloseAt")
-            if closeAt > 1.5 { after(closeAt) { print("harness: the Settings panel closed"); setSettings(false) } }
+            if closeAt > 1.5 { after(closeAt) { print("harness: the Settings panel closed"); closeSettings(.harness) } }
         }
         if defaults.bool(forKey: "SillScaleOpen") {
             after(1.5) {
@@ -1347,7 +1348,7 @@ struct StreamScreen: View {
     }
 
     private func putAwayForOverlay() {
-        setSettings(false, restoreKeyboard: false)
+        closeSettings(.overlay)
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
         windowMenu = nil
         scaleOpen = false
@@ -1360,39 +1361,49 @@ struct StreamScreen: View {
         PhonePortraitLayout.largerPicture(switchOn: largerPicture, streaming: .init(client.active))
     }
 
-    /// Opens or closes the Settings panel. Opening puts the drawer, the traffic lights and the Aa
-    /// ruler away and takes the keyboard down: with the overlay not first responder no hardware
-    /// key reaches the Mac, and Esc (or ⌘.) reaches the panel's Done instead. Closing (Done, a tap
-    /// outside, the Settings button, Esc, the VoiceOver escape gesture) puts the keyboard back if
-    /// the panel took it down; the Apps and Keyboard buttons close it with `restoreKeyboard: false`
-    /// because they decide about the keyboard themselves. While it is open the arrangement keeps the
-    /// Larger Picture it opened with (`largerPictureHeld`); a change of the switch, or of what
-    /// streams, applies as it closes.
     private func setSettings(_ open: Bool, restoreKeyboard: Bool = true) {
-        guard open != settingsOpen else { return }
-        if open {
-            withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
-            windowMenu = nil
-            scaleOpen = false
-            keyboardBeforeSettings = keyboardShown
-            overlay.setKeyboard(shown: false)
+        guard open else {
+            closeSettings(restoreKeyboard ? .done : .bar)
+            return
         }
-        let motion: Animation = reduceMotion ? .easeOut(duration: 0.2)
-            : open ? .spring(duration: SettingsPane.openSeconds, bounce: 0) : .easeInOut(duration: SettingsPane.closeSeconds)
+        guard !settingsOpen else { return }
+        withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
+        windowMenu = nil
+        scaleOpen = false
+        keyboardBeforeSettings = keyboardShown
+        overlay.view?.cancelHold()
+        overlay.setKeyboard(shown: false)
+        let motion: Animation = reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: SettingsPane.openSeconds, bounce: 0)
         withAnimation(motion) {
-            settingsOpen = open
-            // Larger Picture keeps the arrangement the panel opened with while it is open, so the
-            // panel never moves under the finger: a change of the switch, or of what streams,
-            // applies as the panel goes.
-            largerPictureHeld = open ? largerPictureNow : nil
+            settingsOpen = true
+            largerPictureHeld = largerPictureNow
+        }
+    }
+
+    private func closeSettings(_ reason: SettingsPane.Close) {
+        guard settingsOpen else { return }
+        let motion: Animation = reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: SettingsPane.closeSeconds)
+        withAnimation(motion) {
+            settingsOpen = false
+            largerPictureHeld = nil
         } completion: {
-            if !open && restoreKeyboard && !settingsOpen && !overlayShown {
+            if reason.backToStream && !settingsOpen && !overlayShown {
                 AccessibilityNotification.ScreenChanged().post()
             }
         }
-        if !open {
-            if restoreKeyboard, keyboardBeforeSettings { overlay.setKeyboard(shown: true) }
-            keyboardBeforeSettings = false
+        if reason.backToStream && keyboardBeforeSettings { overlay.setKeyboard(shown: true) }
+        keyboardBeforeSettings = false
+    }
+
+    private func afterSettings(_ reason: SettingsPane.Close, perform: @escaping @MainActor () -> Void) {
+        closeSettings(reason)
+        let session = client.connectedAt
+        Task { @MainActor in
+            if reason.waitsForClose {
+                try? await Task.sleep(for: .seconds(reduceMotion ? 0.2 : SettingsPane.closeSeconds))
+            }
+            guard !Task.isCancelled, sameSession(session), !settingsOpen, !overlayShown else { return }
+            perform()
         }
     }
 
@@ -1577,13 +1588,7 @@ struct StreamScreen: View {
     /// controls if it was up before the panel), then the interface hides.
     private func hideFromSettings() {
         let keyboard = keyboardBeforeSettings
-        setSettings(false, restoreKeyboard: false)
-        let mark = client.connectedAt
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(SettingsPane.closeSeconds))
-            guard sameSession(mark), !settingsOpen, !overlayShown else { return }
-            hideChrome(by: "Settings › Full Screen", keyboardWasUp: keyboard)
-        }
+        afterSettings(.fullScreen) { hideChrome(by: "Settings › Full Screen", keyboardWasUp: keyboard) }
     }
 
     /// The hint: on, then faded after `hintSeconds` (DEBUG `-SillFullScreenHint hold` keeps it).
@@ -1982,12 +1987,8 @@ struct StreamScreen: View {
     /// at its end, if it was up before the panel opened), then every step of the layout on screen.
     private func takeTour() {
         let keyboard = keyboardBeforeSettings
-        setSettings(false, restoreKeyboard: false)
         tourLog("Take the Tour")
-        let mark = client.connectedAt
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(SettingsPane.closeSeconds))
-            guard sameSession(mark), !settingsOpen, !overlayShown else { return }
+        afterSettings(.tour) {
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver), keyboardAfter: keyboard)
         }
     }

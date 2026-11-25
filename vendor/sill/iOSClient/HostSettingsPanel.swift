@@ -922,7 +922,7 @@ struct HostSettingsPanel: View {
             }
             Footnote(text: Self.largerPictureFooter)
         }
-        if PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+        if !client.hostScopedWindow, PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
             Rows {
                 Toggle(isOn: $arrowKeys) {
                     Text(PhoneKeyRow.Copy.title).foregroundStyle(Palette.text)
@@ -931,7 +931,7 @@ struct HostSettingsPanel: View {
             }
             Footnote(text: PhoneKeyRow.Copy.footnote)
         }
-        if PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+        if !client.hostScopedWindow, PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
             Rows {
                 Toggle(isOn: $hideThumbnailsWhileTyping) {
                     Text(PhoneKeyboardLift.Copy.title)

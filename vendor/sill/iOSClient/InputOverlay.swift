@@ -367,7 +367,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let point = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            guard !strokes.silent else { return }
+            guard !strokes.silent, keyboardProxy?.policy.takers.isEmpty != false else { return }
             if scopedWindow || !TouchHold.enabled {
                 secondaryClick(at: point)
                 return
@@ -382,6 +382,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         default: break
         }
     }
+
+    func cancelHold() { sendHeld(hold.cancelled()) }
 
     private func sendHeld(_ events: [TouchHold.Send]) {
         for event in events {
@@ -676,7 +678,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// than `chordTravel`. Nothing else of the stroke goes out but its gesture, and a picture its first
     /// two fingers had pinched goes back to how the stroke found it (StreamZoom.Stroke).
     private func strokeSilenced() {
-        sendHeld(hold.cancelled())
+        cancelHold()
         lastPanTranslation = .zero
         fingerScroll = false
         defer {
@@ -713,7 +715,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { dividerPan.stop(); sendHeld(hold.cancelled()) }
+        if window == nil { dividerPan.stop(); cancelHold() }
         if window == nil { momentum.stop(); releaseForwardedKeys(); commitComposition("left its window"); pencilTouching = false }
         // A session's start, a rotation's other layout, a reconnect's new screen: the proxy takes the
         // keyboard for a hardware keyboard (on the next turn, once this view is settled in the window).
@@ -1665,6 +1667,7 @@ final class InputOverlayProxy {
     func update(attached: Bool) { change(attached ? "a keyboard attached" : "the keyboard went") { $0.keyboard(attached: attached) } }
     /// What is open over the stream that takes the keyboard (StreamScreen).
     func update(takers: Set<HardwareKeyboardPolicy.Taker>) {
+        if !takers.isEmpty { view?.cancelHold() }
         change(takers.isEmpty ? "nothing open" : takers.map(\.rawValue).sorted().joined(separator: ", ") + " open") { $0.takers(takers) }
     }
     /// Something that may move the Mac's caret is going to the Mac, from anywhere on the stream screen
