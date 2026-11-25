@@ -334,9 +334,9 @@ door.newConnectionHandler = { c in
     c.start(queue: server.queue)
 }
 if stoppedCatalog {
-    // An earlier stream left its format cached. There is no capture to supply a new keyframe.
-    server.broadcast(StreamMessage(kind: .parameterSets, timestamp: Date().timeIntervalSince1970,
-                                   isKeyframe: true, payload: psPayload))
+    // Stop as the coordinator does, clearing the old format before going idle.
+    server.setStreaming(true)
+    server.resetForNewStream()
     server.setStreaming(false)
 } else if !idleConnect {
     server.setStreaming(true)

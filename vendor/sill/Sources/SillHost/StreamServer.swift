@@ -1179,9 +1179,8 @@ final class StreamServer {
             if streaming {
                 scheduleCatalogRelease(for: client)
             } else {
-                // A stopped stream has no first picture coming. An initial picker gets its grace
-                // from the window list instead, with a fallback if the catalog supplies no list.
-                scheduleIdleCatalog(for: client, at: .now() + (lastParameterSets == nil ? 5.5 : 1.5), waitingForList: true)
+                // The picker gets its grace from the window list, with a fallback if no list arrives.
+                scheduleIdleCatalog(for: client, at: .now() + 5.5, waitingForList: true)
             }
         }
         receiveLoop(client)
@@ -2380,9 +2379,8 @@ final class StreamServer {
         if kind == .windowList, client.deferredCatalog != nil, !streaming, client.idleCatalogListSentAt == nil {
             let sentAt = DispatchTime.now()
             client.idleCatalogListSentAt = sentAt
-            let stopped = lastParameterSets != nil
             scheduleMeasuredIdleCatalog(for: client)
-            scheduleIdleCatalog(for: client, at: sentAt + (stopped ? 1.5 : 4.5))
+            scheduleIdleCatalog(for: client, at: sentAt + 4.5)
         }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             guard catalogFits(data, for: client) else { return }
