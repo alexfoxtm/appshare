@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -35,64 +36,148 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
     private val main = Handler(Looper.getMainLooper())
     private val found = LinkedHashMap<String, FoundMac>()
     private val pending = ArrayDeque<NsdServiceInfo>()
+    private val announced = HashMap<String, NsdServiceInfo>()
+    private val retriedResolves = HashSet<String>()
     private var resolving = false
+    private var wanted = false
+    private var startedAt = 0L
+    private var failures = 0
+    private val retryBrowser = Runnable { if (wanted) browse() }
     private var listener: NsdManager.DiscoveryListener? = null
-    private val infoCallbacks = HashMap<String, Any>()
+    private val infoCallbacks = HashMap<String, NsdManager.ServiceInfoCallback>()
     private val executor = Executors.newSingleThreadExecutor()
 
     var failed: String? = null
         private set
 
     fun start() {
-        if (listener != null) return
-        failed = null
-        val l = object : NsdManager.DiscoveryListener {
+        if (wanted) return
+        wanted = true
+        failures = 0
+        browse()
+    }
+
+    private fun browse() {
+        val browser = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
-                main.post { failed = "Couldn't look for Macs (error $errorCode)."; listener = null; publish() }
+                main.post { browserFailed(this, "Couldn't look for Macs (error $errorCode).") }
             }
-            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
-            override fun onDiscoveryStarted(serviceType: String?) {}
-            override fun onDiscoveryStopped(serviceType: String?) {}
-            override fun onServiceFound(info: NsdServiceInfo) { main.post { resolve(info) } }
+
+            override fun onDiscoveryStopped(serviceType: String?) {
+                main.post { browserFailed(this, "Nearby Mac search stopped.") }
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+
+            override fun onDiscoveryStarted(serviceType: String?) {
+                main.post {
+                    if (listener === this && failed != null) {
+                        failed = null
+                        publish()
+                    }
+                }
+            }
+
+            override fun onServiceFound(info: NsdServiceInfo) {
+                main.post {
+                    if (listener !== this || announced.containsKey(info.serviceName)) return@post
+                    announced[info.serviceName] = info
+                    resolve(info)
+                }
+            }
+
             override fun onServiceLost(info: NsdServiceInfo) {
                 main.post {
+                    if (listener !== this) return@post
+                    announced.remove(info.serviceName)
+                    pending.removeAll { it.serviceName == info.serviceName }
+                    retriedResolves.remove(info.serviceName)
                     found.remove(info.serviceName)
                     unregisterInfo(info.serviceName)
                     publish()
                 }
             }
         }
-        listener = l
-        nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l)
+        listener = browser
+        startedAt = SystemClock.elapsedRealtime()
+        try {
+            nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, browser)
+        } catch (_: RuntimeException) {
+            browserFailed(browser, "Couldn't look for Macs.")
+        }
+    }
+
+    private fun browserFailed(browser: NsdManager.DiscoveryListener, message: String) {
+        if (!wanted || listener !== browser) return
+        failures = DiscoveryRetry.nextFailure(failures, SystemClock.elapsedRealtime() - startedAt)
+        failed = message
+        retireBrowser()
+        main.postDelayed(retryBrowser, DiscoveryRetry.delay(failures))
+        publish()
     }
 
     fun stop() {
-        listener?.let { try { nsd.stopServiceDiscovery(it) } catch (_: Exception) {} }
-        listener = null
-        for (name in infoCallbacks.keys.toList()) unregisterInfo(name)
-        pending.clear()
-        resolving = false
-        found.clear()
+        wanted = false
+        main.removeCallbacks(retryBrowser)
+        retireBrowser()
+        failed = null
     }
 
-    /** Looks again: what was found is forgotten and every service resolved afresh. */
-    fun restart() { stop(); publish(); start() }
+    private fun retireBrowser() {
+        val browser = listener
+        listener = null
+        announced.clear()
+        retriedResolves.clear()
+        pending.clear()
+        found.clear()
+        if (browser != null) {
+            try { nsd.stopServiceDiscovery(browser) } catch (_: RuntimeException) {}
+        }
+        for (name in infoCallbacks.keys.toList()) unregisterInfo(name)
+    }
+
+    /** An explicit search retires callbacks from the old browser and resolves every service afresh. */
+    fun restart() {
+        stop()
+        publish()
+        start()
+    }
 
     private fun resolve(info: NsdServiceInfo) {
+        val name = info.serviceName
         if (Build.VERSION.SDK_INT >= 34) {
-            if (infoCallbacks.containsKey(info.serviceName)) return
             val cb = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    main.post { infoCallbacks.remove(info.serviceName) }
+                    main.post {
+                        if (infoCallbacks[name] === this) {
+                            infoCallbacks.remove(name)
+                            announced.remove(name)
+                        }
+                    }
                 }
-                override fun onServiceUpdated(updated: NsdServiceInfo) { main.post { record(updated) } }
-                override fun onServiceLost() { main.post { found.remove(info.serviceName); publish() } }
+
+                override fun onServiceUpdated(updated: NsdServiceInfo) {
+                    main.post { if (infoCallbacks[name] === this) record(updated) }
+                }
+
+                override fun onServiceLost() {
+                    main.post {
+                        if (infoCallbacks[name] === this) {
+                            found.remove(name)
+                            publish()
+                        }
+                    }
+                }
+
                 override fun onServiceInfoCallbackUnregistered() {}
             }
-            infoCallbacks[info.serviceName] = cb
-            try { nsd.registerServiceInfoCallback(info, executor, cb) } catch (e: Exception) {
-                infoCallbacks.remove(info.serviceName)
-                Log.w(TAG, "resolve ${info.serviceName}: $e")
+            infoCallbacks[name] = cb
+            try {
+                nsd.registerServiceInfoCallback(info, executor, cb)
+            } catch (_: RuntimeException) {
+                infoCallbacks.remove(name)
+                announced.remove(name)
+                Log.w(TAG, "Couldn't register nearby Mac service callback")
             }
         } else {
             pending.addLast(info)
@@ -102,29 +187,53 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
 
     private fun unregisterInfo(name: String) {
         if (Build.VERSION.SDK_INT >= 34) {
-            val cb = infoCallbacks.remove(name) as? NsdManager.ServiceInfoCallback ?: return
-            try { nsd.unregisterServiceInfoCallback(cb) } catch (_: Exception) {}
+            val cb = infoCallbacks.remove(name) ?: return
+            try { nsd.unregisterServiceInfoCallback(cb) } catch (_: RuntimeException) {}
         }
     }
 
-    // Before Android 14, one resolve at a time (a second fails with FAILURE_ALREADY_ACTIVE).
+    // Older Android versions give NSD one resolve slot. Retiring the browser leaves that slot
+    // occupied until its callback runs, but the result can only reach the browser that asked.
     @Suppress("DEPRECATION")
     private fun next() {
         if (resolving) return
+        val browser = listener ?: return
         val info = pending.removeFirstOrNull() ?: return
+        val name = info.serviceName
         resolving = true
-        nsd.resolveService(info, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
-                main.post { resolving = false; next() }
-            }
-            override fun onServiceResolved(resolved: NsdServiceInfo) {
-                main.post { record(resolved); resolving = false; next() }
-            }
-        })
+        fun current() = listener === browser && announced[name] === info
+        try {
+            nsd.resolveService(info, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                    main.post {
+                        resolving = false
+                        if (current()) {
+                            if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && retriedResolves.add(name)) {
+                                main.postDelayed({ if (current()) resolve(info) }, 250)
+                            } else {
+                                announced.remove(name)
+                            }
+                        }
+                        next()
+                    }
+                }
+
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    main.post {
+                        resolving = false
+                        if (current()) record(resolved)
+                        next()
+                    }
+                }
+            })
+        } catch (_: RuntimeException) {
+            resolving = false
+            announced.remove(name)
+            main.post { next() }
+        }
     }
 
     private fun record(info: NsdServiceInfo) {
-        if (listener == null) return      // a resolve that finished after stop()
         val address = address(info) ?: return
         if (info.port <= 0) return
         val txt = info.attributes ?: emptyMap()
