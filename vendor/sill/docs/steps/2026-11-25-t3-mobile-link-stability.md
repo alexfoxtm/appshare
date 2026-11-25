@@ -189,3 +189,156 @@ build passed for arm64 and x86_64. Android's offline unit tests passed
 157 protocol and 36 app tests. The harness executables linked no screen or
 video frameworks and used the synthetic loopback test environment.
 `CLAUDE.md` remains 7,214 bytes.
+
+## Round 3 review fixes
+
+Saffsanity/sill#432 was pinned at `28c16f17`. The branch retains the
+original ports and adds the review fixes in new commits on `32c68f91`.
+
+| Finding | Fix |
+| --- | --- |
+| H1 | `cb95e302` replays move messages through the normal receive path, confirms the new offer, and counts only post-offer bytes on the replacement socket. |
+| H2 | `cb95e302`, `ce6ae574`, `8dd5f253` accept slow startup and recovery keyframes, request kind 44 after a persistent wait, preserve encode timestamps in host credit, and give a progressing indivisible keyframe its own bounded allowance. |
+| H3 | `ce6ae574` spaces credit recovery beside an active, healthy Home viewer. Scoped recovery checks the current recipient and skips the shared-viewer throttle. |
+| H4 | `ce6ae574`, `b68627be` fall back after three seconds without confirmation plus at most one sweep interval, use unacknowledged video age for eviction, and defer bulk until the picture is queued and recovery is clear. |
+| M1 | `9c3e1ff7` locks bitrate access and applies any intervening bitrate update before a replacement encoder is published. |
+| M2 | `af36ddfb`, `cba3cc64` give discovered Wi-Fi routes four seconds when embedded fallback is ready, prefer Home on reconnect, and preserve fallback and backoff on resume. The first retry can use the last verified LAN address while discovery restarts. |
+| M3 | `ce6ae574` estimates baseline RTT from the rolling 20-second minimum. |
+| M4 | `9c3e1ff7` updates bitrate-only rungs in place. `ce6ae574` and `b68627be` clear the per-second stream counters. |
+| L1 | `ce6ae574`, `9c3e1ff7` defer away thumbnails with icons and app lists, honor a normal RTT probe as soon as it resolves, allow the first keyframe before confirmation on known fast paths, and schedule non-credit bitrate recovery after a Compact start. |
+| L2 | `9c3e1ff7` stops a capture that finished starting after its share paused and cleared its epoch. |
+| L3 | `9c3e1ff7` uses the configured bitrate in menu status and logs `share.stop reason=terminal.preflight` on refusal. |
+| L4 | `cb95e302`, `ce6ae574`, `af36ddfb`, `7d5d308d`, `ed6bbb5a` cover the reader clock, Android byte credit and TLS budget, host move and timeout, and use realistic keyframes and paired Home in qualification. |
+| N1 | `af36ddfb` clamps both retry jitter inputs. |
+| N2 | This step records the upstream pin without rewriting the branch. |
+
+The host credit check opens two paired Home fixture sockets. The replacement
+buffers the offer and post-offer catalog, then acknowledges the exact
+cumulative bytes and receives dependent frames before the fallback deadline.
+A second check withholds confirmation and verifies legacy video resumes.
+The Swift pacing check verifies the offset after replay and after live reads,
+partial keyframe ACK progress, and RTT baseline expiry. The Android suite
+drives the actual session reader over a synthetic byte stream and tests the TLS
+budget against a silent loopback listener.
+
+### Round 3 qualification
+
+All cases used synthetic hosts and a loopback relay. The `lan` case used
+paired Home TLS. Base and R1 offered fixed 562.5 KB keys. R2 ran its own
+host, old receiver age filter and original target changes with the new
+keyframe floor. R3 used the fixed receiver and host pacing. At Compact
+the floor was 50 KB at 1280×720. It scaled with the square root of the
+capture area on higher rungs.
+
+Thin-link stats begin ten seconds after the first keyframe. Switch FPS and
+goodput are measured after recovery. Other rows begin five seconds after
+connect. Gap is the largest interval between presented frames and includes
+the induced background or switch break. Goodput includes control and catalog.
+
+| Profile | Build | First key s | FPS | Age p50 ms | Age p95 ms | RTT p50 ms | Longest gap s | Keys/min | Switch s | Mbit/s | Resume max ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lan-1 | Base | 0.41 | 60.03 | 0.76 | 1.14 | 0.87 | 0.04 | 15.41 | – | 15.63 | – |
+| lan-1 | R1 | 0.43 | 60.09 | 0.47 | 1.15 | 0.57 | 0.04 | 13.70 | – | 15.52 | – |
+| lan-1 | R2 | 0.42 | 60.06 | 0.31 | 0.42 | 0.37 | 0.05 | 13.69 | – | 15.05 | – |
+| lan-1 | R3 | 0.43 | 60.09 | 0.35 | 0.49 | 0.42 | 0.06 | 13.69 | – | 15.05 | – |
+| 5g-ok-1 | Base | 0.72 | 60.29 | 122.58 | 278.83 | 157.13 | 0.32 | 13.69 | – | 15.57 | – |
+| 5g-ok-1 | R1 | 0.61 | 60.11 | 123.00 | 272.10 | 162.92 | 0.32 | 13.68 | – | 15.52 | – |
+| 5g-ok-1 | R2 | 1.10 | 56.17 | 123.31 | 311.39 | 165.41 | 0.45 | 23.96 | – | 14.86 | – |
+| 5g-ok-1 | R3 | 0.64 | 54.94 | 123.56 | 321.68 | 159.01 | 0.47 | 25.66 | – | 14.71 | – |
+| 5g-poor-1 | Base | 2.38 | 10.30 | 3513.02 | 3895.05 | 3289.10 | 1.16 | 34.70 | – | 4.96 | – |
+| 5g-poor-1 | R1 | 1.49 | 11.25 | 2507.51 | 2891.72 | 2310.07 | 1.15 | 31.50 | – | 4.96 | – |
+| 5g-poor-1 | R2 | 1.33 | 12.96 | 121.72 | 381.14 | 244.79 | 0.75 | 27.30 | – | 0.37 | – |
+| 5g-poor-1 | R3 | 1.25 | 14.96 | 129.41 | 379.91 | 249.31 | 0.84 | 25.13 | – | 0.41 | – |
+| 5g-poor-2 | Base | 2.40 | 10.41 | 3572.97 | 4026.88 | 3322.23 | 1.12 | 33.83 | – | 4.99 | – |
+| 5g-poor-2 | R1 | 1.41 | 11.36 | 2476.51 | 2867.02 | 2245.80 | 1.17 | 31.51 | – | 4.98 | – |
+| 5g-poor-2 | R2 | 1.33 | 11.75 | 122.68 | 389.22 | 244.93 | 0.83 | 35.91 | – | 0.43 | – |
+| 5g-poor-2 | R3 | 1.08 | 13.21 | 115.72 | 365.80 | 231.49 | 0.70 | 20.69 | – | 0.35 | – |
+| 5g-poor-3 | Base | 2.43 | 10.41 | 3568.53 | 4041.50 | 3328.44 | 1.17 | 33.78 | – | 4.98 | – |
+| 5g-poor-3 | R1 | 1.51 | 11.64 | 2546.21 | 2917.12 | 2334.43 | 1.24 | 29.68 | – | 4.98 | – |
+| 5g-poor-3 | R2 | 1.31 | 9.86 | 124.52 | 423.23 | 236.29 | 0.76 | 52.25 | – | 0.50 | – |
+| 5g-poor-3 | R3 | 1.35 | 14.29 | 125.00 | 377.23 | 249.84 | 0.63 | 27.16 | – | 0.44 | – |
+| bad-1 | Base | 5.50 | 4.04 | 9040.69 | 10041.07 | 8121.44 | 2.73 | 12.27 | – | 1.98 | – |
+| bad-1 | R1 | 3.20 | 3.65 | 9096.74 | 10174.91 | 8366.63 | 2.91 | 12.24 | – | 1.98 | – |
+| bad-1 | R2 | 1.88 | 13.96 | 403.13 | 646.91 | 552.61 | 1.26 | 23.57 | – | 0.47 | – |
+| bad-1 | R3 | 1.77 | 15.82 | 415.68 | 627.61 | 575.61 | 1.01 | 17.06 | – | 0.48 | – |
+| bad-2 | Base | 5.31 | 4.17 | 9028.60 | 10002.26 | 8219.60 | 2.90 | 12.15 | – | 2.01 | – |
+| bad-2 | R1 | 3.46 | 3.58 | 9198.08 | 10165.49 | 8337.13 | 2.94 | 13.52 | – | 1.98 | – |
+| bad-2 | R2 | 2.04 | 14.11 | 386.88 | 608.53 | 574.02 | 1.36 | 23.58 | – | 0.46 | – |
+| bad-2 | R3 | 1.76 | 13.14 | 348.00 | 608.18 | 549.48 | 1.06 | 21.27 | – | 0.44 | – |
+| bad-3 | Base | 5.41 | 3.46 | 9204.13 | 10290.95 | 8579.59 | 2.73 | 13.45 | – | 2.00 | – |
+| bad-3 | R1 | 3.34 | 3.62 | 8992.00 | 10069.28 | 8235.96 | 2.74 | 12.28 | – | 1.98 | – |
+| bad-3 | R2 | 1.92 | 15.32 | 401.03 | 650.00 | 597.55 | 1.40 | 21.44 | – | 0.49 | – |
+| bad-3 | R3 | 1.68 | 15.21 | 421.53 | 660.79 | 587.60 | 1.08 | 23.42 | – | 0.49 | – |
+| bg-1 | Base | 0.69 | 41.07 | 128.64 | 13996.47 | 160.28 | 15.03 | 11.98 | – | 10.84 | 15123.80 |
+| bg-1 | R1 | 0.64 | 40.27 | 128.85 | 13831.30 | 163.19 | 15.00 | 11.98 | – | 10.64 | 15092.82 |
+| bg-1 | R2 | 1.13 | 37.87 | 73.26 | 222.60 | 106.11 | 15.57 | 13.32 | – | 5.99 | 224.77 |
+| bg-1 | R3 | 0.64 | 19.67 | 86.24 | 257.08 | 91.32 | 15.41 | 12.01 | – | 3.57 | 257.08 |
+| switch-1 | Base | 0.68 | 61.33 | 124.62 | 370.46 | 170.17 | 9.85 | 15.59 | 9.76 | 15.72 | – |
+| switch-1 | R1 | 0.63 | 61.73 | 125.57 | 358.68 | 151.93 | 9.52 | 15.31 | 9.51 | 15.80 | – |
+| switch-1 | R2 | 1.12 | 57.57 | 124.53 | 295.27 | 169.16 | 10.46 | 20.15 | 10.45 | 15.00 | – |
+| switch-1 | R3 | 0.64 | 56.13 | 51.80 | 148.81 | 101.63 | 9.63 | 34.50 | 9.62 | 5.94 | – |
+| switch-1s-1 | Base | 0.69 | 61.47 | 126.58 | 355.58 | 158.08 | 7.82 | 17.27 | 7.74 | 15.88 | – |
+| switch-1s-1 | R1 | 0.61 | 61.41 | 129.11 | 347.22 | 162.71 | 7.71 | 17.03 | 7.69 | 15.87 | – |
+| switch-1s-1 | R2 | 1.13 | 34.18 | 55.86 | 274.37 | 92.68 | 7.73 | 17.25 | 7.72 | 5.42 | – |
+| switch-1s-1 | R3 | 0.65 | 54.59 | 121.97 | 295.97 | 157.43 | 7.52 | 30.24 | 7.50 | 14.68 | – |
+
+Matrix receipts under `.build/pacing/`
+
+- Base `round3/runs/20261125-105400/summary.txt`
+- R1 `round3-r1/runs/20261125-105510/summary.txt`
+- R2 `round3-r2/runs/20261125-110407/summary.txt`
+- R3 `round3-tip/runs/20261125-110132/summary.txt`
+
+All three 5g-poor seeds passed their age and fps gates. All three bad seeds
+got their first picture within 1.77 s at 13.14–15.82 fps. They presented
+17.06–23.42 keyframes per minute and never went more than 1.08 s between
+pictures. On the separate 0.3 Mbit/s fixture, the 50 KB first keyframe
+arrived at 2.66 s and was 1.52 s old. It was presented. That 18-second run
+presented six keyframes. At that rate a 120 KB keyframe would require 3.20 s
+of serialization alone, before RTT, negotiation or repair.
+
+The primary 5g-ok run passed startup and median age at 0.64 s and 123.56 ms.
+Its 54.94 fps missed the 55 fps gate by 0.06 fps. A same-seed repeat reached
+55.03 fps at 0.64 s startup and 108.31 ms median age. At the ceiling, a
+562.5 KB keyframe takes 225 ms to serialize on the 20 Mbit/s link before
+loss repair. The primary run stayed on the ceiling and showed a 0.47 s
+maximum frame gap. There is little margin on this seed.
+
+The background run started at 0.64 s and presented a keyframe 0.34 s after
+reading resumed. The maximum age after resume was 257.08 ms. This case
+suspends reads for 15 s without sending a background Goodbye.
+
+The default-wait switch reached 56.13 fps after recovery. Its 9.62 s
+recovery missed the 9.50 s gate by 0.12 s. About 6.22 s went to receive
+silence detection on a 250 ms poll, 3.12 s went to the wait and reconnect,
+and 0.27 s went from connection ready to the first picture. A same-seed
+repeat took 9.42 s at 55.00 fps. The 1 s variant took 7.50 s at 54.59 fps.
+The reference fixture uses a 6 s receive-silence floor. The physical
+Galaxy embedded route uses a 16 s base floor.
+
+### Verification and device qualification
+
+- `Tests/checks/run-all.sh` passed all 104 suites in six disjoint shards
+  on the reviewed change. The updated compatibility check has 172
+  assertions and the pacing check has 54.
+- `swift build -c release` passed. The unsigned Release iPad simulator
+  target built for arm64 and x86_64.
+- Android offline Gradle reported 159 protocol and 36 app tests with zero
+  failures. Two opt-in live protocol fixtures returned early because no
+  live test host was set.
+- `Scripts/pacing/credit-check.py` reported two passing loopback scenarios.
+  The harness executables linked no video or screen-capture frameworks.
+  `CLAUDE.md` is 7,214 bytes.
+
+Measure real keyframe sizes, first-picture latency, delivered fps, frame
+age, audio continuity and switch recovery on both viewers. The Galaxy
+needs direct and relayed AppShare Network trials, a slow home handshake
+under mDNS, reconnect while discovery repopulates, and foreground resume
+after Wi-Fi loss. Measure loss detection separately from retry and TLS.
+
+On iPad, turn Wi-Fi into a cable move during live video and audio, then
+move back to Wi-Fi. Check that the new socket confirms kind 208, cumulative
+offsets catch up, and picture, sound and catalog continue. Repeat on a still
+window. Exercise background during a capture restart and check that the
+Mac capture indicator goes out. The Activity Monitor stop cause from prior
+rounds still needs capture and connection logs correlated with `share.stop`.
