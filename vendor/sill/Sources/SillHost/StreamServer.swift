@@ -1522,7 +1522,7 @@ final class StreamServer {
                                                 carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale)
                     client.awayVideo = quality
                     if let target {
-                        credit.measuredBitrate = nil
+                        credit.resetThroughputEstimate()
                         onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
                     }
                 }

@@ -243,6 +243,11 @@ struct ViewerCredit {
         }
     }
 
+    mutating func resetThroughputEstimate() {
+        measuredBitrate = nil
+        congestedSeconds = 0
+    }
+
     mutating func acknowledge(_ offset: UInt64, now: TimeInterval) -> Bool {
         guard offset >= acknowledged, offset <= sent else { return false }
         if !confirmed {

@@ -147,4 +147,12 @@ _ = resuming.acknowledge(60_000, now: 3)
 check(resuming.staleVideo(now: 3) && resuming.shouldSample(backgroundPaused: false),
       "ongoing delivery trains the ladder even with old video still in flight")
 
+var changedRung = ViewerCredit(now: 0, away: true)
+changedRung.observeThroughput(carried: 4_000_000, offered: 60, withheld: 30)
+changedRung.resetThroughputEstimate()
+changedRung.observeThroughput(carried: 1_000_000, offered: 60, withheld: 30)
+check(changedRung.measuredBitrate == nil, "the first pressure second on a new rung cannot carry over the old streak")
+changedRung.observeThroughput(carried: 2_000_000, offered: 60, withheld: 30)
+check(changedRung.measuredBitrate == 2_000_000, "the new rung's estimate uses its own two pressure samples")
+
 print("\(passed) frame-pacing checks passed")
