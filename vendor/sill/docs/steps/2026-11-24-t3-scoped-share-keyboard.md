@@ -106,3 +106,39 @@ remain to be verified.
 - The Release iPad simulator build passed for arm64 and x86_64 using
   task-local DerivedData and `CODE_SIGNING_ALLOWED=NO`.
 - `git diff --check` passed, and the production diff adds no payload logging.
+
+## Round 3: review fixes
+
+Every press checks the layout, focus, modifiers and applicable Secure Event
+Input gates before key-down. Once the host posts a key-down, it sends the
+paired key-up on the same route with cleared flags, even if focus changes.
+
+The host also checks that system-wide Accessibility reports the shared app
+or focused element's process and the same focused element as the scoped AX
+path. A failed or timed-out read refuses the press. Visible on-screen
+windows at the pop-up menu level or higher block posting. The cursor layer
+is excluded. While Secure Event Input is active, both the owner and focused
+element must belong to the shared process. The executable check also
+refuses system authentication agents.
+
+The Galaxy keyboard button cancels an outstanding field tap and opens the
+keyboard immediately when the scoped input is available. Automatic text
+focus allows up to 900 ms from the tap for an inline or field grant. A grant
+that arrives after the grace period can still take over within its original
+lifetime. Secure focus keeps its existing behavior. The iPad already opens the
+focused keyboard without waiting for a pending tap.
+
+### Verification
+
+- `swift build -c release` passed. All 102 checks in `Tests/checks/run-all.sh`
+  passed, including 54 focused-field assertions. A disposable ordinary field
+  took focus before the suite and kept Secure Event Input off for `iterm-input`.
+- The live fixture passed all secure and ordinary delivery checks from Round 2.
+  The idle desktop had two menu-bar windows at level 24 and one cursor window.
+  No windows met the pop-up filter at rest. A context menu added one matching
+  window. A second process's non-activating panel became key while the shared
+  fixture stayed frontmost and kept its app-level AX focus. Both cases emitted
+  zero events.
+- `./gradlew :protocol:test :app:testDebugUnitTest :app:assembleDebug` passed
+  with 156 protocol tests and 32 app tests. The iPad source was inspected for
+  the pending-tap gate. No iPad changes were needed.

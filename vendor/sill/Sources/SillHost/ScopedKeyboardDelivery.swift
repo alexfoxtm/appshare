@@ -19,7 +19,7 @@ enum ScopedKeyboardDelivery {
     static func allowsSecureInput(enabled: Bool, owner: pid_t?, app: pid_t, focused: pid_t,
                                   eligibleOwner: (pid_t) -> Bool) -> Bool {
         guard enabled else { return true }
-        guard let owner, owner > 0, owner == app || owner == focused else { return false }
+        guard let owner, owner > 0, owner == app, focused == app else { return false }
         return eligibleOwner(owner)
     }
 
@@ -42,29 +42,72 @@ enum ScopedKeyboardDelivery {
         guard length > 0 else { return false }
         let executable = String(decoding: path.prefix(Int(length)).prefix(while: { $0 != 0 })
             .map { UInt8(bitPattern: $0) }, as: UTF8.self).split(separator: "/").last?.lowercased()
-        return executable != nil && executable != "securityagent" && executable != "loginwindow"
+        guard let executable else { return false }
+        return eligibleExecutable(executable)
     }
 
-    private static func modifiersClear(ownShift: UInt32?) -> Bool {
+    static func eligibleExecutable(_ executable: String) -> Bool {
+        !["securityagent", "loginwindow", "coreautha", "authorizationhost",
+          "coreservicesuiagent", "authenticationservicesagent"].contains(executable)
+    }
+
+    static func allowsSystemFocus(app: pid_t, focusedPID: pid_t, focused: AXUIElement,
+                                  read: (AXUIElement, String) -> AXUIElement?,
+                                  menuCount: () -> Int? = visibleMenuWindowCount) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        // The bounded reads set a process-wide timeout on the system object. Restore the
+        // host's 50 ms setting used by the popup, divider and wheel paths.
+        defer { AXUIElementSetMessagingTimeout(system, 0.05) }
+        var systemPID: pid_t = 0
+        guard let systemApp = read(system, kAXFocusedApplicationAttribute),
+              AXUIElementGetPid(systemApp, &systemPID) == .success,
+              systemPID == app || systemPID == focusedPID,
+              let systemFocused = read(system, kAXFocusedUIElementAttribute),
+              CFEqual(systemFocused, focused) else { return false }
+        return menuCount() == 0
+    }
+
+    static func visibleMenuWindowCount() -> Int? {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
+        // Native context menus and menu-bar drop-downs use the popup layer. The cursor is also
+        // on screen at a higher layer, including while the desktop is idle.
+        return windows.count { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int else { return false }
+            return layer >= menuLevel && layer != cursorLevel && (window[kCGWindowAlpha as String] as? Double ?? 1) > 0
+        }
+    }
+
+    private static func modifiersClear() -> Bool {
         let prohibited: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn,
                                         .maskShift, .maskAlphaShift]
-        let states: [CGEventSourceStateID] = [.combinedSessionState, .hidSystemState]
-        return states.allSatisfy { state in
-            let held = CGEventSource.flagsState(state).intersection(prohibited)
-            if held.isEmpty { return true }
-            // Quartz reflects our shifted keyDown in both tables. Only its paired keyUp may
-            // clear that flag, provided no physical modifier transition intervened.
-            return held == .maskShift && ownShift == CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged)
-                && !CGEventSource.keyState(state, key: CGKeyCode(kVK_RightShift))
+        return [CGEventSourceStateID.combinedSessionState, .hidSystemState].allSatisfy {
+            CGEventSource.flagsState($0).intersection(prohibited).isEmpty
+        }
+    }
+
+    enum Route: Equatable {
+        case hid, process(pid_t)
+
+        func post(_ event: CGEvent) {
+            switch self {
+            case .hid: event.post(tap: .cghidEventTap)
+            case .process(let pid): event.postToPid(pid)
+            }
         }
     }
 
     /// An incoming navigation press is paired here. Incoming releases cannot post a second event.
-    /// Each edge uses a private source and must pass the caller's live authorization again.
+    /// Authorize each press once. Its release must follow even if the press moves focus.
     static func post(_ input: InputEvent, to pid: pid_t, layoutOnly: Bool,
+                     canPost: () -> Bool = CGPreflightPostEventAccess,
+                     modifiersClear: () -> Bool = modifiersClear,
+                     emit: (Route, CGEvent) -> Void = { $0.post($1) },
                      ready: () -> Bool) -> Result {
         var result = Result()
-        guard ScopedFieldFocus.accepts(input), CGPreflightPostEventAccess(),
+        guard ScopedFieldFocus.accepts(input), canPost(),
               let source = CGEventSource(stateID: .privateState) else { return result }
 
         func press(_ code: CGKeyCode, units: [UInt16] = [], shifted: Bool = false,
@@ -83,19 +126,12 @@ enum ScopedKeyboardDelivery {
                     guard count == units.count, readback == units else { return false }
                 }
             }
-            func deliver(_ event: CGEvent, ownShift: UInt32? = nil) -> Bool {
-                guard layoutCurrent(), ready(), modifiersClear(ownShift: ownShift) else { return false }
-                if unicodeFallback {
-                    guard !IsSecureEventInputEnabled() else { return false }
-                    event.postToPid(pid)
-                } else {
-                    event.post(tap: .cghidEventTap)
-                }
-                return true
-            }
-            let modifierTransitions = shifted
-                ? CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged) : nil
-            return deliver(down) && deliver(up, ownShift: modifierTransitions)
+            guard ready(), layoutCurrent(), modifiersClear(),
+                  !unicodeFallback || !IsSecureEventInputEnabled() else { return false }
+            let route: Route = unicodeFallback ? .process(pid) : .hid
+            emit(route, down)
+            emit(route, up)
+            return true
         }
 
         switch input {

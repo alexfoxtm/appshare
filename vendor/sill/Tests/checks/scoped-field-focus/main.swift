@@ -1,4 +1,5 @@
 import Foundation
+import ApplicationServices
 
 var count = 0
 func check(_ condition: @autoclosure () -> Bool, _ label: String) {
@@ -81,16 +82,56 @@ check(!ScopedKeyboardDelivery.allowsFocus(hint: .none, live: nil, sameEditor: fa
 let app: pid_t = 110
 let focused: pid_t = 120
 let foreign: pid_t = 130
-func allowsOwner(_ owner: pid_t?, eligible: Bool = true) -> Bool {
-    ScopedKeyboardDelivery.allowsSecureInput(enabled: true, owner: owner, app: app, focused: focused,
+func allowsOwner(_ owner: pid_t?, elementPID: pid_t = app, eligible: Bool = true) -> Bool {
+    ScopedKeyboardDelivery.allowsSecureInput(enabled: true, owner: owner, app: app, focused: elementPID,
                                             eligibleOwner: { _ in eligible })
 }
-check(allowsOwner(app), "secure input belongs to app")
-check(allowsOwner(focused), "secure input belongs to focused element within share")
+check(allowsOwner(app), "in-process focus and owner")
+check(!allowsOwner(focused, elementPID: focused) && !allowsOwner(app, elementPID: focused),
+      "out-of-process focus refused under secure input")
 check(!allowsOwner(foreign) && !allowsOwner(nil), "foreign or unknown secure input owner")
-check(!allowsOwner(app, eligible: false) && !allowsOwner(focused, eligible: false), "ineligible secure input owner")
+check(!allowsOwner(app, eligible: false), "ineligible secure input owner")
+check(ScopedKeyboardDelivery.eligibleExecutable("passwords"), "Passwords remains eligible")
+check(["securityagent", "loginwindow", "coreautha", "authorizationhost", "coreservicesuiagent", "authenticationservicesagent"]
+    .allSatisfy { !ScopedKeyboardDelivery.eligibleExecutable($0) }, "authentication agents refused")
 check(ScopedKeyboardDelivery.allowsFocus(hint: .text, live: .text, sameEditor: true) && !allowsOwner(foreign),
       "a live text hint cannot override foreign secure input")
+
+let appElement = AXUIElementCreateApplication(app)
+let focusElement = AXUIElementCreateApplication(focused)
+let foreignElement = AXUIElementCreateApplication(foreign)
+func allowsSystemFocus(_ active: AXUIElement?, _ element: AXUIElement?, menuCount: Int? = 0) -> Bool {
+    ScopedKeyboardDelivery.allowsSystemFocus(app: app, focusedPID: focused, focused: focusElement,
+        read: { _, attribute in attribute == kAXFocusedApplicationAttribute ? active : element }, menuCount: { menuCount })
+}
+check(allowsSystemFocus(appElement, AXUIElementCreateApplication(focused)) && allowsSystemFocus(focusElement, focusElement),
+      "system focus agrees with app-level focus")
+check(!allowsSystemFocus(foreignElement, focusElement) && !allowsSystemFocus(appElement, foreignElement),
+      "foreign system application or editor refused")
+check(!allowsSystemFocus(nil, focusElement) && !allowsSystemFocus(appElement, nil), "system AX read failure refuses")
+check(!allowsSystemFocus(appElement, focusElement, menuCount: 1) && !allowsSystemFocus(appElement, focusElement, menuCount: nil),
+      "open menu or unavailable window list refuses")
+
+let shiftTab = InputEvent.key(hidUsage: 0x2b, down: true, modifiers: CGEventFlags.maskShift.rawValue)
+var ready = true
+var reads = 0
+var events: [(ScopedKeyboardDelivery.Route, CGEvent)] = []
+func attemptPress() -> Int {
+    ScopedKeyboardDelivery.post(shiftTab, to: app, layoutOnly: true, canPost: { true }, modifiersClear: { true },
+        emit: { route, event in
+            events.append((route, event))
+            ready = false
+        }, ready: {
+            reads += 1
+            return ready
+        }).posted
+}
+check(attemptPress() == 1 && reads == 1 && events.count == 2, "press releases when readiness changes after keyDown")
+check(events[0].0 == .hid && events[1].0 == events[0].0 && events[0].1.type == .keyDown && events[1].1.type == .keyUp
+    && events[0].1.getIntegerValueField(.keyboardEventKeycode) == events[1].1.getIntegerValueField(.keyboardEventKeycode)
+    && events[0].1.flags == .maskShift && events[1].1.flags.isEmpty, "paired release clears Shift on the same route")
+events.removeAll()
+check(attemptPress() == 0 && events.isEmpty, "refused press emits neither edge")
 
 let publication = ScopedPublication()
 let recipient = ObjectIdentifier(publication)

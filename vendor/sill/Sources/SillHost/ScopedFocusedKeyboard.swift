@@ -142,7 +142,9 @@ final class ScopedFocusedKeyboard {
             }
             let current = hint.state == .none ? Focus() : readFocus(context, access: access)
             guard ScopedKeyboardDelivery.allowsFocus(hint: hint.state, live: current.state, sameEditor: current == focus),
-                  target()?.0 == sharedWindow else {
+                  target()?.0 == sharedWindow, let focused = context.path.first,
+                  ScopedKeyboardDelivery.allowsSystemFocus(app: pid, focusedPID: context.focusedPID,
+                                                            focused: focused, read: access.element) else {
                 refresh()
                 return false
             }

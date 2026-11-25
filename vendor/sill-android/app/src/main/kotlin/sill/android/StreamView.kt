@@ -93,6 +93,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val FIELD_IME_WINDOW_MS = 1_200L
+private const val FOCUSED_FIELD_GRACE_MS = 900L
 
 /**
  * The stream screen: the Mac's picture, letterboxed, with touch on it.
@@ -1014,20 +1015,27 @@ class StreamView(
         removeView(input)
     }
 
-    private data class InlineTap(
+    internal data class InlineTap(
         val session: Long,
         val source: Source.Window,
         val launchID: String?,
         val before: InlineFieldEditor.Target?,
         val fieldBefore: FieldComposer.Pin?,
         val position: Pair<Double, Double>,
+        val tappedAt: Long,
         val expiresAt: Long,
         val id: String?,
         val scope: String?,
     ) {
         fun current(stamp: Long, list: WindowList): Boolean = session == stamp && list.active == source &&
             list.launchID == launchID && list.scopedWindow == true && list.locked != true && ScopedFieldTap.scope(list) == scope &&
-            SystemClock.uptimeMillis() < expiresAt
+            retainingGrant(SystemClock.uptimeMillis()) != null
+
+        fun retainingGrant(now: Long, explicitKeyboard: Boolean = false): InlineTap? =
+            takeIf { !explicitKeyboard && now < expiresAt }
+
+        fun blocksFocusedKeyboard(state: ScopedFieldFocus.State?, now: Long): Boolean =
+            now < if (state == ScopedFieldFocus.State.TEXT) tappedAt + FOCUSED_FIELD_GRACE_MS else expiresAt
 
         fun confirmed(list: WindowList, legacyNewGrant: Boolean): Boolean =
             if (id != null && scope != null) ScopedFieldTap.confirmed(list, id, scope)
@@ -1051,16 +1059,22 @@ class StreamView(
         val scope = ScopedFieldTap.scope(list)
         if (list.scopedFieldTap == ScopedFieldTap.GENERATION && scope == null) return null
         val id = scope?.let { UUID.randomUUID().toString() }
-        val expiry = SystemClock.uptimeMillis() + if (id == null) 2_000L else ScopedFieldTap.MAX_AGE_MS
-        return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, expiry, id, scope)
+        val now = SystemClock.uptimeMillis()
+        val expiry = now + if (id == null) 2_000L else ScopedFieldTap.MAX_AGE_MS
+        return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, now, expiry, id, scope)
             .also { tap ->
                 inlineTap = tap
-                if (ScopedFieldFocus.scope(list) != null) main.postDelayed({
-                    if (inlineTap === tap) {
-                        inlineTap = null
-                        syncScopedKeyboard()
-                    }
-                }, expiry - SystemClock.uptimeMillis())
+                if (ScopedFieldFocus.scope(list) != null) {
+                    main.postAtTime({
+                        if (inlineTap === tap && focusedKeyboard.hint?.state == ScopedFieldFocus.State.TEXT) syncScopedKeyboard()
+                    }, now + FOCUSED_FIELD_GRACE_MS)
+                    main.postAtTime({
+                        if (inlineTap === tap) {
+                            inlineTap = null
+                            syncScopedKeyboard()
+                        }
+                    }, expiry)
+                }
             }
     }
 
@@ -1206,7 +1220,8 @@ class StreamView(
     private fun canOpenScopedKeyboard(): Boolean = !waiting && !signInOpen && hasPicture() &&
         fieldForeground && hasWindowFocus() && isAttachedToWindow && windowVisibility == VISIBLE &&
         pendingScopedSwitch == null && controlsMenu == null && settingsDialog == null &&
-        !composerOpen && inlineInput == null && fieldInput == null && inlineTap == null &&
+        !composerOpen && inlineInput == null && fieldInput == null &&
+        inlineTap?.blocksFocusedKeyboard(focusedKeyboard.hint?.state, SystemClock.uptimeMillis()) != true &&
         focusedKeyboard.hint?.let { it.scope == ScopedFieldFocus.scope(hostList) } == true
 
     private fun syncScopedKeyboard(explicit: Boolean = false) {
@@ -2532,6 +2547,7 @@ class StreamView(
     }
 
     fun toggleKeyboard() {
+        inlineTap = inlineTap?.retainingGrant(SystemClock.uptimeMillis(), explicitKeyboard = true)
         if (canOpenTerminalKeyboard()) {
             if (!terminalImeShowing() || !dismissTerminalKeyboard()) openTerminalKeyboard(soft = true)
         } else if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) {

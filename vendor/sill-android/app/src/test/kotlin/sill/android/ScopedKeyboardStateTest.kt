@@ -7,9 +7,28 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.ScopedFieldFocus
+import sill.protocol.ScopedFieldTap
+import sill.protocol.Source
 
 class ScopedKeyboardStateTest {
     private val text = ScopedFieldFocus("00000000-0000-0000-0000-000000000001", 1, ScopedFieldFocus.State.TEXT)
+    private val tap = StreamView.InlineTap(1, Source.Window(1), null, null, null,
+        0.5 to 0.5, 1_000L, 1_000L + ScopedFieldTap.MAX_AGE_MS, null, null)
+
+    @Test fun headerCancelsPendingGrantAndOpensImmediately() {
+        val state = ScopedKeyboardState()
+        state.observe(text.copy(state = ScopedFieldFocus.State.NONE))
+        val retained = tap.retainingGrant(now = 1_001L, explicitKeyboard = true)
+        assertEquals(null, retained)
+        assertTrue(state.shouldOpen(available = retained == null, explicit = true))
+    }
+
+    @Test fun automaticTextFocusWaitsBrieflyAndKeepsTheTapEligibleForLateGrants() {
+        assertTrue(tap.blocksFocusedKeyboard(text.state, now = 1_899L))
+        assertFalse(tap.blocksFocusedKeyboard(text.state, now = 1_900L))
+        assertEquals(tap, tap.retainingGrant(now = 2_000L))
+        assertEquals(null, tap.retainingGrant(now = tap.expiresAt))
+    }
 
     @Test fun manualDismissalLastsUntilNewFocusOrExplicitReopen() {
         val state = ScopedKeyboardState()

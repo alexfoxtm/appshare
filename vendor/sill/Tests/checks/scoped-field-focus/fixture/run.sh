@@ -21,12 +21,38 @@ for name in KeyStrokes ScopedKeyboardDelivery ScopedKeyboardLayout; do
 done
 swiftc -whole-module-optimization -package-name sill "$root"/Sources/StreamProtocol/*.swift "$run"/*.swift "$here/Fixture.swift" \
     -o "$app/Contents/MacOS/ScopedKeyboardFixture"
-"$app/Contents/MacOS/ScopedKeyboardFixture" --preflight "$run"
+fixture="$app/Contents/MacOS/ScopedKeyboardFixture"
+"$fixture" --preflight "$run"
+if [[ "${1:-}" == --suite ]]; then
+    shift
+    open -W -n "$app" --stdout "$run/result" --stderr "$run/stderr" --args --hold-ordinary "$run" &
+    launcher=$!
+    status=0
+    if "$fixture" --suite-preflight "$run"; then
+        "$root/Tests/checks/run-all.sh" "$@" || status=$?
+        "$fixture" --suite-preflight "$run" || status=1
+    else
+        status=1
+    fi
+    touch "$run/suite-done"
+    wait "$launcher"
+    cat "$run/result"
+    test "$status" -eq 0 && grep -qx 'passed=true' "$run/result"
+    exit $?
+fi
+panel="$run/ScopedKeyboardPanel.app"
+mkdir -p "$panel/Contents/MacOS"
+cp "$fixture" "$panel/Contents/MacOS/ScopedKeyboardFixture"
+sed 's/net.waypair.appshare.scopedkeyboardfixture/net.waypair.appshare.scopedkeyboardpanel/; /CFBundlePackageType/a\
+<key>LSUIElement</key><true/>
+' "$app/Contents/Info.plist" >"$panel/Contents/Info.plist"
 open -W -n "$app" --stdout "$run/result" --stderr "$run/stderr" --args --observe "$run" &
 launcher=$!
 status=0
-"$app/Contents/MacOS/ScopedKeyboardFixture" --post "$run" || status=$?
+"$fixture" --post "$run" || status=$?
 wait "$launcher"
 cat "$run/result"
+if [[ -f "$run/panel-result" ]]; then cat "$run/panel-result"; fi
 test "$status" -eq 0
 grep -qx 'passed=true' "$run/result"
+grep -qx 'panel.passed=true' "$run/panel-result"
