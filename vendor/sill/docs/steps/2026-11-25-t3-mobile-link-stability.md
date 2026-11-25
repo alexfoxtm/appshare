@@ -554,3 +554,119 @@ Review the separation of the ordinary and keyframe credit through
 partial ACKs, the ladder sample at the boundary of a stalled
 viewer, and the receive-gap fence against both a buffered GOP and a
 slow keyframe with continuing byte progress.
+
+## Round 4
+
+| Finding | Commit | Fix and regression evidence |
+| --- | --- | --- |
+| Audio credit behind a keyframe | `17d944c2` | Audio uses the ordinary window behind an indivisible keyframe. When audio is flowing, deltas leave up to 12 KiB or one quarter of the window for audio, whichever is smaller. The frame-pacing check fills the delta allowance and admits audio. Both real packetizer runs below count drops at the host. |
+| Stall-boundary and live-collapse sampling | `ca256e66` | Each viewer skips its stalled seconds and its first advancing second. A confirmed viewer with continuing ACKs can contribute samples while old bytes drain. The ladder can step after one sample when video is stale, at least half the offered frames were withheld and delivery is below one third of the current rung. Other pressure still takes two samples. Quality increases require queued video younger than 360 ms, including on a high-RTT path. The frame-pacing and link-judge cases cover both decisions, and the paired replays measure the results. |
+| Waiting frames behind an advancing keyframe | `40cb765f` | Expiry discards the waiting reference chain at 150 ms. A fresh key can replace a full waiting queue. A drain-first key larger than half the window has separate accounting so its dependent deltas can follow on thin links. The host still waits for in-flight video to drain before requesting a recovery key. A probe against the real StreamServer seeded a full credit window behind a partly acknowledged key. R3b kept the expired delta and dropped the incoming key at 12 frames. R4 expired the delta and retained the replacement key. Neither requested recovery before ACK. |
+| Fresh delta after a quiet receive gap | `03f2a95c` | iPad, Android and the harness accept a fresh delta after a receive gap if no earlier frame was discarded. Dropping a pre-gap frame still requires a fresh keyframe before decoding more deltas. The Swift reader case fails on R3b only at the fresh-delta assertion. The Android session test covers both paths through wire delivery. |
+| Catalog stranded on confirmation timeout | `c04b4bb0` | A whole-host session with no parameter sets releases its deferred catalog at confirmation timeout. The loopback Home fixture withholds confirmation and sends no video. R3b timed out after five seconds without both assets. R4 received the app icon and list. |
+| Bitrate-only change carries congestion history | `d1f96770` | A rung change resets both the throughput estimate and its pressure streak. The next estimate requires two new pressure samples. The check fails when only the bitrate estimate is reset. |
+
+### Paired mobile matrix
+
+Both hosts used the adaptive encoder fixture and negotiated viewer credit.
+R3b is `39ba1966` with its matching viewer. R4 is `d1f96770` with the
+updated viewer. Every row pairs the same relay profile and random seed.
+FPS, ages and Mbit/s use the existing mobile reporting windows. The phase
+table below also reports FPS and Mbit/s over full active seconds only for
+the frozen reader. The fixture models jitter and ordered loss repair over
+loopback. It does not model TCP slow start or run a physical encoder.
+
+| Case and seed | First key s | FPS | Age p50/p95 ms | Longest gap s | Keys/min | Switch s | Mbit/s | Resume max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lan-1 | 0.41 → 0.41 | 60.09 → 60.06 | 0.79/1.31 → 0.39/0.67 | 0.06 → 0.06 | 13.69 → 13.70 | – | 15.05 → 15.05 | – |
+| 5g-ok-1 | 0.65 → 0.61 | 58.29 → 58.11 | 119.51/295.99 → 120.76/287.13 | 0.46 → 0.47 | 17.10 → 17.10 | – | 14.88 → 14.84 | – |
+| 5g-ok-2 | 0.68 → 0.66 | 58.31 → 57.86 | 119.56/284.80 → 117.38/274.53 | 0.43 → 0.49 | 17.16 → 18.82 | – | 14.93 → 14.98 | – |
+| 5g-poor-1 | 1.33 → 1.35 | 13.54 → 14.25 | 126.86/386.10 → 119.03/362.65 | 0.64 → 0.66 | 29.25 → 14.70 | – | 0.38 → 0.26 | – |
+| 5g-poor-2 | 1.29 → 1.36 | 13.50 → 14.39 | 116.89/355.28 → 115.72/345.49 | 0.71 → 0.70 | 16.69 → 14.63 | – | 0.33 → 0.31 | – |
+| 5g-poor-3 | 1.29 → 1.34 | 14.04 → 14.50 | 121.63/356.49 → 121.35/358.01 | 0.67 → 0.77 | 16.71 → 14.64 | – | 0.33 → 0.32 | – |
+| bad-1 | 1.61 → 1.70 | 18.82 → 13.75 | 463.02/667.97 → 382.27/623.48 | 1.06 → 1.35 | 23.41 → 19.14 | – | 0.62 → 0.43 | – |
+| bad-2 | 1.72 → 1.69 | 14.07 → 13.75 | 385.95/666.56 → 366.04/607.51 | 1.14 → 1.18 | 23.46 → 21.17 | – | 0.46 → 0.47 | – |
+| bad-3 | 1.65 → 1.68 | 13.86 → 12.96 | 374.62/687.36 → 351.82/653.05 | 1.10 → 1.44 | 25.51 → 21.11 | – | 0.50 → 0.40 | – |
+| bg-1 | 0.63 → 0.62 | 39.44 → 40.00 | 123.22/323.38 → 121.19/281.09 | 15.42 → 15.36 | 10.65 → 9.32 | – | 10.17 → 10.20 | 500.44 → 419.15 |
+| bg-2 | 0.68 → 0.67 | 39.51 → 39.09 | 118.04/265.79 → 121.13/297.69 | 15.43 → 15.49 | 10.65 → 10.65 | – | 10.25 → 10.12 | 358.92 → 430.15 |
+| switch-1 | 0.72 → 0.63 | 60.80 → 58.27 | 124.93/331.42 → 125.09/299.70 | 9.64 → 9.68 | 19.35 → 23.27 | 9.60 → 9.64 | 15.44 → 15.14 | – |
+| switch-2 | 0.69 → 0.68 | 60.33 → 58.60 | 121.29/282.33 → 124.94/324.01 | 9.63 → 9.60 | 19.32 → 23.12 | 9.62 → 9.59 | 15.34 → 15.21 | – |
+| switch-1s-1 | 0.64 → 0.62 | 58.65 → 60.12 | 120.10/321.23 → 123.58/298.97 | 7.63 → 7.68 | 23.97 → 20.66 | 7.61 → 7.66 | 15.29 → 15.34 | – |
+| switch-1s-2 | 0.69 → 0.69 | 58.65 → 60.59 | 125.64/317.45 → 117.32/277.81 | 7.77 → 7.61 | 24.03 → 20.45 | 7.67 → 7.52 | 15.29 → 15.21 | – |
+
+
+### Gates
+
+- LAN held 60.06 fps. Both 5G-ok seeds passed first picture, FPS and median age.
+- All three 5G-poor seeds passed FPS and age. Earlier candidates exposed
+  two failure modes. Separate accounting for a drain-first key prevents
+  recurring dependent-frame expiry when a moderate key uses most of the
+  normal window. The absolute upstep age limit avoids promoting a viewer
+  whose high RTT includes queueing.
+- All three bad-link seeds passed first picture, FPS and age. Receivers
+  showed 19.14–21.17 keys/min with gaps at most 1.44 s, against a
+  15 keys/min periodic GOP, with recovery bounded.
+- Both background seeds passed startup and resume age. Both one-second
+  switch seeds passed post-recovery FPS and the 9.50 s deadline.
+- Both historical three-second retry runs passed post-recovery FPS.
+  Timing was 9.64 and 9.59 s, above the 9.50 s target as in R3b.
+  The review scoped out tuning that historical profile.
+
+### Supplemental loopback replays
+
+The first downstep after the 20 → 2 Mbit/s collapse took 5.137 s on R3b
+and 1.133 s on R4. Both moved to 1.25 Mbit/s. Timing runs from the relay's
+logged rate change to the host's target callback.
+
+Audio uses the real AAC-ELD fixture at seed 1 on both links, with
+`--audio` on the host and viewer. Host counters exclude format messages.
+A keyframe is outstanding until the viewer acknowledges its ending byte.
+The remaining R4 audio drops were all before credit confirmation.
+
+| Audio case | Packets sent/dropped | During outstanding keyframes sent/dropped | Keyframe credit drops | Before confirmation drops |
+| --- | ---: | ---: | ---: | ---: |
+| 5g-ok | 3682/326 → 3989/18 | 163/307 → 387/0 | 307 → 0 | 19 → 18 |
+| bad | 3886/111 → 3933/75 | 1105/33 → 1600/0 | 33 → 0 | 78 → 75 |
+
+The frozen viewer resumes after 15 seconds, with resume shifted by
+0, 0.33 and 0.67 s relative to the default case. FPS and Mbit/s below
+use complete one-second windows outside the freeze. The first sweep
+after resume contained stale stall withholds in all three phases.
+R3b sampled that boundary on four runs. R4 skipped it across all six.
+Every run resumed with a keyframe and held the 15 Mbit/s rung.
+
+| Phase and seed | Resume to sweep s | Sampled boundary | Fresh keyframe s | First frame | Resume max ms | Active FPS/Mbit/s | Lowest rung Mbit/s |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1-1 | 0.041 → 0.046 | false → false | 0.429 → 0.370 | key → key | 359.2 → 407.4 | 58.65/15.11 → 57.85/14.93 | 15 → 15 |
+| 1-2 | 0.047 → 0.048 | false → false | 0.456 → 0.396 | key → key | 392.2 → 455.6 | 60.05/15.33 → 58.85/15.23 | 15 → 15 |
+| 2-1 | 0.723 → 0.713 | true → false | 0.493 → 0.417 | key → key | 384.0 → 360.6 | 60.50/15.12 → 60.45/15.11 | 15 → 15 |
+| 2-2 | 0.718 → 0.719 | true → false | 0.348 → 0.392 | key → key | 393.1 → 380.2 | 60.05/15.26 → 60.50/15.23 | 15 → 15 |
+| 3-1 | 0.383 → 0.375 | true → false | 0.452 → 0.419 | key → key | 380.4 → 375.3 | 60.60/15.40 → 60.80/15.24 | 15 → 15 |
+| 3-2 | 0.383 → 0.382 | true → false | 0.427 → 0.501 | key → key | 369.9 → 380.1 | 60.45/15.24 → 60.50/15.39 | 15 → 15 |
+
+
+### Verification and review
+
+- `Tests/checks/run-all.sh` passed 104 of 104 suites across six shards.
+  The focused final run passed 63 frame-pacing and 91 link-judge
+  assertions and the message-reader suite.
+- Offline Gradle `:protocol:test :app:testDebugUnitTest` passed 159
+  protocol and 36 app tests. Two opt-in live-host fixtures returned early.
+- `Scripts/pacing/credit-check.py` passed the three loopback Home
+  scenarios. The pacing executables link no video or capture frameworks.
+- Mac Release built successfully. The unsigned Release iPad build for
+  the generic simulator destination contains arm64 and x86_64.
+- All 30 matrix and 18 supplemental runs completed. The fixture used
+  synthetic video and audio, disposable identities and loopback sockets.
+
+The replay commands, counter instrumentation and logs are under
+`~/orca/tmp/appshare-mobile-net/round4-1795625935415/`. The complete
+paired summary is `runs/paired-r4/summary.txt`. Supplemental receipts
+are in `runs/extra/` (R3b) and `runs/extra-r4/` (R4). The instrumentation
+was applied only to the harness packages for the supplemental runs.
+
+Review partial ACK accounting and audio reserve use behind large keys,
+the first advancing sweep after a read stall, and replacement keyframe
+ordering while the prior picture is still in flight. Check physical
+encoder sizes, network variance and audio playout separately from these
+loopback measurements.
