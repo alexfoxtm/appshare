@@ -60,14 +60,26 @@ async def credit_session(port, *, move=False, fallback=False, keep_open=False):
             await writer.wait_closed()
 
 
-async def catalog_session(port):
+async def catalog_session(port, *, confirmed_away=False):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
         writer.write(message(23, HELLO))
         kinds = set()
-        while not {4, 5}.issubset(kinds):
-            kind, _, _ = await read_message(reader)
+        expected = {3, 4, 5} if confirmed_away else {4, 5}
+        offset = None
+        while not expected.issubset(kinds):
+            kind, _, wire_bytes = await read_message(reader)
             assert kind != 1, "the catalog fixture unexpectedly started video"
+            if kind == 208:
+                offset = 0
+            elif offset is not None:
+                offset += wire_bytes
+            if confirmed_away:
+                if kind in expected:
+                    assert offset is not None, "away catalog bypassed negotiated credit"
+                if offset is not None:
+                    writer.write(message(208, struct.pack(">Q", offset)))
+                    await writer.drain()
             kinds.add(kind)
         assert 208 in kinds, "catalog arrived without negotiating credit"
     finally:
@@ -75,26 +87,28 @@ async def catalog_session(port):
         await writer.wait_closed()
 
 
-async def check_host(binary, *, catalog_fixture=None):
+async def check_host(binary, *, catalog_fixture=None, confirmed_away=False):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
+    route = [] if confirmed_away else ["--home-paired"]
+    door = b"Remote" if confirmed_away else b"Home"
     host = await asyncio.create_subprocess_exec(
-        str(binary.resolve()), "--synthetic", "--seconds", "15", "--home-paired", "--plain",
+        str(binary.resolve()), "--synthetic", "--seconds", "15", "--plain", *route,
         "--credit-check", "--kf", "50000", "--delta", "300000", "--fps", "12",
-        "--icons", "1" if catalog_fixture else "0", "--thumbs", "0",
+        "--icons", "1" if catalog_fixture else "0", "--thumbs", "1" if confirmed_away else "0",
         *([catalog_fixture] if catalog_fixture else []),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         while True:
             line = await asyncio.wait_for(host.stdout.readline(), 8)
             if not line:
-                raise RuntimeError("synthetic host exited before opening the Home door")
-            match = re.search(rb"Home door listening on port (\d+).*loopback", line)
+                raise RuntimeError(f"synthetic host exited before opening the {door.decode()} door")
+            match = re.search(door + rb" door listening on port (\d+).*loopback", line)
             if match:
                 port = int(match[1])
                 break
         if catalog_fixture:
-            await asyncio.wait_for(catalog_session(port), 8)
+            await asyncio.wait_for(catalog_session(port, confirmed_away=confirmed_away), 2 if confirmed_away else 8)
             return
         old = await asyncio.wait_for(credit_session(port, keep_open=True), 5)
         try:
@@ -113,7 +127,8 @@ async def main(binary):
     await check_host(binary)
     await check_host(binary, catalog_fixture="--catalog-only")
     await check_host(binary, catalog_fixture="--stopped-catalog")
-    print("4 passed: paired Home move keeps credit live, unconfirmed credit falls back, idle and stopped catalogs release")
+    await check_host(binary, catalog_fixture="--stopped-catalog", confirmed_away=True)
+    print("5 passed: Home move, confirmation fallback, Home idle and stopped catalogs, confirmed away stopped catalog")
 
 
 if __name__ == "__main__":

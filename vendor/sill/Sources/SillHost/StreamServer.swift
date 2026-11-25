@@ -287,7 +287,16 @@ final class StreamServer {
 
     /// The coordinator flips this with the active source. Thread-safe.
     func setStreaming(_ on: Bool) {
-        queue.async { [self] in streaming = on; updateTicking() }
+        queue.async { [self] in
+            streaming = on
+            updateTicking()
+            if !on {
+                for client in clients.values {
+                    if client.deferredCatalog != nil { releaseCatalog(for: client) }
+                    else { drainBulk(for: client) }
+                }
+            }
+        }
     }
 
     /// On the network queue.
@@ -1153,7 +1162,7 @@ final class StreamServer {
             }
         }
         guard register(client) else { return }
-        if route.isAway, scopedPublication == nil {
+        if route.isAway, scopedPublication == nil, streaming {
             client.deferredCatalog = []
             scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
         }
@@ -1501,7 +1510,8 @@ final class StreamServer {
                     client.bulkBytes = 0
                 }
                 if scopedPublication == nil && client.deferredCatalog != nil {
-                    scheduleCatalogRelease(for: client, waitingForFirstPicture: false)
+                    if streaming { scheduleCatalogRelease(for: client, waitingForFirstPicture: false) }
+                    else { releaseCatalog(for: client) }
                 }
             }
             if var credit = client.credit {
@@ -2331,9 +2341,11 @@ final class StreamServer {
 
     private func drainBulk(for client: Client) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused, !lockGate.locked,
-              client.waitingFrames.isEmpty, !client.pacing.wantsKeyframe,
-              client.firstPictureQueued, !client.pacing.needsKeyframe,
               client.credit?.confirmed == true else { return }
+        if streaming {
+            guard client.waitingFrames.isEmpty, !client.pacing.wantsKeyframe,
+                  client.firstPictureQueued, !client.pacing.needsKeyframe else { return }
+        }
         while let (kind, data) = client.bulk.first, let credit = client.credit {
             let budget = credit.budget(bitrate: creditBitrate(client))
             // Share the window with video. A single larger catalog message may cross when idle.
