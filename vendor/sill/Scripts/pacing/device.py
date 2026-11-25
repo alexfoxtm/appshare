@@ -19,8 +19,10 @@ it; default the repository's .build/pacing), never in the repository.
 With --audio it plays the Mac's sound (docs/audio-plan.md H6): its hello, the first message, lists
 "aac-eld", and each second's line adds the kind 43 packets that came and their age (arrival minus stamp,
 median/max: the host runs on this Mac, so one clock), and the seq gaps.
-usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio] [--pause-read-at T:D] [--pick-on-list] [--tag NAME]"""
-import asyncio, json, os, ssl, struct, subprocess, sys, time
+usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio]
+                 [--pause-read-at T:D] [--pick-on-list] [--pick-delay S]
+                 [--catalog-counts THUMBS:ICONS:LISTS] [--tag NAME]"""
+import asyncio, fcntl, json, os, ssl, struct, subprocess, sys, time
 
 def opt(name, default=None):
     a = sys.argv
@@ -37,6 +39,8 @@ PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-rea
 AUDIO = "--audio" in sys.argv
 CREDIT = "--viewer-credit" in sys.argv
 PICK_ON_LIST = "--pick-on-list" in sys.argv
+PICK_DELAY = float(opt("--pick-delay", "0"))
+CATALOG_COUNTS = tuple(map(int, opt("--catalog-counts", "").split(":"))) if "--catalog-counts" in sys.argv else None
 LEGACY_CREDIT = "--legacy-credit-reader" in sys.argv
 NEWEST = [0.0]      # the newest frame's stamp (the header's), across sessions
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,10 +54,13 @@ def stamp():
 def say(s): print(f"{stamp()} {TAG}: {s}", flush=True)
 
 def context():
-    if not os.path.exists(CERT):
-        os.makedirs(OUT, exist_ok=True)
-        subprocess.run(["/usr/bin/openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", KEY], check=True, capture_output=True)
-        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-new", "-key", KEY, "-subj", "/CN=harness", "-days", "30", "-out", CERT], check=True, capture_output=True)
+    os.makedirs(OUT, exist_ok=True)
+    # A fresh paired run may start both TLS clients before either has a fixture.
+    with open(os.path.join(OUT, "device-identity.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not os.path.exists(CERT):
+            subprocess.run(["/usr/bin/openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", KEY], check=True, capture_output=True)
+            subprocess.run(["/usr/bin/openssl", "req", "-x509", "-new", "-key", KEY, "-subj", "/CN=harness", "-days", "30", "-out", CERT], check=True, capture_output=True)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False
@@ -76,7 +83,7 @@ async def session(ctx, deadline, number):
     say(f"connected {number} at {time.monotonic():.6f}")
     st = {"last": time.monotonic(), "worst": None, "frames": 0, "ages": [], "rtts": [], "bytes": 0,
           "keys": 0, "open": True, "why": None, "aud": 0, "aages": [], "next": {}, "gaps": 0}
-    if AUDIO or CREDIT:
+    if AUDIO or CREDIT or PICK_ON_LIST or CATALOG_COUNTS:
         hello = {"appVersion": "0.6", "protocol": 1, "device": "harness"}
         if AUDIO: hello["audio"] = ["aac-eld"]
         if CREDIT: hello.update(compactQuality=1, viewerCredit=1)
@@ -99,12 +106,25 @@ async def session(ctx, deadline, number):
             writer.write(msg(208, struct.pack(">Q", credit_offset)))
             credit_sent, last_ack = credit_offset, now
 
+    pick_task = None
+
+    async def pick():
+        if PICK_DELAY:
+            await asyncio.sleep(PICK_DELAY)
+        if credit_clock is not None:
+            ack(force=True)
+        writer.write(msg(6, b'{"desktop":{}}'))
+        say(f"picked from window list at {time.monotonic():.6f}")
+
     async def read():
         nonlocal credit_clock, credit_offset, wait_key, has_picture, waiting_since, credit_last_bytes_at, recovery_floor
+        nonlocal pick_task
         buf = bytearray()
         need = None   # (kind, ts, key, length) once a header is complete
-        picked = False
+        first_key = False
         catalog_bytes = 0
+        catalog_counts = {3: 0, 4: 0, 5: 0}
+        catalog_complete = False
         while st["open"]:
             data = await reader.read(262144)
             if not data: st["why"] = st["why"] or "host closed"; break
@@ -160,17 +180,22 @@ async def session(ctx, deadline, number):
                                 if waiting_since is None: waiting_since = now
                             if waiting_since is not None: continue
                             recovery_floor = None
-                if PICK_ON_LIST and not st["frames"]:
-                    if kind == 2 and not picked and json.loads(payload)["active"] == {"none": {}}:
-                        if credit_clock is not None:
-                            ack(force=True)
-                        writer.write(msg(6, b'{"desktop":{}}'))
-                        picked = True
-                        say(f"picked from window list at {time.monotonic():.6f}, {n + 14} bytes on wire")
+                if (PICK_ON_LIST or CATALOG_COUNTS) and not first_key:
+                    if PICK_ON_LIST and kind == 2 and pick_task is None and json.loads(payload)["active"] == {"none": {}}:
+                        say(f"received window list at {now:.6f}, {n + 14} bytes on wire")
+                        pick_task = asyncio.create_task(pick())
                     if kind in (3, 4, 5):
                         catalog_bytes += n + 14
                     if kind == 1 and key:
+                        first_key = True
                         say(f"deferred catalog bytes before first key: {catalog_bytes}")
+                if CATALOG_COUNTS and kind in catalog_counts:
+                    catalog_counts[kind] += 1
+                    if catalog_counts[kind] == 1:
+                        say(f"catalog kind {kind} at {now:.6f}")
+                    if not catalog_complete and all(actual >= expected for actual, expected in zip(catalog_counts.values(), CATALOG_COUNTS)):
+                        catalog_complete = True
+                        say(f"catalog complete at {now:.6f}")
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)
@@ -245,6 +270,7 @@ async def session(ctx, deadline, number):
     while st["open"]:
         await asyncio.sleep(0.05)
     for t in tasks: t.cancel()
+    if pick_task is not None: pick_task.cancel()
     try: writer.close()
     except Exception: pass
     say(f"closed ({st['why']})")

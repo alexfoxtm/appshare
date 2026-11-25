@@ -72,6 +72,9 @@ final class StreamServer {
         var evicted = false
         var firstPictureQueued = false
         var deferredCatalog: [(StreamMessageKind, Data)]?
+        var idleCatalogListSent = false
+        var pacedIdleCatalog = false
+        var nextIdleCatalogBatch: TimeInterval = 0
         var credit: ViewerCredit?
         var stampsCreditPongs = false
         var waitingFrames: [CreditFrame] = []
@@ -1168,11 +1171,9 @@ final class StreamServer {
             if streaming {
                 scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
             } else {
-                // Allow the initial window list and its pick to cross a lossy link before sending bulk.
-                queue.asyncAfter(deadline: .now() + 1.5) { [weak self, weak client] in
-                    guard let self, let client, !self.streaming, !client.firstPictureQueued else { return }
-                    self.releaseCatalog(for: client)
-                }
+                // A stopped stream has no first picture coming. An initial picker gets its grace
+                // from the window list instead, with a fallback if the catalog supplies no list.
+                scheduleIdleCatalog(for: client, after: lastParameterSets == nil ? 4.5 : 1.5, waitingForList: true)
             }
         }
         receiveLoop(client)
@@ -1513,16 +1514,17 @@ final class StreamServer {
                    scopedPublication == nil || scopedPublication?.grant?.recipient == ObjectIdentifier(client.connection) {
                     request = true
                 }
-                if !client.bulk.isEmpty {
+                if !client.bulk.isEmpty, !client.pacedIdleCatalog {
                     client.deferredCatalog = (client.deferredCatalog ?? []) + client.bulk
                     client.bulk.removeAll(keepingCapacity: true)
                     client.bulkBytes = 0
                 }
                 if scopedPublication == nil && client.deferredCatalog != nil {
                     if streaming { scheduleCatalogRelease(for: client, waitingForFirstPicture: false) }
-                    else { releaseCatalog(for: client) }
+                    else if !client.route.isAway { releaseCatalog(for: client) }
                 }
             }
+            if client.pacedIdleCatalog { drainBulk(for: client) }
             updateAwayProbe(client, now: now)
             if var credit = client.credit {
                 let carried = credit.acknowledgedThisSecond * 8
@@ -2348,9 +2350,15 @@ final class StreamServer {
     }
 
     private func sendCatalogAware(_ data: Data, kind: StreamMessageKind, to client: Client) {
+        if kind == .windowList, client.deferredCatalog != nil, !streaming, !client.idleCatalogListSent {
+            client.idleCatalogListSent = true
+            let stopped = lastParameterSets != nil
+            scheduleIdleCatalog(for: client, after: 1.5, fastOnly: !stopped)
+            if !stopped { scheduleIdleCatalog(for: client, after: 3.6) }
+        }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             client.deferredCatalog?.append((kind, data))
-        } else if client.credit != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
+        } else if client.credit != nil || client.pacedIdleCatalog, kind == .appIcon || kind == .appList || kind == .thumbnail {
             enqueueBulk(data, kind: kind, for: client)
             drainBulk(for: client)
         } else {
@@ -2368,8 +2376,12 @@ final class StreamServer {
     }
 
     private func drainBulk(for client: Client) {
-        guard !client.revoked, !client.evicted, !client.backgroundPaused, !lockGate.locked,
-              client.credit?.confirmed == true else { return }
+        guard !client.revoked, !client.evicted, !client.backgroundPaused, !lockGate.locked else { return }
+        if client.credit == nil, client.pacedIdleCatalog {
+            drainLegacyCatalog(for: client)
+            return
+        }
+        guard client.credit?.confirmed == true else { return }
         if streaming {
             guard client.waitingFrames.isEmpty, !client.pacing.wantsKeyframe,
                   client.firstPictureQueued, !client.pacing.needsKeyframe else { return }
@@ -2383,6 +2395,44 @@ final class StreamServer {
             let id = ObjectIdentifier(client.connection)
             if lockGate.withholds(kind) || scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
             else { send(data, to: client) }
+        }
+    }
+
+    private func drainLegacyCatalog(for client: Client) {
+        guard !client.bulk.isEmpty, !streaming || client.firstPictureQueued else { return }
+        let now = Date().timeIntervalSince1970
+        guard now >= client.nextIdleCatalogBatch else { return }
+        let limit = 64 * 1024
+        var sent = 0
+        while let (kind, data) = client.bulk.first, sent == 0 || sent + data.count <= limit {
+            client.bulk.removeFirst()
+            client.bulkBytes -= data.count
+            let id = ObjectIdentifier(client.connection)
+            if scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
+            else { send(data, to: client) }
+            sent += data.count
+        }
+        // Allow one batch's worth of serialization at 2 Mbit/s. An individual wire
+        // message can exceed the batch allowance and has to cross in full.
+        client.nextIdleCatalogBatch = now + Double(max(sent, limit)) / 250_000
+        if !client.bulk.isEmpty {
+            queue.asyncAfter(deadline: .now() + (client.nextIdleCatalogBatch - now)) { [weak self, weak client] in
+                guard let client else { return }
+                self?.drainBulk(for: client)
+            }
+        }
+    }
+
+    private func scheduleIdleCatalog(for client: Client, after delay: TimeInterval,
+                                     waitingForList: Bool = false, fastOnly: Bool = false) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak client] in
+            guard let self, let client, !self.streaming, !client.firstPictureQueued,
+                  client.deferredCatalog != nil, !waitingForList || !client.idleCatalogListSent else { return }
+            if fastOnly {
+                guard let credit = client.credit, credit.confirmed, credit.minimumRTT <= 0.035 else { return }
+            }
+            client.pacedIdleCatalog = true
+            self.releaseCatalog(for: client)
         }
     }
 
@@ -2402,7 +2452,7 @@ final class StreamServer {
         let id = ObjectIdentifier(client.connection)
         for (kind, data) in items {
             if lockGate.withholds(kind) || scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
-            else if client.credit != nil { enqueueBulk(data, kind: kind, for: client) }
+            else if client.credit != nil || client.pacedIdleCatalog { enqueueBulk(data, kind: kind, for: client) }
             else { send(data, to: client) }
         }
         drainBulk(for: client)
