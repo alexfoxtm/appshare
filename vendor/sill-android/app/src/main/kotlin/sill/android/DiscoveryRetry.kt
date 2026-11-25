@@ -19,4 +19,13 @@ internal object DiscoveryRetry {
 
     fun isListed(target: Target, nearby: FoundMac?) =
         nearby != null && nearby.host == target.host && nearby.port == target.port
+
+    fun attemptDuringPinLookup(attempt: Int, retry: Boolean): Int = if (retry) attempt else 0
+
+    // A null account state denotes a completed peer lookup that missed.
+    fun retryLanAfterNetworkFailure(attempt: Int, wanted: Boolean, accountState: String? = null): Boolean =
+        attempt > 0 && wanted && when (accountState) {
+            null, "needsLogin", "needsApproval", "error", "stopped" -> true
+            else -> false
+        }
 }

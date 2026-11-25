@@ -35,6 +35,22 @@ class DiscoveryRetryTest {
         assertEquals(4_000, AppShareRoute.directDialTimeout("paired", net, nearby = listed))
     }
 
+    @Test fun failedDeferredNetworkReturnsToTheWantedLanRetry() {
+        for (state in listOf("needsLogin", "needsApproval", "error", "stopped")) {
+            assertTrue(DiscoveryRetry.retryLanAfterNetworkFailure(attempt = 2, wanted = true, accountState = state))
+        }
+        assertFalse(DiscoveryRetry.retryLanAfterNetworkFailure(attempt = 2, wanted = true, accountState = "starting"))
+        assertFalse(DiscoveryRetry.retryLanAfterNetworkFailure(attempt = 2, wanted = false, accountState = "error"))
+    }
+
+    @Test fun pinLookupMissPreservesTheLanRetryAttempt() {
+        val attempt = DiscoveryRetry.attemptDuringPinLookup(attempt = 2, retry = true)
+        assertEquals(2, attempt)
+        assertTrue(DiscoveryRetry.retryLanAfterNetworkFailure(attempt, wanted = true))
+        assertFalse(DiscoveryRetry.retryLanAfterNetworkFailure(attempt, wanted = false))
+        assertEquals(0, DiscoveryRetry.attemptDuringPinLookup(attempt = 2, retry = false))
+    }
+
     @Test fun consecutiveFailuresBackOffWithACap() {
         var failures = 0
         val waits = List(8) {

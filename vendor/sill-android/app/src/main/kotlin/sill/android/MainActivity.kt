@@ -184,7 +184,8 @@ class MainActivity : Activity() {
 
     private enum class Cover { NONE, AUTH }
     private enum class Probe { MATCH, MISS, NONE }
-    private data class RouteLookup(val account: AccountSnapshot, val macIDs: Set<String>)
+    private data class RouteLookup(val account: AccountSnapshot, val macIDs: Set<String>, val retry: Boolean)
+    private data class PendingNetworkMac(val mac: PairedMac, val retry: Boolean)
 
     private lateinit var hub: EmbeddedHub
     private var netSnap = AccountSnapshot("stopped", null, null, null, emptyList(), null, false)
@@ -230,7 +231,7 @@ class MainActivity : Activity() {
     private var resumeOverlayClear: Runnable? = null
     private var backgroundHoldTimeout: Runnable? = null
     private var deferredNetworkStart: Runnable? = null
-    private var pendingNetworkMac: PairedMac? = null
+    private var pendingNetworkMac: PendingNetworkMac? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
@@ -1166,17 +1167,23 @@ class MainActivity : Activity() {
         if (snap.state == "running" && tried != null && snap.peers.none { it.online && it.id == tried.substringAfter(':') }) autoTried = null
         netSnap = snap
         if (connectPending && (routeLookup != null || current?.nodeId != null) && !sameNetwork(previous, snap)) {
+            val retryLookup = routeLookup?.retry == true
             invalidateConnection()
             setStatus(snap.banner(loginCancelled))
+            if (retryLookup) scheduleReconnect()
         }
         renderList()
         tryRedeem()
         if (inForeground && !stopped) {
-            if (snap.state == "running") {
-                val pending = pendingNetworkMac
-                if (pending != null && session == null && !busy) {
+            val pending = pendingNetworkMac
+            if (pending != null && session == null && !busy) {
+                val wanted = pending.retry && wantsLanFallbackRetry(pending.mac)
+                if (snap.state == "running") {
                     pendingNetworkMac = null
-                    savedMac(pending)?.let { routeSaved(it, reportUnavailable = true) }
+                    if (!pending.retry || wanted) savedMac(pending.mac)?.let { routeSaved(it, reportUnavailable = true, retry = pending.retry) }
+                } else if (DiscoveryRetry.retryLanAfterNetworkFailure(reconnectAttempt, wanted, snap.state)) {
+                    pendingNetworkMac = null
+                    scheduleReconnect()
                 }
             }
             resumeEmbeddedIfReady()
@@ -1602,7 +1609,7 @@ class MainActivity : Activity() {
             if (node != null) {
                 startEmbedded(mac, node, explicit = !retry)
             } else {
-                pendingNetworkMac = mac
+                pendingNetworkMac = PendingNetworkMac(mac, retry)
                 setStatus("Starting AppShare Network…")
             }
             return true
@@ -1612,9 +1619,12 @@ class MainActivity : Activity() {
             Plan.EMBEDDED -> plan.nodeId?.let { startEmbedded(mac, it, explicit = !retry) }
             Plan.PIN -> {
                 val candidates = netSnap.peers.filter { it.online && EmbeddedIds.isStable(it.id) }.map { it.id to mac }
-                lookForSavedPin(candidates, "Looking for ${mac.name}…") { unavailable ->
+                lookForSavedPin(candidates, "Looking for ${mac.name}…", retry = retry) { unavailable ->
                     setStatus(if (unavailable) "Couldn't reach ${mac.name}. Try again."
                         else "Couldn't find ${mac.name} on AppShare Network.")
+                    if (retry && DiscoveryRetry.retryLanAfterNetworkFailure(reconnectAttempt, wantsLanFallbackRetry(mac))) {
+                        scheduleReconnect()
+                    }
                 }
             }
             Plan.SIGN_IN, Plan.REVOKED -> {
@@ -1627,6 +1637,12 @@ class MainActivity : Activity() {
             }
         }
         return true
+    }
+
+    private fun wantsLanFallbackRetry(mac: PairedMac): Boolean {
+        val paired = current?.mac ?: return false
+        return inForeground && !stopped && !userEnded && !autoHold &&
+            paired.macID == mac.macID && paired.fingerprint.contentEquals(mac.fingerprint)
     }
 
     private fun unlinkedPairings(paired: List<PairedMac>) =
@@ -1661,15 +1677,16 @@ class MainActivity : Activity() {
         return hub.controller.alive && sameNetwork(expected, actual)
     }
 
-    private fun lookForSavedPin(candidates: List<Pair<String, PairedMac>>, status: String, onMiss: (Boolean) -> Unit) {
+    private fun lookForSavedPin(candidates: List<Pair<String, PairedMac>>, status: String, retry: Boolean = false, onMiss: (Boolean) -> Unit) {
         if (!inForeground || stopped || busy || session != null) return
-        val lookup = RouteLookup(netSnap, candidates.map { it.second.macID }.toSet())
+        val lookup = RouteLookup(netSnap, candidates.map { it.second.macID }.toSet(), retry)
         if (!networkCurrent(lookup.account)) {
             setStatus(hub.controller.snapshot.banner(loginCancelled))
+            if (retry) onMiss(true)
             return
         }
         cancelReconnect()
-        reconnectAttempt = 0
+        reconnectAttempt = DiscoveryRetry.attemptDuringPinLookup(reconnectAttempt, retry)
         waitingFor = null
         val ticket = ++connectionGeneration
         routeLookup = lookup
@@ -1698,6 +1715,7 @@ class MainActivity : Activity() {
                 if (!inForeground || stopped) return@post
                 if (!networkCurrent(lookup.account)) {
                     setStatus(hub.controller.snapshot.banner(loginCancelled))
+                    if (retry) onMiss(true)
                     return@post
                 }
                 val found = match
@@ -1709,7 +1727,9 @@ class MainActivity : Activity() {
                         onMiss(true)
                         return@post
                     }
-                    savedMac(mac)?.let { startEmbedded(it, node, explicit = true) }
+                    val saved = savedMac(mac)
+                    if (saved != null) startEmbedded(saved, node, explicit = !retry)
+                    else if (retry) onMiss(true)
                 }
             }
         }
@@ -2393,6 +2413,7 @@ class MainActivity : Activity() {
         cancelBackgroundHold()
         if (byUser) resumeOnStart = false
         userEnded = true
+        pendingNetworkMac = null
         stopWindowSwitch()
         invalidateConnection()
         cancelReconnect()
