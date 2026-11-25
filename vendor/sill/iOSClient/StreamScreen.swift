@@ -413,7 +413,7 @@ struct StreamScreen: View {
                 let message = terminalUnavailable
                     ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
                     : fieldInsertionMessage
-                if let message, scenePhase == .active {
+                if let message, scenePhase == .active, !settingsOpen {
                     HStack(spacing: 12) {
                         Text(message).font(.callout)
                         if !terminalUnavailable {
@@ -552,7 +552,8 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
-                .allowsHitTesting(!overlayShown && tour == nil)
+                .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
+                .accessibilityHidden(settingsOpen)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
@@ -602,6 +603,12 @@ struct StreamScreen: View {
                                alignment: corner == .topTrailing ? .topTrailing : .bottomTrailing)
                         .position(x: panel.midX, y: panel.midY)
                         .transition(.opacity)
+                }
+                if settingsOpen {
+                    HostSettingsPanel(client: client, close: { setSettings(false) }, pairThisDevice: openPairingOverlay,
+                                      takeTour: takeTour, fullScreen: fullScreenRow, bottomInset: insets.bottom)
+                        .transition(settingsTransition)
+                        .zIndex(1)
                 }
                 // The tour: a sibling above the layouts, as the pairing overlay is, and under it: an
                 // outside link puts the tour aside until the overlay has closed.
@@ -1370,13 +1377,18 @@ struct StreamScreen: View {
             keyboardBeforeSettings = keyboardShown
             overlay.setKeyboard(shown: false)
         }
-        let motion: Animation = open && !reduceMotion ? .spring(duration: 0.25, bounce: 0.15) : .easeOut(duration: 0.18)
+        let motion: Animation = reduceMotion ? .easeOut(duration: 0.2)
+            : open ? .spring(duration: SettingsPane.openSeconds, bounce: 0) : .easeInOut(duration: SettingsPane.closeSeconds)
         withAnimation(motion) {
             settingsOpen = open
             // Larger Picture keeps the arrangement the panel opened with while it is open, so the
             // panel never moves under the finger: a change of the switch, or of what streams,
             // applies as the panel goes.
             largerPictureHeld = open ? largerPictureNow : nil
+        } completion: {
+            if !open && restoreKeyboard && !settingsOpen && !overlayShown {
+                AccessibilityNotification.ScreenChanged().post()
+            }
         }
         if !open {
             if restoreKeyboard, keyboardBeforeSettings { overlay.setKeyboard(shown: true) }
@@ -1568,8 +1580,8 @@ struct StreamScreen: View {
         setSettings(false, restoreKeyboard: false)
         let mark = client.connectedAt
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.2))       // the panel's close
-            guard sameSession(mark) else { return }
+            try? await Task.sleep(for: .seconds(SettingsPane.closeSeconds))
+            guard sameSession(mark), !settingsOpen, !overlayShown else { return }
             hideChrome(by: "Settings › Full Screen", keyboardWasUp: keyboard)
         }
     }
@@ -1974,8 +1986,8 @@ struct StreamScreen: View {
         tourLog("Take the Tour")
         let mark = client.connectedAt
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.18))      // the panel's close
-            guard sameSession(mark) else { return }         // the session ended meanwhile
+            try? await Task.sleep(for: .seconds(SettingsPane.closeSeconds))
+            guard sameSession(mark), !settingsOpen, !overlayShown else { return }
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver), keyboardAfter: keyboard)
         }
     }
@@ -2016,13 +2028,8 @@ struct StreamScreen: View {
         #endif
     }
 
-    /// Grows from the Settings button's corner, the way a popover would; a plain fade under Reduce
-    /// Motion. `anchor` is the panel's top-trailing corner as a point of the view the transition is
-    /// attached to. In landscape that view is the content area, whose corner is within a few
-    /// points of the panel's; in portrait it is the whole screen, where `.topTrailing` would make
-    /// the panel slide down over the window bar (PortraitStreamScreen passes its own).
-    private func settingsTransition(anchor: UnitPoint = .topTrailing) -> AnyTransition {
-        reduceMotion ? .opacity : .scale(scale: 0.94, anchor: anchor).combined(with: .opacity)
+    private var settingsTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom)
     }
 
     /// `hidden`: full screen (docs/full-screen-plan.md): no bar, and the stream panel at `room` with no
@@ -2067,22 +2074,18 @@ struct StreamScreen: View {
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,
-                             settingsTransition: { settingsTransition(anchor: $0) },
                              onPanelSize: { size in
                                  if !preview {
                                      panelSize = size
                                      if scoped { measureScopedFit(size) }
                                  }
                              },
-                             pairThisDevice: openPairingOverlay,
                              linkLine: streamLine,
                              linkLineLines: streamLineLines,
-                             takeTour: takeTour,
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
-                             fullScreen: fullScreenRow,
                              showChrome: { showChrome(by: "an assistive technology") },
                              scopedHeader: scopedWidth.map { scopedHeader(width: $0) },
                              showsScopedTrackpad: scopedTrackpadShown,
@@ -2271,19 +2274,6 @@ struct StreamScreen: View {
                 .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
                 .accessibilityAction(named: Text("Zoom in")) { changeScopedZoom(1.25) }
                 .accessibilityAction(named: Text("Zoom out")) { changeScopedZoom(0.8) }
-
-                if settingsOpen {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { setSettings(false) }
-                        .accessibilityHidden(true)
-                    HostSettingsPanel(client: client, close: { setSettings(false) }, pairThisDevice: openPairingOverlay,
-                                      fullScreen: fullScreenRow)
-                        .frame(width: min(380, max(0, trailingPageWidth - 24)))
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .padding(12)
-                        .transition(.opacity)
-                }
             }
 
             if !hidden && scopedTrackpadShown && scopedWindow != nil {
@@ -2357,25 +2347,6 @@ struct StreamScreen: View {
                     .transition(.opacity)
             }
 
-            // The drawer's mirror on the trailing edge, its right side lined up with the Settings
-            // button's. No dim: the stream stays as it is, so a change can be watched taking effect.
-            // A tap on it closes the panel and never clicks the Mac; the bar above stays live.
-            if settingsOpen {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { setSettings(false) }
-                    .accessibilityHidden(true)
-
-                HostSettingsPanel(client: client, close: { setSettings(false) }, pairThisDevice: openPairingOverlay,
-                                  takeTour: takeTour, fullScreen: fullScreenRow)
-                    .frame(width: bar.settingsWidth)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 8)
-                    .padding(.bottom, 14)
-                    .padding(.trailing, bar.padding)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .transition(settingsTransition())
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -2527,20 +2498,18 @@ struct BarMetrics {
     let thumbPad: CGFloat
     let thumbFade: Double
     let showsTextSize: Bool
-    /// The Settings panel hanging under this bar.
-    let settingsWidth: CGFloat
 
     static let regular = BarMetrics(height: 86, padding: 22, gap: 12,
                                     buttonWidth: 66, buttonHeight: 66, buttonSpacing: 4,
                                     thumbWidth: 104, thumbHeight: 66, thumbRadius: 10,
                                     thumbSpacing: 16, thumbPad: 10, thumbFade: 0.86,
-                                    showsTextSize: true, settingsWidth: 360)
+                                    showsTextSize: true)
 
     static let compact = BarMetrics(height: 78, padding: 14, gap: 12,
                                     buttonWidth: 64, buttonHeight: 58, buttonSpacing: 3,
                                     thumbWidth: 92, thumbHeight: 58, thumbRadius: 9,
                                     thumbSpacing: 14, thumbPad: 10, thumbFade: 0.88,
-                                    showsTextSize: true, settingsWidth: 340)
+                                    showsTextSize: true)
 }
 
 struct ScopedWindowHeader: View {

@@ -151,6 +151,7 @@ struct PortraitMetrics {
 /// in both; each arrangement places them.
 struct PortraitStreamScreen: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var client: StreamClient
     var metrics: PortraitMetrics = .regular
     @Binding var drawerOpen: Bool
@@ -162,25 +163,19 @@ struct PortraitStreamScreen: View {
     @Binding var latched: KeyModifiers
     let overlay: InputOverlayProxy
     let toggleStreamKeyboard: () -> Void
-    /// The Settings panel, owned by `StreamScreen` (see its `setSettings`).
+    /// Settings is owned by `StreamScreen` (see its `setSettings`).
     let settingsOpen: Bool
     let setSettings: (_ open: Bool, _ restoreKeyboard: Bool) -> Void
     /// The Menus pull-down opened and went (see `StreamScreen.menusOpened`).
     let menusOpened: () -> Void
     let menusClosed: () -> Void
-    /// The panel's open and close motion, scaled about the given point (see `StreamScreen`).
-    let settingsTransition: (_ anchor: UnitPoint) -> AnyTransition
     /// The stream panel's size in points, for the viewport `StreamScreen` sends the host.
     let onPanelSize: (CGSize) -> Void
-    /// Pair This iPad… in the panel (see `StreamScreen.openPairingOverlay`).
-    var pairThisDevice: () -> Void = {}
     /// The line over the stream while the link cannot carry the quality, as StreamScreen shows it
     /// (docs/remote-bundle-plan.md §6.7); nil for none.
     var linkLine: String? = nil
     /// The line's most lines: the off-console view's three, the link's two (StreamScreen).
     var linkLineLines = 2
-    /// Take the Tour in the panel (see `StreamScreen.takeTour`).
-    var takeTour: () -> Void = {}
     /// Larger Picture on a phone: the software keyboard's height its rows are kept above
     /// (`PhonePortraitLayout.keyboard(for:largerPicture:foldable:)`, while a window streams with the
     /// switch on: `PhonePortraitLayout.largerPicture(switchOn:streaming:)`); nil for the phone's usual
@@ -200,8 +195,6 @@ struct PortraitStreamScreen: View {
     var preview = false
     /// How the controls go and come as the interface hides and shows (StreamScreen's `chromeTransition`).
     var chromeTransition: AnyTransition = .identity
-    /// Settings › This iPad › Full Screen (StreamScreen's `fullScreenRow`).
-    var fullScreen: HostSettingsPanel.FullScreenRow? = nil
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
     var scopedHeader: ScopedWindowHeader? = nil
@@ -300,27 +293,6 @@ struct PortraitStreamScreen: View {
                     .transition(.opacity)
             }
 
-            // The drawer's mirror: from just under the window bar at the trailing edge, lined up
-            // with the Settings button, entirely in the lower half, so it never spans the Duo's
-            // crease and the stream above stays in view. No dim; the tap catcher covers both
-            // halves, as the drawer's dim does, so a tap anywhere outside closes the panel first
-            // and never reaches the Mac.
-            if settingsOpen, !preview {
-                let top = split.controls + metrics.padTop + metrics.barHeight + 8
-                catcher
-
-                settingsPanel
-                    .frame(width: min(360, size.width - 2 * metrics.padSide))
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, top)
-                    .padding(.bottom, metrics.padBottom)
-                    .padding(.trailing, metrics.padSide)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    // The view carrying the transition fills the screen, so the panel's own
-                    // top-trailing corner, under the Settings button, is given as a point in it.
-                    .transition(settingsTransition(UnitPoint(x: 1 - metrics.padSide / max(size.width, 1),
-                                                             y: top / max(size.height, 1))))
-            }
         }
         // The laptop pose with the person's keyboard up: KeyboardFrameMonitor reads where its glass is after
         // each change (a fold among them); nowhere else does it reload anything.
@@ -498,10 +470,8 @@ struct PortraitStreamScreen: View {
     /// Every rect is `PhonePortraitLayout`'s, from this screen's size alone: the picture's pane is
     /// fixed at 16:10, so a 16:9 window gets black bars above and below and nothing under it moves.
     /// Row 1 holds the Keyboard button, which the software keyboard never covers; the keyboard
-    /// covers the trackpad (this screen ignores its safe area, so nothing moves up). The drawer and
-    /// the Settings panel hang under row 1, which stays live and undimmed while they are open, as
-    /// the landscape bar does; the dim and the tap catcher cover everything else, so a tap outside
-    /// closes them and never reaches the Mac.
+    /// covers the trackpad. The drawer hangs under row 1 and dims the rest of the stream.
+    /// Settings covers the entire stream and is presented by StreamScreen.
     ///
     /// With Larger Picture (`layout.largerPicture`: the switch on while a window streams; the
     /// Desktop, which Aa never resizes, and nothing streaming keep the usual arrangement, so
@@ -520,8 +490,8 @@ struct PortraitStreamScreen: View {
             ? keyboardFrame.frame.map { $0.minY - origin.y } : nil
         let lift = PhoneKeyboardLift(layout, glass: glass, tuck: hideThumbnailsWhileTyping)
         return phoneStack(layout, lift: lift, span: span)
-            .animation(.easeOut(duration: 0.25), value: lift.lift)
-            .animation(.easeOut(duration: 0.25), value: lift.tucked)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: lift.lift)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: lift.tucked)
             .onChange(of: lift.tucked) { _, tucked in
                 if tucked { windowMenu = nil }
             }
@@ -584,18 +554,6 @@ struct PortraitStreamScreen: View {
                     .transition(.opacity)
             }
 
-            if settingsOpen, !preview {
-                ForEach(layout.dim.indices, id: \.self) { index in
-                    catcher.placed(layout.dim[index], in: layout.size)
-                }
-                settingsPanel
-                    .frame(width: layout.settings.width)
-                    .frame(maxHeight: layout.settings.height, alignment: .top)
-                    .placed(at: layout.settings.origin, in: layout.size)
-                    // Placed in a view the screen's size, so the anchor is the panel's top-trailing
-                    // corner as a point of the screen, as in the halves.
-                    .transition(settingsTransition(UnitPoint(x: layout.settingsAnchor.x, y: layout.settingsAnchor.y)))
-            }
         }
     }
 
@@ -783,11 +741,6 @@ struct PortraitStreamScreen: View {
 
     private var drawer: some View { AppDrawer(client: client, drawerOpen: $drawerOpen) }
 
-    private var settingsPanel: some View {
-        HostSettingsPanel(client: client, close: { setSettings(false, true) }, pairThisDevice: pairThisDevice,
-                          takeTour: takeTour, fullScreen: fullScreen)
-    }
-
     /// The drawer's dim: a tap on it closes the drawer instead of clicking the Mac.
     private var dim: some View {
         Color.black.opacity(0.58)
@@ -795,14 +748,6 @@ struct PortraitStreamScreen: View {
             .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
             .accessibilityHidden(true)
             .transition(.opacity)
-    }
-
-    /// The Settings panel's tap catcher: clear, so the stream stays in view while a setting changes.
-    private var catcher: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .onTapGesture { setSettings(false, true) }
-            .accessibilityHidden(true)
     }
 
     private func appsButton(width: CGFloat? = nil) -> some View {
