@@ -152,7 +152,9 @@ struct ViewerCredit {
     var pending: Int { Int(sent - acknowledged) }
 
     func budget(bitrate: Int) -> Int {
-        let bytes = Double(min(bitrate, measuredBitrate ?? bitrate)) / 8 * min(max(rtt + 0.025, away ? 0.16 : 0.035), 0.6) * 2
+        let jitterFloor = away ? min(0.16, offeredRTT * 1.75 + 0.025) : 0.035
+        let feedbackDelay = min(max(rtt + 0.025, jitterFloor, 0.035), 0.6)
+        let bytes = Double(min(bitrate, measuredBitrate ?? bitrate)) / 8 * feedbackDelay * 2
         return min(1 << 20, max(8192, Int(bytes)))
     }
 

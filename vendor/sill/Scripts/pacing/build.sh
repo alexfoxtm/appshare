@@ -10,7 +10,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-out="$root/.build/pacing"
+out="${PACING_OUT:-$root/.build/pacing}"
 base="${1:-origin/main}"
 cd "$root"
 prefix="$(git rev-parse --show-prefix)"

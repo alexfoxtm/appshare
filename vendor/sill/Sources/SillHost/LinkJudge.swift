@@ -281,6 +281,7 @@ struct AwayVideoQuality {
     private(set) var target: Target
     private var clean = 0
     private var congested = 0
+    private var previousCarried = 0
     private var upwardWait = 8
 
     private var rungs: [Target] {
@@ -289,7 +290,7 @@ struct AwayVideoQuality {
             Target(bitrate: 650_000, fps: 24, scale: 1),
             Target(bitrate: 1_250_000, fps: 30, scale: 1),
             Target(bitrate: 2_500_000, fps: 30, scale: 1),
-            Target(bitrate: 5_000_000, fps: 45, scale: 1),
+            Target(bitrate: 5_000_000, fps: 60, scale: 1),
             Target(bitrate: 9_000_000, fps: 60, scale: 1.5),
         ].filter { $0.bitrate < ceiling.bitrate }.map {
             Target(bitrate: $0.bitrate, fps: min($0.fps, ceiling.fps), scale: min($0.scale, ceiling.scale))
@@ -309,9 +310,13 @@ struct AwayVideoQuality {
         if crowded || late {
             clean = 0
             congested += 1
+            defer { previousCarried = carried }
             guard congested >= 2, target != rungs[0] else { return nil }
             let lower = rungs.filter { $0.bitrate < target.bitrate }
-            let next = lower.last { $0.bitrate <= Int(Double(carried) * 0.72) } ?? lower[0]
+            // Pick using both pressure samples. A delivery batch that straddles
+            // the sweep boundary should not cut the cadence by itself.
+            let capacity = Int(Double(carried + previousCarried) * 0.375)
+            let next = lower.last { $0.bitrate <= capacity } ?? lower[0]
             congested = 0
             upwardWait = min(60, upwardWait * 2)
             target = next

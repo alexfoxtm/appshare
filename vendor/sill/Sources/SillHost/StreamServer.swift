@@ -2154,9 +2154,16 @@ final class StreamServer {
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
         if let credit = client.credit {
             guard client.pacing.needsKeyframe, client.pacing.wantsKeyframe, credit.confirmed,
-                  credit.video.oldest == nil, credit.pending <= ViewerCredit.reserve,
-                  now - lastRemoteKeyframeRequest >= 0.25 else { return false }
-            lastRemoteKeyframeRequest = now
+                  credit.video.oldest == nil, credit.pending <= ViewerCredit.reserve else { return false }
+            let lastRequest = max(lastRemoteKeyframeRequest, lastHomeKeyframeRequest)
+            let anotherViewer = clients.values.contains {
+                $0 !== client && !$0.evicted && !$0.revoked && !$0.backgroundPaused && $0.firstPictureQueued
+            }
+            if anotherViewer {
+                guard FramePacing.requestDue(now: now, lastRequest: lastRequest, lastKeyframe: lastKeyframeAt,
+                                             besideHealthyHome: true) else { return false }
+            } else if now - lastRequest < 0.25 { return false }
+            if client.route.isRemote { lastRemoteKeyframeRequest = now } else { lastHomeKeyframeRequest = now }
             client.pacing.wantsKeyframe = false
             return true
         }

@@ -79,7 +79,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-out="$root/.build/pacing"
+out="${PACING_OUT:-$root/.build/pacing}"
 base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 mobile_matrix=0
 while [ $# -gt 0 ]; do
     case "$1" in
