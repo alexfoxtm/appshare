@@ -3755,7 +3755,6 @@ package final class StreamCoordinator {
     /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
     /// by liveness.
     package func shutdownForExit() {
-        catalog.stopWatchingVolumes()
         stopScopedShareAtMac()
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
@@ -3767,6 +3766,7 @@ package final class StreamCoordinator {
         audio.shutdown()   // "Audio stopped: AppShare is quitting."
         restoreFits(keeping: nil)
         stage.release()
+        catalog.stopWatchingVolumes()
     }
 
     /// The CLI's default path at a signal (HostShutdown.installKeyRelease), just before it dies of it:
