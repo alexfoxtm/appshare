@@ -181,6 +181,9 @@ object AppShareRoute {
             if (nearby) 4_000 else 2_000
         } else Tls.DIAL_TIMEOUT_MS
 
+    fun startDeferredNetworkAfterLanFailure(snapshot: AccountSnapshot, accountEnabled: Boolean, nearby: Boolean): Boolean =
+        snapshot.state == "stopped" && !snapshot.remoteRevoked && accountEnabled && !nearby
+
     /** Keep retrying while the caller has a live foreground reconnect intent. */
     fun reconnectDelay(attempt: Int, jitter: Double): Long {
         val delay = if (attempt in 1..4) 1000L shl (attempt - 1) else 15_000L

@@ -1962,9 +1962,16 @@ class MainActivity : Activity() {
                         setStatus(networkWords(e, c.name))
                         return@post
                     }
-                    if (canFallBack && e is IOException) {
+                    if (networkFallback && e is IOException) {
                         val saved = c.mac?.let(::savedMac)
-                        if (saved != null && routeSaved(saved, reportUnavailable = false, retry = retry)) return@post
+                        if (saved != null) {
+                            val fallBack = if (retry && netSnap.state == "stopped") {
+                                inForeground && !stopped && !userEnded && AppShareRoute.startDeferredNetworkAfterLanFailure(
+                                    netSnap, hub.isAccountEnabled(), nearbyRoute(saved) != null,
+                                )
+                            } else canFallBack
+                            if (fallBack && routeSaved(saved, reportUnavailable = false, retry = retry)) return@post
+                        }
                     }
                     if (reconnectAttempt > 0) scheduleReconnect() else setStatus(networkWords(e, c.name))
                 }

@@ -426,6 +426,15 @@ class EmbeddedNetTest {
         assertEquals(Tls.DIAL_TIMEOUT_MS, AppShareRoute.directDialTimeout("paired", running.copy(remoteRevoked = true)))
     }
 
+    @Test fun deferredNetworkStartsAfterAnUnlistedLanRetryFails() {
+        val stopped = AccountSnapshot("stopped", null, null, null, emptyList(), null, false)
+        assertTrue(AppShareRoute.startDeferredNetworkAfterLanFailure(stopped, accountEnabled = true, nearby = false))
+        assertFalse(AppShareRoute.startDeferredNetworkAfterLanFailure(stopped, accountEnabled = true, nearby = true))
+        assertFalse(AppShareRoute.startDeferredNetworkAfterLanFailure(stopped, accountEnabled = false, nearby = false))
+        assertFalse(AppShareRoute.startDeferredNetworkAfterLanFailure(stopped.copy(remoteRevoked = true),
+            accountEnabled = true, nearby = false))
+    }
+
     @Test fun onlyVerifiedReplacementClearsAnotherMacsNodeAlias() {
         val previous = PairedMac("old", "Current Mac", ByteArray(32) { 1 }, null, "192.0.2.4", 7455, "node-a")
         val replacement = PairedMac("new", "Current Mac", ByteArray(32) { 2 }, null, nodeID = "node-a")
