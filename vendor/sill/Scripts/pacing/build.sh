@@ -13,6 +13,7 @@ root="$(cd "$here/../.." && pwd)"
 out="$root/.build/pacing"
 base="${1:-origin/main}"
 cd "$root"
+prefix="$(git rev-parse --show-prefix)"
 git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh: no commit '$base'" >&2; exit 2; }
 
 # StreamServer.swift and what it compiles with (a file BASE lacks is left out; if StreamServer
@@ -22,7 +23,7 @@ git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh:
 # (PR #39) it judges each device's link (LinkJudge). Since a revoked session's receive loop hands on
 # only what lets go of a key or a button (security scan finding 10), it reads RevokedInput (KeyStrokes).
 host_files=(StreamServer CableLink ClientLink DeviceGate Door DoorPolicy HostIdentity HostLog InterfaceSnapshot KeyStrokes
-            LinkJudge LockPolicy OriginPolicy PairingWindow PointerControl PointerWatch RefusalSummary Stats)
+            LinkJudge LockPolicy OriginPolicy PairingWindow PointerControl PointerWatch RefusalSummary ScreenSignInPolicy ScreenSignInScreen ScreenSignInService ScopedPublication Stats)
 # The Mac's sound (docs/audio-plan.md H6): where a side has these, they are compiled in with SILL_AUDIO
 # defined, and main.swift's --audio runs the test tone through the real pipeline and send path. A side
 # with Sources/SillAudio (the sound's code both apps share: the encoder and the packetizer among it) has
@@ -43,12 +44,12 @@ side() {
     local name="$1" ref="$2" pkg="$out/$1" f keep=() sound=1 lib=0
     mkdir -p "$pkg/Sources/StreamProtocol" "$pkg/Sources/Harness"
     if [ -z "$ref" ]; then [ -d Sources/SillAudio ] && lib=1
-    else git cat-file -e "$ref:Sources/SillAudio" 2> /dev/null && lib=1; fi
+    else git cat-file -e "$ref:${prefix}Sources/SillAudio" 2> /dev/null && lib=1; fi
     local sound_files=("${audio_files[@]}")
     [ "$lib" = 1 ] && sound_files=("${audio_files_lib[@]}")
     for f in "${sound_files[@]}"; do
         if [ -z "$ref" ]; then [ -f "Sources/SillHost/$f.swift" ] || sound=0
-        else git cat-file -e "$ref:Sources/SillHost/$f.swift" 2> /dev/null || sound=0; fi
+        else git cat-file -e "$ref:${prefix}Sources/SillHost/$f.swift" 2> /dev/null || sound=0; fi
     done
     [ "$sound" = 1 ] || lib=0
     # StreamProtocol, whole, and SillAudio, whole, where the sound is compiled in from it.
@@ -60,7 +61,7 @@ side() {
             for f in "Sources/$dir"/*.swift; do put "$pkg/$f" < "$f"; keep+=("$pkg/$f"); done
         else
             while IFS= read -r f; do
-                case "$f" in *.swift) git show "$ref:$f" | put "$pkg/$f"; keep+=("$pkg/$f") ;; esac
+                case "$f" in *.swift) git show "$ref:$prefix$f" | put "$pkg/$f"; keep+=("$pkg/$f") ;; esac
             done < <(git ls-tree --name-only "$ref" "Sources/$dir/")
         fi
     done
@@ -72,8 +73,8 @@ side() {
             [ -f "$src" ] || continue
             put "$dest" < "$src"
         else
-            git cat-file -e "$ref:$src" 2> /dev/null || continue
-            git show "$ref:$src" | put "$dest"
+            git cat-file -e "$ref:$prefix$src" 2> /dev/null || continue
+            git show "$ref:$prefix$src" | put "$dest"
         fi
         keep+=("$dest")
     done

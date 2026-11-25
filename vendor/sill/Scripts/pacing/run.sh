@@ -72,7 +72,7 @@
 #   withholding frames, which waits for the dip's 1 MB queue to fill; fine within 10 s of its end),
 #   slowkfB (never behind or stalled after the first keyframe) and home (never behind)
 #   --full adds ext60 (Extreme at 60 fps, 400 Mbit/s), fastbig (150 KB deltas on 100 Mbit/s),
-#   low, switch (Pro-sized to Low-sized at 30 s), over8 (a stream bigger than the link), slowkf
+#   low, qualityswitch (Pro-sized to Low-sized at 30 s), over8 (a stream bigger than the link), slowkf
 #   (the old device's liveness: whole messages) and home (a home client, plain TCP: unchanged).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -114,12 +114,26 @@ full_cases=(
   "ext60|25|1|Remote|bottleneck|--kf 2000000 --delta 312500 --fps 60 -- --rate-mbps 400 --delay-ms 6 --queue-bytes 262144 -- --reconnect"
   "fastbig|40|1|Remote|bottleneck|--kf 1500000 --delta 150000 -- --rate-mbps 100 --delay-ms 20 --queue-bytes 1048576 -- --reconnect"
   "low|40|1|Remote|bottleneck|--kf 150000 --delta 8000 -- --rate-mbps 8 --delay-ms 70 --queue-bytes 262144 -- --reconnect"
-  "switch|50|1|Remote|bottleneck|--kf 1500000 --delta 30000 --sizes-at 30:150000:8000 -- --rate-mbps 24 --delay-ms 70 --queue-bytes 262144 -- --reconnect"
+  "qualityswitch|50|1|Remote|bottleneck|--kf 1500000 --delta 30000 --sizes-at 30:150000:8000 -- --rate-mbps 24 --delay-ms 70 --queue-bytes 262144 -- --reconnect"
   "over8|45|1|Remote|bottleneck|--kf 1500000 --delta 60000 --bitrate 40000000 -- --rate-mbps 8 --delay-ms 70 --queue-bytes 262144 -- --reconnect"
   "slowkf|50|1|Remote|bottleneck|--kf 1600000 --delta 1000 --gop 30 --icons 20 -- --rate-mbps 2 --delay-ms 70 --queue-bytes 262144 -- --reconnect"
   "home|30|1|Home|bottleneck|--kf 150000 --delta 8000 --home -- --rate-mbps 20 --delay-ms 10 --queue-bytes 262144 -- --plain"
 )
-all=("${cases[@]}" "${full_cases[@]}")
+# Scoped AppShare defaults to Balanced · Retina away (15 Mbps at 60 fps). Use the harness's
+# 30 KB delta convention and scale its 150 KB Low keyframe by 15/4. The LAN relay adds no rate limit or delay.
+mobile="--kf 562500 --delta 30000 --bitrate 15000000 --icons 91 --icon-bytes 5638"
+ok="--rate-mbps 20 --delay-ms 80 --jitter-ms 20 --loss 0.01"
+poor="--rate-mbps 5 --delay-ms 200 --jitter-ms 60 --loss 0.03"
+bad="--rate-mbps 2 --delay-ms 300 --jitter-ms 100 --loss 0.05"
+mobile_cases=(
+  "lan|40|1|Remote|bottleneck|$mobile -- --rate-mbps none --delay-ms 0 -- --reconnect --liveness-bytes"
+  "5g-ok|40|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes"
+  "5g-poor|40|1|Remote|bottleneck|$mobile -- $poor -- --reconnect --liveness-bytes"
+  "bad|40|1|Remote|bottleneck|$mobile -- $bad -- --reconnect --liveness-bytes"
+  "switch|55|1|Remote|bottleneck|$mobile -- $ok --blackhole-at 30 -- --reconnect --liveness-bytes"
+  "bg|50|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes --pause-read-at 15:15"
+)
+all=("${cases[@]}" "${full_cases[@]}" "${mobile_cases[@]}")
 if [ "$list" = 1 ]; then
     for c in "${all[@]}"; do IFS='|' read -r name secs reps door relay rest <<< "$c"; printf '%-9s %3s s  %-6s %-10s %s\n' "$name" "$secs" "$door" "$relay" "$rest"; done
     exit 0
@@ -196,7 +210,7 @@ for c in "${selected[@]}"; do
     done
 done
 echo
-python3 "$here/summarize.py" "$runs"
+python3 "$here/summarize.py" "$runs" | tee "$runs/summary.txt"
 status=$?
 echo
 echo "The runs: $runs"

@@ -45,6 +45,23 @@ def one(name):
     t0 = next((secs(m.group(1)) for m in (re.match(r"(\d\d:\d\d:\d\d\.\d+) \S+: connected", l) for l in dev) if m), None)
     if t0 is None: return None
     lo = t0 + SKIP
+    connects = [(int(m[1]), float(m[2])) for line in dev
+                if (m := re.search(r"connected (\d+) at ([\d.]+)$", line))]
+    frames = [(int(m[1]), float(m[2]), int(m[3]), float(m[4])) for line in dev
+              if (m := re.search(r"frame (\d+) at ([\d.]+) key (\d+) age ([\d.]+)$", line))]
+    pongs = [(float(m[1]), float(m[2])) for line in dev
+             if (m := re.search(r"pong at ([\d.]+) rtt ([\d.]+)$", line))]
+    first = next((t for n, t, key, _ in frames if n == 1 and key), None)
+    cutoff = connects[0][1] + SKIP if connects else 0
+    death = next((float(m[1]) for line in relay
+                  if (m := re.search(r"blackhole both ways at ([\d.]+)$", line))), None)
+    redial = next((t - death for n, t, _, _ in frames if death is not None and n > 1 and t >= death
+                   and dict(connects)[n] >= death), None)
+    ages = [age for _, t, _, age in frames if t >= cutoff]
+    rtts = [rtt for t, rtt in pongs if t >= cutoff]
+    arrivals = [t for _, t, _, _ in frames]
+    frame_gap = max((b - a for a, b in zip(arrivals, arrivals[1:])), default=None)
+    first_exact = first - connects[0][1] if first is not None else None
     seconds = [(secs(m.group(1)), int(m.group(2)), m.group(3), m.group(4), int(m.group(6))) for m in map(DEV.match, dev) if m]
     fps = [f for t, f, *_ in seconds if t >= lo]
     worst_age = [int(a.split("/")[1]) for t, _, a, _, _ in seconds if t >= lo and a != "–"]
@@ -103,7 +120,9 @@ def one(name):
     # queue, then the kernel's socket buffers): the end of its first second that withheld a frame after
     # the rate fell.
     withheld_at = next((u for u in withheld_ends if drop_at is not None and u > drop_at), None)
-    return {"links": links, "firstKey": None if first_key is None else first_key - t0, "dropAt": drop_at, "riseAt": rise_at, "darkAt": dark_at,
+    return {"firstExact": first_exact, "redial": redial, "frameGap": frame_gap,
+            "frameAge50": statistics.median(ages) if ages else None, "frameAge95": pct(ages, 95),
+            "pong50": statistics.median(rtts) if rtts else None, "links": links, "firstKey": None if first_key is None else first_key - t0, "dropAt": drop_at, "riseAt": rise_at, "darkAt": dark_at,
             "withheldAt": withheld_at,
             "fps": statistics.mean(fps) if fps else 0.0, "p10": pct(fps, 10), "fpsK": statistics.mean(after_key) if after_key else 0.0,
             "sent": sent / max(n, 1), "drop": drop / mins, "wait": wait / mins, "waitK": wait_after_key, "keys": keys / mins,
@@ -136,6 +155,13 @@ def f(v, fmt):
     if isinstance(v, float) and (v != v): return "–"
     if v == float("inf"): return "never"
     return format(v, fmt)
+
+print(f"{'run':24} {'first key (s)':>13} {'fps':>6} {'age med (ms)':>12} {'age p95 (ms)':>12} "
+      f"{'RTT med (ms)':>12} {'frame gap (s)':>13} {'switch (s)':>10}")
+for name, r in runs.items():
+    metrics = (r["firstExact"], r["fps"], r["frameAge50"], r["frameAge95"], r["pong50"], r["frameGap"], r["redial"])
+    print(f"{name:24} " + " ".join(f(v, ".2f").rjust(w) for v, w in zip(metrics, (13, 6, 12, 12, 12, 13, 10))))
+print("\nAge and RTT use individual samples after startup. Frame gap is the longest interval between frames.\n")
 
 print(f"{'run':24} {'fps':>5} {'p10':>4} {'fpsK':>5} {'gap':>3} {'sent/s':>6} {'drop/m':>6} {'wait/m':>6} {'waitK':>5} {'keys/m':>6} "
       f"{'age50':>6} {'age95':>6} {'rtt50':>6} {'rtt95':>6} {'rttMax':>6} {'lost':>4} {'evict':>5} {'evict@':>6} {'rec s':>5} {'still':>9}")
@@ -184,7 +210,7 @@ GATES = {
     "bigkf8": ("recorded (bistable); each run ≥ its base run's fps", lambda r, b: b is None or r["fps"] >= b["fps"]),
     "over8": ("recorded; ≥ its base run's fps", lambda r, b: b is None or r["fps"] >= b["fps"]),
     "low": ("no worse than its base run (2 fps, 1 drop a minute)", lambda r, b: b is None or no_worse(r, b)),
-    "switch": ("no worse than its base run (2 fps, 1 drop a minute)", lambda r, b: b is None or no_worse(r, b)),
+    "qualityswitch": ("no worse than its base run (2 fps, 1 drop a minute)", lambda r, b: b is None or no_worse(r, b)),
     "home": ("no worse than its base run (2 fps, 1 drop a minute)", lambda r, b: b is None or no_worse(r, b)),
     "slowkf": ("recorded: the old device's liveness (whole messages)", None),
 }

@@ -19,7 +19,7 @@ it; default the repository's .build/pacing), never in the repository.
 With --audio it plays the Mac's sound (docs/audio-plan.md H6): its hello, the first message, lists
 "aac-eld", and each second's line adds the kind 43 packets that came and their age (arrival minus stamp,
 median/max: the host runs on this Mac, so one clock), and the seq gaps.
-usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio] [--tag NAME]"""
+usage: device.py PORT [--seconds S] [--plain] [--reconnect] [--liveness-bytes] [--audio] [--pause-read-at T:D] [--tag NAME]"""
 import asyncio, json, os, ssl, struct, subprocess, sys, time
 
 def opt(name, default=None):
@@ -32,6 +32,7 @@ PLAIN = "--plain" in sys.argv
 RECONNECT = "--reconnect" in sys.argv
 TAG = opt("--tag", "dev")
 BYTES_LIVENESS = "--liveness-bytes" in sys.argv
+PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-read-at" in sys.argv else None
 AUDIO = "--audio" in sys.argv
 NEWEST = [0.0]      # the newest frame's stamp (the header's), across sessions
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,10 +66,10 @@ def medmax(xs):
     s = sorted(xs)
     return (int(round(s[len(s) // 2])), int(round(s[-1])))
 
-async def session(ctx, deadline):
+async def session(ctx, deadline, number):
     reader, writer = await asyncio.open_connection("127.0.0.1", PORT, ssl=None if PLAIN else ctx,
                                                    server_hostname=None if PLAIN else "appshare")
-    say("connected")
+    say(f"connected {number} at {time.monotonic():.6f}")
     st = {"last": time.monotonic(), "worst": None, "frames": 0, "ages": [], "rtts": [], "bytes": 0,
           "keys": 0, "open": True, "why": None, "aud": 0, "aages": [], "next": {}, "gaps": 0}
     if AUDIO:
@@ -97,10 +98,15 @@ async def session(ctx, deadline):
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)
-                    st["ages"].append(max(0.0, (time.time() - ts) * 1000))
+                    age = max(0.0, (time.time() - ts) * 1000)
+                    st["ages"].append(age)
+                    say(f"frame {number} at {time.monotonic():.6f} key {key} age {age:.3f}")
                     if key: st["keys"] += 1
                 elif kind == 11 and len(payload) >= 8:
-                    st["rtts"].append((time.monotonic() - struct.unpack(">d", payload[:8])[0]) * 1000)
+                    now = time.monotonic()
+                    rtt = (now - struct.unpack(">d", payload[:8])[0]) * 1000
+                    st["rtts"].append(rtt)
+                    say(f"pong at {now:.6f} rtt {rtt:.3f}")
                 elif kind == 43 and len(payload) >= 9 and payload[0] == 2:
                     epoch, seq, flags, count = struct.unpack(">HIBB", payload[1:9])
                     if epoch in st["next"] and st["next"][epoch] != seq: st["gaps"] += 1
@@ -114,6 +120,7 @@ async def session(ctx, deadline):
             await asyncio.sleep(0.25)
             now = time.monotonic()
             limit = max(6.0, 4 * (st["worst"] or 0) / 1000)
+            if st.get("paused"): continue
             if now - st["last"] > limit:
                 say(f"connection silent for {int(now - st['last'])} s: lost")
                 st["why"] = "liveness"; st["open"] = False; break
@@ -129,7 +136,7 @@ async def session(ctx, deadline):
             if rtt: st["worst"] = rtt[1]
             stats = {"fps": fps, "frameAgeMs": age[0] if age else -1, "rttMs": rtt[0] if rtt else -1,
                      "device": "harness", "frameAgeMaxMs": age[1] if age else -1, "rttMaxMs": rtt[1] if rtt else -1}
-            writer.write(msg(12, json.dumps(stats).encode()))
+            if not st.get("paused"): writer.write(msg(12, json.dumps(stats).encode()))
             a = f"{age[0]}/{age[1]}" if age else "–"
             r = f"{rtt[0]}/{rtt[1]}" if rtt else "–"
             sound = ""
@@ -140,7 +147,20 @@ async def session(ctx, deadline):
             st["frames"] = 0; st["ages"].clear(); st["rtts"].clear(); st["bytes"] = 0; st["keys"] = 0; st["aud"] = 0; st["aages"].clear()
             if time.monotonic() > deadline: st["why"] = "done"; st["open"] = False
 
+    async def suspend(start, duration):
+        await asyncio.sleep(start)
+        st["paused"] = True
+        writer.transport.pause_reading()
+        say(f"reading suspended for {duration:g} s")
+        await asyncio.sleep(duration)
+        writer.transport.resume_reading()
+        st["last"] = time.monotonic()
+        st["paused"] = False
+        say("reading resumed")
+
     tasks = [asyncio.ensure_future(t()) for t in (read, ping, window)]
+    if PAUSE and number == 1:
+        tasks.append(asyncio.ensure_future(suspend(*PAUSE)))
     while st["open"]:
         await asyncio.sleep(0.05)
     for t in tasks: t.cancel()
@@ -152,9 +172,11 @@ async def session(ctx, deadline):
 async def main():
     ctx = None if PLAIN else context()
     deadline = time.monotonic() + SECONDS
+    number = 0
     while time.monotonic() < deadline:
+        number += 1
         try:
-            why = await session(ctx, deadline)
+            why = await session(ctx, deadline, number)
         except (OSError, ssl.SSLError, asyncio.IncompleteReadError) as e:
             say(f"error: {e}"); why = "error"
         if why == "done" or not RECONNECT: break
