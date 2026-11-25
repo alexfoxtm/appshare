@@ -1026,6 +1026,7 @@ class StreamView(
         val expiresAt: Long,
         val id: String?,
         val scope: String?,
+        val waitForTextGrant: Boolean,
     ) {
         fun current(stamp: Long, list: WindowList): Boolean = session == stamp && list.active == source &&
             list.launchID == launchID && list.scopedWindow == true && list.locked != true && ScopedFieldTap.scope(list) == scope &&
@@ -1035,7 +1036,7 @@ class StreamView(
             takeIf { !explicitKeyboard && now < expiresAt }
 
         fun blocksFocusedKeyboard(state: ScopedFieldFocus.State?, now: Long): Boolean =
-            now < if (state == ScopedFieldFocus.State.TEXT) tappedAt + FOCUSED_FIELD_GRACE_MS else expiresAt
+            waitForTextGrant && state == ScopedFieldFocus.State.TEXT && now < tappedAt + FOCUSED_FIELD_GRACE_MS
 
         fun confirmed(list: WindowList, legacyNewGrant: Boolean): Boolean =
             if (id != null && scope != null) ScopedFieldTap.confirmed(list, id, scope)
@@ -1061,10 +1062,16 @@ class StreamView(
         val id = scope?.let { UUID.randomUUID().toString() }
         val now = SystemClock.uptimeMillis()
         val expiry = now + if (id == null) 2_000L else ScopedFieldTap.MAX_AGE_MS
-        return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, now, expiry, id, scope)
+        val focusScope = ScopedFieldFocus.scope(list)
+        val hadTextFocus = focusedKeyboard.hint?.let {
+            it.state == ScopedFieldFocus.State.TEXT && it.scope == focusScope
+        } == true
+        val waitForTextGrant = scopedInput == null && !hadTextFocus
+        return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, now, expiry, id, scope,
+            waitForTextGrant)
             .also { tap ->
                 inlineTap = tap
-                if (ScopedFieldFocus.scope(list) != null) {
+                if (focusScope != null) {
                     main.postAtTime({
                         if (inlineTap === tap && focusedKeyboard.hint?.state == ScopedFieldFocus.State.TEXT) syncScopedKeyboard()
                     }, now + FOCUSED_FIELD_GRACE_MS)

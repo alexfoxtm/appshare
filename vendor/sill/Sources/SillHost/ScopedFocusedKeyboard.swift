@@ -28,6 +28,7 @@ final class ScopedFocusedKeyboard {
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
+    private var tapPoint: CGPoint?
     private var focus = Focus()
     private var hint: ScopedFieldFocus?
 
@@ -68,7 +69,8 @@ final class ScopedFocusedKeyboard {
         for token in activation { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
 
-    func refresh() {
+    func refresh(afterTapAt point: CGPoint? = nil) {
+        if let point { tapPoint = point }
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
@@ -77,10 +79,15 @@ final class ScopedFocusedKeyboard {
     }
 
     private func publishCurrent() {
+        let point = tapPoint
+        tapPoint = nil
         let access = ScopedAXAccess()
         let window = target()
         let current = readContext(window: window?.0, access: access).map { readFocus($0, access: access) } ?? Focus()
-        guard hint == nil || current != focus else { return }
+        if hint != nil, current == focus {
+            // A re-tap can reopen the keyboard without an AX focus-change notification.
+            guard let point, let editor = current.editor, access.frame(of: editor)?.contains(point) == true else { return }
+        }
         focus = current
         var frame: ScopedFieldFocus.Frame?
         if current.state == .text, let editor = current.editor, let bounds = window?.1,

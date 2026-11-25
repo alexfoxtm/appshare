@@ -6767,10 +6767,15 @@ extension StreamCoordinator {
                     recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
                                                       pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
-                    return
+                } else {
+                    share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
+                                         allowsAction: scopedActionAllowed(share))
                 }
-                share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
-                                     allowsAction: scopedActionAllowed(share))
+                if case .pointer(.leftUp, let x, let y) = event,
+                   (0..<1).contains(x), (0..<1).contains(y) {
+                    share.focusedKeyboard?.refresh(afterTapAt: CGPoint(x: bounds.minX + x * bounds.width,
+                                                                      y: bounds.minY + y * bounds.height))
+                }
             }
         case .scopedFieldEdit:
             guard let editor = share.actions?.fieldEditor else { return }

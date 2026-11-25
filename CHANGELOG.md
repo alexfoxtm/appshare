@@ -10,7 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Galaxy and iPad, focused text fields and supported password fields such as the
   Passwords unlock field open the keyboard when the Mac window is shared with control enabled.
-  The stream header’s keyboard button also lets you type into the focused control.
+  Tap an already focused field to reopen its keyboard. The stream header’s keyboard button
+  also lets you type into the focused control.
 
 - **Galaxy and iPad:** Tabs in the stream header, one per window of the shared Mac app, switch windows on the current connection.
   The active tab is highlighted, tabs keep their order, and windows that open or close appear and disappear.
