@@ -65,4 +65,18 @@ reopen AppShare. Pass the path to a staged app to verify and install that build.
 
 Use `./scripts/build-ipad.sh device` for an unsigned hardware build. The network library requires Go 1.27.4. Apple builds require Xcode. The Android build requires JDK 17, SDK platform 36 and NDK 29.0.14206865.
 
+Renew the signed iPad build once a week. The free Personal Team profile for `dev.appshare.ipad` expires after 7 days.
+
+```sh
+APPSHARE_IPAD_UDID=<UDID> ./scripts/build-ipad-signed.sh --fresh-profile
+```
+
+The script runs `network/build.sh apple`, parks only the cached profiles for this app, and builds Release for `generic/platform=iOS` with automatic signing. `APPSHARE_IOS_TEAM` overrides the team (the default is `5H4D7574Z4`). Install is a separate step. If the first attempt reports CoreDeviceError 4000, run the same install command once more:
+
+```sh
+xcrun devicectl device install app --device <UDID> <app>
+```
+
+Confirm the install by the install-path UUID changing. The version string stays the same across these rebuilds.
+
 [Design system](design/README.md) · [Shared tokens](design/tokens.json) · [Screen structure](design/surfaces.json) · [Qualification and device tests](docs/QUALIFICATION.md) · [Developer source tracking and notices](UPSTREAMS.md)
