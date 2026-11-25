@@ -73,7 +73,8 @@ final class StreamServer {
         var firstPictureQueued = false
         var deferredCatalog: [(StreamMessageKind, Data)]?
         var deferredCatalogBytes = 0
-        var idleCatalogListSent = false
+        var idleCatalogListSentAt: DispatchTime?
+        var legacyCatalogRTT: TimeInterval?
         var pacedIdleCatalog = false
         var catalogFallback = false
         var nextIdleCatalogBatch: TimeInterval = 0
@@ -1180,7 +1181,7 @@ final class StreamServer {
             } else {
                 // A stopped stream has no first picture coming. An initial picker gets its grace
                 // from the window list instead, with a fallback if the catalog supplies no list.
-                scheduleIdleCatalog(for: client, after: lastParameterSets == nil ? 5.5 : 1.5, waitingForList: true)
+                scheduleIdleCatalog(for: client, at: .now() + (lastParameterSets == nil ? 5.5 : 1.5), waitingForList: true)
             }
         }
         receiveLoop(client)
@@ -1848,7 +1849,9 @@ final class StreamServer {
                         if client.credit?.staleVideo(now: now) == true {
                             self.requireFreshPicture(client)
                         }
+                        let confirming = client.credit?.confirmed == false
                         if client.credit?.acknowledge(offset, now: now) == true {
+                            if confirming { self.scheduleMeasuredIdleCatalog(for: client) }
                             self.drainCreditFrames(for: client, now: now)
                             if !client.backgroundPaused, !self.lockGate.locked,
                                self.requestRecovery(for: client, backlog: self.backlog(of: client, now: now), now: now) {
@@ -1938,6 +1941,13 @@ final class StreamServer {
                     // Every report goes to `onClientStats` (the app's menu shows it live).
                     if let stats = Wire.decode(ClientStats.self, from: payload) {
                         client.credit?.observeRTT(milliseconds: stats.rttMs, now: Date().timeIntervalSince1970)
+                        if client.deferredCatalog != nil, (1...1000).contains(stats.rttMs) {
+                            if client.credit == nil {
+                                let rtt = Double(stats.rttMs) / 1000
+                                client.legacyCatalogRTT = min(client.legacyCatalogRTT ?? rtt, rtt)
+                            }
+                            self.scheduleMeasuredIdleCatalog(for: client)
+                        }
                         // The device names itself: one clean line of at most 64 characters, never
                         // its raw text (a newline would forge a log line).
                         let name = SafeText.label(stats.device)
@@ -2367,13 +2377,12 @@ final class StreamServer {
     }
 
     private func sendCatalogAware(_ data: Data, kind: StreamMessageKind, to client: Client) {
-        if kind == .windowList, client.deferredCatalog != nil, !streaming, !client.idleCatalogListSent {
-            client.idleCatalogListSent = true
+        if kind == .windowList, client.deferredCatalog != nil, !streaming, client.idleCatalogListSentAt == nil {
+            let sentAt = DispatchTime.now()
+            client.idleCatalogListSentAt = sentAt
             let stopped = lastParameterSets != nil
-            scheduleIdleCatalog(for: client, after: 0.35, fastOnly: true)
-            // The decision starts at the viewer, after delivery of the list. Leave time
-            // for both directions and a loss repair before treating the picker as idle.
-            scheduleIdleCatalog(for: client, after: stopped ? 1.5 : 4.5)
+            scheduleMeasuredIdleCatalog(for: client)
+            scheduleIdleCatalog(for: client, at: sentAt + (stopped ? 1.5 : 4.5))
         }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             guard catalogFits(data, for: client) else { return }
@@ -2452,14 +2461,20 @@ final class StreamServer {
         }
     }
 
-    private func scheduleIdleCatalog(for client: Client, after delay: TimeInterval,
-                                     waitingForList: Bool = false, fastOnly: Bool = false) {
-        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak client] in
+    private func scheduleMeasuredIdleCatalog(for client: Client) {
+        guard !streaming, client.deferredCatalog != nil, let sentAt = client.idleCatalogListSentAt else { return }
+        let measuredRTT = client.credit.flatMap { $0.confirmed ? $0.minimumRTT : nil } ?? client.legacyCatalogRTT
+        guard let rtt = measuredRTT, rtt < 0.20 else { return }
+        // Start with the LAN grace, then allow a fast mobile path up to 1.3 s.
+        // Between 130 and 200 ms, ramp to the full late-pick window.
+        let grace = rtt <= 0.13 ? max(0.35, rtt * 10) : 1.3 + (rtt - 0.13) * (3.2 / 0.07)
+        scheduleIdleCatalog(for: client, at: sentAt + grace)
+    }
+
+    private func scheduleIdleCatalog(for client: Client, at deadline: DispatchTime, waitingForList: Bool = false) {
+        queue.asyncAfter(deadline: deadline) { [weak self, weak client] in
             guard let self, let client, !self.streaming, !client.firstPictureQueued,
-                  client.deferredCatalog != nil, !waitingForList || !client.idleCatalogListSent else { return }
-            if fastOnly {
-                guard let credit = client.credit, credit.confirmed, credit.minimumRTT <= 0.035 else { return }
-            }
+                  client.deferredCatalog != nil, !waitingForList || client.idleCatalogListSentAt == nil else { return }
             client.pacedIdleCatalog = true
             self.releaseCatalog(for: client)
         }

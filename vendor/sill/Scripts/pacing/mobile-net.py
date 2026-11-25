@@ -55,6 +55,8 @@ GROUPS = {
           for profile, relay in (("5g-ok", OK), ("bad", BAD))
           for mode, credit in (("credit", True), ("legacy", False))
           for name, delay in (("idle-pick", 0), ("late2", 2), ("late3", 3), ("no-pick", None))),
+        catalog("late2-5g-poor-credit", POOR, delay=2),
+        catalog("no-pick-5g-poor-credit", POOR),
         *(catalog(f"no-pick-lan-{mode}", LAN, credit=credit, host="--idle-connect --home-paired")
           for mode, credit in (("credit", True), ("legacy", False))),
         *(catalog(f"stopped-{profile}", relay, host="--stopped-catalog")
