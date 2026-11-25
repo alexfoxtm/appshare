@@ -303,8 +303,10 @@ struct AwayVideoQuality {
     var probeFlightLimit: Int? {
         probe.map {
             // Below the middle rungs, leave room for periodic keyframes and batched ACKs.
-            // At higher rates the trial can use one propagation window of outstanding bytes.
-            max(160 * 1024, Int(Double($0.bitrate) * $0.floor / 8))
+            // At higher rates keep one frame interval free in the propagation window
+            // so an ACK batch does not turn a whole frame into excess flight.
+            let flightTime = max(0, $0.floor - 1 / Double(max(1, $0.stable.fps)))
+            return max(160 * 1024, Int(Double($0.bitrate) * flightTime / 8))
         }
     }
 

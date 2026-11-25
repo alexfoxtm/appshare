@@ -346,8 +346,8 @@ for t in 19...26 {
 }
 if let window = boundedProbe.probeFlightLimit {
     let saturatedFlight = 140_000   // 2 Mbit/s * 560 ms
-    check(window == 196_875 && window - saturatedFlight <= 57_000,
-          "2.81 Mbit/s trial caps excess flight at 57 kB on a 2 Mbit/s, 560 ms path")
+    check(window == 185_156 && window - saturatedFlight <= 46_000,
+          "2.81 Mbit/s trial caps excess flight at 46 kB on a 2 Mbit/s, 560 ms path")
 } else {
     check(false, "the third long-path trial has a flight cap")
 }
