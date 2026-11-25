@@ -171,6 +171,16 @@ struct ViewerCredit {
         return pending == 0 || outstanding + bytes <= budget(bitrate: bitrate)
     }
 
+    // Keep one large keyframe's serialization separate from dependent-frame credit.
+    // On a responsive away path it may follow a short in-flight prefix, within one
+    // ordinary window of bytes. Slower paths wait for the prior picture to drain.
+    func canSendKeyframe(_ bytes: Int, bitrate: Int, now: TimeInterval) -> Bool {
+        guard away, confirmed, indivisibleKeyframe == nil, minimumRTT < 0.20 else { return false }
+        let window = budget(bitrate: bitrate)
+        return bytes > window / 2 && bytes <= window && pending <= window / 2
+            && video.oldest.map { now - $0 <= max(0.15, rtt) } != false
+    }
+
     func advancingKeyframe(now: TimeInterval) -> Bool {
         indivisibleKeyframe.map { now - $0.progressAt <= Self.staleAfter } ?? false
     }

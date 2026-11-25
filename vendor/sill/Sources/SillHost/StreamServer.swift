@@ -1504,20 +1504,23 @@ final class StreamServer {
                 }
             }
             if var credit = client.credit {
-                if !client.backgroundPaused {
-                    let offered = client.sentThisSecond + client.withheldThisSecond
-                    let carried = credit.acknowledgedThisSecond * 8
-                    let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
-                    credit.observeThroughput(carried: carried, offered: offered, withheld: client.withheldThisSecond)
-                    if credit.staleVideo(now: now) { requireFreshPicture(client) }
-                    if var quality = client.awayVideo, !client.pacing.awaitingFirst {
-                        let target = quality.sample(offered: offered, withheld: client.withheldThisSecond,
-                                                    carried: carried, queuedFor: queuedFor, rtt: credit.rtt)
-                        client.awayVideo = quality
-                        if let target {
-                            credit.measuredBitrate = nil
-                            onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
-                        }
+                let carried = credit.acknowledgedThisSecond * 8
+                let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
+                let stale = credit.staleVideo(now: now)
+                // An inactive viewer or a dead path can withhold every frame. Keep the
+                // recovery fence, but train the send window and ladder on live delivery.
+                let sampling = !client.backgroundPaused && credit.confirmed && carried > 0 && !stale
+                let offered = sampling ? client.sentThisSecond + client.withheldThisSecond : 0
+                credit.observeThroughput(carried: carried, offered: offered, withheld: client.withheldThisSecond)
+                if !client.backgroundPaused, stale { requireFreshPicture(client) }
+                if var quality = client.awayVideo {
+                    let target = quality.sample(offered: client.pacing.awaitingFirst ? 0 : offered,
+                                                withheld: client.withheldThisSecond,
+                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt)
+                    client.awayVideo = quality
+                    if let target {
+                        credit.measuredBitrate = nil
+                        onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
                     }
                 }
                 credit.acknowledgedThisSecond = 0
@@ -2165,17 +2168,19 @@ final class StreamServer {
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
             let startBeforeConfirmation = !client.firstPictureQueued
                 && (!client.route.isAway || client.compactProbe?.path == .standard)
-            let indivisible = frame.format != nil && credit.video.oldest == nil
-                && (credit.confirmed || startBeforeConfirmation)
-            guard indivisible || credit.fits(packetBytes, bitrate: creditBitrate(client),
-                                             followingKeyframe: frame.format == nil) else { return }
+            let bitrate = creditBitrate(client)
+            let emptyVideo = credit.video.oldest == nil && (credit.confirmed || startBeforeConfirmation)
+            let separateKeyframe = frame.format != nil && credit.canSendKeyframe(packetBytes, bitrate: bitrate, now: now)
+            let indivisible = frame.format != nil && emptyVideo
+            guard indivisible || separateKeyframe || credit.fits(packetBytes, bitrate: bitrate,
+                                                                 followingKeyframe: frame.format == nil) else { return }
             client.waitingFrames.removeFirst()
             if let format = frame.format { send(format, to: client) }
             client.pacing.awaitingFirst = false
             client.sentThisSecond += 1
             Stats.shared.bump("net.sent")
             send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt,
-                 indivisible: indivisible && packetBytes > credit.budget(bitrate: creditBitrate(client)))
+                 indivisible: separateKeyframe || (indivisible && packetBytes > credit.budget(bitrate: bitrate)))
         }
     }
 

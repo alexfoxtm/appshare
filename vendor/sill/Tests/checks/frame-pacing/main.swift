@@ -78,6 +78,20 @@ check(credit.acknowledge(UInt64(window / 2), now: 101.55) && credit.video.oldest
 check(credit.acknowledge(UInt64(window), now: 101.6) && credit.video.oldest == nil
       && credit.fits(window + 1, bitrate: 1_000_000), "a drained wire permits one indivisible access unit")
 
+var fast = ViewerCredit(now: 150, away: true)
+_ = fast.acknowledge(0, now: 150.1)
+let fastBitrate = 15_000_000
+let fastWindow = fast.budget(bitrate: fastBitrate)
+let largeKey = 3 * fastWindow / 4
+fast.handed(fastWindow / 3, frameAt: 151)
+check(!fast.fits(largeKey, bitrate: fastBitrate)
+      && fast.canSendKeyframe(largeKey, bitrate: fastBitrate, now: 151.1),
+      "a large keyframe can follow a fresh prefix on a responsive away path")
+fast.handed(largeKey, frameAt: 151.1, indivisibleAt: 151.1)
+check(fast.fits(fastWindow / 2, bitrate: fastBitrate, followingKeyframe: true)
+      && !fast.canSendKeyframe(largeKey, bitrate: fastBitrate, now: 151.11),
+      "dependent frames retain their credit and a second large keyframe waits")
+
 // The replacement socket probes through macInfo. Legacy messages ahead of the offer
 // are outside the window. Both buffered and live bytes after it count on this socket.
 var replacement = ViewerCredit(now: 200, away: false)
