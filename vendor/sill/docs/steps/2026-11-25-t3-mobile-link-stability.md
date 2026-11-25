@@ -676,7 +676,7 @@ loopback measurements.
 | Review finding | Commit | Change and regression check |
 | --- | --- | --- |
 | False collapse after a brief read stall | `83485618` | Viewer credit tracks the longest gap between advancing ACKs, including across sweep boundaries. An open gap counts while video is pending. A gap of at least 500 ms suppresses the interval and its first advancing successor. The frame-pacing check puts ACKs on both sides of a 1.3 s stall and fails on R4 at the stale-video sample. Regular partial ACKs still allow the fast collapse decision. |
-| Quality upstep on distant paths | `b33b1c12` | A clean, no-withhold sample uses an age limit of `max(0.36, minimumRTT * 1.5 + 0.1)` seconds. The link-judge check promotes at a 550 ms propagation floor and holds when recent RTT is 600 ms but the floor is 150 ms. The propagation case fails on R4. |
+| Quality upstep on distant paths | `b33b1c12` | Reverted in Round 6 by `c022291c`. The proportional allowance admitted a probe above saturated capacity, and the fixed-allowance iteration missed the recovery and median-age gates. |
 | Catalog after confirmation timeout | `b2155611` | The whole-host timeout arms the same three-second catalog timer used at admission. Completed keyframes can release the catalog sooner. The stopped-host fixture caches parameter sets, stops streaming, offers credit and receives no confirmation. R4 timed out at 8.01 s. R5 delivered the icon and app list in 6.09 s. In the idle fixture without cached format, the measured release moved from 3.01 to 6.04 s. |
 
 ### Short stalls and supplemental replays
@@ -794,3 +794,82 @@ uses the smoothed RTT. Check the catalog timer against a keyframe
 completion and current scoped-publication and lock state. Loopback
 qualification covers synthetic traffic. Physical radio, capture,
 decode, and audio playout remain unverified.
+
+
+## Round 6 · 2026-11-25
+
+The Round 5 review approved `83485618` and `b2155611` and required a
+decision on `b33b1c12`. One candidate used
+`max(0.36, minimumRTT + 0.12)` as its clean-sample limit and stepped down
+one rung when pending video exceeded the propagation floor by 300 ms
+within three seconds of a probe. The trial link-judge check covered the
+fixed allowance, one-sample revert with doubled wait, and the ordinary
+low-RTT path. The candidate did not ship. `c022291c` reverts `b33b1c12`
+without rewriting Round 5 history.
+
+In six 125-second runs with 560 ms relay delay, both 2 Mbit/s candidate
+seeds stepped down in 2.005 s after probing 2.5 Mbit/s. Peak presented
+age was 924 and 910 ms. The 5 Mbit/s seeds held 5 Mbit/s and median
+age rose from 283 ms on the reverted baseline to 512 and 510 ms.
+The 2 Mbit/s comparison median was 287 ms versus 300.5 ms on both
+candidate seeds. At most three keys arrived in any five-second
+post-probe window.
+
+The Round 4 Low stays open: after initial credit and startup, no
+up-step generally qualifies above roughly 330 ms RTT. This protects
+latency at the cost of quality on otherwise clean distant paths.
+The RTT-aware ACK gap threshold, open gap while video is owed, and the
+560 ms loss replay were skipped under the review brief after the revert.
+
+### Catalog before the first picture
+
+An idle paired away viewer is reachable. At main `3303fe81`,
+`Door` admits the paired Tailscale connection into `StreamServer.serve`,
+which registers it and calls `StreamCoordinator.onClientConnected`.
+That callback sends the catalog without selecting a source. The
+coordinator starts with `active == .none`, and selecting `.none`
+sets `streaming` false while the registered session can stay up.
+The regular coordinator sends app icons and the app list from
+`sendCatalog` and publishes thumbnails separately. The scoped
+coordinator uses its own catalog and publication rules.
+
+Main has no viewer-credit bulk queue. This branch introduced that
+queue in `b0e1c51a` and made a first picture mandatory for the drain in
+`ce6ae574`. Once the viewer confirms credit, the fallback for a missing first picture
+moves catalog items into a queue that had no way to drain while idle.
+`962d67d5` defers the initial catalog only while streaming, releases
+deferred items as streaming stops, and permits an idle confirmed-credit
+drain. When credit expires, the three-second fallback is scheduled only
+for a running stream. Catalog sends retain the credit budget, lock and
+scoped-publication checks.
+
+The new `credit-check.py` scenario, confirmed away stopped catalog,
+sends cumulative ACKs and requires all three catalog kinds within
+two seconds without seeing video. It times out on `b8a026d7` and
+passes with the fix.
+
+### Two-seed qualification
+
+Both LAN seeds held 60 fps. The one-second retry switch took 7.66
+and 7.51 s. The three-second retry stayed in the accepted exception
+at 9.60 and 9.79 s. Background resume returned a keyframe and stayed
+below 482 ms maximum age in both seeds. Live collapse reached the
+1.25 Mbit/s rung in 1.132 and 1.145 s. All four audio runs had zero
+drops while a keyframe was outstanding. All six short-stall runs
+skipped the first resume sample and held the 15 Mbit/s rung through
+that sweep. A later phase-3 downstep took place 30.43 s after resume,
+with recovery at 46.42 s.
+
+The strict matrix gate remains open. The 5G-ok seed 2 first key was
+685 ms in both the primary and paired rerun against 670 ms. Paired
+logs show the same target selection and first frame capture times
+and a later arrival on R6. The cause of the arrival difference is
+unverified. The bad seed 1 age p95 was 641 ms and 627 ms against
+620 ms. R5's paired replay also missed that limit at 645 ms.
+The 5G-poor seed 1 p95 missed by 0.2 ms in the primary run and passed
+at 367 ms on repeat. On 5G-poor seed 2, the revert held the Compact
+rung where R5 promoted, costing 9.11 fps and 0.33 Mbit/s of received
+throughput and reducing median age by 42.51 ms.
+
+The results, raw logs and final-HEAD build and check receipts are in
+`~/orca/tmp/appshare-mobile-net/round6.Z53gtY/`.
