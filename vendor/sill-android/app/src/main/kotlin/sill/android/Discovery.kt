@@ -40,9 +40,18 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
     private val retriedResolves = HashSet<String>()
     private var resolving = false
     private var wanted = false
+    private var sessionActive = false
     private var startedAt = 0L
     private var failures = 0
-    private val retryBrowser = Runnable { if (wanted) browse() }
+    private val retryBrowser = Runnable {
+        if (wanted && !sessionActive && listener == null) browse()
+    }
+    private val stale = HashSet<String>()
+    private val expireStale = Runnable {
+        found.keys.removeAll(stale)
+        stale.clear()
+        publish()
+    }
     private var listener: NsdManager.DiscoveryListener? = null
     private val infoCallbacks = HashMap<String, NsdManager.ServiceInfoCallback>()
     private val executor = Executors.newSingleThreadExecutor()
@@ -50,11 +59,23 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
     var failed: String? = null
         private set
 
-    fun start() {
+    fun start(userRequested: Boolean = false) {
         if (wanted) return
         wanted = true
         failures = 0
-        browse()
+        if (userRequested || !sessionActive) browse()
+    }
+
+    fun setSessionActive(active: Boolean) {
+        if (sessionActive == active) return
+        sessionActive = active
+        if (active) main.removeCallbacks(retryBrowser) else scheduleRetry()
+    }
+
+    private fun scheduleRetry() {
+        if (wanted && !sessionActive && listener == null) {
+            main.postDelayed(retryBrowser, DiscoveryRetry.delay(failures))
+        }
     }
 
     private fun browse() {
@@ -93,6 +114,7 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
                     pending.removeAll { it.serviceName == info.serviceName }
                     retriedResolves.remove(info.serviceName)
                     found.remove(info.serviceName)
+                    stale.remove(info.serviceName)
                     unregisterInfo(info.serviceName)
                     publish()
                 }
@@ -112,14 +134,23 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
         failures = DiscoveryRetry.nextFailure(failures, SystemClock.elapsedRealtime() - startedAt)
         failed = message
         retireBrowser()
-        main.postDelayed(retryBrowser, DiscoveryRetry.delay(failures))
+        // Give the replacement browser time to resolve the old rows. Repeated failures cannot
+        // keep unconfirmed rows around by extending the same settle window.
+        if (found.isNotEmpty()) {
+            stale.addAll(found.keys)
+            if (!main.hasCallbacks(expireStale)) main.postDelayed(expireStale, REBUILD_SETTLE_MS)
+        }
+        scheduleRetry()
         publish()
     }
 
     fun stop() {
         wanted = false
         main.removeCallbacks(retryBrowser)
+        main.removeCallbacks(expireStale)
         retireBrowser()
+        found.clear()
+        stale.clear()
         failed = null
     }
 
@@ -129,7 +160,6 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
         announced.clear()
         retriedResolves.clear()
         pending.clear()
-        found.clear()
         if (browser != null) {
             try { nsd.stopServiceDiscovery(browser) } catch (_: RuntimeException) {}
         }
@@ -140,7 +170,7 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
     fun restart() {
         stop()
         publish()
-        start()
+        start(userRequested = true)
     }
 
     private fun resolve(info: NsdServiceInfo) {
@@ -244,6 +274,7 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
             else -> Door.PAIRING_REQUIRED
         }
         val tag = value("r")?.let { String(it) }
+        stale.remove(info.serviceName)
         found[info.serviceName] = FoundMac(unescape(info.serviceName), address, info.port, door, tag)
         publish()
     }
@@ -280,6 +311,7 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
 
     companion object {
         const val SERVICE_TYPE = "_appshare._tcp"
+        private const val REBUILD_SETTLE_MS = 3_000L
         private const val TAG = "AppShareDiscovery"
     }
 }

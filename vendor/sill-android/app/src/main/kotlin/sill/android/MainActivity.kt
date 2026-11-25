@@ -1991,6 +1991,7 @@ class MainActivity : Activity() {
         session = next
         decoder.bind(next)
         sessionLive = false
+        discovery.setSessionActive(false)
         listedSession = null
         fitLaunch = null
         fitSent = false
@@ -2021,6 +2022,7 @@ class MainActivity : Activity() {
         fitPicture = picture
         lastViewportWire = Json.write(payload)
         sessionLive = true
+        discovery.setSessionActive(true)
         s.start(payload)
         // A list may already be in hand if it arrived while the first layout was pending.
         publishViewport()
