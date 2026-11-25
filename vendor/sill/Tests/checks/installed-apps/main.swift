@@ -185,6 +185,25 @@ let mounted = [
     mount(volume("Recovery"), browsable: false), mount(volume(".hidden")), mount(volume("Nested/Deeper")),
     mount(root.appendingPathComponent("Mnt").path), mount(volume("NoApps")), mount(volume("Another")),
 ]
+// A launch revalidates the resolved path on a currently eligible volume and reads the current plist.
+do {
+    let relative = "Volumes/Drive/Applications/Launch.app"
+    app(relative, id: "launch.old")
+    let target = root.appendingPathComponent(relative).resolvingSymlinksInPath()
+    link("Launch alias", to: target.path)
+    let alias = root.appendingPathComponent("Launch alias").path
+    let cached = Bundle(url: target)!
+    precondition(cached.bundleIdentifier == "launch.old")
+    check(InstalledApps.launchURL(for: alias, bundleID: "launch.old", volumesRoot: volumesRoot, mounted: { mounted })?.path == target.path,
+          "launch fallback follows a symlink onto an eligible volume")
+    check(InstalledApps.launchURL(for: alias, bundleID: "launch.old", volumesRoot: volumesRoot, mounted: { [] }) == nil,
+          "launch fallback refuses a disappeared mount even while the path and plist still exist")
+    app(relative, id: "launch.new")
+    withExtendedLifetime(cached) {
+        check(InstalledApps.launchURL(for: alias, bundleID: "launch.old", volumesRoot: volumesRoot, mounted: { mounted }) == nil,
+              "launch fallback refuses a catalog ID after the plist changes at the same URL")
+    }
+}
 let own = InstalledApps.volumes(mounted, root: volumesRoot)
 let read = InstalledApps.applicationFolders(on: own)
 let given = [root.appendingPathComponent("Applications").path, root.appendingPathComponent("HomeApps").path,

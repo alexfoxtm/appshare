@@ -631,8 +631,7 @@ final class WindowCatalog {
     /// Services does not know (one on another disk it never registered, #370).
     func installedAppURL(for bundleID: String) -> URL? {
         guard let path = installedPaths[bundleID] else { return nil }
-        let url = URL(fileURLWithPath: path)
-        return Bundle(url: url)?.bundleIdentifier == bundleID ? url : nil
+        return InstalledApps.launchURL(for: path, bundleID: bundleID)
     }
 
     /// Under the AppKit loop (AppShare.app; the CLI's dispatchMain never delivers these): a volume mounted,
@@ -653,6 +652,7 @@ final class WindowCatalog {
     func stopWatchingVolumes() {
         readsVolumes = false
         volumesSettle?.cancel()
+        volumesSettle = nil
         let center = NSWorkspace.shared.notificationCenter
         volumeObservers.forEach { center.removeObserver($0) }
         volumeObservers.removeAll()

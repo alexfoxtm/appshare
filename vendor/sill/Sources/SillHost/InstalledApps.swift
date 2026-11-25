@@ -52,6 +52,26 @@ enum InstalledApps {
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// Revalidate a catalog path before giving it to Launch Services. A previously listed bundle
+    /// can be replaced at the same path, and its volume may have disappeared since the scan.
+    static func launchURL(for path: String, bundleID: String, volumesRoot: String = "/Volumes",
+                          mounted: () -> [Volume] = InstalledApps.mounted) -> URL? {
+        let listed = URL(fileURLWithPath: path).standardizedFileURL
+        var reach: Reach?
+        func allowsVolume(_ path: String) -> Bool {
+            guard inside(path, volumesRoot) else { return true }
+            if reach == nil { reach = Reach(volumesRoot: volumesRoot, volumes: volumes(mounted(), root: volumesRoot)) }
+            return reach?.allows(path) == true
+        }
+        guard allowsVolume(listed.path) else { return nil }
+        let url = listed.resolvingSymlinksInPath()
+        guard url.pathExtension == "app", allowsVolume(url.path) else { return nil }
+        let plist = url.appendingPathComponent("Contents/Info.plist")
+        guard let info = try? NSDictionary(contentsOf: plist, error: ()),
+              info["CFBundleIdentifier"] as? String == bundleID else { return nil }
+        return url
+    }
+
     /// The .app bundles in `dir` and in its folders at any depth, a level at a time (the bundles
     /// directly in `dir` first), by name within each folder; for a link or an alias, the app it
     /// points at.

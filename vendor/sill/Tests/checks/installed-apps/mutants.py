@@ -18,6 +18,13 @@ ROOT_REACH = """            if let link = try? FileManager.default.destinationOf
             guard reach.allows(folder.path) else { continue }
 """
 MUTANTS = [
+    ("launch skips the resolved path's mount recheck",
+     'url.pathExtension == "app", allowsVolume(url.path)', 'url.pathExtension == "app"'),
+    ("launch trusts the cached Bundle instead of the current plist",
+     '        let plist = url.appendingPathComponent("Contents/Info.plist")\n'
+     '        guard let info = try? NSDictionary(contentsOf: plist, error: ()),\n'
+     '              info["CFBundleIdentifier"] as? String == bundleID else { return nil }',
+     '        guard Bundle(url: url)?.bundleIdentifier == bundleID else { return nil }'),
     ("one level down only (the rule before #135's depth)",
      "            level = next\n", "            level = level == [dir] ? next : []\n"),
     ("no folder searched (the bug of #76)",
