@@ -62,31 +62,56 @@ async def credit_session(port, *, move=False, fallback=False, keep_open=False):
             await writer.wait_closed()
 
 
-async def catalog_session(port, *, confirmed_away=False):
+async def catalog_session(port, *, confirmed_away=False, pick_without_picture=False, credit=True):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     opened = time.monotonic()
     try:
-        writer.write(message(23, HELLO))
+        writer.write(message(23, HELLO if credit else LEGACY_HELLO))
         kinds = set()
         expected = {3, 4, 5} if confirmed_away else {4, 5}
         offset = None
+        picked_at = None
         while not expected.issubset(kinds):
-            kind, _, wire_bytes, _ = await read_message(reader)
+            kind, _, wire_bytes, payload = await read_message(reader)
             assert kind != 1, "the catalog fixture unexpectedly started video"
             if kind == 208:
                 offset = 0
             elif offset is not None:
                 offset += wire_bytes
-            if confirmed_away:
+            if confirmed_away and credit:
                 if kind in expected:
                     assert offset is not None, "away catalog bypassed negotiated credit"
                 if offset is not None:
                     writer.write(message(208, struct.pack(">Q", offset)))
                     await writer.drain()
+            if pick_without_picture and kind == 2 and picked_at is None:
+                assert json.loads(payload)["active"] == {"none": {}}
+                writer.write(message(6, DESKTOP))
+                picked_at = time.monotonic()
+            if pick_without_picture and kind in expected:
+                assert picked_at is not None and time.monotonic() - picked_at >= 2.8, "catalog escaped before the capture fallback"
             kinds.add(kind)
-        assert 208 in kinds, "catalog arrived without negotiating credit"
-        if confirmed_away:
+        assert (208 in kinds) == credit, "unexpected catalog credit negotiation"
+        if pick_without_picture:
+            print(f"{'credit' if credit else 'legacy'} pick without a picture: all three kinds at {time.monotonic() - picked_at:.3f} s")
+        elif confirmed_away:
             print(f"confirmed away stopped catalog: all three kinds at {(time.monotonic() - opened) * 1000:.1f} ms")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def deferred_catalog_limit(port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(message(23, LEGACY_HELLO))
+        while True:
+            try:
+                kind, _, _, _ = await asyncio.wait_for(read_message(reader), 1.25)
+            except asyncio.IncompleteReadError:
+                print("deferred catalog overflow: oversized queue closed before the idle grace")
+                return
+            assert kind not in (1, 3, 4, 5), "deferred fixture started sending before enforcing its cap"
     finally:
         writer.close()
         await writer.wait_closed()
@@ -153,7 +178,7 @@ async def listening_port(process, pattern):
 
 
 async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volume_catalog=False,
-                     credit=True, pick_delay=0, profile=None):
+                     credit=True, pick_delay=0, profile=None, missing_picture=False, overflow=False):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
     route = [] if confirmed_away else ["--home-paired"]
@@ -162,12 +187,20 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
         str(binary.resolve()), "--synthetic", "--seconds", "15", "--plain", *route,
         "--credit-check", "--kf", "50000", "--delta", "1000" if profile else "300000", "--fps", "12",
         "--icons", "91" if profile else "1" if catalog_fixture or volume_catalog else "0",
-        "--thumbs", "1" if confirmed_away else "0",
+        "--thumbs", "9" if overflow else "1" if confirmed_away else "0",
+        *(["--thumb-bytes", str(8 * 1024 * 1024)] if overflow else []),
+        *(["--catalog-only"] if missing_picture else []),
         *([catalog_fixture] if catalog_fixture else []), *(["--volume-catalog"] if volume_catalog else []),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     relay = None
     try:
         port = await listening_port(host, door + rb" door listening on port (\d+).*loopback")
+        if overflow:
+            await deferred_catalog_limit(port)
+            return
+        if missing_picture:
+            await asyncio.wait_for(catalog_session(port, confirmed_away=True, pick_without_picture=True, credit=credit), 4)
+            return
         if profile:
             rate, delay, jitter, loss = {"5G-ok": ("20", "80", "20", ".01"), "bad": ("2", "300", "100", ".05")}[profile]
             relay = await asyncio.create_subprocess_exec(
@@ -207,6 +240,13 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
         await host.communicate()
 
 
+async def check_catalog_fallback(binary):
+    options = {"catalog_fixture": "--idle-connect", "confirmed_away": True}
+    await check_host(binary, **options, missing_picture=True)
+    await check_host(binary, **options, missing_picture=True, credit=False)
+    await check_host(binary, **options, overflow=True)
+
+
 async def main(binary):
     await check_host(binary)
     await check_host(binary, catalog_fixture="--catalog-only")
@@ -223,8 +263,11 @@ async def main(binary):
     for result in results:
         if isinstance(result, BaseException):
             raise result
-    print("17 passed, including eight late picks and the legacy idle pick")
+    await check_catalog_fallback(binary)
+    print("20 passed, including eight late picks, the legacy idle pick and three catalog fallback cases")
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(sys.argv[1])))
+    binary = Path(sys.argv[1])
+    entry = check_catalog_fallback if "--catalog-fallback-only" in sys.argv else main
+    asyncio.run(entry(binary))

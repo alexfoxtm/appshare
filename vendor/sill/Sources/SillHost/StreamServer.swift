@@ -72,8 +72,10 @@ final class StreamServer {
         var evicted = false
         var firstPictureQueued = false
         var deferredCatalog: [(StreamMessageKind, Data)]?
+        var deferredCatalogBytes = 0
         var idleCatalogListSent = false
         var pacedIdleCatalog = false
+        var catalogFallback = false
         var nextIdleCatalogBatch: TimeInterval = 0
         var credit: ViewerCredit?
         var stampsCreditPongs = false
@@ -291,10 +293,15 @@ final class StreamServer {
     /// The coordinator flips this when a source starts or stops. Thread-safe.
     func setStreaming(_ on: Bool) {
         queue.async { [self] in
+            let started = !streaming && on
             let stopped = streaming && !on
             streaming = on
             updateTicking()
-            if stopped {
+            if started {
+                for client in clients.values where client.deferredCatalog != nil {
+                    scheduleCatalogRelease(for: client)
+                }
+            } else if stopped {
                 for client in clients.values {
                     if client.deferredCatalog != nil { releaseCatalog(for: client) }
                     else { drainBulk(for: client) }
@@ -1169,7 +1176,7 @@ final class StreamServer {
         if route.isAway, scopedPublication == nil {
             client.deferredCatalog = []
             if streaming {
-                scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
+                scheduleCatalogRelease(for: client)
             } else {
                 // A stopped stream has no first picture coming. An initial picker gets its grace
                 // from the window list instead, with a fallback if the catalog supplies no list.
@@ -1516,11 +1523,12 @@ final class StreamServer {
                 }
                 if !client.bulk.isEmpty, !client.pacedIdleCatalog {
                     client.deferredCatalog = (client.deferredCatalog ?? []) + client.bulk
+                    client.deferredCatalogBytes += client.bulkBytes
                     client.bulk.removeAll(keepingCapacity: true)
                     client.bulkBytes = 0
                 }
                 if scopedPublication == nil && client.deferredCatalog != nil {
-                    if streaming { scheduleCatalogRelease(for: client, waitingForFirstPicture: false) }
+                    if streaming { scheduleCatalogRelease(for: client) }
                     else if !client.route.isAway { releaseCatalog(for: client) }
                 }
             }
@@ -2359,7 +2367,9 @@ final class StreamServer {
             scheduleIdleCatalog(for: client, after: stopped ? 1.5 : 4.5)
         }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
+            guard catalogFits(data, for: client) else { return }
             client.deferredCatalog?.append((kind, data))
+            client.deferredCatalogBytes += data.count
         } else if client.credit != nil || client.pacedIdleCatalog, kind == .appIcon || kind == .appList || kind == .thumbnail {
             enqueueBulk(data, kind: kind, for: client)
             drainBulk(for: client)
@@ -2368,11 +2378,17 @@ final class StreamServer {
         }
     }
 
-    private func enqueueBulk(_ data: Data, kind: StreamMessageKind, for client: Client) {
-        guard client.bulkBytes + data.count <= FramePacing.ceiling else {
+    private func catalogFits(_ data: Data, for client: Client) -> Bool {
+        guard !client.evicted else { return false }
+        guard client.deferredCatalogBytes + client.bulkBytes + data.count <= FramePacing.ceiling else {
             evict(client, reason: "Client catalog exceeded the send limit")
-            return
+            return false
         }
+        return true
+    }
+
+    private func enqueueBulk(_ data: Data, kind: StreamMessageKind, for client: Client) {
+        guard catalogFits(data, for: client) else { return }
         client.bulk.append((kind, data))
         client.bulkBytes += data.count
     }
@@ -2384,7 +2400,7 @@ final class StreamServer {
             return
         }
         guard client.credit?.confirmed == true else { return }
-        if streaming {
+        if streaming && !(client.catalogFallback && !client.firstPictureQueued && client.waitingFrames.isEmpty) {
             guard client.waitingFrames.isEmpty, !client.pacing.wantsKeyframe,
                   client.firstPictureQueued, !client.pacing.needsKeyframe else { return }
         }
@@ -2403,7 +2419,7 @@ final class StreamServer {
     }
 
     private func drainLegacyCatalog(for client: Client) {
-        guard !client.bulk.isEmpty, !streaming || client.firstPictureQueued else { return }
+        guard !client.bulk.isEmpty, !streaming || client.firstPictureQueued || client.catalogFallback else { return }
         let now = Date().timeIntervalSince1970
         guard now >= client.nextIdleCatalogBatch else { return }
         let limit = 64 * 1024
@@ -2440,9 +2456,15 @@ final class StreamServer {
         }
     }
 
-    private func scheduleCatalogRelease(for client: Client, waitingForFirstPicture: Bool) {
+    private func scheduleCatalogRelease(for client: Client) {
         queue.asyncAfter(deadline: .now() + 3) { [weak self, weak client] in
-            guard let self, let client, !waitingForFirstPicture || !client.firstPictureQueued else { return }
+            guard let self, let client, self.streaming, client.deferredCatalog != nil else { return }
+            if !client.firstPictureQueued {
+                // Capture has produced no picture for this viewer. Give it the catalog in
+                // bounded batches until video becomes available.
+                client.catalogFallback = true
+                client.pacedIdleCatalog = true
+            }
             self.releaseCatalog(for: client)
         }
     }
@@ -2452,6 +2474,7 @@ final class StreamServer {
     private func releaseCatalog(for client: Client) {
         guard let items = client.deferredCatalog else { return }
         client.deferredCatalog = nil
+        client.deferredCatalogBytes = 0
         guard !client.revoked, !client.evicted, client.connection.state == .ready else { return }
         let id = ObjectIdentifier(client.connection)
         for (kind, data) in items {
