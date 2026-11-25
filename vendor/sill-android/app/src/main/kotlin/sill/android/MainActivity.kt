@@ -481,8 +481,10 @@ class MainActivity : Activity() {
             if (holdValid || heldFor == 0L) {
                 if (hadBackgroundHold) resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
                 current?.let { c ->
-                    if (c.nodeId == null) startSession(c, networkFallback = c.mac != null)
-                    else if (!autoHold) {
+                    if (c.nodeId == null) {
+                        val target = localReconnectTarget(c, first = false) ?: c.target
+                        startSession(c.copy(target = target), networkFallback = c.mac != null)
+                    } else if (!autoHold) {
                         userEnded = false
                         reconnectAttempt = maxOf(1, reconnectAttempt)
                     }
@@ -1593,12 +1595,12 @@ class MainActivity : Activity() {
         it.macID == mac.macID && it.fingerprint.contentEquals(mac.fingerprint)
     }
 
-    private fun routeSaved(mac: PairedMac, reportUnavailable: Boolean): Boolean {
+    private fun routeSaved(mac: PairedMac, reportUnavailable: Boolean, retry: Boolean = false): Boolean {
         if (netSnap.state == "stopped") {
             startNetworkIfNeeded(immediate = true)
             val node = mac.nodeID?.takeIf { EmbeddedIds.isStable(it) }
             if (node != null) {
-                startEmbedded(mac, node, explicit = true)
+                startEmbedded(mac, node, explicit = !retry)
             } else {
                 pendingNetworkMac = mac
                 setStatus("Starting AppShare Network…")
@@ -1607,7 +1609,7 @@ class MainActivity : Activity() {
         }
         val plan = AppShareRoute.pairedNetwork(mac.nodeID, netSnap)
         when (plan.plan) {
-            Plan.EMBEDDED -> plan.nodeId?.let { startEmbedded(mac, it, explicit = true) }
+            Plan.EMBEDDED -> plan.nodeId?.let { startEmbedded(mac, it, explicit = !retry) }
             Plan.PIN -> {
                 val candidates = netSnap.peers.filter { it.online && EmbeddedIds.isStable(it.id) }.map { it.id to mac }
                 lookForSavedPin(candidates, "Looking for ${mac.name}…") { unavailable ->
@@ -1913,7 +1915,7 @@ class MainActivity : Activity() {
                             return@post
                         }
                         val saved = c.mac?.let(::savedMac)
-                        if (!canFallBack || saved == null || !routeSaved(saved, reportUnavailable = true)) {
+                        if (!canFallBack || saved == null || !routeSaved(saved, reportUnavailable = true, retry = retry)) {
                             if (retry) scheduleReconnect() else setStatus("No path to ${c.name}.")
                         }
                     }
@@ -1962,7 +1964,7 @@ class MainActivity : Activity() {
                     }
                     if (canFallBack && e is IOException) {
                         val saved = c.mac?.let(::savedMac)
-                        if (saved != null && routeSaved(saved, reportUnavailable = false)) return@post
+                        if (saved != null && routeSaved(saved, reportUnavailable = false, retry = retry)) return@post
                     }
                     if (reconnectAttempt > 0) scheduleReconnect() else setStatus(networkWords(e, c.name))
                 }
@@ -2193,8 +2195,10 @@ class MainActivity : Activity() {
             } else {
                 resumeGraceUntil = 0L
                 c?.let { conn ->
-                    if (conn.nodeId == null) startSession(conn, networkFallback = conn.mac != null)
-                    else if (!autoHold) {
+                    if (conn.nodeId == null) {
+                        val target = localReconnectTarget(conn, first = false) ?: conn.target
+                        startSession(conn.copy(target = target), networkFallback = conn.mac != null)
+                    } else if (!autoHold) {
                         reconnectAttempt = maxOf(1, reconnectAttempt)
                         resumeEmbeddedIfReady()
                     }
