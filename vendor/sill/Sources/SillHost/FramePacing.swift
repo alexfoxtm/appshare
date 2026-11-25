@@ -148,6 +148,8 @@ struct ViewerCredit {
     private var indivisibleKeyframe: (start: UInt64, end: UInt64, progressAt: TimeInterval)?
     var video = FramePacing.FrameTimes()
     var videoEnds: [UInt64] = []
+    /// The video frames the last `acknowledge` completed: encode stamps and end offsets.
+    private(set) var justAcked: [(at: TimeInterval, end: UInt64)] = []
 
     init(now: TimeInterval, away: Bool) {
         self.away = away
@@ -276,7 +278,11 @@ struct ViewerCredit {
             else { indivisibleKeyframe?.progressAt = now }
         }
         let frames = videoEnds.prefix { $0 <= offset }.count
-        for _ in 0..<frames { video.removeOldest() }
+        justAcked.removeAll(keepingCapacity: true)
+        for end in videoEnds.prefix(frames) {
+            if let at = video.oldest { justAcked.append((at, end)) }
+            video.removeOldest()
+        }
         videoEnds.removeFirst(frames)
         return true
     }
