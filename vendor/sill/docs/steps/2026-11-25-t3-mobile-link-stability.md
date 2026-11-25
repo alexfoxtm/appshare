@@ -342,3 +342,215 @@ offsets catch up, and picture, sound and catalog continue. Repeat on a still
 window. Exercise background during a capture restart and check that the
 Mac capture indicator goes out. The Activity Monitor stop cause from prior
 rounds still needs capture and connection logs correlated with `share.stop`.
+
+## Round 3b
+
+### Background resume
+
+In the instrumented R3 `bg-1` run, the first two fully disrupted samples
+withheld 37 of 60 and 60 of 60 frames. Both acknowledged zero bytes. The oldest
+unacknowledged picture aged from 1.09 s to 2.09 s while credit stood at
+842 KB of 845 KB. The second sample selected Compact. The offer had already
+been confirmed. The first new picture resumed at Compact. The first
+up-step took another 16 clean seconds and the run ended at 650 kbit/s.
+The R3 rerun of `bg-2` exposed a separate receiver bug. It presented a
+14.945-second-old keyframe on its first resumed read, after an old delta
+had already put it into recovery.
+
+The host now feeds the ladder and throughput estimate only when the
+confirmed viewer advances credit and unacknowledged video has not gone
+stale. Missing samples break streaks. Frame eviction, reference recovery
+and session liveness keep their original thresholds. The iPad and Android
+readers fence off pre-gap pictures after a receive gap over two seconds.
+They continue acknowledging discarded bytes. The decoder waits for a keyframe
+encoded within one second of the resumed read or later. Continuing byte
+progress preserves slow startup and slow recovery, including the case where
+a newly encoded recovery keyframe takes over a second to arrive.
+
+The following are one-second host sweeps and the receiver frames presented
+between sweeps in separate instrumented seed-1 runs. ACK rate includes
+backlog drained at resume. Pending credit can exceed the current window
+when that window shrank after those bytes went onto the wire.
+
+| Build | Sweep after resume s | Rung Mbit/s | Receiver frames | ACK Mbit/s | Pending/window kB | Receiver keys |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| R3 | 0.04 | 0.25 | 0 | 0.00 | 843/37 | 0 |
+| R3 | 1.04 | 0.25 | 11 | 7.63 | 9/37 | 1 |
+| R3 | 2.04 | 0.25 | 16 | 0.73 | 9/32 | 0 |
+| R3 | 3.04 | 0.25 | 15 | 0.66 | 3/28 | 0 |
+| R3 | 4.04 | 0.25 | 15 | 0.22 | 3/26 | 0 |
+| R3b | 0.04 | 15 | 0 | 2.32 | 498/793 | 0 |
+| R3b | 1.05 | 15 | 47 | 18.24 | 378/793 | 1 |
+| R3b | 2.04 | 15 | 61 | 16.29 | 319/826 | 0 |
+| R3b | 3.04 | 15 | 62 | 14.41 | 261/790 | 0 |
+| R3b | 4.04 | 15 | 59 | 13.01 | 378/748 | 0 |
+
+The R3b trace first presented a fresh key 0.39 s after reads resumed on
+the same 15 Mbit/s, 60 fps rung it had before suspension.
+
+Both matrix seeds held that rung. They presented fresh keys in 0.35
+and 0.48 s after resume. The seed-1 startup miss was 0.719 s.
+The harness chose standard at 262 ms, its fixed capture timer produced
+the key at 345 ms, and the 562.5 KB key took 375 ms to reach the viewer.
+The same seed repeated at 0.62 s. The fixture timing and first-key
+size were held constant.
+
+### Path switch
+
+The R3 old-wait rerun also selected Compact on the silent old socket, then
+started the replacement on the 15 Mbit/s rung. In the instrumented run,
+the new socket delivered 8 frames and withheld 22 in its first sample.
+The next delivered 5 and withheld 60. They acknowledged 7.28 and
+12.16 Mbit/s respectively. Their two-sample capacity estimate was
+7.29 Mbit/s, so the ladder selected 5 Mbit/s. The 16-second up-step wait
+outlasted the remaining run. The old socket's silent samples and the
+new socket's credit pressure were two separate events. The production
+coordinator fences target changes by socket and scope. The fixture
+applies target callbacks from either socket to one encoder.
+
+R3b held 15 Mbit/s on both old-wait seeds after replacement. Their
+switch timings were 9.669 and 9.625 s against 9.50 s. Detection took
+6.071/6.064 s, reader shutdown 0.030/0.051 s, retry and TLS
+3.092/3.083 s and ready-to-picture 0.476/0.427 s. The latter now
+includes a full-rung keyframe. On the one-second retry profile,
+the same picture path recovered in 7.880 and 7.494 s. The old-wait
+profile retains its historical retry interval. All silence and
+liveness limits are preserved.
+
+### Keyframes
+
+At 15 Mbit/s, a 562.5 KB keyframe takes 225 ms to serialize before
+jitter or loss repair. R3 sometimes spent most of the ordinary credit
+window on a single keyframe. At 11:24:37.269 the R3 `5g-ok-1`
+trace dropped a periodic keyframe and nine dependent frames at the
+150 ms local wait limit. The next key used ordinary credit and its
+dependent queue expired again 417 ms later. These drops required new
+reference pictures. The 12-frame and 1 MiB limits did not trigger in
+that trace.
+
+A confirmed away path with baseline RTT below 200 ms can allocate
+separate credit to one keyframe between half and one ordinary window
+in size. The in-flight prefix must be fresh and occupy at most half
+the ordinary window. The separate allowance is retired by cumulative
+ACK. Dependent frames keep their existing ordinary window and local
+queue limits. Thin paths keep the existing drain-first behavior.
+
+The detailed seed-1 traces attribute every encoded keyframe. Each target
+column includes the initial configured target. Counts cover the entire
+run, including startup. Raw logs pair the encode and wire events.
+
+| Build and profile | Periodic | Target | 150 ms chain expiry | Stale ACK or frame | Encoded / sent / shown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| R3 5g-ok | 9 | 2 | 7 | 0 | 18 / 17 / 17 |
+| R3b 5g-ok | 10 | 1 | 1 | 0 | 12 / 11 / 11 |
+| R3 bad | 4 | 3 | 1 | 10 | 18 / 17 / 17 |
+| R3b bad | 5 | 3 | 4 | 7 | 19 / 16 / 15 |
+
+No kind-44 request, 12-frame limit, 1 MiB limit or resume triggered
+an encoded key in these runs. The bad-link replacements followed an
+actually expired chain or a frame whose encode timestamp had gone
+stale while awaiting ACK. Keep that recovery on the thin link.
+
+5g-ok passed 58.03 fps on both final seeds. At the full 15 Mbit/s
+rung the same-seed R3 to R3b median/p95 frame ages were approximately
+125/287 to 122/296 ms for seed 1. In the archived R3 seed-1 run which
+also held the full rung, they were 124/322 ms. The new run preserves
+the median gate. The paired same-rung tail was 10 ms higher, and the
+separate instrumented comparison showed a lower tail.
+
+### Thin-link up-steps
+
+A pressure second withholds at least three and at least one fifth of
+offered frames, or has any withheld frame and ACK age above the
+larger of 450 ms and 2.5× the smoothed RTT. Two consecutive pressure
+seconds trigger a down-step. An up-step needs zero withheld frames
+and ACK age below the larger of 360 ms and 2.3× RTT for eight
+consecutive seconds. Down-steps double the wait up to 60 seconds.
+
+The relay adds 260 ms of ordered repair delay on 5g-poor and 400 ms
+on bad when any segment in a chunk is lost. For a 16 KiB chunk the
+3% and 5% segment probabilities yield about 31% and 46% probability
+of a delayed chunk. Later bytes wait behind that chunk. RTT-based credit
+and local reference recovery therefore see bursts even with spare mean
+bandwidth. The instrumented R3 seed-1 runs had 9 of 40 pressure seconds
+on 5g-poor and 10 of 40 on bad, plus isolated non-clean seconds below
+the down-step threshold. The instrumented R3 `5g-poor-1` and a saved
+R3 `bad-1` run did briefly probe 650 kbit/s and came back down. The
+steady mean includes Compact video, recovery keys and catalog. The R3
+`5g-poor-2` rerun selected standard in the initial RTT probe, reached
+several higher rungs, and missed the median-age gate at 437 ms.
+
+Keep the current ladder. A future probe can wait for sustained ACK
+progress at low age, tolerate isolated pressure seconds, and test one
+adjacent rung under bounded credit. Roll back on repeated pressure or an
+age violation and retain backoff. Mean goodput at Compact measures how
+much the stream offered and does not by itself establish path headroom.
+
+### Paired qualification matrix
+
+R3 is `066177e1`. R3b uses the source in `b0d07354`. Each cell
+shows R3 → R3b. Both builds used the same profile and seed, negotiated
+viewer credit and followed the host targets. The baseline used the R3
+reader. The R3b fixture mirrors the receive-gap fence in the native
+readers. All 30 runs completed. Timing follows the Round 3 matrix.
+
+| Case and seed | First key s | FPS | Age p50/p95 ms | Longest gap s | Keys/min | Switch s | Mbit/s | Resume max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lan-1 | 0.43 → 0.39 | 60.06 → 60.03 | 0.56/0.74 → 0.36/5.41 | 0.06 → 0.05 | 13.69 → 13.70 | – | 15.05 → 15.04 | – |
+| 5g-ok-1 | 0.66 → 0.65 | 55.86 → 58.03 | 105.82/238.22 → 122.11/296.40 | 0.47 → 0.49 | 23.96 → 18.85 | – | 11.21 → 14.94 | – |
+| 5g-ok-2 | 0.68 → 0.58 | 57.89 → 58.03 | 81.63/181.15 → 121.62/313.87 | 0.44 → 0.42 | 20.54 → 18.83 | – | 9.48 → 15.00 | – |
+| 5g-poor-1 | 1.33 → 1.31 | 12.61 → 18.07 | 122.02/384.80 → 129.04/373.29 | 0.87 → 0.74 | 25.37 → 14.67 | – | 0.35 → 0.45 | – |
+| 5g-poor-2 | 2.15 → 1.37 | 45.19 → 18.50 | 436.68/581.70 → 142.89/392.43 | 2.17 → 0.82 | 17.22 → 29.34 | – | 4.22 → 0.70 | – |
+| 5g-poor-3 | 1.34 → 1.36 | 12.61 → 14.64 | 123.51/381.82 → 118.06/354.71 | 0.79 → 0.63 | 29.27 → 16.75 | – | 0.41 → 0.35 | – |
+| bad-1 | 1.67 → 1.57 | 13.82 → 15.86 | 403.84/656.15 → 432.42/660.83 | 1.09 → 1.18 | 27.49 → 23.17 | – | 0.47 → 0.53 | – |
+| bad-2 | 1.32 → 1.71 | 13.68 → 15.11 | 369.00/609.26 → 393.80/626.68 | 0.92 → 1.06 | 18.91 → 21.23 | – | 0.42 → 0.48 | – |
+| bad-3 | 1.71 → 1.76 | 15.29 → 12.89 | 376.19/616.90 → 359.74/625.25 | 1.00 → 1.31 | 21.25 → 23.47 | – | 0.49 → 0.44 | – |
+| bg-1 | 0.63 → 0.72 | 19.29 → 39.27 | 66.51/225.56 → 121.96/298.54 | 15.34 → 15.35 | 12.00 → 10.65 | – | 3.47 → 10.14 | 225.47 → 459.56 |
+| bg-2 | 0.69 → 0.68 | 18.78 → 40.07 | 55.00/250.27 → 115.80/258.04 | 15.01 → 15.49 | 16.01 → 9.32 | – | 2.57 → 10.25 | 14944.98 → 369.69 |
+| switch-1 | 0.65 → 0.64 | 56.73 → 60.40 | 52.81/148.19 → 120.00/284.59 | 9.66 → 9.71 | 34.30 → 19.28 | 9.55 → 9.67 | 5.99 → 15.36 | – |
+| switch-2 | 0.68 → 0.69 | 52.13 → 58.67 | 128.11/344.82 → 121.74/273.13 | 9.34 → 9.72 | 37.87 → 23.07 | 9.34 → 9.62 | 14.73 → 15.24 | – |
+| switch-1s-1 | 0.64 → 0.72 | 53.06 → 60.12 | 111.06/305.54 → 122.37/286.78 | 7.44 → 7.92 | 37.01 → 20.65 | 7.38 → 7.88 | 12.36 → 15.43 | – |
+| switch-1s-2 | 0.69 → 0.68 | 56.47 → 60.82 | 51.63/147.63 → 123.79/290.09 | 7.41 → 7.53 | 30.50 → 20.43 | 7.36 → 7.49 | 5.85 → 15.55 | – |
+
+5g-ok, 5g-poor, bad and the one-second switch passed on every R3b seed.
+Bad presented 21–24 keys/min with gaps of at most 1.31 s. LAN held
+60 fps and 15.04 Mbit/s. Its p95 was 5.41 ms in the matrix and 0.95 ms
+on a quieter repeat, with 60.06 fps and 15.05 Mbit/s on the repeat.
+
+Both background seeds passed resume freshness. Seed 1 missed the
+700 ms startup gate by 19 ms. Both three-second switch seeds passed
+post-recovery fps and missed the 9.50 s recovery gate by 0.169 s and
+0.125 s. The passing startup repeat is kept alongside the initial
+result.
+
+The 0.3 Mbit/s check presented its first 50 KB key at 2.45 s and
+continued presenting recovery keys about 1.49 s old. A separate
+20 → 2 Mbit/s drop stepped to 1.25 Mbit/s 5.16 s after the rate
+changed. This exercised actual downlink congestion with progress.
+
+Receipts under `.build/pacing/`
+
+- R3 matrix `round3b-r3/runs/baseline/summary.txt`
+- R3b matrix `round3b-tip/runs/final/summary.txt`
+- Per-second traces and key causes `round3b-trace/runs/{attribution,detailed-r3,attribution-r3b}/`
+- Same-seed repeats and extra link checks `round3b-tip/runs/{startup-repeat,lan-repeat,supplemental}/`
+
+### Verification
+
+- `Tests/checks/run-all.sh` passed 104 suites. The focused rerun
+  passed the 56 frame-pacing assertions, 172 compatibility assertions
+  and the message-reader suite.
+- Offline Gradle ran `:protocol:test` and `:app:testDebugUnitTest`
+  with 159 and 36 reported tests and zero failures. Two opt-in
+  live-host fixtures returned early.
+- The Mac Release build and unsigned Release iPad simulator build
+  passed. The iPad result includes arm64 and x86_64.
+- Both loopback credit move and fallback scenarios passed. The
+  pacing harness executables linked no video or capture frameworks.
+  All qualification used synthetic hosts and loopback traffic.
+  `CLAUDE.md` remains 7,214 bytes.
+
+Review the separation of the ordinary and keyframe credit through
+partial ACKs, the ladder sample at the boundary of a stalled
+viewer, and the receive-gap fence against both a buffered GOP and a
+slow keyframe with continuing byte progress.
