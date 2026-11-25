@@ -112,11 +112,12 @@ for raw in 0...255 {
     eq(fresh.activity(msg(kind, kind == .input ? tap : nil), at: 100), personKinds[UInt8(raw)], "kind \(raw) (\(kind))")
 }
 // A kind added to the wire fails this until it is decided here (and in the rule).
-eq(kinds, 42, "every kind there is decided (a new kind: say here whether it is a person at the device)")
+eq(kinds, 43, "every kind there is decided (a new kind: say here whether it is a person at the device)")
 for (raw, what) in [(6, "a pick, the device's own Desktop request among them"), (9, "the viewport"), (17, "a settings change"),
                     (21, "show your pairing code"), (27, "a menu fetched"), (32, "the clipboard"),
                     (43, "the Mac's sound, which only a host sends"), (44, "a keyframe request"),
                     (48, "the device's microphone, whose sound comes by itself"),
+                    (208, "transport credit, which is independent of user activity"),
                     (201, "a scoped field edit, which only acts within a granted window"),
                     (202, "a window selector that requires an unlocked Mac"),
                     (203, "an inline edit bound to a live field"),

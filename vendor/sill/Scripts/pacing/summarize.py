@@ -3,7 +3,7 @@
 device's per-second lines (fps, frame age, rtt, liveness) and its relay (rate changes), then each
 case's base and new side by side with the new build's gate. run.sh prints it at the end of a
 matrix; run it again on a runs folder to read one later.
-usage: summarize.py RUNS_DIR [--skip S]
+usage: summarize.py RUNS_DIR [--skip S] [--mobile]
 Runs are named CASE-I-BUILD (real24-1-base, real24-1-new, …). The first S seconds after the device
 connected (default 5: the catalog and the first keyframe) are left out of every figure except
 fpsK (the fps from the second after the first keyframe arrived), gap (the longest run of seconds
@@ -20,9 +20,11 @@ args = sys.argv[1:]
 if not args or args[0].startswith("-"): sys.exit(__doc__)
 RUNS = args.pop(0)
 SKIP = 5.0
+MOBILE = False
 while args:
     k = args.pop(0)
     if k == "--skip": SKIP = float(args.pop(0))
+    elif k == "--mobile": MOBILE = True
     else: sys.exit(f"summarize.py: unknown argument {k}")
 
 def secs(hms):
@@ -63,6 +65,19 @@ def one(name):
     frame_gap = max((b - a for a, b in zip(arrivals, arrivals[1:])), default=None)
     first_exact = first - connects[0][1] if first is not None else None
     seconds = [(secs(m.group(1)), int(m.group(2)), m.group(3), m.group(4), int(m.group(6))) for m in map(DEV.match, dev) if m]
+    steady = first + 10 if first is not None and name.startswith(("5g-poor-", "bad-")) else cutoff
+    steady_wall = t0 + steady - connects[0][1] if connects else lo
+    steady_frames = [age for _, t, _, age in frames if t >= steady]
+    # Device samples describe the preceding second. Use whole intervals after the cutoff.
+    steady_fps = [f for t, f, *_ in seconds if t >= steady_wall + 1]
+    steady_rtt = [rtt for t, rtt in pongs if t >= steady]
+    rate_samples = [int(m.group(5)) for m in map(DEV.match, dev) if m and secs(m.group(1)) >= steady_wall + 1]
+    resume = next((float(m[2]) if m[2] else connects[0][1] + secs(m[1]) - t0 for line in dev
+                   if (m := re.match(r"(\d\d:\d\d:\d\d\.\d+) .*reading resumed(?: at ([\d.]+))?$", line))
+                   and connects), None)
+    resumed_frames = [(t, key, age) for _, t, key, age in frames if resume is not None and t >= resume]
+    bg_max = max((age for _, _, age in resumed_frames), default=None)
+    bg_first = resumed_frames[0] if resumed_frames else None
     fps = [f for t, f, *_ in seconds if t >= lo]
     worst_age = [int(a.split("/")[1]) for t, _, a, _, _ in seconds if t >= lo and a != "–"]
     worst_rtt = [int(r.split("/")[1]) for t, _, _, r, _ in seconds if t >= lo and r != "–"]
@@ -130,7 +145,14 @@ def one(name):
             "rttmax": max(worst_rtt) if worst_rtt else 0, "lost": lost, "evict": evict, "rec": rec, "drops": drop,
             "gap": gap, "evictAt": evict_at,
             "stills": len(fresh), "stale": sum(x is None for x in fresh),
-            "freshMax": max((x for x in fresh if x is not None), default=None)}
+            "freshMax": max((x for x in fresh if x is not None), default=None),
+            "mobileFps": statistics.mean(steady_fps) if steady_fps else None,
+            "mobileAge50": statistics.median(steady_frames) if steady_frames else None,
+            "mobileAge95": pct(steady_frames, 95),
+            "mobileRTT50": statistics.median(steady_rtt) if steady_rtt else None,
+            "mobileMbps": statistics.mean(rate_samples) * 0.008 if rate_samples else None,
+            "bgMax": bg_max, "bgKey": bg_first[1] if bg_first else None,
+            "bgRecovery": bg_first[0] - resume if bg_first else None}
 
 names = sorted({f[: -len(".device.txt")] for f in os.listdir(RUNS) if f.endswith(".device.txt")})
 # Runs that ended with the Mac busy (run.sh's load.txt: the load at 20 or more after its last try).
@@ -155,6 +177,35 @@ def f(v, fmt):
     if isinstance(v, float) and (v != v): return "–"
     if v == float("inf"): return "never"
     return format(v, fmt)
+
+if MOBILE:
+    print(f"{'run':24} {'first key (s)':>13} {'fps':>6} {'age p50 (ms)':>12} {'age p95 (ms)':>12} "
+          f"{'RTT p50 (ms)':>12} {'gap (s)':>9} {'switch (s)':>10} {'Mbit/s':>8} {'resume max (ms)':>15}")
+    failed = []
+    for name, r in runs.items():
+        metrics = [r[k] for k in ("firstExact", "mobileFps", "mobileAge50", "mobileAge95", "mobileRTT50",
+                                  "frameGap", "redial", "mobileMbps", "bgMax")]
+        print(f"{name:24} " + " ".join(f(v, ".2f").rjust(w) for v, w in zip(metrics, (13, 6, 12, 12, 12, 9, 10, 8, 15))))
+        if not name.endswith("-new"): continue
+        if name.startswith(("5g-ok-", "5g-poor-", "bad-")):
+            limits = next((limits for case, limits in (("5g-ok", (55, 150, float("inf"))),
+                          ("5g-poor", (12, 400, 1000)), ("bad", (8, 800, 2000))) if name.startswith(case + "-")))
+            good = (r["mobileFps"] is not None and r["mobileFps"] >= limits[0] and
+                    r["mobileAge50"] is not None and r["mobileAge50"] <= limits[1] and
+                    r["mobileAge95"] <= limits[2])
+        elif name.startswith("bg-"):
+            good = r["bgMax"] is not None and r["bgMax"] <= 1500 and r["bgKey"] == 1
+            print(f"{'':24} first frame after resume: {f(r['bgRecovery'], '.2f')} s, keyframe={r['bgKey'] == 1}")
+        elif name.startswith("switch-"):
+            good = r["redial"] is not None and r["redial"] <= 9.5
+        else:
+            continue
+        if not good: failed.append(name)
+    print("Thin-link samples begin 10 s after the first keyframe. Other samples begin 5 s after connect.")
+    print("Mbit/s is mean host message bytes received per second, including control and catalog.")
+    if failed:
+        print("Mobile targets missed: " + ", ".join(failed))
+    sys.exit(bool(failed))
 
 print(f"{'run':24} {'first key (s)':>13} {'fps':>6} {'age med (ms)':>12} {'age p95 (ms)':>12} "
       f"{'RTT med (ms)':>12} {'frame gap (s)':>13} {'switch (s)':>10}")

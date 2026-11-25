@@ -228,7 +228,9 @@ for c in "${selected[@]}"; do
     done
 done
 echo
-python3 "$here/summarize.py" "$runs" | tee "$runs/summary.txt"
+report_args=()
+if [ "$mobile_matrix" = 1 ] && [ "$follow" = 1 ]; then report_args=(--mobile); fi
+python3 "$here/summarize.py" "$runs" "${report_args[@]}" | tee "$runs/summary.txt"
 status=$?
 echo
 echo "The runs: $runs"
