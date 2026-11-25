@@ -2199,6 +2199,7 @@ class MainActivity : Activity() {
             } else {
                 resumeGraceUntil = 0L
                 c?.let { conn ->
+                    if (refreshNearby) discovery.restart()
                     if (conn.nodeId == null) {
                         val target = localReconnectTarget(conn, first = false) ?: conn.target
                         startSession(conn.copy(target = target), networkFallback = conn.mac != null)
