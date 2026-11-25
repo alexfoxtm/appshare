@@ -2928,12 +2928,13 @@ package final class StreamCoordinator {
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
-                               scopedStillWanted: (() -> Bool)? = nil) async throws {
+                               restartEpoch: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
         let startingBitrate = scopedTarget?.bitrate ?? (scopedGeneration != nil && fps == CompactQuality.fps
             ? min(streamBitrate, CompactQuality.bitrate) : streamBitrate)
         let scopedScale = scopedTarget.map { CGFloat($0.scale) } ?? captureScale
-        let captureEpoch = scopedGeneration.map { _ in UUID() }
+        let captureEpoch = scopedGeneration.map { _ in restartEpoch ?? UUID() }
         if let captureEpoch {
+            guard scopedShare?.publication.generation == scopedGeneration else { throw CancellationError() }
             scopedShare?.captureEpoch = captureEpoch
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
         }
@@ -3004,7 +3005,8 @@ package final class StreamCoordinator {
                     guard ContinuousClock.now < deadline else { throw CancellationError() }
                 }
                 guard !lockReading.locked, scopedShare?.publication.generation == scopedGeneration,
-                      scopedStillWanted?() ?? true, publication.contains(scopedGeneration) else { throw CancellationError() }
+                      scopedShare?.captureEpoch == captureEpoch, scopedStillWanted?() ?? true,
+                      publication.contains(scopedGeneration) else { throw CancellationError() }
             }
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
@@ -5306,6 +5308,7 @@ extension StreamCoordinator {
               sessionPaired(id), !revoked.contains(id) else { return }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         share.backgroundPaused = true
+        share.captureEpoch = nil
         share.focusedKeyboard?.refresh()
         server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
@@ -6632,13 +6635,15 @@ extension StreamCoordinator {
 
     private func restartScopedCapture(for share: ScopedWindowShare, bounds: CGRect,
                                       current: () -> Bool) async -> Bool {
+        let epoch = UUID()
+        share.captureEpoch = epoch
+        server.resetForNewStream()
         await capture.stop()
-        guard current() else {
+        guard current(), share.captureEpoch == epoch else {
             if scopedShare == nil, !switching { finishScopedCapture() }
             return false
         }
         lastParameterSets = nil
-        server.resetForNewStream()
         let filter = SCContentFilter(desktopIndependentWindow: share.window)
         let displayScale = Self.displayScale(of: filter)
         let target = share.awayVideoTarget
@@ -6650,10 +6655,10 @@ extension StreamCoordinator {
                                     width: pixels.width, height: pixels.height,
                                     describe: "the approved window", title: Self.menuTitle(for: share.window),
                                     kind: .window, picture: .window, scopedGeneration: share.publication.generation,
-                                    scopedTarget: target,
+                                    scopedTarget: target, restartEpoch: epoch,
                                     scopedStillWanted: { [weak self] in self?.scopedShare === share && !share.backgroundPaused })
         } catch {
-            if scopedShare === share, !share.backgroundPaused {
+            if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
                 else { stopScopedShare(reason: "capture.restartFailed", windowSwitch: false) }
             } else if scopedShare == nil, !switching {
@@ -6661,6 +6666,7 @@ extension StreamCoordinator {
             }
             return false
         }
+        guard current(), share.captureEpoch == epoch else { return false }
         share.appliedAwayVideoTarget = target
         sendScopedCatalog()
         encoder?.requestKeyframe()
