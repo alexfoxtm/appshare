@@ -95,6 +95,7 @@ struct HostSettingsPanel: View {
     /// `pip`, to the This iPad group's title, over its first row, the Picture in Picture switch (#291), so a
     /// photo shows the title, the switch and its footnote (with `-SillPiPSupported 1` on a simulator that
     /// says it has no Picture in Picture).
+    /// `keys`, `typing` and `holddrag`, to Keys, Hide Thumbnails While Typing and Hold, Then Drag.
     /// `fullscreen`, to Full Screen's row and its footnote (docs/full-screen-plan.md).
     /// `mic`, to Share Microphone's row and its footnote (docs/microphone-plan.md; `-SillMicCase` sets its state).
     private static var startsAt: String? {
@@ -107,6 +108,9 @@ struct HostSettingsPanel: View {
         case "hold"?: return thumbnailHoldRowID
         case "clipboard"?: return clipboardRowsID
         case "pip"?: return gesturesGroupID
+        case "keys"?: return keysGroupID
+        case "typing"?: return hideThumbnailsRowID
+        case "holddrag"?: return holdThenDragRowID
         case "fullscreen"?: return fullScreenRowID
         case "mic"?: return microphoneRowID
         default: return nil
@@ -116,6 +120,9 @@ struct HostSettingsPanel: View {
         #endif
     }
     private static let gesturesGroupID = "thisDevice"
+    private static let keysGroupID = "keys"
+    private static let hideThumbnailsRowID = "hideThumbnails"
+    private static let holdThenDragRowID = "holdThenDrag"
     private static let sendAudioID = "sendAudio"
     private static let muteID = "mute"
     private static let reverseScrollRowID = "reverseScroll"
@@ -922,15 +929,6 @@ struct HostSettingsPanel: View {
             }
             Footnote(text: Self.largerPictureFooter)
         }
-        if !client.hostScopedWindow, PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
-            Rows {
-                Toggle(isOn: $arrowKeys) {
-                    Text(PhoneKeyRow.Copy.title).foregroundStyle(Palette.text)
-                }
-                .rowFrame()
-            }
-            Footnote(text: PhoneKeyRow.Copy.footnote)
-        }
         if !client.hostScopedWindow, PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
             Rows {
                 Toggle(isOn: $hideThumbnailsWhileTyping) {
@@ -941,6 +939,7 @@ struct HostSettingsPanel: View {
                 }
                 .rowFrame()
             }
+            .id(Self.hideThumbnailsRowID)
             Footnote(text: PhoneKeyboardLift.Copy.footnote)
         }
         scopedAudioRows
@@ -982,6 +981,7 @@ struct HostSettingsPanel: View {
                 }
                 .rowFrame()
             }
+            .id(Self.holdThenDragRowID)
             Footnote(text: TouchHold.footnote)
         }
         Rows {
@@ -1014,6 +1014,31 @@ struct HostSettingsPanel: View {
             }
         }
         Footnote(text: gesturesFooter)
+        keys
+    }
+
+    /// Keys, this device's key row: on an iPhone, Arrow Keys (#287, PhoneKeyRow), off unless turned on, with
+    /// what it does under it (PhoneKeyRow.Copy); nothing on an iPad, whose key row has the arrows. Its own
+    /// group under This iPhone, after the gestures and before Take the Tour, where the key row's other
+    /// switches are to join it. For every Mac: the row is this device's own, and the Mac sees only its keys.
+    @ViewBuilder private var keys: some View {
+        if !client.hostScopedWindow, PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+            Text(PhoneKeyRow.Copy.group)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Palette.muted)
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+                .id(Self.keysGroupID)
+            Rows {
+                Toggle(isOn: $arrowKeys) {
+                    Text(PhoneKeyRow.Copy.title).foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+            }
+            Footnote(text: PhoneKeyRow.Copy.footnote)
+        }
     }
 
     /// Under Send Audio's switch and the Mute row below it (docs/audio-plan.md §7.7): on, that every

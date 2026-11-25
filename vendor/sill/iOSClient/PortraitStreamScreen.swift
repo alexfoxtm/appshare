@@ -923,20 +923,6 @@ private extension View {
     func placed(_ rect: CGRect, in size: CGSize) -> some View {
         frame(width: rect.width, height: rect.height).placed(at: rect.origin, in: size)
     }
-
-    /// Hidden from VoiceOver and the other assistive technologies while `hidden`, and otherwise as if the
-    /// modifier were not there: an `accessibilityHidden(false)` over the window bar shows what its views
-    /// hide themselves (MacMenuButton's drawn look, an unlabeled element beside "‹App› menus"). The same
-    /// view either way, so what it holds (the thumbnails' scroll, the trackpad) stays. Before iOS 18 (no
-    /// `isEnabled:`) nothing: what it hides for, the laptop pose's key row alone (#215), needs the iPhone
-    /// Duo's fold, which only iOS 27.1 reports.
-    @ViewBuilder func accessibilityHidden(while hidden: Bool) -> some View {
-        if #available(iOS 18.0, *) {
-            accessibilityHidden(true, isEnabled: hidden)
-        } else {
-            self
-        }
-    }
 }
 
 // MARK: - Key row

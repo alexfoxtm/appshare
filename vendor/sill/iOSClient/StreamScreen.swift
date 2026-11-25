@@ -553,7 +553,7 @@ struct StreamScreen: View {
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
                 .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
-                .accessibilityHidden(settingsOpen)
+                .accessibilityHidden(while: settingsOpen)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
@@ -708,8 +708,8 @@ struct StreamScreen: View {
         }
         // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
         // panel away. (Opening the panel closes them, the drawer and the keyboard.)
-        .onChange(of: scaleOpen) { _, open in if open { setSettings(false) } }
-        .onChange(of: windowMenu) { _, menu in if menu != nil { setSettings(false) } }
+        .onChange(of: scaleOpen) { _, open in if open { closeSettings(.bar) } }
+        .onChange(of: windowMenu) { _, menu in if menu != nil { closeSettings(.bar) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
         .ignoresSafeArea(edges: chromeHidden ? .all : .bottom)
         .onAppear {
@@ -3236,6 +3236,18 @@ struct BarButton<Content: View>: View {
 }
 
 extension View {
+    /// Hidden from VoiceOver and the other assistive technologies while `hidden`, and otherwise as if the
+    /// modifier were not there: an `accessibilityHidden(false)` over the window bar shows what its views
+    /// hide themselves (MacMenuButton's drawn look, an unlabeled element beside "‹App› menus"). The same
+    /// view stays mounted, retaining the viewer's scroll and trackpad state.
+    @ViewBuilder func accessibilityHidden(while hidden: Bool) -> some View {
+        if #available(iOS 18.0, *) {
+            accessibilityHidden(true, isEnabled: hidden)
+        } else {
+            self
+        }
+    }
+
     /// The Desktop button beyond its label and symbol (DesktopDisplays.button), on a Mac with two stops or
     /// more: VoiceOver's value ("Display 2 of 3, DELL U2723QE") and hint ("Shows the next display." while
     /// a tap steps), and the stops' dots, the shown one filled ("3/7" from seven), over the button's bottom
