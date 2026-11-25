@@ -114,8 +114,10 @@ final class FakeEncoder {
     func requestKeyframe() { lock.lock(); forced = true; lock.unlock() }
     /// Capture queue: the next frame's kind and size.
     #if FOLLOW_TARGETS
-    func update(_ value: AwayVideoQuality.Target?) {
+    func update(_ value: AwayVideoQuality.Target?, beforeRestart: () -> Void = {}) {
         lock.lock(); defer { lock.unlock() }
+        let restart = target?.fps != value?.fps || target?.scale != value?.scale
+        if restart { beforeRestart() }
         target = value
         guard let value else { return }
         frameRate = value.fps
@@ -127,7 +129,7 @@ final class FakeEncoder {
         let bytesPerGOP = Double(value.bitrate) / 8 * gop
         kf = max(Int(100_000 * scaleRatio), Int(Double(keyBytes) * Double(value.bitrate) / Double(linkBitrate) * scaleRatio))
         delta = max(128, Int((bytesPerGOP - Double(kf)) / max(1, Double(value.fps) * gop - 1)))
-        forced = true
+        if restart { forced = true }
         print("Targets: \(value.bitrate) bit/s \(value.fps) fps \(width)x\(height), key \(kf) B delta \(delta) B")
     }
 
@@ -202,8 +204,7 @@ if followTargets {
         }
     }
     server.onAwayVideoTargets = { _, _, target in
-        server.resetForNewStream()
-        encoder.update(target)
+        encoder.update(target) { server.resetForNewStream() }
     }
 }
 #endif

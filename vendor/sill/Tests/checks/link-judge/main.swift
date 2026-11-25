@@ -304,5 +304,34 @@ var queued = AwayVideoQuality(ceiling: ceiling, compact: true)
 for _ in 0..<8 { _ = queued.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.4, rtt: 0.3) }
 check(queued.target.bitrate == CompactQuality.bitrate, "high RTT cannot relax the age limit for an upstep")
 
+func startLongPathProbe() -> AwayVideoQuality {
+    var quality = AwayVideoQuality(ceiling: ceiling, compact: true)
+    for t in 1...8 {
+        _ = quality.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.58,
+                           rtt: 0.61, rttFloor: 0.56, now: Double(t))
+    }
+    return quality
+}
+
+var successful = startLongPathProbe()
+check(successful.probingUpward && successful.target.bitrate > 650_000 && successful.target.fps == 15,
+      "a long path trials the next bitrate without changing capture")
+_ = successful.observeProbe(now: 9, queuedFor: 0.58, acknowledged: 20_000, interrupted: false)
+let promoted = successful.observeProbe(now: 9.66, queuedFor: 0.58, acknowledged: 80_000,
+                                       interrupted: false)
+check(promoted?.bitrate == 650_000 && promoted?.fps == 24 && !successful.probingUpward,
+      "next rung commits only once delivery proves it can keep up")
+
+var congestedProbe = startLongPathProbe()
+let rollback = congestedProbe.observeProbe(now: 8.8, queuedFor: 0.81, acknowledged: 20_000,
+                                           interrupted: false)
+check(rollback?.bitrate == 250_000 && !congestedProbe.probingUpward,
+      "first over-age sample rolls back immediately")
+for t in 9...23 {
+    _ = congestedProbe.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.58,
+                              rtt: 0.61, rttFloor: 0.56, now: Double(t))
+}
+check(!congestedProbe.probingUpward, "failed probe backs off to sixteen clean seconds")
+
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

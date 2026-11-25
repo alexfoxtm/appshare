@@ -1523,6 +1523,7 @@ final class StreamServer {
                     else { releaseCatalog(for: client) }
                 }
             }
+            updateAwayProbe(client, now: now)
             if var credit = client.credit {
                 let carried = credit.acknowledgedThisSecond * 8
                 let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
@@ -1535,11 +1536,19 @@ final class StreamServer {
                 if var quality = client.awayVideo {
                     let target = quality.sample(offered: client.pacing.awaitingFirst ? 0 : offered,
                                                 withheld: client.withheldThisSecond,
-                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale)
+                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale,
+                                                rttFloor: credit.minimumRTT, now: now)
                     client.awayVideo = quality
                     if let target {
                         credit.resetThroughputEstimate()
                         onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
+                        if quality.probingUpward {
+                            queue.asyncAfter(deadline: .now() + AwayVideoQuality.upwardProbeDuration) { [weak self, weak client] in
+                                guard let self, let client,
+                                      self.clients[ObjectIdentifier(client.connection)] === client else { return }
+                                self.updateAwayProbe(client, now: Date().timeIntervalSince1970)
+                            }
+                        }
                     }
                 }
                 credit.acknowledgedThisSecond = 0
@@ -2214,6 +2223,15 @@ final class StreamServer {
         max(650_000, client.awayVideo?.target.bitrate ?? 15_000_000)
     }
 
+    private func updateAwayProbe(_ client: Client, now: TimeInterval) {
+        guard client.awayVideo?.probingUpward == true, let credit = client.credit else { return }
+        if let target = client.awayVideo?.observeProbe(now: now, queuedFor: credit.video.oldest.map { now - $0 } ?? 0,
+                                                        acknowledged: credit.acknowledged,
+                                                        interrupted: client.backgroundPaused || client.revoked || lockGate.locked) {
+            onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
+        }
+    }
+
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
         let id = ObjectIdentifier(client.connection)
         if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
@@ -2251,6 +2269,7 @@ final class StreamServer {
 
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
                       picture: LockPolicy.Picture?, generation: UUID?) -> Bool {
+        updateAwayProbe(client, now: now)
         guard !exceedsPacingLimits(client, now: now) else { return false }
         let queue = backlog(of: client, now: now)
         if let credit = client.credit {

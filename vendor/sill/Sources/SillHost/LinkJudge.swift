@@ -271,6 +271,8 @@ enum CompactQuality {
 /// The same ladder feeds the scoped encoder and the fake harness encoder.
 /// The last rung is the viewer's saved maximum. Increases probe one rung at a time.
 struct AwayVideoQuality {
+    static let upwardProbeDuration: TimeInterval = 1.65
+
     struct Target: Equatable {
         let bitrate: Int
         let fps: Int
@@ -283,6 +285,16 @@ struct AwayVideoQuality {
     private var congested = 0
     private var previousCarried = 0
     private var upwardWait = 8
+    private struct UpwardProbe {
+        let stable: Target
+        let next: Target
+        let bitrate: Int
+        let started: TimeInterval
+        let floor: TimeInterval
+        var firstACK: (at: TimeInterval, offset: UInt64)?
+    }
+    private var probe: UpwardProbe?
+    var probingUpward: Bool { probe != nil }
 
     private var rungs: [Target] {
         [
@@ -304,7 +316,8 @@ struct AwayVideoQuality {
     }
 
     mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval,
-                         staleDelivery: Bool = false) -> Target? {
+                         staleDelivery: Bool = false, rttFloor: TimeInterval = 0, now: TimeInterval = 0) -> Target? {
+        guard probe == nil else { return nil }
         guard offered > 0 else { clean = 0; congested = 0; return nil }
         let crowded = withheld >= 3 && withheld * 5 >= offered
         let late = queuedFor > max(0.45, rtt * 2.5) && withheld > 0
@@ -326,11 +339,51 @@ struct AwayVideoQuality {
         }
         congested = 0
         // A high RTT can include queueing. Do not use it to widen the age limit for a quality increase.
-        guard withheld == 0, queuedFor < 0.36 else { clean = 0; return nil }
+        let needsProbe = rttFloor >= 0.36
+        let cleanAge = needsProbe ? rttFloor + 0.10 : 0.36
+        guard withheld == 0, queuedFor < cleanAge else { clean = 0; return nil }
         clean += 1
         guard clean >= upwardWait, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
         clean = 0
+        if needsProbe {
+            // Leave room for the keyframe bursts that a short probe can miss.
+            let bitrate = next.bitrate + min(next.bitrate / 8, ceiling.bitrate - next.bitrate)
+            probe = UpwardProbe(stable: target, next: next, bitrate: bitrate, started: now, floor: rttFloor)
+            // Test the extra bitrate with the current capture. Only a successful probe may
+            // change cadence or resolution and incur the corresponding capture restart.
+            target = Target(bitrate: bitrate, fps: target.fps, scale: target.scale)
+            return target
+        }
         target = next
         return next
+    }
+
+    mutating func observeProbe(now: TimeInterval, queuedFor: TimeInterval, acknowledged: UInt64,
+                               interrupted: Bool) -> Target? {
+        guard var trial = probe else { return nil }
+        let elapsed = now - trial.started
+        // A regular keyframe can delay its dependent frames even after its own
+        // final ACK. Allow that burst while checking delivered rate separately.
+        let bad = interrupted || queuedFor > trial.floor + 0.24
+        // Allow the encoder update and a round trip before measuring delivered bitrate.
+        if !bad, elapsed < Self.upwardProbeDuration {
+            if trial.firstACK == nil, elapsed >= trial.floor + 0.35 {
+                trial.firstACK = (now, acknowledged)
+                probe = trial
+            }
+            return nil
+        }
+        let keepsUp = trial.firstACK.map {
+            let measuredFor = now - $0.at
+            return measuredFor >= 0.35 && Double(acknowledged - $0.offset) * 8 >= measuredFor * Double(trial.bitrate) * 0.92
+        } ?? false
+        probe = nil
+        if bad || !keepsUp {
+            target = trial.stable
+            upwardWait = min(60, upwardWait * 2)
+        } else {
+            target = trial.next
+        }
+        return target
     }
 }
