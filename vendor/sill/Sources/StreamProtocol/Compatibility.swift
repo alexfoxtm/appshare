@@ -138,6 +138,7 @@ public struct Hello: Codable, Sendable, Equatable {
     public var scopedFieldFocus: Int?
     /// 1 opts in to the Compact rung for an away, single-window stream.
     public var compactQuality: Int?
+    public var viewerCredit: Int?
     /// AppShare: 1 (`ScopedDivider.generation`) from a device that drags a one-window share's verified divider live
     /// (kind 205, `ScopedDividerDrag`), only after its list carried `WindowList.scopedDivider`. Nil from every other
     /// device: a host never offers it one. Set after the initializer.

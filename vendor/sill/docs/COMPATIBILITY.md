@@ -1,5 +1,23 @@
 # Compatibility floor
 
+## Viewer byte credit
+
+An authenticated paired viewer may advertise `Hello.viewerCredit = 1`. The Mac
+can answer with an empty kind 208. Starting after that offer, kind 208 from the
+viewer is a big-endian unsigned 64-bit count of complete host message bytes
+received on this connection, including headers and discarded pictures. The
+first acknowledgement can be zero. The Mac ignores decreasing counts and counts
+past the bytes it sent. The count continues across share changes and resets
+on a different socket. An ordinary eight-byte pong keeps its echo payload and
+uses the Mac's send timestamp on that connection so the reader can estimate
+frame age without synchronized clocks.
+
+The Mac limits outstanding video, sound packets and catalog transfers using
+the receiver's acknowledgements. It may send a complete access unit by itself
+when it exceeds the window. An opted-in viewer drops stale pictures and resumes
+display at a fresh keyframe. A peer that omits the capability or gets no offer
+keeps its existing wire and pacing behavior.
+
 ## Compact away quality
 
 Paired AppShare viewers can advertise `Hello.compactQuality = 1`. On an away

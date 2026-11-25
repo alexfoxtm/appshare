@@ -66,4 +66,14 @@ for _ in 0..<2048 { times.removeOldest() }
 check(times.oldest == 2048, "FIFO timestamps survive compaction")
 for _ in 2048..<3000 { times.removeOldest() }
 check(times.oldest == nil, "empty queue has no stale frame age")
+var credit = ViewerCredit(now: 100, away: true)
+check(!credit.fits(1, bitrate: 1_000_000) && credit.acknowledge(0, now: 100.2),
+      "video credit starts only after the viewer confirms the offer")
+let window = credit.budget(bitrate: 1_000_000)
+credit.handed(window, frameAt: 101)
+check(!credit.fits(1, bitrate: 1_000_000) && !credit.acknowledge(UInt64(window + 1), now: 101.5)
+      && credit.video.oldest == 101, "transport completion cannot spend receiver credit")
+check(credit.acknowledge(UInt64(window), now: 101.6) && credit.video.oldest == nil
+      && credit.fits(window + 1, bitrate: 1_000_000), "a drained wire permits one indivisible access unit")
+
 print("\(passed) frame-pacing checks passed")

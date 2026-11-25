@@ -804,6 +804,13 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in self?.linkChanged(id, verdict) }
         }
+        server.onAwayVideoTargets = { [weak self] connection, scope, target in
+            Task { @MainActor in
+                guard let share = self?.scopedShare, share.connection === connection,
+                      share.publication.generation == scope else { return }
+                share.awayVideoTarget = target
+            }
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -1552,7 +1559,7 @@ package final class StreamCoordinator {
 
     private func adaptRemoteBitrate(for id: ObjectIdentifier, verdict v: LinkJudge.Verdict) {
         guard scopedWindowMode, let share = scopedShare, share.publication.recipient == id,
-              !share.backgroundPaused, routes[id]?.isRemote == true, let enc = encoder else { return }
+              share.awayVideoTarget == nil, !share.backgroundPaused, routes[id]?.isRemote == true, let enc = encoder else { return }
         let ceiling = streamBitrate
         let current = adaptiveRemoteBitrate ?? ceiling
         switch v.state {
@@ -2920,9 +2927,16 @@ package final class StreamCoordinator {
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
-                               scopedGeneration: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
-        let startingBitrate = scopedGeneration != nil && fps == CompactQuality.fps
-            ? min(streamBitrate, CompactQuality.bitrate) : streamBitrate
+                               scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
+                               scopedStillWanted: (() -> Bool)? = nil) async throws {
+        let startingBitrate = scopedTarget?.bitrate ?? (scopedGeneration != nil && fps == CompactQuality.fps
+            ? min(streamBitrate, CompactQuality.bitrate) : streamBitrate)
+        let scopedScale = scopedTarget.map { CGFloat($0.scale) } ?? captureScale
+        let captureEpoch = scopedGeneration.map { _ in UUID() }
+        if let captureEpoch {
+            scopedShare?.captureEpoch = captureEpoch
+            server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
+        }
         let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
@@ -2936,15 +2950,16 @@ package final class StreamCoordinator {
             let now = Date().timeIntervalSince1970
             if let ps = parameterSets {
                 let sets = ps.encoded()
-                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, scopedGeneration: scopedGeneration)
+                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch)
                 // Every keyframe repeats them; a new frame size goes out with the first that differ.
                 let sentAt = CFAbsoluteTimeGetCurrent()
                 Task { @MainActor in
-                    guard scopedGeneration == nil || self?.publication.grant?.generation == scopedGeneration else { return }
+                    guard scopedGeneration == nil || (self?.publication.grant?.generation == scopedGeneration
+                        && self?.scopedShare?.captureEpoch == captureEpoch) else { return }
                     self?.parameterSetsSent(sets, at: sentAt)
                 }
             }
-            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration)
+            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch)
         }
         if source == .desktop, picture != .placeholder, desktopStartsToFail > 0 {
             // TEST ONLY (SILL_TEST_DESKTOP_FAIL, a --synthetic host): this start fails where the capture
@@ -2974,7 +2989,7 @@ package final class StreamCoordinator {
                 }
             }
             try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale),
+                                    scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                     waitForFirstFrame: waitsForFirstFrame,
                                     scopedDeadline: scopedDeadline,
                                     scopedUnavailable: onUnavailable)
@@ -2997,7 +3012,7 @@ package final class StreamCoordinator {
         }
         encoder = enc
         resetAdaptiveRemoteBitrate()
-        if startingBitrate < streamBitrate { adaptiveRemoteBitrate = startingBitrate }
+        if scopedTarget == nil, startingBitrate < streamBitrate { adaptiveRemoteBitrate = startingBitrate }
         placeholderStreams = picture == .placeholder
         active = source
         streamDisplayScale = displayScale
@@ -3005,7 +3020,7 @@ package final class StreamCoordinator {
         print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
-                                                  mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
+                                                  mbps: startingBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
                                                   softwareEncoder: useSoftwareEncoder)
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
@@ -3329,7 +3344,10 @@ package final class StreamCoordinator {
     private var captureScale: CGFloat { useSoftwareEncoder ? min(scale, 1.0) : scale }
 
     /// The pixels a point the running pipeline captures at: the knob held to its display's own scale.
-    private var streamPixelScale: CGFloat { CaptureScale.effective(knob: captureScale, displayScale: streamDisplayScale) }
+    private var streamPixelScale: CGFloat {
+        CaptureScale.effective(knob: scopedShare?.appliedAwayVideoTarget.map { CGFloat($0.scale) } ?? captureScale,
+                               displayScale: streamDisplayScale)
+    }
 
     /// A filter's display scale as ScreenCaptureKit gives it (`pointPixelScale`: the scale it draws that
     /// content at), nil when it gives none.
@@ -5055,18 +5073,25 @@ extension StreamCoordinator {
             if let failure = controlFailure() { return abort(failure) }
             path = server.compactPath(for: share.connection)
         }
-        fps = path == .relayed ? CompactQuality.fps : min(60, effectiveFPS)
+        let maxFPS = min(60, effectiveFPS)
+        let ceiling = AwayVideoQuality.Target(bitrate: bitrate * maxFPS / 60, fps: maxFPS, scale: Double(captureScale))
+        let target = server.configureAwayVideo(for: share.connection, ceiling: ceiling, compact: path == .relayed,
+                                               scope: share.publication.generation)
+        share.awayVideoTarget = target
+        share.appliedAwayVideoTarget = target
+        fps = target?.fps ?? (path == .relayed ? CompactQuality.fps : maxFPS)
         lastParameterSets = nil
         server.resetForNewStream()
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let displayScale = Self.displayScale(of: filter)
-        let pixels = CaptureScale.windowSize(share.frame.size, knob: captureScale, displayScale: displayScale)
+        let pixels = CaptureScale.windowSize(share.frame.size, knob: target.map { CGFloat($0.scale) } ?? captureScale,
+                                             displayScale: displayScale)
         do {
             try await startPipeline(source: share.source, filter: filter, sourceRect: nil, displayScale: displayScale,
                                     width: pixels.width, height: pixels.height,
                                     describe: "the approved window", title: Self.menuTitle(for: window),
                                     kind: .window, picture: .window, scopedGeneration: share.publication.generation,
-                                    scopedStillWanted: { stillWanted() && !share.backgroundPaused })
+                                    scopedTarget: target, scopedStillWanted: { stillWanted() && !share.backgroundPaused })
         } catch {
             guard scopedShare === share else { return abort() }
             if lockReading != .unlocked || !scopedRecipientIsCurrent(recipient) {
@@ -5126,6 +5151,20 @@ extension StreamCoordinator {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self, let share, self.scopedShare === share else { return }
                 if share.refitting || share.backgroundPaused { continue }
+                if !share.switchingSibling, let target = share.awayVideoTarget, target != share.appliedAwayVideoTarget,
+                   self.publication.grant == share.publication, self.lockReading == .unlocked,
+                   !self.switching, !self.shuttingDown, share.connection.state == .ready, self.captureAllowed() {
+                    share.refitting = true
+                    self.sessionLog.notice("net.adapt \(target.bitrate / 1000)k \(target.fps)fps scale=\(target.scale)")
+                    _ = await self.restartScopedCapture(for: share, bounds: share.frame, current: {
+                        self.scopedShare === share && self.publication.grant == share.publication
+                            && self.lockReading == .unlocked && !self.shuttingDown && !Task.isCancelled
+                            && !self.switching && !share.backgroundPaused && share.connection.state == .ready
+                    })
+                    share.refitting = false
+                    if share.refitAgain, self.scopedShare === share { self.refitScopedShare(share) }
+                    continue
+                }
                 guard self.lockReading == .unlocked, self.scopedCaptureStillAllowed(),
                       self.scopedRecipientIsCurrent(recipient) else {
                     self.stopScopedShare()
@@ -5408,6 +5447,7 @@ extension StreamCoordinator {
         let cutConnection = ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
                                                              retainForLock: retain)
         publication.revoke(share.publication.generation)
+        server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if windowSwitch {
             // The replacement socket is a different connection. The retained Apple session belonged to this
             // one and ends with it; it is not carried onto the next connection.
@@ -6591,15 +6631,19 @@ extension StreamCoordinator {
         server.resetForNewStream()
         let filter = SCContentFilter(desktopIndependentWindow: share.window)
         let displayScale = Self.displayScale(of: filter)
-        let pixels = CaptureScale.windowSize(bounds.size, knob: captureScale, displayScale: displayScale)
+        let target = share.awayVideoTarget
+        if let target { fps = target.fps }
+        let pixels = CaptureScale.windowSize(bounds.size, knob: target.map { CGFloat($0.scale) } ?? captureScale,
+                                             displayScale: displayScale)
         do {
             try await startPipeline(source: share.source, filter: filter, sourceRect: nil, displayScale: displayScale,
                                     width: pixels.width, height: pixels.height,
                                     describe: "the approved window", title: Self.menuTitle(for: share.window),
                                     kind: .window, picture: .window, scopedGeneration: share.publication.generation,
-                                    scopedStillWanted: { [weak self] in self?.scopedShare === share })
+                                    scopedTarget: target,
+                                    scopedStillWanted: { [weak self] in self?.scopedShare === share && !share.backgroundPaused })
         } catch {
-            if scopedShare === share {
+            if scopedShare === share, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
                 else { stopScopedShare() }
             } else if scopedShare == nil, !switching {
@@ -6607,6 +6651,7 @@ extension StreamCoordinator {
             }
             return false
         }
+        share.appliedAwayVideoTarget = target
         sendScopedCatalog()
         encoder?.requestKeyframe()
         return true

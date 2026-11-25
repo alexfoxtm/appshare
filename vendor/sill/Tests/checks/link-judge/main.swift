@@ -287,5 +287,13 @@ fast.observe(rttMs: 150, now: 2)
 fast.observe(rttMs: 149, now: 3)
 eq(fast.path, .standard, "a spike followed by normal RTT keeps standard startup")
 
+let ceiling = AwayVideoQuality.Target(bitrate: 15_000_000, fps: 60, scale: 2)
+var ladder = AwayVideoQuality(ceiling: ceiling, compact: true)
+for _ in 0..<8 { _ = ladder.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.2, rtt: 0.2) }
+check(ladder.target.bitrate == 650_000 && ladder.target.fps == 24, "Compact probes upward after eight clean active seconds")
+let firstShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2)
+let secondShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2)
+check(firstShort == nil && secondShort?.fps == 15, "two short seconds return the ladder to the deliverable rung")
+
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

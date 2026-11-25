@@ -33,6 +33,10 @@ final class ScopedWindowShare {
     var refitAgain = false
     /// Viewer switched to another mobile app: capture, mic, audio and input are paused for up to 5 min.
     var backgroundPaused = false
+    var awayVideoTarget: AwayVideoQuality.Target?
+    var appliedAwayVideoTarget: AwayVideoQuality.Target?
+    var captureEpoch: UUID?
+
     let audioDisplay: SCDisplay?
     var usesPanelPointer = false
     var panelScrollStroke: ScopedScroll.Stroke?

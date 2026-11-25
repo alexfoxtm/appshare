@@ -323,7 +323,10 @@ object Payloads {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
-            if (compactQuality) put("compactQuality", 1)
+            if (compactQuality) {
+                put("compactQuality", 1)
+                put("viewerCredit", 1)
+            }
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)

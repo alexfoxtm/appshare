@@ -24,7 +24,8 @@ while len(parts) < 3: parts.append([])
 host_args, relay_args, dev_args = parts
 binary = os.path.join(OUT, which, ".build", "release", "Harness")
 if not os.path.exists(binary): sys.exit(f"run.py: no {binary}: run Scripts/pacing/build.sh first (it makes base and new)")
-env = dict(os.environ, PACING_OUT=OUT)
+env = dict(os.environ, PACING_OUT=OUT, SILL_TEST_LOOPBACK="1", SILL_TEST_SOFTWARE_ENCODER="1",
+           SILL_TEST_NO_ROUTER="1", SILL_TEST_NO_SCREEN="1")
 path = lambda suffix: os.path.join(RUNS, f"{name}.{suffix}")
 if os.path.exists(path("host.log")): os.remove(path("host.log"))
 procs = []
@@ -66,7 +67,7 @@ def wait_for(lines, pattern, what, limit=15):
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 try:
     host_out = open(path("host.out"), "w")
-    host = start([binary, "--seconds", str(seconds + 6), "--log", path("host.log")] + host_args,
+    host = start([binary, "--synthetic", "--seconds", str(seconds + 6), "--log", path("host.log")] + host_args,
                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     door = os.environ.get("DOOR", "Remote")
     port = wait_for(follow(host, host_out), door + r" door listening on port (\d+)", f"{door.lower()} door")

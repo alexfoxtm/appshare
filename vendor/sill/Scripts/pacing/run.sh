@@ -78,7 +78,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/.build/pacing"
-base=origin/main full=0 repeat=1 only="" list=0 sound=0
+base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) base="$2"; shift 2 ;;
@@ -86,6 +86,8 @@ while [ $# -gt 0 ]; do
         --repeat) repeat="$2"; shift 2 ;;
         --cases) only="$2"; shift 2 ;;
         --list) list=1; shift ;;
+        --follow-targets) follow=1; shift ;;
+        --new-only) new_only=1; shift ;;
         --sound) sound=1; shift ;;
         -h|--help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--list]" >&2; exit 2 ;;
@@ -163,6 +165,7 @@ export PACING_OUT="$out" PACING_RUNS="$runs"
     echo "base: $base = $(git -C "$root" rev-parse --short "$base"), StreamServer.swift md5 $(md5 -q "$out/base/Sources/Harness/StreamServer.swift")"
     dirty=""; git -C "$root" diff --quiet HEAD -- Sources/SillHost Sources/StreamProtocol Scripts/pacing || dirty=" with uncommitted changes"
     echo "new:  the working tree at $(git -C "$root" rev-parse --short HEAD)$dirty, StreamServer.swift md5 $(md5 -q "$out/new/Sources/Harness/StreamServer.swift")"
+    if [ "$follow" = 1 ]; then echo "base: fixed frames; new: target-following frames and negotiated credit"; fi
     if [ "$sound" = 1 ]; then echo "--sound: both runs are new's build; base's without the Mac's sound, new's with it (--audio on the host and the device)"; fi
 } > "$runs/matrix.txt"
 
@@ -184,10 +187,12 @@ for c in "${selected[@]}"; do
     read -r -a argv <<< "$rest"
     for i in $(seq 1 "$n"); do
         for side in base new; do
+            if [ "$side" = base ] && [ "$new_only" = 1 ]; then continue; fi
             run="$name-$i-$side"
             build="$side" args=("${argv[@]}")
             # --sound: new's build both times; the sound on the host (its args come first) and the device (last).
             if [ "$sound" = 1 ]; then build=new; [ "$side" = new ] && args=(--audio "${argv[@]}" --audio); fi
+            if [ "$side" = new ] && [ "$follow" = 1 ]; then args=(--follow-targets "${args[@]}" --viewer-credit); fi
             for try in 1 2 3; do
                 if ! calm; then
                     echo "$(date +%T) skipped $run: load $(load1)" | tee -a "$runs/load.txt"

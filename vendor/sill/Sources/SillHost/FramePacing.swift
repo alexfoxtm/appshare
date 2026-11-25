@@ -122,3 +122,89 @@ enum FramePacing {
         }
     }
 }
+
+/// End-to-end credit follows complete messages through TCP, TLS and any loopback relay.
+/// The encoder is allowed one complete access unit when the wire is otherwise empty.
+struct ViewerCredit {
+    static let staleAfter: TimeInterval = 1
+    static let reserve = 4096
+
+    let openedAt: TimeInterval
+    let away: Bool
+    var sent: UInt64 = 0
+    private(set) var acknowledged: UInt64 = 0
+    private(set) var rtt: TimeInterval = 0.15
+    private(set) var confirmed = false
+    private var offeredRTT: TimeInterval = 0.15
+    var acknowledgedThisSecond = 0
+    var measuredBitrate: Int?
+    private var congestedSeconds = 0
+    private var priorCarried = 0
+    private(set) var minimumRTT = Double.infinity
+    var video = FramePacing.FrameTimes()
+    var videoEnds: [UInt64] = []
+
+    init(now: TimeInterval, away: Bool) {
+        self.away = away
+        openedAt = now
+    }
+
+    var pending: Int { Int(sent - acknowledged) }
+
+    func budget(bitrate: Int) -> Int {
+        let bytes = Double(min(bitrate, measuredBitrate ?? bitrate)) / 8 * min(max(rtt + 0.025, away ? 0.16 : 0.035), 0.6) * 2
+        return min(1 << 20, max(8192, Int(bytes)))
+    }
+
+    func fits(_ bytes: Int, bitrate: Int) -> Bool {
+        confirmed && (pending == 0 || pending + bytes <= budget(bitrate: bitrate))
+    }
+
+    mutating func handed(_ bytes: Int, frameAt: TimeInterval? = nil) {
+        sent += UInt64(bytes)
+        if let frameAt {
+            video.append(frameAt)
+            videoEnds.append(sent)
+        }
+    }
+
+    mutating func observeRTT(milliseconds: Int) {
+        guard confirmed, (1...1000).contains(milliseconds) else { return }
+        // Allow for radio jitter and the acknowledgement interval without using
+        // a p95 measured behind an already congested send queue as the baseline.
+        let sample = Double(milliseconds) / 1000
+        minimumRTT = min(minimumRTT, sample)
+        let limited = min(sample, offeredRTT * 2 + 0.035)
+        rtt = rtt * 0.75 + limited * 0.25
+    }
+
+    mutating func observeThroughput(carried: Int, offered: Int, withheld: Int) {
+        if offered > 0, withheld >= 3, withheld * 5 >= offered, carried > 0 {
+            congestedSeconds += 1
+            if congestedSeconds >= 2 {
+                measuredBitrate = max(650_000, carried, priorCarried)
+            }
+            priorCarried = carried
+        } else {
+            congestedSeconds = 0
+        }
+    }
+
+    mutating func acknowledge(_ offset: UInt64, now: TimeInterval) -> Bool {
+        guard offset >= acknowledged, offset <= sent else { return false }
+        if !confirmed {
+            rtt = max(0.001, now - openedAt)
+            minimumRTT = rtt
+            offeredRTT = rtt
+            confirmed = true
+        } else {
+            guard offset > acknowledged else { return false }
+        }
+        acknowledgedThisSecond += Int(offset - acknowledged)
+        acknowledged = offset
+        let frames = videoEnds.prefix { $0 <= offset }.count
+        for _ in 0..<frames { video.removeOldest() }
+        videoEnds.removeFirst(frames)
+        return true
+    }
+}

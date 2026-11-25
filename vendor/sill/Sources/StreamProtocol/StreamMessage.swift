@@ -122,6 +122,7 @@ public enum StreamMessageKind: UInt8 {
                              // own locked Mac (ScreenSignIn.swift); only for the list's `screenSignIn` token, to a
                              // device whose hello said `screenSignIn` 1
     case scopedFieldFocus = 207 // host → device: focus metadata for the current scoped window
+    case viewerCredit = 208 // away viewer byte acknowledgements, negotiated by Hello.viewerCredit
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -234,5 +235,47 @@ extension Data {
             copyBytes(to: dst, from: start..<(start + MemoryLayout<T>.size))
         }
         return T(bigEndian: v)
+    }
+}
+
+/// Reader-side state for a host that offered kind 208. The offset excludes the
+/// offer and includes each subsequently completed message, even one we skip.
+public struct ViewerCreditReader {
+    public private(set) var offset: UInt64 = 0
+    private var sent: UInt64 = 0
+    private var lastAck: Double
+    private var clockOffset: Double
+    private var waitingForKeyframe = false
+
+    public init(hostTime: Double, now: Double) {
+        lastAck = now
+        clockOffset = now - hostTime
+    }
+
+    public mutating func received(_ header: StreamHeader, now: Double, pingSentAt: Double? = nil) {
+        offset += UInt64(StreamMessage.headerLength + header.payloadLength)
+        if let pingSentAt, pingSentAt.isFinite, pingSentAt <= now, header.timestamp.isFinite {
+            let upper = now - header.timestamp
+            // If the two offset bounds no longer intersect, the host wall clock moved backwards.
+            clockOffset = pingSentAt - header.timestamp > clockOffset ? upper : min(clockOffset, upper)
+        }
+    }
+
+    /// Compare on the monotonic client clock using the best observed host timestamp sample.
+    public mutating func allowsFrame(_ header: StreamHeader, now: Double) -> Bool {
+        if now - header.timestamp - clockOffset > 1 {
+            waitingForKeyframe = true
+            return false
+        }
+        if header.isKeyframe { waitingForKeyframe = false }
+        return !waitingForKeyframe
+    }
+
+    public mutating func acknowledgement(now: Double, force: Bool = false) -> Data? {
+        guard force || (offset > sent && now - lastAck >= 0.025) else { return nil }
+        sent = offset
+        lastAck = now
+        var value = offset.bigEndian
+        return withUnsafeBytes(of: &value) { Data($0) }
     }
 }

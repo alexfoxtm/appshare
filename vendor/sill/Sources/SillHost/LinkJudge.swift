@@ -267,3 +267,60 @@ enum CompactQuality {
         return min(current, max(floor, min(ceiling, proposed)))
     }
 }
+
+/// The same ladder feeds the scoped encoder and the fake harness encoder.
+/// The last rung is the viewer's saved maximum. Increases probe one rung at a time.
+struct AwayVideoQuality {
+    struct Target: Equatable {
+        let bitrate: Int
+        let fps: Int
+        let scale: Double
+    }
+
+    let ceiling: Target
+    private(set) var target: Target
+    private var clean = 0
+    private var congested = 0
+
+    private var rungs: [Target] {
+        [
+            Target(bitrate: CompactQuality.bitrate, fps: CompactQuality.fps, scale: 1),
+            Target(bitrate: 650_000, fps: 24, scale: 1),
+            Target(bitrate: 1_250_000, fps: 30, scale: 1),
+            Target(bitrate: 2_500_000, fps: 30, scale: 1),
+            Target(bitrate: 5_000_000, fps: 45, scale: 1),
+            Target(bitrate: 9_000_000, fps: 60, scale: 1.5),
+        ].filter { $0.bitrate < ceiling.bitrate }.map {
+            Target(bitrate: $0.bitrate, fps: min($0.fps, ceiling.fps), scale: min($0.scale, ceiling.scale))
+        } + [ceiling]
+    }
+
+    init(ceiling: Target, compact: Bool) {
+        self.ceiling = ceiling
+        target = ceiling
+        if compact { target = rungs[0] }
+    }
+
+    mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval) -> Target? {
+        guard offered > 0 else { clean = 0; congested = 0; return nil }
+        let crowded = withheld >= 3 && withheld * 5 >= offered
+        let late = queuedFor > max(0.45, rtt * 2.5) && withheld > 0
+        if crowded || late {
+            clean = 0
+            congested += 1
+            guard congested >= 2, target != rungs[0] else { return nil }
+            let lower = rungs.filter { $0.bitrate < target.bitrate }
+            let next = lower.last { $0.bitrate <= Int(Double(carried) * 0.72) } ?? lower[0]
+            congested = 0
+            target = next
+            return next
+        }
+        congested = 0
+        guard withheld == 0, queuedFor < max(0.36, rtt * 2.3) else { clean = 0; return nil }
+        clean += 1
+        guard clean >= 8, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
+        clean = 0
+        target = next
+        return next
+    }
+}

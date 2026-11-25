@@ -758,7 +758,52 @@ class Session(
         }
     }
 
+    // The reader owns the offset and clock samples. The ping timer only flushes
+    // the latest offset after a burst ends before the next acknowledgement.
+    private val creditLock = Any()
+    private var creditOffset = 0L
+    private var creditSent = 0L
+    private var creditLastAck = 0L
+    private var creditClockOffset = Double.NaN
+    private var creditNeedsKeyframe = false
+
+    private fun sendViewerCredit(now: Long, force: Boolean = false) {
+        if (!force && (creditOffset == creditSent || now - creditLastAck < 25_000_000)) return
+        creditSent = creditOffset
+        creditLastAck = now
+        send(Kind.VIEWER_CREDIT, ByteBuffer.allocate(8).putLong(creditSent).array())
+    }
+
+    private fun admitByViewerCredit(m: Message): Boolean = synchronized(creditLock) {
+        val now = System.nanoTime()
+        val seconds = now / 1e9
+        if (m.kind == Kind.VIEWER_CREDIT && m.payload.isEmpty() && paired &&
+            creditClockOffset.isNaN() && m.timestamp.isFinite()) {
+            creditClockOffset = seconds - m.timestamp
+            sendViewerCredit(now, force = true)
+            return@synchronized false
+        }
+        if (creditClockOffset.isNaN()) return@synchronized true
+        creditOffset += Wire.HEADER_LENGTH + m.payload.size
+        if (m.kind == Kind.PONG && m.payload.size == 8 && m.timestamp.isFinite()) {
+            val sent = ByteBuffer.wrap(m.payload).double
+            val upper = seconds - m.timestamp
+            if (sent.isFinite() && sent <= seconds) {
+                creditClockOffset = if (sent - m.timestamp > creditClockOffset) upper else minOf(creditClockOffset, upper)
+            }
+        }
+        sendViewerCredit(now, force = m.kind == Kind.FRAME && m.isKeyframe)
+        if (m.kind != Kind.FRAME) return@synchronized true
+        if (seconds - m.timestamp - creditClockOffset > 1) {
+            creditNeedsKeyframe = true
+            return@synchronized false
+        }
+        if (m.isKeyframe) creditNeedsKeyframe = false
+        !creditNeedsKeyframe
+    }
+
     private fun handle(m: Message) {
+        if (!admitByViewerCredit(m)) return
         when (m.kind) {
             Kind.FRAME -> {
                 synchronized(statsLock) {
@@ -891,6 +936,7 @@ class Session(
             end(null, IOException("The Mac stopped answering."))
             return
         }
+        synchronized(creditLock) { sendViewerCredit(System.nanoTime()) }
         val b = ByteBuffer.allocate(8).putDouble(System.nanoTime() / 1e9).array()
         send(Kind.PING, b)
     }

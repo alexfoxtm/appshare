@@ -34,6 +34,7 @@ TAG = opt("--tag", "dev")
 BYTES_LIVENESS = "--liveness-bytes" in sys.argv
 PAUSE = tuple(map(float, opt("--pause-read-at", "").split(":"))) if "--pause-read-at" in sys.argv else None
 AUDIO = "--audio" in sys.argv
+CREDIT = "--viewer-credit" in sys.argv
 NEWEST = [0.0]      # the newest frame's stamp (the header's), across sessions
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("PACING_OUT") or os.path.join(HERE, "..", "..", ".build", "pacing")
@@ -72,11 +73,26 @@ async def session(ctx, deadline, number):
     say(f"connected {number} at {time.monotonic():.6f}")
     st = {"last": time.monotonic(), "worst": None, "frames": 0, "ages": [], "rtts": [], "bytes": 0,
           "keys": 0, "open": True, "why": None, "aud": 0, "aages": [], "next": {}, "gaps": 0}
-    if AUDIO:
-        hello = {"appVersion": "0.6", "protocol": 1, "device": "harness", "audio": ["aac-eld"]}
+    if AUDIO or CREDIT:
+        hello = {"appVersion": "0.6", "protocol": 1, "device": "harness"}
+        if AUDIO: hello["audio"] = ["aac-eld"]
+        if CREDIT: hello.update(compactQuality=1, viewerCredit=1)
         writer.write(msg(23, json.dumps(hello).encode()))
 
+    credit_clock = None
+    credit_offset = credit_sent = 0
+    last_ack = 0.0
+    wait_key = False
+
+    def ack(force=False):
+        nonlocal credit_sent, last_ack
+        now = time.monotonic()
+        if force or (credit_offset != credit_sent and now - last_ack >= 0.025):
+            writer.write(msg(208, struct.pack(">Q", credit_offset)))
+            credit_sent, last_ack = credit_offset, now
+
     async def read():
+        nonlocal credit_clock, credit_offset, wait_key
         buf = bytearray()
         need = None   # (kind, ts, key, length) once a header is complete
         while st["open"]:
@@ -95,6 +111,25 @@ async def session(ctx, deadline, number):
                 if len(buf) < n: break
                 payload = bytes(buf[:n]); del buf[:n]; need = None
                 if n: st["last"] = time.monotonic()        # a payload completed
+                now = time.monotonic()
+                if kind == 208 and n == 0 and CREDIT and credit_clock is None:
+                    credit_clock = now - ts
+                    ack(force=True)
+                    continue
+                if credit_clock is not None:
+                    credit_offset += 14 + n
+                    if kind == 11 and n == 8:
+                        sent = struct.unpack(">d", payload)[0]
+                        upper = now - ts
+                        credit_clock = upper if sent - ts > credit_clock else min(credit_clock, upper)
+                    ack(force=kind == 1 and key)
+                    if kind == 1:
+                        if now - ts - credit_clock > 1:
+                            wait_key = True
+                            say(f"discarded stale frame age {(time.time() - ts) * 1000:.3f}")
+                            continue
+                        if key: wait_key = False
+                        if wait_key: continue
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)
@@ -124,6 +159,7 @@ async def session(ctx, deadline, number):
             if now - st["last"] > limit:
                 say(f"connection silent for {int(now - st['last'])} s: lost")
                 st["why"] = "liveness"; st["open"] = False; break
+            ack()
             writer.write(msg(10, struct.pack(">d", time.monotonic())))
 
     async def window():

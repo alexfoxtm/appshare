@@ -72,6 +72,7 @@ object Kind {
      */
     const val SCREEN_SIGN_IN = 206
     const val SCOPED_FIELD_FOCUS = 207
+    const val VIEWER_CREDIT = 208
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

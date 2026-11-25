@@ -369,6 +369,17 @@ let nextMessage = StreamMessage(kind: .nextDisplay, timestamp: 1, isKeyframe: fa
 check(StreamMessage.parseHeader(nextMessage).map { $0.kind == .nextDisplay && $0.payloadLength == 0 } == true
       && nextMessage[nextMessage.startIndex] == 47, "kind 47's header parses, its payload empty")
 
+var creditedReader = ViewerCreditReader(hostTime: 1_000, now: 10)
+let delayedPicture = StreamHeader(kind: .frame, timestamp: 1_001, isKeyframe: true, payloadLength: 100)
+let freshDelta = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: false, payloadLength: 40)
+let freshKey = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: true, payloadLength: 120)
+creditedReader.received(delayedPicture, now: 23.2)
+let rejectedStale = !creditedReader.allowsFrame(delayedPicture, now: 23.2)
+let rejectedDelta = !creditedReader.allowsFrame(freshDelta, now: 23.2)
+check(rejectedStale && rejectedDelta && creditedReader.allowsFrame(freshKey, now: 23.2)
+      && creditedReader.offset == 114 && creditedReader.acknowledgement(now: 23.2)?.last == 114,
+      "a paused reader acknowledges discarded bytes and presents only from a fresh keyframe")
+
 // For H4: what cb0ec55's StreamProtocol must read.
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : nil
 if let out {

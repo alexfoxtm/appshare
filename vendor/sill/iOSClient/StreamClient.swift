@@ -2721,6 +2721,7 @@ final class StreamClient: ObservableObject {
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.compactQuality = 1
+            hello.viewerCredit = 1
             hello.terminalInputFeedback = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
@@ -5324,6 +5325,16 @@ final class StreamClient: ObservableObject {
     /// message is split between two. Every header and every piece of a payload stamps liveness
     /// (`lastReceivedAt`), so a large message crossing a slow path keeps its session alive. On
     /// `queue`.
+    private weak var creditConnection: NWConnection?
+    private var viewerCredit: ViewerCreditReader?
+
+    private func sendViewerCredit(on connection: NWConnection, now: Double, force: Bool = false) {
+        guard let payload = viewerCredit?.acknowledgement(now: now, force: force) else { return }
+        let message = StreamMessage(kind: .viewerCredit, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: payload)
+        connection.send(content: message.serialized(), completion: .contentProcessed { _ in })
+    }
+
     private func startReading(_ c: NWConnection, paired: Bool) {
         MessageReader(connection: c,
                       stillReads: { [weak self] in self?.link.reads(c) ?? false },
@@ -5354,6 +5365,24 @@ final class StreamClient: ObservableObject {
     /// Mac has read everything sent there; the network connection brings all the rest.
     private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection, paired: Bool) {
         if c === connection {
+            if creditConnection !== c {
+                creditConnection = c
+                viewerCredit = nil
+            }
+            let now = CACurrentMediaTime()
+            if header.kind == .viewerCredit, paired, data.isEmpty, viewerCredit == nil, header.timestamp.isFinite {
+                viewerCredit = ViewerCreditReader(hostTime: header.timestamp, now: now)
+                sendViewerCredit(on: c, now: now, force: true)
+                return
+            }
+            let pingSentAt = header.kind == .pong && data.count == 8
+                ? Double(bitPattern: data.readBigEndianUInt64()) : nil
+            viewerCredit?.received(header, now: now, pingSentAt: pingSentAt)
+            if viewerCredit != nil {
+                let keyframe = header.kind == .frame && header.isKeyframe
+                sendViewerCredit(on: c, now: now, force: keyframe)
+                if header.kind == .frame, viewerCredit?.allowsFrame(header, now: now) == false { return }
+            }
             handle(header, data, from: c, paired: paired)
         } else if header.kind == .pong, let released = link.fenceReturned(data, on: c) {
             fenceEnded(c, released, why: "the Mac has read all the direct connection carried")
@@ -5926,6 +5955,7 @@ final class StreamClient: ObservableObject {
         default: break
         }
         guard c === connection, checkLiveness(c) else { return }
+        if creditConnection === c { sendViewerCredit(on: c, now: CACurrentMediaTime()) }
         var payload = Data(capacity: 8)
         var v = CACurrentMediaTime().bitPattern.bigEndian
         Swift.withUnsafeBytes(of: &v) { payload.append(contentsOf: $0) }

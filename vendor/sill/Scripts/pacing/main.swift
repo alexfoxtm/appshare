@@ -83,6 +83,10 @@ let stills = pairs("--still-at")
 let restarts = pairs("--restart-at")
 let linkBitrate = Int(value("--bitrate", "40000000"))!
 let withAudio = args.contains("--audio")
+let followTargets = args.contains("--follow-targets")
+#if !FOLLOW_TARGETS
+if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
+#endif
 
 if !logPath.isEmpty { HostLog.shared.configure(keepLines: 0, fileURL: URL(fileURLWithPath: logPath)) }
 
@@ -90,15 +94,43 @@ final class FakeEncoder {
     private let lock = NSLock()
     private var forced = true
     private var sinceKey = 0
+    private var frameRate = fps
+    #if FOLLOW_TARGETS
+    private var target: AwayVideoQuality.Target?
+    #endif
     var kf: Int
     var delta: Int
     init(kf: Int, delta: Int) { self.kf = kf; self.delta = delta }
     /// Network queue (onKeyframeNeeded) or main (connect): the next frame is a keyframe.
     func requestKeyframe() { lock.lock(); forced = true; lock.unlock() }
     /// Capture queue: the next frame's kind and size.
+    #if FOLLOW_TARGETS
+    func update(_ value: AwayVideoQuality.Target?) {
+        lock.lock(); defer { lock.unlock() }
+        target = value
+        guard let value else { return }
+        frameRate = value.fps
+        // Charge one GOP against the bitrate. Its keyframe share scales with the
+        // square root of pixel area. The remaining bits go to dependent frames.
+        let width = Int(1280 * value.scale) & ~1
+        let height = Int(720 * value.scale) & ~1
+        let scaleRatio = sqrt(Double(width * height) / (2560 * 1440))
+        let bytesPerGOP = Double(value.bitrate) / 8 * gop
+        kf = max(256, Int(Double(keyBytes) * Double(value.bitrate) / Double(linkBitrate) * scaleRatio))
+        delta = max(128, Int((bytesPerGOP - Double(kf)) / max(1, Double(value.fps) * gop - 1)))
+        forced = true
+        print("Targets: \(value.bitrate) bit/s \(value.fps) fps \(width)x\(height), key \(kf) B delta \(delta) B")
+    }
+
+    func cadence() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return target?.fps
+    }
+    #endif
+
     func next() -> (key: Bool, size: Int) {
         lock.lock(); defer { lock.unlock() }
-        let key = forced || sinceKey >= Int(Double(fps) * gop)
+        let key = forced || sinceKey >= Int(Double(frameRate) * gop) - (followTargets ? 1 : 0)
         if key { forced = false; sinceKey = 0 } else { sinceKey += 1 }
         return (key, key ? kf : delta)
     }
@@ -125,6 +157,29 @@ server.onClientLinkChanged = { _, v in
     if v.state == .stalled { parts.append("\(LinkJudge.bytes(v.waiting)) waiting") }
     if v.state != .fine { parts.append(suggestion.map { "suggesting \(LinkJudge.title($0))" } ?? "nothing lower") }
     print("Link: \(v.state)\(v.reset ? " (reset)" : "") (\(parts.joined(separator: "; ")))")
+}
+#endif
+#if FOLLOW_TARGETS
+if followTargets {
+    let ceiling = AwayVideoQuality.Target(bitrate: linkBitrate, fps: fps, scale: 2)
+    server.onClientHello = { connection, _ in
+        Task { @MainActor in
+            encoder.update(nil)
+            var path = server.compactPath(for: connection)
+            while path == .probing, connection.state == .ready {
+                try? await Task.sleep(for: .milliseconds(50))
+                path = server.compactPath(for: connection)
+            }
+            guard let target = server.configureAwayVideo(for: connection, ceiling: ceiling,
+                                                         compact: path == .relayed) else { return }
+            server.resetForNewStream()
+            encoder.update(target)
+        }
+    }
+    server.onAwayVideoTargets = { _, _, target in
+        server.resetForNewStream()
+        encoder.update(target)
+    }
 }
 #endif
 server.onClientCountChanged = { n in Stats.shared.activeClients = n }
@@ -235,11 +290,18 @@ var nextSizes = schedule
 var nextRestarts = restarts
 var restartDue: Double?            // when the pending --restart-at restart happens
 var stillSince: Double?            // when the current still spell began
+var nextFrameAt = 0.0
 var lastFrameStamp = 0.0           // the last frame's timestamp (the header's)
 let frameTimer = DispatchSource.makeTimerSource(queue: captureQueue)
 frameTimer.schedule(deadline: .now() + 0.5, repeating: 1.0 / Double(fps), leeway: .milliseconds(1))
 frameTimer.setEventHandler {
     let t = Date().timeIntervalSince(started)
+    #if FOLLOW_TARGETS
+    if followTargets {
+        guard let rate = encoder.cadence(), t + 0.001 >= nextFrameAt else { return }
+        nextFrameAt = max(t, nextFrameAt + 1 / Double(rate))
+    }
+    #endif
     if let s = nextSizes.first, t >= s.t {
         nextSizes.removeFirst()
         encoder.kf = s.kf; encoder.delta = s.delta

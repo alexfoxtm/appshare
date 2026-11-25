@@ -92,6 +92,9 @@ side() {
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"
     fi
+    if grep -q 'func configureAwayVideo' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines="${defines:+$defines, }.define(\"FOLLOW_TARGETS\")"
+    fi
     if [ "$sound" = 1 ]; then defines="${defines:+$defines, }.define(\"SILL_AUDIO\")"; fi
     if [ -n "$defines" ]; then settings=", swiftSettings: [$defines]"; fi
     local targets='        .target(name: "StreamProtocol"),' deps='"StreamProtocol"'
