@@ -205,6 +205,7 @@ struct StreamScreen: View {
     @State private var drawerOpen = false
     @State private var keyboardShown = false
     @State private var inlineFieldKeyboard = false
+    @State private var scopedFieldKeyboard = false
     @ObservedObject private var inlineKeyboardFrame = KeyboardFrameMonitor.shared
     @State private var composerTarget: ComposerTarget?
     @State private var fieldInsertionMessage: String?
@@ -381,7 +382,20 @@ struct StreamScreen: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let target = client.inlineFieldTarget, client.inlineFieldCanEdit {
+                if scopedFieldKeyboard, canFocusScopedField, let hint = client.scopedFieldFocus {
+                    ScopedFieldKeyboardInput(secure: hint.state != .text,
+                                             send: { client.sendFocusedFieldInput($0, hint: hint, manual: hint.state == .none) },
+                                             dismissed: {
+                                                 if client.scopedFieldFocus == hint { scopedFieldKeyboard = false }
+                                             })
+                        .id(hint.scope + ":" + String(hint.seq))
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) {
+                if let target = client.inlineFieldTarget, client.inlineFieldCanEdit, !client.scopedSecureFocused {
                     InlineFieldInput(wantsKeyboard: inlineFieldKeyboard, canFocus: canFocusInlineField,
                                      multiline: client.inlineFieldMultiline,
                                      backspaceEnabled: client.inlineFieldBackspaceEnabled,
@@ -456,13 +470,20 @@ struct StreamScreen: View {
             .onChange(of: canFocusInlineField) { _, canFocus in
                 if !canFocus { inlineFieldKeyboard = false }
             }
+            .onChange(of: canFocusScopedField, initial: true) { _, allowed in
+                scopedFieldKeyboard = allowed && client.scopedFieldFocus.map { $0.state != .none } == true
+            }
+            .onChange(of: client.scopedFieldFocus) { _, hint in
+                if hint?.state == .secure, case .field = composerTarget { composerTarget = nil }
+                scopedFieldKeyboard = canFocusScopedField && hint.map { $0.state != .none } == true
+            }
             .onChange(of: client.scopedFieldTarget) { old, target in
                 if case .field(let editing) = composerTarget, editing != target {
                     composerTarget = nil
                     if client.scopedFieldInsertion?.target != editing {
                         AccessibilityNotification.Announcement("The selected Mac field changed.").post()
                     }
-                } else if let target {
+                } else if let target, !client.scopedSecureFocused {
                     if case .terminal = composerTarget {
                         composerTarget = nil
                     } else if old == nil, composerTarget == nil, !windowPickerPresented,
@@ -1206,8 +1227,14 @@ struct StreamScreen: View {
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
 
     private var canFocusInlineField: Bool {
-        client.inlineFieldCanEdit && scenePhase == .active && !settingsOpen && !overlayShown
+        client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
             && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
+            && !confirmDisconnect && composerTarget == nil
+    }
+
+    private var canFocusScopedField: Bool {
+        client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
+            && !overlayShown && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil
     }
 
@@ -1222,7 +1249,7 @@ struct StreamScreen: View {
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen { takers.insert(.menus) }
         if composerTarget != nil || windowPickerPresented || client.switchingWindow { takers.insert(.terminalComposer) }
-        if client.inlineFieldTarget != nil { takers.insert(.inlineField) }
+        if client.inlineFieldTarget != nil || (scopedFieldKeyboard && canFocusScopedField) { takers.insert(.inlineField) }
         return takers
     }
 
@@ -1268,7 +1295,9 @@ struct StreamScreen: View {
     }
 
     private func toggleStreamKeyboard() {
-        if client.inlineFieldTarget != nil {
+        if client.scopedSecureFocused {
+            if canFocusScopedField { scopedFieldKeyboard.toggle() }
+        } else if client.inlineFieldTarget != nil {
             guard canFocusInlineField else { return }
             inlineFieldKeyboard.toggle()
         } else if let field = client.scopedFieldTarget {
@@ -1278,6 +1307,8 @@ struct StreamScreen: View {
         } else if client.terminalInputAvailable {
             composerTarget = nil
             overlay.toggleKeyboard()
+        } else if canFocusScopedField {
+            scopedFieldKeyboard.toggle()
         } else if !client.hostScopedWindow {
             overlay.toggleKeyboard()
         }
@@ -2107,7 +2138,7 @@ struct StreamScreen: View {
     }
 
     private func scopedKeyboardInset(in picture: CGRect) -> CGFloat {
-        guard (inlineFieldKeyboard || (keyboardShown && client.terminalInputAvailable)),
+        guard (inlineFieldKeyboard || scopedFieldKeyboard || (keyboardShown && client.terminalInputAvailable)),
               let screenKeyboard = inlineKeyboardFrame.frame,
               let window = MacMenuHub.shared.window(for: client), let scene = window.windowScene else { return 0 }
         let keyboard = window.convert(screenKeyboard, from: scene.screen.coordinateSpace)
@@ -2115,6 +2146,30 @@ struct StreamScreen: View {
               keyboard.maxY >= picture.maxY else { return 0 }
         let extraBar: CGFloat = (keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard) ? 46 : 0
         return max(0, min(picture.height - 1, picture.maxY - keyboard.minY + extraBar))
+    }
+
+    private func revealScopedEditor(in size: CGSize, inset: CGFloat) {
+        guard scopedFieldKeyboard, inset > 0, let frame = client.scopedFieldFocus?.frame,
+              zoom.zoom.isZoomed else { return }
+        let pane = CGSize(width: size.width, height: size.height - inset)
+        let picture = HEVCDisplayView.videoRect(in: CGRect(origin: .zero, size: pane), videoSize: client.videoSize)
+        guard !picture.isEmpty else { return }
+        var adjusted = zoom.zoom
+        adjusted.resized(to: pane)
+        let top = adjusted.zoomedPoint(CGPoint(x: picture.minX + frame.x * picture.width,
+                                              y: picture.minY + frame.y * picture.height), in: pane)
+        let bottom = adjusted.zoomedPoint(CGPoint(x: picture.minX + (frame.x + frame.width) * picture.width,
+                                                 y: picture.minY + (frame.y + frame.height) * picture.height), in: pane)
+        func shift(_ start: CGFloat, _ end: CGFloat, limit: CGFloat) -> CGFloat {
+            if end - start > limit { return (limit - start - end) / 2 }
+            if start < 0 { return -start }
+            return min(0, limit - end)
+        }
+        let offset = CGPoint(x: shift(top.x, bottom.x, limit: pane.width), y: shift(top.y, bottom.y, limit: pane.height))
+        if offset != .zero {
+            adjusted.pinch(factor: 1, from: .zero, to: offset, in: pane)
+            zoom.set(adjusted)
+        }
     }
 
     private func measureScopedFit(_ size: CGSize) {
@@ -2144,6 +2199,7 @@ struct StreamScreen: View {
             leadingPageWidth: fold?.verticalBand?.minX,
             trailingPageWidth: fold?.verticalBand.map { width - $0.maxX },
             inlineFieldKeyboard: inlineFieldKeyboard,
+            scopedFieldKeyboard: scopedFieldKeyboard,
             showTrackpad: scopedTrackpadShown,
             trackpad: toggleScopedTrackpad, fit: fitScopedWindow, zoomBy: changeScopedZoom,
             chooseWindow: showWindowPicker,
@@ -2189,6 +2245,8 @@ struct StreamScreen: View {
                         .tourTarget(.stream)
                         .clipped()
                         .padding(.bottom, kbInset)
+                        .onChange(of: kbInset) { _, inset in revealScopedEditor(in: picture.size, inset: inset) }
+                        .onChange(of: client.scopedFieldFocus) { _, _ in revealScopedEditor(in: picture.size, inset: kbInset) }
                         .onChange(of: effectiveFit, initial: true) { _, next in
                             guard next.width > 0, next.height > 0 else { return }
                             measureScopedFit(next)
@@ -2492,6 +2550,7 @@ struct ScopedWindowHeader: View {
     let leadingPageWidth: CGFloat?
     let trailingPageWidth: CGFloat?
     let inlineFieldKeyboard: Bool
+    let scopedFieldKeyboard: Bool
     let showTrackpad: Bool
     let trackpad: () -> Void
     let fit: () -> Void
@@ -2513,7 +2572,9 @@ struct ScopedWindowHeader: View {
         if window != nil { visible.insert("window") }
         if client.windowPicker != nil { visible.insert("windowPicker") }
         if client.menus.hasMenus { visible.insert("menus") }
-        if client.inlineFieldCanEdit || client.scopedComposerLabel != nil { visible.insert("composer") }
+        if client.inlineFieldCanEdit || client.scopedComposerLabel != nil || client.scopedFieldFocusOffered {
+            visible.insert("composer")
+        }
         if showTrackpad { visible.insert("trackpadShown") }
         return visible
     }
@@ -2614,15 +2675,21 @@ struct ScopedWindowHeader: View {
                             MacMenuTrigger(client: client, open: $menuOpen, onOpen: menusOpened, onClose: menusClosed)
                         }
                 case "compose":
-                    if client.inlineFieldCanEdit {
+                    if client.inlineFieldCanEdit && !client.scopedSecureFocused {
                         Button(action: compose) { icon("keyboard") }
                             .buttonStyle(.borderless)
                             .foregroundStyle(inlineFieldKeyboard ? Palette.accent : Palette.text)
                             .accessibilityLabel(inlineFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
-                    } else if let label = client.scopedComposerLabel {
+                    } else if !client.scopedSecureFocused, let label = client.scopedComposerLabel {
                         Button(action: compose) { icon("keyboard") }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(label)
+                    } else if client.scopedFieldFocusOffered {
+                        Button(action: compose) { icon("keyboard") }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(scopedFieldKeyboard ? Palette.accent : Palette.text)
+                            .disabled(!client.scopedFieldFocusReady)
+                            .accessibilityLabel(scopedFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
                     }
                 case "sessionControls":
                     sessionControls(label: slot.label)
@@ -2723,7 +2790,7 @@ struct ScopedWindowHeader: View {
     private func icon(_ name: String) -> some View {
         Image(systemName: name)
             .font(.body)
-            .frame(width: 44, height: 44)
+            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
             .contentShape(Rectangle())
     }
 }

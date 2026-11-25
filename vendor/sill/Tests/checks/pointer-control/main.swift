@@ -365,7 +365,7 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.pairingWanted, 21), (.goodbye, 22), (.hello, 23), (.macMenu, 24), (.pressMenuItem, 25), (.macPointer, 26),
     (.fetchMenu, 27), (.gesture, 28), (.clipboard, 32), (.audio, 43), (.keyframeRequest, 44), (.nextDisplay, 47), (.microphone, 48),
     (.scopedFieldEdit, 201), (.windowPicker, 202), (.inlineFieldEdit, 203), (.scopedAudioListen, 204),
-    (.scopedDividerDrag, 205), (.screenSignIn, 206),
+    (.scopedDividerDrag, 205), (.screenSignIn, 206), (.scopedFieldFocus, 207),
     (.unknown, 255),
 ]
 for (kind, raw) in known {

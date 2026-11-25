@@ -121,6 +121,7 @@ public enum StreamMessageKind: UInt8 {
     case screenSignIn = 206  // both ways: ScreenSignIn.Frame (op + token + body), the relayed sign-in at this user's
                              // own locked Mac (ScreenSignIn.swift); only for the list's `screenSignIn` token, to a
                              // device whose hello said `screenSignIn` 1
+    case scopedFieldFocus = 207 // host → device: focus metadata for the current scoped window
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

@@ -86,6 +86,7 @@ package final class StreamCoordinator {
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
     private var scopedWindowSwitchHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var scopedFieldFocusHellos: Set<ObjectIdentifier> = []
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -826,6 +827,7 @@ package final class StreamCoordinator {
                 self.scopedMicSetupHellos[id] = nil
                 self.scopedSiblingFollowHellos.remove(id)
                 self.scopedWindowSwitchHellos[id] = nil
+                self.scopedFieldFocusHellos.remove(id)
                 self.scopedScrollHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
@@ -1092,6 +1094,7 @@ package final class StreamCoordinator {
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     guard self.scopedWindowSwitchHellos[id] !== connection else { return }
                     self.scopedWindowSwitchHellos[id] = connection
+                    if hello.scopedFieldFocus == ScopedFieldFocus.generation { self.scopedFieldFocusHellos.insert(id) }
                     if let share = self.publishedScopedShare, share.connection === connection {
                         if share.pointerRequested, !self.synthetic, share.fitElement == nil,
                            ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false,
@@ -5126,6 +5129,7 @@ extension StreamCoordinator {
                     self.rebindScopedBounds(share)
                     continue
                 }
+                share.focusedKeyboard?.refresh()
                 if share.actions?.inlineEditor?.awaitingReply != true {
                     share.actions?.fieldEditor?.refresh(allowsAction: { self.allowsScopedAX(share) })
                 }
@@ -5247,6 +5251,7 @@ extension StreamCoordinator {
               sessionPaired(id), !revoked.contains(id) else { return }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         share.backgroundPaused = true
+        share.focusedKeyboard?.refresh()
         server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
         share.actions?.releaseWheel(why: "stop")
@@ -5739,6 +5744,9 @@ extension StreamCoordinator {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)
             }
+            if list.scopedWindowSwitch != nil, scopedFocusRecipient(share, id: id) {
+                list.scopedFieldFocus = ScopedFieldFocus.generation
+            }
             list.terminalInput = share.terminalBinding?.feedback(
                 supportsUnavailable: share.publication.recipient == id && terminalInputFeedbackHellos[id] === share.connection)
             if list.terminalInput == 1 {
@@ -5820,6 +5828,23 @@ extension StreamCoordinator {
         server.sendScoped(message, to: connection, generation: share?.publication.generation, offer: offer,
                           listLock: snapshot,
                           signInFence: list.screenSignIn != nil || list.screenSignInStatus != nil ? fence : nil)
+        if let share, list.scopedFieldFocus == ScopedFieldFocus.generation, let scope = list.scopedWindowSwitch {
+            if share.focusedKeyboard == nil {
+                share.focusedKeyboard = ScopedFocusedKeyboard(pid: share.process.processIdentifier, scope: scope, target: {
+                    [weak self, weak share] in
+                    guard let self, let share, self.scopedFocusRecipient(share, id: id),
+                          !share.backgroundPaused, !share.switchingSibling, self.allowsScopedAX(share),
+                          let window = share.fitElement else { return nil }
+                    return (window, share.frame)
+                }, publish: { [weak self, weak share] hint in
+                    guard let self, let share, self.scopedFocusRecipient(share, id: id) else { return }
+                    let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
+                                                isKeyframe: false, payload: Wire.encode(hint))
+                    self.server.sendScoped(message, to: share.connection, generation: share.publication.generation)
+                })
+            }
+            share.focusedKeyboard?.refresh()
+        }
     }
 
     private var publishedScopedShare: ScopedWindowShare? {
@@ -6160,6 +6185,12 @@ extension StreamCoordinator {
 
     private func scopedInlineRecipient(_ share: ScopedWindowShare, for id: ObjectIdentifier) -> Bool {
         ownsScopedControl(share, for: id) && allowsScopedAX(share)
+    }
+
+    private func scopedFocusRecipient(_ share: ScopedWindowShare, id: ObjectIdentifier) -> Bool {
+        !synthetic && !share.terminalRequested && share.terminal == nil
+            && share.process.bundleIdentifier != ITermAutomation.bundleIdentifier && scopedFieldFocusHellos.contains(id)
+            && scopedWindowSwitchHellos[id] === share.connection && ownsScopedControl(share, for: id)
     }
 
     private func ownsScopedControl(_ share: ScopedWindowShare, for id: ObjectIdentifier) -> Bool {
@@ -6695,7 +6726,11 @@ extension StreamCoordinator {
             guard let event else { return }
             switch event {
             case .key, .text, .terminalShortcut:
-                _ = share.terminal?.apply(event, keyExtras: keyExtras)
+                if let terminal = share.terminal {
+                    _ = terminal.apply(event, keyExtras: keyExtras)
+                } else if scopedFocusRecipient(share, id: id) {
+                    share.focusedKeyboard?.apply(event, payload: message.payload)
+                }
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }

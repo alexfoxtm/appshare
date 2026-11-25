@@ -71,6 +71,7 @@ object Kind {
      * DATA is the opaque account handshake. An interactive attempt adds JPEG and validated input operations.
      */
     const val SCREEN_SIGN_IN = 206
+    const val SCOPED_FIELD_FOCUS = 207
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

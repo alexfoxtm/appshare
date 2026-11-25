@@ -23,6 +23,7 @@ import androidx.annotation.RequiresApi
 import sill.protocol.Composer
 import sill.protocol.Input
 import sill.protocol.Modifiers
+import sill.protocol.ScopedFieldFocus
 import sill.protocol.TerminalShortcut
 
 /** The IME composes locally until it commits. The terminal itself renders every delivered byte. */
@@ -33,6 +34,7 @@ internal class TerminalInput(
     private val controlArmed: () -> Boolean,
     private val takeControl: () -> Boolean,
     private val controlUsage: (Char) -> Int?,
+    private val scopedHint: ScopedFieldFocus.State? = null,
 ) : EditText(context) {
     private companion object {
         // A nonword look-behind lets the IME offer Backspace on the empty local editor.
@@ -42,6 +44,7 @@ internal class TerminalInput(
         const val RETURN = 0x28
     }
 
+    private val secure = scopedHint != null && scopedHint != ScopedFieldFocus.State.TEXT
     private var generation = 0L
     @Volatile var isLive = true
         private set
@@ -49,9 +52,9 @@ internal class TerminalInput(
     init {
         background = null
         isSingleLine = true
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or
-            EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        inputType = if (secure) ScopedSecureKeyboard.inputType
+            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = ScopedSecureKeyboard.imeOptions
         isCursorVisible = false
         isFocusableInTouchMode = true
         isLongClickable = false
@@ -121,6 +124,11 @@ internal class TerminalInput(
         return sent
     }
 
+    private fun commitSecure(value: CharSequence?): Boolean =
+        ScopedSecureKeyboard.commit(value, clear = ::discard) {
+            active() && valid(it) && send(this, listOf(Input.text(it)))
+        }
+
     private fun keyPress(usage: Int, modifiers: Long) =
         listOf(Input.key(usage, true, modifiers), Input.key(usage, false, modifiers))
 
@@ -143,7 +151,7 @@ internal class TerminalInput(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val native = super.onCreateInputConnection(outAttrs) ?: return null
         val keyboard = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        if (keyboard?.substringBefore('/') == "com.samsung.android.honeyboard") {
+        if (!secure && keyboard?.substringBefore('/') == "com.samsung.android.honeyboard") {
             // Samsung buffers normal text until the next delimiter, even with NO_SUGGESTIONS.
             // This terminal-only EditorInfo asks it to commit character by character.
             outAttrs.inputType = InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -161,7 +169,7 @@ internal class TerminalInput(
             }
 
             override fun setComposingText(value: CharSequence?, newCursorPosition: Int): Boolean {
-                if (!current() || !valid(value) || !super.setComposingText(value, newCursorPosition)) return false
+                if (!current() || secure || !valid(value) || !super.setComposingText(value, newCursorPosition)) return false
                 // Some keyboards compose the first letter and only commit after adding a space.
                 // Take Control here, then drop any replacement or commit from this connection.
                 return value?.asciiLetter() == null || !controlArmed() || commitWithBoundary(emptyList(), restart = true)
@@ -172,7 +180,7 @@ internal class TerminalInput(
                 setComposingText(value, newCursorPosition)
 
             override fun setComposingRegion(start: Int, end: Int): Boolean =
-                current() && super.setComposingRegion(start, end)
+                current() && !secure && super.setComposingRegion(start, end)
 
             @RequiresApi(33)
             override fun setComposingRegion(start: Int, end: Int, attribute: TextAttribute?) = setComposingRegion(start, end)
@@ -181,6 +189,7 @@ internal class TerminalInput(
 
             override fun commitText(value: CharSequence?, newCursorPosition: Int): Boolean {
                 if (!current()) return false
+                if (secure) return commitSecure(value)
                 if (!valid(value)) {
                     discard()
                     return false
@@ -192,12 +201,14 @@ internal class TerminalInput(
             override fun commitText(value: CharSequence, newCursorPosition: Int, attribute: TextAttribute?) =
                 commitText(value, newCursorPosition)
 
-            override fun finishComposingText(): Boolean = current() && super.finishComposingText() && commit()
+            override fun finishComposingText(): Boolean = current() && (secure || super.finishComposingText() && commit())
 
             @RequiresApi(34)
             override fun replaceText(start: Int, end: Int, value: CharSequence, newCursorPosition: Int,
                                      attribute: TextAttribute?): Boolean {
-                if (!current() || start !in 0..end || end > length() || !valid(value)) return false
+                if (!current() || start !in 0..end || end > length()) return false
+                if (secure) return commitSecure(value)
+                if (!valid(value)) return false
                 return super.replaceText(start, end, value, newCursorPosition, attribute) && commit()
             }
 
@@ -232,7 +243,11 @@ internal class TerminalInput(
             private fun deleteAround(before: Int, after: Int, local: () -> Boolean): Boolean {
                 if (!current() || before < 0 || after < 0) return false
                 if (length() > 0) return local()
-                return before == 1 && after == 0 && sendKey(BACKSPACE)
+                return when {
+                    before == 1 && after == 0 -> sendKey(BACKSPACE)
+                    scopedHint != null && before == 0 && after == 1 -> sendKey(0x4c)
+                    else -> false
+                }
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
@@ -252,6 +267,12 @@ internal class TerminalInput(
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!active() || event.isCanceled) return false
+        if (scopedHint != null && (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed ||
+                event.isFunctionPressed)) return true
+        if (secure && event.isPrintingKey) {
+            val scalar = event.unicodeChar
+            return scalar > 0 && Character.isValidCodePoint(scalar) && commitSecure(String(Character.toChars(scalar)))
+        }
         if (keyCode == KeyEvent.KEYCODE_SPACE && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))) {
             return sendSymbol(' ')
         }

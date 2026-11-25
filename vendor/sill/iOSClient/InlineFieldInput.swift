@@ -78,6 +78,95 @@ struct InlineFieldDraft {
 import SwiftUI
 import UIKit
 
+struct ScopedFieldKeyboardInput: UIViewRepresentable {
+    let secure: Bool
+    let send: (InputEvent) -> Void
+    let dismissed: () -> Void
+
+    func makeUIView(context: Context) -> Responder {
+        let view = Responder()
+        view.isSecureTextEntry = secure
+        view.send = send
+        view.dismissed = dismissed
+        return view
+    }
+
+    func updateUIView(_ view: Responder, context: Context) {
+        view.send = send
+        view.dismissed = dismissed
+    }
+
+    static func dismantleUIView(_ view: Responder, coordinator: ()) {
+        view.send = nil
+        view.dismissed = nil
+        _ = view.resignFirstResponder()
+    }
+
+    final class Responder: UIView, UIKeyInput {
+        var send: ((InputEvent) -> Void)?
+        var dismissed: (() -> Void)?
+        override var canBecomeFirstResponder: Bool { send != nil }
+        var hasText: Bool { true }
+        var isSecureTextEntry = false
+        var textContentType: UITextContentType!
+        var autocapitalizationType: UITextAutocapitalizationType = .none
+        var autocorrectionType: UITextAutocorrectionType = .no
+        var spellCheckingType: UITextSpellCheckingType = .no
+        var smartQuotesType: UITextSmartQuotesType = .no
+        var smartDashesType: UITextSmartDashesType = .no
+        var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.becomeFirstResponder()
+            }
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let hadFocus = isFirstResponder
+            let resigned = super.resignFirstResponder()
+            if resigned && hadFocus {
+                DispatchQueue.main.async { [weak self] in self?.dismissed?() }
+            }
+            return resigned
+        }
+
+        func insertText(_ text: String) {
+            guard isFirstResponder else { return }
+            switch text {
+            case "\n", "\r", "\r\n":
+                send?(.key(hidUsage: HIDKey.returnOrEnter, down: true, modifiers: 0))
+            case "\t":
+                send?(.key(hidUsage: HIDKey.tab, down: true, modifiers: 0))
+            default:
+                send?(.text(text))
+            }
+        }
+
+        func deleteBackward() {
+            guard isFirstResponder else { return }
+            send?(.key(hidUsage: HIDKey.deleteBackward, down: true, modifiers: 0))
+        }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let unhandled = presses.filter { press in
+                guard isFirstResponder, let key = press.key else { return true }
+                let modifiers = key.modifierFlags.subtracting([.numericPad, .alphaShift])
+                guard modifiers.subtracting(.shift).isEmpty else { return false }
+                let input = InputEvent.key(hidUsage: UInt16(key.keyCode.rawValue), down: true,
+                                           modifiers: UInt64(modifiers.rawValue))
+                guard ScopedFieldFocus.accepts(input) else { return true }
+                send?(input)
+                return false
+            }
+            if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+        }
+    }
+}
+
 /// UIKit keeps the editable segment and its selection so native keyboards can revise earlier words
 /// and reuse marked text. The visible field and all pointer input belong to the Mac picture.
 struct InlineFieldInput: UIViewRepresentable {

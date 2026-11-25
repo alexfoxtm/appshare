@@ -135,6 +135,7 @@ public struct Hello: Codable, Sendable, Equatable {
     public var scopedSiblingFollow: Int?
     /// 1 requests same-connection switching among the granted app’s windows.
     public var scopedWindowSwitch: Int?
+    public var scopedFieldFocus: Int?
     /// AppShare: 1 (`ScopedDivider.generation`) from a device that drags a one-window share's verified divider live
     /// (kind 205, `ScopedDividerDrag`), only after its list carried `WindowList.scopedDivider`. Nil from every other
     /// device: a host never offers it one. Set after the initializer.

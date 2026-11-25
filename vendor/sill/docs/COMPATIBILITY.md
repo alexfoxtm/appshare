@@ -33,6 +33,31 @@ A focused `scopedField` grant permits one kind 201 committed insert. On connecti
 
 Verified Chromium and Electron fields can also use a foreground keyboard path with the existing kind 203 inline grant. The host checks the original window, focused field, selection and current text before dispatching directly to the app. Characters must be available with one key or Shift on the Mac’s active layout. This path edits the viewer-owned segment, omits the Backspace extension for existing Mac text, and does not send Return.
 
+## AppShare focused-field keyboard
+
+A paired viewer with `Hello.scopedWindowSwitch = 1` may opt into focused-field
+keyboard input with `Hello.scopedFieldFocus = 2`. An unlocked, control-enabled
+one-window grant can echo `WindowList.scopedFieldFocus = 2` alongside its
+`scopedWindowSwitch` scope. The Mac sends kind 207 only on that connection and grant.
+Its JSON carries `scope`, positive increasing `seq`, `state` (`none`, `text` or
+`secure`) and an optional normalized `frame` (`x`, `y`, `width`, `height`) for
+ordinary text. The receiver drops stale sequence numbers and hints for other scopes.
+
+Kind 8 focused-field input carries `scopedWindowSwitch` and `scopedFieldFocusSeq`.
+A `text` or `secure` hint binds input to the exact editor. While the hint is
+`none`, the header keyboard can send `scopedFieldManual: true` to type into any
+focused control inside the shared window or its sheet. A later hint invalidates
+the previous sequence. Each posted key edge requires the current control
+recipient, cleared Mac modifiers and the shared app in front. If Secure Event
+Input is active, its owner must match the shared app or the scoped focused
+element's process. System authentication processes and unknown owners are refused.
+
+This path accepts committed text and plain editing or navigation keys with
+optional Shift. Secure and manual typing use characters available with a
+single key or Shift on the active Mac layout. Kind 201, kind 203 and iTerm2
+terminal grants retain their existing behavior. Peers with another generation
+continue to use the existing grants.
+
 ## AppShare inline Backspace
 
 A paired viewer advertises `Hello.inlineBackspace = 1`. The Mac echoes `backspace = 1` on a verified inline field grant before the viewer may send extra backward deletions. A kind 203 edit still carries the desired device segment, with an optional positive `backspace` count for characters immediately before it. The host checks the same field, focus, value, caret, token and revision and deletes whole graphemes locally. The viewer never receives the existing draft. A client can recognize a verified clean same-field token rotation by the optional `replaces` token; pending edits never move to a new grant. Older devices keep their existing segment-only edits.

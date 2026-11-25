@@ -2,7 +2,7 @@
 
 <img src="assets/appshare-logo.svg" width="276" height="78" alt="AppShare logo">
 
-Use a window from your Mac on a Galaxy Fold or iPad Pro. Tap controls directly and tap a supported text field to bring up your device keyboard. AppShare fits a controllable window to the available space as you rotate, fold or change the size of the viewer. The Mac app’s own minimum window size still applies. A trackpad is available in **Session controls**.
+Use a window from your Mac on a Galaxy Fold or iPad Pro. Tap controls directly. The device keyboard opens when a supported text or password field gains focus in a shared window with control enabled. Use the keyboard button in the stream header to type into the focused control when the keyboard does not open automatically. The Passwords unlock field takes characters available with one key or Shift on the Mac’s active layout when its window is shared. AppShare fits a controllable window to the available space as you rotate, fold or change the size of the viewer. The Mac app’s own minimum window size still applies. A trackpad is available in **Session controls**.
 
 **Choose App** shows the running apps’ Mac icons. You can take a screenshot of a shared window with the usual device buttons and share it from the screenshot preview.
 

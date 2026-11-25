@@ -72,6 +72,8 @@ final class ScopedPublication: @unchecked Sendable {
                 return grant.generation == generation
             case .clipboard:
                 return grant.clipboard && grant.generation == generation
+            case .scopedFieldFocus:
+                return grant.control && grant.generation == generation
             case .microphone:
                 return grant.microphone && grant.generation == generation
             case .audio:

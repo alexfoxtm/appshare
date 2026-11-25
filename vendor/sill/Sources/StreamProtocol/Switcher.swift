@@ -140,6 +140,7 @@ public struct WindowList: Codable {
     public var scopedWindowSwitch: String?
     /// A one-shot note for a peer that negotiated live switching.
     public var scopedWindowSwitchFailed: Bool?
+    public var scopedFieldFocus: Int?
     /// 1 grants literal terminal input for this approved window. 0 reports an unavailable iTerm2
     /// keyboard when requested, and only to a viewer that advertised `Hello.terminalInputFeedback` 1.
     public var terminalInput: Int?

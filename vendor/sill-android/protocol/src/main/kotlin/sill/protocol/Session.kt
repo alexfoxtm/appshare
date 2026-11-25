@@ -48,6 +48,7 @@ interface SessionListener {
      */
     fun onScopedFieldEdit(payload: ByteArray) {}
     fun onInlineFieldEdit(ack: InlineField.Ack) {}
+    fun onScopedFieldFocus(hint: ScopedFieldFocus) {}
     /** Every pong, including an 8-byte time ping and a Paste's 16-byte receipt. */
     fun onPong(payload: ByteArray) {}
     /**
@@ -112,6 +113,11 @@ class Session(
     private var signInHandoff: SignInHandoff? = null
     @Volatile private var lastReceived = System.nanoTime()
     @Volatile private var backgroundPaused = false
+    @Volatile private var scopedFieldFocus: ScopedFieldFocus? = null
+
+    fun scopedFieldFocusForPicture(): ScopedFieldFocus? = scopedFieldFocus?.takeIf {
+        ScopedFieldFocus.scope(windowList) == it.scope && pictureInputCurrent(it.scope)
+    }
     @Volatile private var goodbye: Goodbye? = null
     @Volatile private var connectedAt = 0L
 
@@ -151,7 +157,7 @@ class Session(
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
-            scopedSiblingFollow = paired, scopedWindowSwitch = paired))
+            scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -607,6 +613,30 @@ class Session(
         }
     }
 
+    /** Delivers an IME commit only while the exact editor and picture are current. */
+    fun sendScopedFieldInput(hint: ScopedFieldFocus, manual: Boolean, events: List<Map<String, Any?>>,
+                             stillAllowed: () -> Boolean): Boolean {
+        fun current() = paired && !ended.get() && !backgroundPaused && scopedFieldFocus == hint &&
+            ScopedFieldFocus.scope(windowList) == hint.scope && pictureInputCurrent(hint.scope) && stillAllowed()
+        if (events.isEmpty() || !current()) return false
+        val frames = events.map { Wire.encode(Kind.INPUT, Json.bytes(hint.encodeInput(it, manual) ?: return false)) }
+        return try {
+            writer.execute {
+                if (!current()) return@execute
+                try {
+                    val sink = out ?: return@execute
+                    frames.forEach { sink.write(it) }
+                    sink.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
     /** Writes one terminal IME operation in order, only while its input and window grants live. */
     fun sendTerminalInput(expected: WindowList, events: List<Map<String, Any?>>, stillAllowed: () -> Boolean): Boolean {
         val epoch = terminalGrantEpoch
@@ -737,7 +767,13 @@ class Session(
                     if (age in 0..60_000) frameAges.add(age)
                 }
                 listener.onFrame(m.payload, m.isKeyframe, m.timestamp)
-                if (m.isKeyframe) scopedPictureScope = windowList?.scopedWindowSwitch
+                if (m.isKeyframe) {
+                    val previousScope = scopedPictureScope
+                    scopedPictureScope = windowList?.scopedWindowSwitch
+                    if (previousScope != scopedPictureScope) {
+                        scopedFieldFocusForPicture()?.let(listener::onScopedFieldFocus)
+                    }
+                }
             }
             Kind.PARAMETER_SETS -> ParameterSets.decode(m.payload)?.let { listener.onParameterSets(it) }
             Kind.WINDOW_LIST -> {
@@ -775,6 +811,13 @@ class Session(
             Kind.MAC_MENU -> listener.onMacMenu(m.payload)
             Kind.SCOPED_FIELD_EDIT -> listener.onScopedFieldEdit(m.payload)
             Kind.INLINE_FIELD_EDIT -> InlineField.parseAck(m.payload)?.let(listener::onInlineFieldEdit)
+            Kind.SCOPED_FIELD_FOCUS -> {
+                val hint = ScopedFieldFocus.parse(m.payload)
+                if (paired && hint != null && hint.follows(scopedFieldFocus, ScopedFieldFocus.scope(windowList))) {
+                    scopedFieldFocus = hint
+                    if (pictureInputCurrent(hint.scope)) listener.onScopedFieldFocus(hint)
+                }
+            }
             Kind.SCREEN_SIGN_IN -> {
                 if (target.pin == null || target.plain) return
                 when (m.payload.firstOrNull()?.toInt()) {
@@ -798,6 +841,8 @@ class Session(
         }
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) ++terminalExtrasEpoch
         val scopeChanged = previous?.scopedWindowSwitch != list.scopedWindowSwitch
+        if (scopeChanged || previous?.active != list.active || previous.launchID != list.launchID ||
+            ScopedFieldFocus.scope(list) == null) scopedFieldFocus = null
         if (scopeChanged) scopedPictureScope = null
         windowList = list
         val scope = list.scopedWindowSwitch

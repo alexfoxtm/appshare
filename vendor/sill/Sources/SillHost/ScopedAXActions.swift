@@ -933,22 +933,28 @@ struct ScopedAXAccess {
     }
 
     static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil) -> Bool {
+        protection(element, prepare: prepare, web: web) == false
+    }
+
+    /// Nil means the protection metadata could not be verified.
+    static func protection(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil) -> Bool? {
         for attribute in [kAXRoleAttribute, kAXSubroleAttribute] {
-            guard prepare(element) else { return false }
+            guard prepare(element) else { return nil }
             var value: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
             if attribute == kAXSubroleAttribute, result == .attributeUnsupported || result == .noValue { continue }
-            guard result == .success, let name = value as? String else { return false }
+            guard result == .success, let name = value as? String else { return nil }
             if name == "AXWebArea" { web?.saw = true }
-            if ScopedPopupClick.roleIsProtected(name, subrole: nil, protectedContent: nil) { return false }
+            if ScopedPopupClick.roleIsProtected(name, subrole: nil, protectedContent: nil) { return true }
         }
-        guard prepare(element) else { return false }
+        guard prepare(element) else { return nil }
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, "AXProtectedContent" as CFString, &value)
         if result == .success, let value, CFGetTypeID(value) == CFBooleanGetTypeID() {
-            return !ScopedPopupClick.roleIsProtected(nil, subrole: nil, protectedContent: (value as? Bool) == true)
+            return ScopedPopupClick.roleIsProtected(nil, subrole: nil, protectedContent: (value as? Bool) == true)
         }
-        return result == .attributeUnsupported || result == .noValue
+        if result == .attributeUnsupported || result == .noValue { return false }
+        return nil
     }
 
     func element(_ node: AXUIElement, _ attribute: String) -> AXUIElement? {
@@ -984,11 +990,16 @@ struct ScopedAXAccess {
     }
 
     static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
+        textEditor(element, prepare: prepare, includeSearchField: false)
+    }
+
+    static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, includeSearchField: Bool) -> Bool? {
         var value: CFTypeRef?
         guard prepare(element),
               AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
               let role = value as? String else { return nil }
-        guard role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole else { return false }
+        guard role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole ||
+            (includeSearchField && role == "AXSearchField") else { return false }
         value = nil
         guard prepare(element) else { return nil }
         switch AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) {
@@ -1163,7 +1174,7 @@ struct ScopedAXAccess {
         }
     }
 
-    private func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard prepare(node), AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
         return value

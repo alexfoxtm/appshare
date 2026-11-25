@@ -981,7 +981,18 @@ final class StreamClient: ObservableObject {
         }
     }
     @Published private(set) var scopedWindowSwitch: String?
-    private var scopedPictureScope: String?
+    @Published private var scopedPictureScope: String?
+    @Published private(set) var scopedFieldFocusOffered = false
+    @Published private(set) var scopedFieldFocus: ScopedFieldFocus?
+
+    var scopedSecureFocused: Bool { scopedFieldFocus?.state == .secure }
+
+    var scopedFieldFocusReady: Bool {
+        scopedFieldFocusOffered && scopedFieldFocus != nil
+            && scopedFieldFocus?.scope == scopedPictureScope && connected && !switchingWindow
+            && pendingScopedSwitch == nil && lockWhy == nil && lockShade == nil
+            && (scopedSecureFocused || (inlineFieldTarget == nil && scopedFieldTarget == nil))
+    }
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
 
@@ -2632,6 +2643,7 @@ final class StreamClient: ObservableObject {
         if paired {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
+            hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.terminalInputFeedback = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
@@ -3264,6 +3276,8 @@ final class StreamClient: ObservableObject {
         lastRttMaxMs = nil
         connectedAt = Date()
         scopedWindowSwitch = nil
+        scopedFieldFocusOffered = false
+        scopedFieldFocus = nil
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
@@ -4310,6 +4324,8 @@ final class StreamClient: ObservableObject {
         hostVersion = nil
         hostProtocol = nil
         scopedWindowSwitch = nil
+        scopedFieldFocusOffered = false
+        scopedFieldFocus = nil
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         windowPicker = nil
@@ -4610,6 +4626,21 @@ final class StreamClient: ObservableObject {
         sendInput(event, byPerson: true)
     }
 
+    func sendFocusedFieldInput(_ event: InputEvent, hint: ScopedFieldFocus, manual: Bool) {
+        guard scopedFieldFocusReady, scopedFieldFocus == hint, sceneInFront, !inputPaused,
+              let owner = connection, let payload = hint.encodeInput(event, manual: manual) else { return }
+        lastInputAt = ProcessInfo.processInfo.systemUptime
+        lastPersonInputAt = lastInputAt
+        DeviceIdleTimer.shared.used()
+        let message = StreamMessage(kind: .input, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: payload)
+        queue.async { [weak self] in
+            guard let self, self.connection === owner else { return }
+            self.flushPendingMove()
+            _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+        }
+    }
+
     /// Routes direct iPad software keyboard typing (including Backspace, Return, Tab, and dictation)
     /// into an approved iTerm2 session without a blocking modal sheet.
     private func sendTerminalStreamText(_ text: String, to source: StreamSource, sessionStartedAt: Date) {
@@ -4734,7 +4765,7 @@ final class StreamClient: ObservableObject {
 
     @discardableResult
     func insertScopedFieldText(_ text: String, into target: ScopedFieldTarget) -> Bool {
-        guard scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
+        guard !scopedSecureFocused, scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
               !inputPaused, ScopedFieldEdit.isValidText(text) else { return false }
         noteAction()
         scopedFieldInsertion = ScopedFieldInsertion(target: target)
@@ -4792,7 +4823,7 @@ final class StreamClient: ObservableObject {
 
     func commitInlineFieldText(_ text: String, into target: ScopedFieldTarget, deletingBeforeSegment: Bool,
                                submitting: Bool = false) {
-        guard inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
+        guard !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
               !deletingBeforeSegment || inlineFieldBackspaceEnabled,
               !submitting || inlineFieldSubmitEnabled else { return }
         let text = InlineFieldEdit.normalized(text)
@@ -4807,7 +4838,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func sendInlineFieldEdit(to target: ScopedFieldTarget) {
-        guard inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
+        guard !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
               let edit = inlineFieldDraft?.nextEdit(token: target.token) else { return }
         noteAction()
         let message = StreamMessage(kind: .inlineFieldEdit, timestamp: Date().timeIntervalSince1970,
@@ -5469,8 +5500,12 @@ final class StreamClient: ObservableObject {
                         self.resetMenus()
                     }
                     self.scopedPictureScope = nil
+                    self.scopedFieldFocus = nil
                     self.scopedWindowSwitch = switchScope
                 }
+                let focusOffered = ScopedFieldFocus.offeredScope(in: list, paired: pairedConnection) != nil
+                if self.scopedFieldFocusOffered != focusOffered { self.scopedFieldFocusOffered = focusOffered }
+                if !focusOffered, self.scopedFieldFocus != nil { self.scopedFieldFocus = nil }
                 self.windows = list.windows
                 self.active = list.active
                 let paired: Bool
@@ -5625,6 +5660,13 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === from else { return }
                 self.receiveMacInfo(signed, endpoint: from?.endpoint, connectionKey: key)
+            }
+        case .scopedFieldFocus:
+            guard pairedConnection, let hint = ScopedFieldFocus.decode(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn, self.scopedFieldFocusOffered, self.lockWhy == nil,
+                      hint.follows(self.scopedFieldFocus, scope: self.scopedWindowSwitch) else { return }
+                self.scopedFieldFocus = hint
             }
         case .inlineFieldEdit:
             guard data.count <= 1024, let reply = Wire.decode(InlineFieldEditReply.self, from: data) else { return }

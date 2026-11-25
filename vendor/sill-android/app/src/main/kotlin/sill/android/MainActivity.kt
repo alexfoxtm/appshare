@@ -580,6 +580,7 @@ class MainActivity : Activity() {
             return
         }
         if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
+            streamView?.dismissScopedKeyboard(manual = true) == true ||
             streamView?.dismissComposer() == true) return
         if (streamView != null) confirmDisconnect() else finish()
     }
@@ -1982,6 +1983,12 @@ class MainActivity : Activity() {
         override fun onAudio(payload: ByteArray) {
             audio?.takeIf { it.session === self() }?.receive(payload)
         }
+        override fun onScopedFieldFocus(hint: sill.protocol.ScopedFieldFocus) {
+            val bound = self()
+            main.post {
+                if (session === bound && bound.scopedFieldFocusForPicture() == hint) streamView?.onScopedFieldFocus(hint)
+            }
+        }
         override fun onAudioFence() {
             val bound = self()
             revokeMicScope(bound, null)
@@ -2325,6 +2332,10 @@ class MainActivity : Activity() {
             val bound = fieldSession
             bound != null && stamp == fieldStamp && session === bound && bound.sendTerminalInput(list, events, stillAllowed)
         }
+        sv.onScopedFieldInput = { stamp, hint, manual, events, stillAllowed ->
+            val bound = fieldSession
+            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedFieldInput(hint, manual, events, stillAllowed)
+        }
         sv.onFieldInsert = { stamp, payload, stillAllowed, onUnsent ->
             val bound = fieldSession
             bound != null && stamp == fieldStamp && session === bound && bound.sendScopedField(payload, stillAllowed, onUnsent)
@@ -2386,6 +2397,11 @@ class MainActivity : Activity() {
         sv.placeAccessory(row)
         streamView = sv
         setContentView(sv)
+        val bound = session
+        if (bound != null && listedSession === bound) {
+            windowList?.let { sv.onHostList(it, fieldStamp) }
+            bound.scopedFieldFocusForPicture()?.let(sv::onScopedFieldFocus)
+        }
         foldWatch?.stop()
         foldWatch = FoldWatch(this) { feature ->
             foldFeature = feature

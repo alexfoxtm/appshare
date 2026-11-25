@@ -37,6 +37,7 @@ final class ScopedWindowShare {
     var usesPanelPointer = false
     var panelScrollStroke: ScopedScroll.Stroke?
     var actions: ScopedAXActions?
+    var focusedKeyboard: ScopedFocusedKeyboard?
     /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
     var divider: ScopedDividerDriver?
     var taskUI: ScopedTaskUI?

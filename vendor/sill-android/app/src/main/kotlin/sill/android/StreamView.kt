@@ -65,6 +65,7 @@ import sill.protocol.DividerMotion
 import sill.protocol.ScopedDivider
 import sill.protocol.ScopedDividerDrag
 import sill.protocol.ScopedField
+import sill.protocol.ScopedFieldFocus
 import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
 import sill.protocol.ScreenSignIn
@@ -153,9 +154,11 @@ class StreamView(
     private val inlineEditor = InlineFieldEditor()
     private var inlineInput: InlineInput? = null
     private var fieldImeRequest: Runnable? = null
-    private var fieldImeTarget: InlineInput? = null
+    private var fieldImeTarget: View? = null
     private var inlineResume: Pair<InlineFieldEditor.Target, Boolean>? = null
     private var terminalInput: TerminalInput? = null
+    private val focusedKeyboard = ScopedKeyboardState()
+    private var scopedInput: TerminalInput? = null
     private var inlineTap: InlineTap? = null
     private var fieldTapOpenUntil = 0L
     private var inlineAnchor: InlineAnchor? = null
@@ -282,6 +285,7 @@ class StreamView(
     var onViewportChanged: () -> Unit = {}
     var onScopedFieldTap: (Long, WindowList, Double, Double, String) -> Boolean = { _, _, _, _, _ -> false }
     var onTerminalInput: (Long, WindowList, List<Map<String, Any?>>, () -> Boolean) -> Boolean = { _, _, _, _ -> false }
+    var onScopedFieldInput: (Long, ScopedFieldFocus, Boolean, List<Map<String, Any?>>, () -> Boolean) -> Boolean = { _, _, _, _, _ -> false }
     var onFieldInsert: (Long, ByteArray, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
@@ -429,7 +433,10 @@ class StreamView(
             val sys = insets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val visible = insets.isVisible(WindowInsets.Type.ime())
-            if (imeVisible && !visible) retireTerminalInput()
+            if (imeVisible && !visible) {
+                retireTerminalInput()
+                if (scopedInput != null && fieldImeTarget !== scopedInput) dismissScopedKeyboard(hide = false, manual = true)
+            }
             imeVisible = visible
             imeBottom = ime
             systemBottom = sys.bottom
@@ -720,10 +727,11 @@ class StreamView(
         super.onWindowVisibilityChanged(visibility)
         if (!gesturesLive) return
         if (visibility == VISIBLE) {
-            post(::resumeFieldKeyboards)
+            post { resumeFieldKeyboards(); syncScopedKeyboard() }
         } else {
             touch.cancelGesture()
             retireTerminalInput()
+            dismissScopedKeyboard()
             suspendFieldKeyboards()
         }
     }
@@ -731,15 +739,17 @@ class StreamView(
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!hasWindowFocus && gesturesLive) {
             retireTerminalInput()
+            dismissScopedKeyboard()
             suspendFieldKeyboards(keepTap = true)
         }
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) post(::resumeFieldKeyboards)
+        if (hasWindowFocus) post { resumeFieldKeyboards(); syncScopedKeyboard() }
     }
 
     fun setFieldForeground(foreground: Boolean) {
         fieldForeground = foreground
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
+        syncScopedKeyboard()
     }
 
     private fun suspendFieldKeyboards(keepTap: Boolean = false) {
@@ -805,6 +815,8 @@ class StreamView(
         tapFlashPoint = null
         tapFlashUntil = 0L
         dismissTerminalKeyboard()
+        focusedKeyboard.observe(null)
+        dismissScopedKeyboard()
         clearInlineField()
         dismissComposer()
         field.disconnect()
@@ -831,6 +843,10 @@ class StreamView(
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
         if (terminalInput != null && (sourceChanged || !PhoneText.openTerminalComposerOnTap(list))) {
             dismissTerminalKeyboard()
+        }
+        if (sourceChanged || ScopedFieldFocus.scope(list) != focusedKeyboard.hint?.scope) {
+            focusedKeyboard.observe(null)
+            dismissScopedKeyboard()
         }
         val scrollChanged = previous != null && PictureScroll.grant(previous) != PictureScroll.grant(list)
         val dividerChanged = previous != null && ScopedDivider.grant(previous) != ScopedDivider.grant(list)
@@ -864,6 +880,7 @@ class StreamView(
         terminalShortcutButtons.forEach { it.visibility = extrasVisibility }
         observeInlineField(sessionStamp, list)
         observeFieldKeyboard(sessionStamp, list)
+        syncScopedKeyboard()
         updateAppBar()
         syncFieldChrome()
         updateInputNotice()
@@ -922,7 +939,9 @@ class StreamView(
     }
 
     private fun openFieldKeyboard(soft: Boolean): Boolean {
+        if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         if (!fieldForeground || !hasWindowFocus() || PhoneText.route(hostList) != PhoneText.Route.FIELD || !field.acceptsCommit) return false
+        dismissScopedKeyboard(hide = !soft)
         dismissComposer()
         setInlineNotice(null)
         val input = fieldInput ?: InlineInput(context, multiline = false, segment = "", backspaceAllowed = { false },
@@ -1034,7 +1053,15 @@ class StreamView(
         val id = scope?.let { UUID.randomUUID().toString() }
         val expiry = SystemClock.uptimeMillis() + if (id == null) 2_000L else ScopedFieldTap.MAX_AGE_MS
         return InlineTap(fieldStamp, source, list.launchID, inlineEditor.target, field.pin, position, expiry, id, scope)
-            .also { inlineTap = it }
+            .also { tap ->
+                inlineTap = tap
+                if (ScopedFieldFocus.scope(list) != null) main.postDelayed({
+                    if (inlineTap === tap) {
+                        inlineTap = null
+                        syncScopedKeyboard()
+                    }
+                }, expiry - SystemClock.uptimeMillis())
+            }
     }
 
     private fun observeInlineField(session: Long, list: WindowList) {
@@ -1098,8 +1125,10 @@ class StreamView(
     }
 
     private fun openInlineKeyboard(soft: Boolean): Boolean {
+        if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         val existing = inlineInput
         if (!fieldForeground || !hasWindowFocus() || !inlineEditor.reopen(reusingInput = existing != null)) return false
+        dismissScopedKeyboard(hide = !soft)
         dismissComposer()
         setInlineNotice(null)
         val input = existing ?: newInlineInput()
@@ -1113,10 +1142,10 @@ class StreamView(
     }
 
     /** Focus can precede attachment to the IME. Stop once the served editor's keyboard is visible. */
-    private fun requestFieldIme(input: InlineInput) {
+    private fun requestFieldIme(input: View) {
         cancelFieldImeRequest()
         val deadline = (SystemClock.uptimeMillis() + FIELD_IME_WINDOW_MS).let { end ->
-            if (fieldTapOpenUntil == 0L) end else min(end, fieldTapOpenUntil)
+            if (fieldTapOpenUntil == 0L || scopedInput === input) end else min(end, fieldTapOpenUntil)
         }
         val request = object : Runnable {
             private var tookFocus = input.hasFocus()
@@ -1124,13 +1153,13 @@ class StreamView(
             override fun run() {
                 if (fieldImeRequest !== this) return
                 if ((!fieldForeground || waiting || signInOpen || !hasWindowFocus() || tookFocus && !input.hasFocus() ||
-                        (inlineInput !== input && fieldInput !== input)) || SystemClock.uptimeMillis() >= deadline) {
+                        (inlineInput !== input && fieldInput !== input && scopedInput !== input)) || SystemClock.uptimeMillis() >= deadline) {
                     cancelFieldImeRequest(input)
                     return
                 }
                 val manager = context.getSystemService(InputMethodManager::class.java)
                 if (imeVisible && manager?.isActive(input) == true) {
-                    fieldTapOpenUntil = 0L
+                    if (scopedInput !== input) fieldTapOpenUntil = 0L
                     cancelFieldImeRequest(input)
                     return
                 }
@@ -1149,7 +1178,7 @@ class StreamView(
         main.post(request)
     }
 
-    private fun cancelFieldImeRequest(input: InlineInput? = null) {
+    private fun cancelFieldImeRequest(input: View? = null) {
         if (input != null && fieldImeTarget !== input) return
         fieldImeRequest?.let(main::removeCallbacks)
         fieldImeTarget = null
@@ -1161,6 +1190,60 @@ class StreamView(
         input.windowInsetsController?.show(WindowInsets.Type.ime())
         context.getSystemService(InputMethodManager::class.java)
             ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    fun onScopedFieldFocus(hint: ScopedFieldFocus) {
+        if (!hint.follows(focusedKeyboard.hint, ScopedFieldFocus.scope(hostList))) return
+        focusedKeyboard.observe(hint)
+        if (hint.state == ScopedFieldFocus.State.SECURE) clearInlineField()
+        dismissScopedKeyboard(hide = hint.state == ScopedFieldFocus.State.NONE)
+        resetKeyboardPan()
+        syncScopedKeyboard()
+        updateAppBar()
+        requestLayout()
+    }
+
+    private fun canOpenScopedKeyboard(): Boolean = !waiting && !signInOpen && hasPicture() &&
+        fieldForeground && hasWindowFocus() && isAttachedToWindow && windowVisibility == VISIBLE &&
+        pendingScopedSwitch == null && controlsMenu == null && settingsDialog == null &&
+        !composerOpen && inlineInput == null && fieldInput == null && inlineTap == null &&
+        focusedKeyboard.hint?.let { it.scope == ScopedFieldFocus.scope(hostList) } == true
+
+    private fun syncScopedKeyboard(explicit: Boolean = false) {
+        if (!focusedKeyboard.shouldOpen(canOpenScopedKeyboard(), explicit)) {
+            dismissScopedKeyboard()
+            return
+        }
+        if (scopedInput != null) return
+        val hint = focusedKeyboard.hint ?: return
+        val manual = hint.state == ScopedFieldFocus.State.NONE
+        val input = TerminalInput(context,
+            current = { it === scopedInput && focusedKeyboard.hint == hint && canOpenScopedKeyboard() },
+            send = { editor, events -> onScopedFieldInput(fieldStamp, hint, manual, events) { editor.isLive } },
+            controlArmed = { false }, takeControl = { false }, controlUsage = { null },
+            scopedHint = hint.state,
+        )
+        scopedInput = input
+        addView(input, indexOfChild(touch), LayoutParams(1, 1))
+        input.requestFocus()
+        requestFieldIme(input)
+        updateAppBar()
+    }
+
+    fun dismissScopedKeyboard(hide: Boolean = true, manual: Boolean = false): Boolean {
+        val input = scopedInput ?: return false
+        focusedKeyboard.close(manually = manual)
+        val token = input.windowToken
+        val ownedFocus = input.hasFocus()
+        scopedInput = null
+        cancelFieldImeRequest(input)
+        input.retire()
+        removeView(input)
+        if (hide && ownedFocus && token != null) {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+        }
+        updateAppBar()
+        return true
     }
 
     private fun canOpenTerminalKeyboard() = !waiting && !signInOpen && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
@@ -1353,6 +1436,8 @@ class StreamView(
     fun onFieldSession(sessionStamp: Long) {
         if (sessionStamp == fieldStamp) return
         dismissTerminalKeyboard()
+        focusedKeyboard.observe(null)
+        dismissScopedKeyboard()
         touch.cancelGesture(notify = false)
         clearInlineField()
         field.disconnect()
@@ -1384,6 +1469,7 @@ class StreamView(
         if (covered && !waiting) stopGestures()
         waiting = covered
         if (covered || !scoped || !textOk) dismissTerminalKeyboard()
+        if (covered || !scoped) dismissScopedKeyboard()
         surface.visibility = if (scoped && hostList?.locked == true) INVISIBLE else VISIBLE
         waitBox.visibility = if (waiting) VISIBLE else GONE
         refreshWaitCopy()
@@ -1486,6 +1572,7 @@ class StreamView(
         signInOpen = true
         stopGestures()
         dismissTerminalKeyboard()
+        dismissScopedKeyboard()
         (view.parent as? ViewGroup)?.removeView(view)
         signInSlot.removeAllViews()
         signInSlot.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1555,12 +1642,15 @@ class StreamView(
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (menuReady) add("menus")
-            if (canCompose() || canOpenTerminalKeyboard() || field.acceptsCommit || fieldInput != null ||
+            if (ScopedFieldFocus.scope(hostList) != null || canCompose() || canOpenTerminalKeyboard() || field.acceptsCommit || fieldInput != null ||
                 (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit)) add("composer")
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
         menusButton.visibility = if (slots.any { it.id == "macMenus" }) VISIBLE else GONE
         keyboardButton.visibility = if (slots.any { it.id == "compose" }) VISIBLE else GONE
+        keyboardButton.isEnabled = ScopedFieldFocus.scope(hostList) == null ||
+            (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) || field.acceptsCommit ||
+            focusedKeyboard.hint != null
         updateWindowTabs()
         val showPointerToggle = hasPicture() && !waiting && !signInOpen
         trackpadButton.visibility = if (showPointerToggle) VISIBLE else GONE
@@ -1580,7 +1670,12 @@ class StreamView(
                 "compose" -> {
                     val composerLabel = when (PhoneText.route(hostList)) {
                         PhoneText.Route.INLINE, PhoneText.Route.FIELD -> "Show keyboard for the Mac field"
-                        else -> if (canOpenTerminalKeyboard()) "Show terminal keyboard" else "Compose terminal text"
+                        else -> when {
+                            canOpenTerminalKeyboard() -> "Show terminal keyboard"
+                            scopedInput != null -> "Hide the keyboard"
+                            ScopedFieldFocus.scope(hostList) != null -> "Show the keyboard"
+                            else -> "Compose terminal text"
+                        }
                     }
                     keyboardButton.contentDescription = slot.label.replace("{composer}", composerLabel)
                 }
@@ -1653,8 +1748,10 @@ class StreamView(
         val timeout = Runnable {
             pendingScopedSwitch = null
             updateWindowTabs()
+            syncScopedKeyboard()
         }
         pendingScopedSwitch = PendingScopedSwitch(id, timeout)
+        dismissScopedKeyboard()
         postDelayed(timeout, WindowPicker.GRANT_MS)
         updateWindowTabs()
     }
@@ -1867,6 +1964,7 @@ class StreamView(
         updateWindowTabs()
         stopGestures()
         dismissTerminalKeyboard()
+        dismissScopedKeyboard()
         controlsMenu?.dismiss()
         settingsDialog?.dismiss()
         clearInlineField()
@@ -1964,8 +2062,9 @@ class StreamView(
             (cx + w / 2).toInt(), (cy + h / 2).toInt())
         val cropped = keyboardCrop(slot, room)
         // Leave room for the line being edited and its controls on either side of the tap.
+        val focusedBottom = focusedKeyboard.hint?.frame?.takeIf { scopedInput != null }?.let { it.y + it.height }
         val picture = StreamPicture.place(base, slot, cropped,
-            inlinePosition()?.second, dp(DesignTokens.MinTarget.ANDROID))
+            inlinePosition()?.second ?: focusedBottom, dp(DesignTokens.MinTarget.ANDROID))
         return if (cropped && applyKeyboardPan && (keyboardPanX != 0f || keyboardPanY != 0f)) {
             picture.pan(slot, keyboardPanX, keyboardPanY)
         } else picture
@@ -2000,6 +2099,9 @@ class StreamView(
         }
         positionInlineUi(videoRect(), slot.toRectF())
         terminalInput?.let { input ->
+            if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)
+        }
+        scopedInput?.let { input ->
             if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)
         }
         positionStatus()
@@ -2432,10 +2534,14 @@ class StreamView(
     fun toggleKeyboard() {
         if (canOpenTerminalKeyboard()) {
             if (!terminalImeShowing() || !dismissTerminalKeyboard()) openTerminalKeyboard(soft = true)
-        } else if (PhoneText.route(hostList) == PhoneText.Route.INLINE) {
+        } else if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) {
+            if (!dismissScopedKeyboard(manual = true)) syncScopedKeyboard(explicit = true)
+        } else if (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) {
             if ((!imeVisible && imeBottom <= 0) || !dismissInlineKeyboard()) openInlineKeyboard(soft = true)
-        } else if (PhoneText.route(hostList) == PhoneText.Route.FIELD) {
+        } else if (PhoneText.route(hostList) == PhoneText.Route.FIELD && field.acceptsCommit) {
             if ((!imeVisible && imeBottom <= systemBottom) || !dismissInlineKeyboard()) openFieldKeyboard(soft = true)
+        } else if (ScopedFieldFocus.scope(hostList) != null) {
+            if (!dismissScopedKeyboard(manual = true)) syncScopedKeyboard(explicit = true)
         } else if (!dismissComposer()) focusComposer()
     }
 
@@ -2444,6 +2550,20 @@ class StreamView(
      * send Return. iTerm takes printable keys in its native input connection and shortcuts as HID.
      */
     fun hardwareKey(event: KeyEvent): Boolean {
+        scopedInput?.takeIf { it.hasFocus() }?.let { editor ->
+            if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isFunctionPressed) return true
+            val usage = HidKeys.usage(event.keyCode) ?: return false
+            val mods = HidKeys.modifiers(event.metaState, macShortcuts)
+            if (event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (mods == 0L) return false
+            }
+            val hint = focusedKeyboard.hint ?: return true
+            if (hint.encodeInput(Input.key(usage, true, mods), manual = hint.state == ScopedFieldFocus.State.NONE) == null) {
+                return false
+            }
+            if (event.action == KeyEvent.ACTION_DOWN) editor.sendKey(usage, mods)
+            return true
+        }
         if (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.target != null) {
             if (inlineInput?.hasFocus() == true) return false
             if (event.isPrintingKey || event.keyCode == KeyEvent.KEYCODE_ENTER ||

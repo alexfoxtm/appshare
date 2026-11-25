@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- On Galaxy and iPad, supported password fields such as the Passwords unlock field
+  open the keyboard for typing when the Mac window is shared with control enabled.
+  The stream header’s keyboard button also lets you type into the focused control.
+
 - **Galaxy and iPad:** Tabs in the stream header, one per window of the shared Mac app, switch windows on the current connection.
   The active tab is highlighted, tabs keep their order, and windows that open or close appear and disappear.
   With one window, or when the header is too narrow, the tabs hide and Switch Window stays in the overflow menu.

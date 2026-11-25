@@ -1,0 +1,107 @@
+import Foundation
+
+var count = 0
+func check(_ condition: @autoclosure () -> Bool, _ label: String) {
+    guard condition() else {
+        print("FAIL \(label)")
+        exit(1)
+    }
+    count += 1
+}
+
+let generation = UUID()
+let scope = generation.uuidString.lowercased()
+let hint = ScopedFieldFocus(scope: scope, seq: 2, state: .text,
+                            frame: .init(x: 0.2, y: 0.3, width: 0.2, height: 0.2))
+let older = ScopedFieldFocus(scope: scope, seq: 1, state: .text)
+let protected = ScopedFieldFocus(scope: scope, seq: 3, state: .secure)
+var hello = Hello(appVersion: "1", build: "1", protocol: 1)
+check(hello.scopedFieldFocus == nil, "legacy hello has no focus capability")
+hello.scopedFieldFocus = ScopedFieldFocus.generation
+check(Wire.decode(Hello.self, from: Wire.encode(hello))?.scopedFieldFocus == 2, "hello opts in")
+var list = WindowList(macName: "Mac", windows: [], active: .window(1))
+list.scopedWindow = true
+list.scopedWindowSwitch = scope
+check(ScopedFieldFocus.offeredScope(in: list, paired: true) == nil, "legacy list has no offer")
+list.scopedFieldFocus = 1
+check(ScopedFieldFocus.offeredScope(in: list, paired: true) == nil, "generation one has no generation two offer")
+list.scopedFieldFocus = ScopedFieldFocus.generation
+check(ScopedFieldFocus.offeredScope(in: list, paired: true) == scope, "paired window scope")
+check(ScopedFieldFocus.offeredScope(in: list, paired: false) == nil, "unpaired list refused")
+list.locked = true
+check(ScopedFieldFocus.offeredScope(in: list, paired: true) == nil, "locked list refused")
+
+let serialized = StreamMessage(kind: .scopedFieldFocus, timestamp: 0, isKeyframe: false,
+                               payload: Wire.encode(hint)).serialized()
+check(serialized.first == 207, "focus kind")
+check(ScopedFieldFocus.decode(Data(serialized.dropFirst(StreamMessage.headerLength))) == hint, "round trip")
+check(hint.follows(older, scope: scope), "newer hint")
+check(!hint.follows(hint, scope: scope) && !older.follows(hint, scope: scope), "duplicate and stale ignored")
+check(!hint.follows(nil, scope: UUID().uuidString.lowercased()), "foreign scope ignored")
+check(ScopedFieldFocus.decode(Wire.encode(.init(scope: scope, seq: 0, state: .none) as ScopedFieldFocus)) == nil,
+      "nonpositive sequence refused")
+check(ScopedFieldFocus.decode(Wire.encode(.init(scope: scope, seq: 1, state: .text,
+                                               frame: .init(x: 0.9, y: 0, width: 0.2, height: 0.1)) as ScopedFieldFocus)) == nil,
+      "frame outside picture refused")
+
+let backspace = InputEvent.key(hidUsage: 0x2a, down: true, modifiers: 0)
+let bytes = hint.encodeInput(backspace) ?? Data()
+check(hint.matchesInput(bytes) && Wire.decode(InputEvent.self, from: bytes) == backspace, "bound editing key")
+let text = InputEvent.text(String(UnicodeScalar(0x1f600)!))
+let textBytes = hint.encodeInput(text) ?? Data()
+check(hint.matchesInput(textBytes) && Wire.decode(InputEvent.self, from: textBytes) == text, "bound Unicode text")
+check(!older.matchesInput(bytes) && !protected.matchesInput(bytes), "old or different editor refused")
+let secureBytes = protected.encodeInput(backspace) ?? Data()
+check(protected.matchesInput(secureBytes) && Wire.decode(InputEvent.self, from: secureBytes) == backspace,
+      "secure editing key")
+let manual = ScopedFieldFocus(scope: scope, seq: 4, state: .none)
+let manualBytes = manual.encodeInput(backspace, manual: true) ?? Data()
+check(manual.matchesInput(manualBytes) && Wire.decode(InputEvent.self, from: manualBytes) == backspace,
+      "manual input round trip")
+check(manual.encodeInput(backspace) == nil && !manual.matchesInput(bytes), "manual marker required")
+check(hint.encodeInput(backspace, manual: true) == nil && protected.encodeInput(backspace, manual: true) == nil,
+      "known editors require a field stamp")
+check(!ScopedFieldFocus(scope: scope, seq: manual.seq, state: .text).matchesInput(manualBytes),
+      "field rejects manual marker at identical sequence")
+check(hint.encodeInput(.key(hidUsage: 0x50, down: true, modifiers: 1 << 17)) != nil, "Shift navigation")
+for modifier in [UInt64(1 << 18), 1 << 19, 1 << 20] {
+    check(hint.encodeInput(.key(hidUsage: 0x2a, down: true, modifiers: modifier)) == nil, "shortcut refused")
+}
+check(!ScopedFieldFocus.accepts(.text(String(UnicodeScalar(10)))), "embedded control refused")
+check(ScopedPopupClick.roleIsProtected("AXTextField", subrole: "AXSecureTextField", protectedContent: nil),
+      "secure text subrole")
+check(ScopedPopupClick.roleIsProtected("AXTextField", subrole: nil, protectedContent: true), "protected content")
+check(!ScopedPopupClick.roleIsProtected("AXTextArea", subrole: nil, protectedContent: nil), "ordinary editor")
+
+check(ScopedKeyboardDelivery.allowsFocus(hint: .secure, live: .secure, sameEditor: true), "exact secure editor")
+check(!ScopedKeyboardDelivery.allowsFocus(hint: .secure, live: .secure, sameEditor: false), "different secure editor")
+check(ScopedKeyboardDelivery.allowsFocus(hint: .none, live: .text, sameEditor: false), "manual inside shared window")
+check(!ScopedKeyboardDelivery.allowsFocus(hint: .none, live: nil, sameEditor: false), "manual outside shared window")
+
+let app: pid_t = 110
+let focused: pid_t = 120
+let foreign: pid_t = 130
+func allowsOwner(_ owner: pid_t?, eligible: Bool = true) -> Bool {
+    ScopedKeyboardDelivery.allowsSecureInput(enabled: true, owner: owner, app: app, focused: focused,
+                                            eligibleOwner: { _ in eligible })
+}
+check(allowsOwner(app), "secure input belongs to app")
+check(allowsOwner(focused), "secure input belongs to focused element within share")
+check(!allowsOwner(foreign) && !allowsOwner(nil), "foreign or unknown secure input owner")
+check(!allowsOwner(app, eligible: false) && !allowsOwner(focused, eligible: false), "ineligible secure input owner")
+check(ScopedKeyboardDelivery.allowsFocus(hint: .text, live: .text, sameEditor: true) && !allowsOwner(foreign),
+      "a live text hint cannot override foreign secure input")
+
+let publication = ScopedPublication()
+let recipient = ObjectIdentifier(publication)
+let other = ObjectIdentifier(NSObject())
+publication.prepare(.init(generation: generation, recipient: recipient, clipboard: false, microphone: false, control: true))
+check(!publication.allows(.scopedFieldFocus, to: recipient, generation: generation), "pending share refused")
+check(publication.activate(generation), "share activation")
+check(publication.allows(.scopedFieldFocus, to: recipient, generation: generation), "live control recipient")
+check(!publication.allows(.scopedFieldFocus, to: other, generation: generation), "other recipient refused")
+check(!publication.allows(.scopedFieldFocus, to: recipient, generation: UUID()), "other generation refused")
+publication.prepare(.init(generation: generation, recipient: recipient, clipboard: false, microphone: false))
+check(publication.activate(generation) && !publication.allows(.scopedFieldFocus, to: recipient, generation: generation),
+      "view-only share refused")
+print("\(count) checks, 0 failed")

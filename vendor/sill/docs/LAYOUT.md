@@ -3,6 +3,13 @@
 Where everything is, file by file: CLAUDE.md's "Layout" until 2026-11-18, moved here word for word.
 Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-AND-RUN.md.
 
+- `Sources/StreamProtocol/ScopedFieldFocus.swift` defines kind 207 and the
+  focus sequence attached to kind 8. `Sources/SillHost/ScopedFocusedKeyboard.swift`
+  observes the focused editor and gates plain input for the exact scoped share.
+  `ScopedKeyboardDelivery.swift` checks Secure Event Input ownership and posts
+  keyboard events. iPad uses the responder in `iOSClient/InlineFieldInput.swift`. Galaxy uses
+  `ScopedKeyboardState` and the existing native IME input view in `StreamView`.
+  Pure checks live in `Tests/checks/scoped-field-focus`.
 - `Package.swift` — SwiftPM. Products: `StreamProtocol` (shared wire format,
   iOS + macOS), `SillAudio` (the sound's shared code, iOS + macOS), `SillHost` (the CLI, target `SillHostCLI`) and `SillMenuBar`
   (Sill.app's executable). `SillHostCore` (the host, folder `Sources/SillHost`)
