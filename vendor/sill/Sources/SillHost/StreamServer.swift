@@ -1503,6 +1503,9 @@ final class StreamServer {
                     client.bulk.removeAll(keepingCapacity: true)
                     client.bulkBytes = 0
                 }
+                if scopedPublication == nil && lastParameterSets == nil {
+                    releaseCatalog(for: client)
+                }
             }
             if var credit = client.credit {
                 let carried = credit.acknowledgedThisSecond * 8

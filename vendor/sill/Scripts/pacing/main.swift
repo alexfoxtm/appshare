@@ -87,6 +87,7 @@ let withAudio = args.contains("--audio")
 let followTargets = args.contains("--follow-targets")
 let legacyTargets = args.contains("--legacy-targets")
 let creditCheck = args.contains("--credit-check")
+let catalogOnly = args.contains("--catalog-only")
 #if !FOLLOW_TARGETS
 if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
 #endif
@@ -309,6 +310,7 @@ var lastFrameStamp = 0.0           // the last frame's timestamp (the header's)
 let frameTimer = DispatchSource.makeTimerSource(queue: captureQueue)
 frameTimer.schedule(deadline: .now() + 0.5, repeating: 1.0 / Double(fps), leeway: .milliseconds(1))
 frameTimer.setEventHandler {
+    guard !catalogOnly else { return }
     let t = Date().timeIntervalSince(started)
     #if FOLLOW_TARGETS
     if followTargets {

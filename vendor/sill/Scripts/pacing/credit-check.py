@@ -60,13 +60,30 @@ async def credit_session(port, *, move=False, fallback=False, keep_open=False):
             await writer.wait_closed()
 
 
-async def main(binary):
+async def catalog_session(port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(message(23, HELLO))
+        kinds = set()
+        while not {4, 5}.issubset(kinds):
+            kind, _, _ = await read_message(reader)
+            assert kind != 1, "the catalog fixture unexpectedly started video"
+            kinds.add(kind)
+        assert 208 in kinds, "catalog arrived without negotiating credit"
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def check_host(binary, *, catalog_only=False):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
     host = await asyncio.create_subprocess_exec(
         str(binary.resolve()), "--synthetic", "--seconds", "15", "--home-paired", "--plain",
-        "--credit-check", "--kf", "50000", "--delta", "300000", "--fps", "12", "--icons", "0",
-        "--thumbs", "0", env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        "--credit-check", "--kf", "50000", "--delta", "300000", "--fps", "12",
+        "--icons", "1" if catalog_only else "0", "--thumbs", "0",
+        *(["--catalog-only"] if catalog_only else []),
+        env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         while True:
             line = await asyncio.wait_for(host.stdout.readline(), 8)
@@ -76,6 +93,9 @@ async def main(binary):
             if match:
                 port = int(match[1])
                 break
+        if catalog_only:
+            await asyncio.wait_for(catalog_session(port), 5)
+            return
         old = await asyncio.wait_for(credit_session(port, keep_open=True), 5)
         try:
             await asyncio.wait_for(credit_session(port, move=True), 5)
@@ -83,11 +103,16 @@ async def main(binary):
             old.close()
             await old.wait_closed()
         await asyncio.wait_for(credit_session(port, fallback=True), 6)
-        print("2 passed: paired Home move keeps credit live, unconfirmed credit falls back")
     finally:
         if host.returncode is None:
             host.terminate()
         await host.communicate()
+
+
+async def main(binary):
+    await check_host(binary)
+    await check_host(binary, catalog_only=True)
+    print("3 passed: paired Home move keeps credit live, unconfirmed credit falls back, idle catalog releases")
 
 
 if __name__ == "__main__":
