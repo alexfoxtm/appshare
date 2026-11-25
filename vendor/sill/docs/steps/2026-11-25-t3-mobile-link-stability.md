@@ -670,3 +670,127 @@ the first advancing sweep after a read stall, and replacement keyframe
 ordering while the prior picture is still in flight. Check physical
 encoder sizes, network variance and audio playout separately from these
 loopback measurements.
+
+## Round 5
+
+| Review finding | Commit | Change and regression check |
+| --- | --- | --- |
+| False collapse after a brief read stall | `83485618` | Viewer credit tracks the longest gap between advancing ACKs, including across sweep boundaries. An open gap counts while video is pending. A gap of at least 500 ms suppresses the interval and its first advancing successor. The frame-pacing check puts ACKs on both sides of a 1.3 s stall and fails on R4 at the stale-video sample. Regular partial ACKs still allow the fast collapse decision. |
+| Quality upstep on distant paths | `b33b1c12` | A clean, no-withhold sample uses an age limit of `max(0.36, minimumRTT * 1.5 + 0.1)` seconds. The link-judge check promotes at a 550 ms propagation floor and holds when recent RTT is 600 ms but the floor is 150 ms. The propagation case fails on R4. |
+| Catalog after confirmation timeout | `b2155611` | The whole-host timeout arms the same three-second catalog timer used at admission. Completed keyframes can release the catalog sooner. The stopped-host fixture caches parameter sets, stops streaming, offers credit and receives no confirmation. R4 timed out at 8.01 s. R5 delivered the icon and app list in 6.09 s. In the idle fixture without cached format, the measured release moved from 3.01 to 6.04 s. |
+
+### Short stalls and supplemental replays
+
+Both hosts began each replay at 15 Mbit/s on the 5G-ok profile. The
+viewer stopped reading for 1.3 s at 15.65, 15.00 or 15.32 s after
+connect. Phase 1 placed resume about 100 ms before the sweep. Its R4
+sweep sampled stale video with roughly 2.8–3.3 Mbit/s of ACK progress
+and all 60 offered frames withheld. Phase 3 also triggered an R4
+one-sample downstep on both seeds. R5 skipped the first sweep after
+resume and held 15 Mbit/s through recovery in all six runs.
+
+In the table, the rung after the stall is the rung at the first
+post-resume sweep. The minimum covers the entire 115 s run. Time back
+to 15 is measured from resume after a downstep in the stall or the
+first five seconds of recovery.
+
+| Phase and seed | Resume to sweep s | Sampled at sweep | Rung after stall Mbit/s | Lowest rung Mbit/s | Back to 15 after stall s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| stall-1-1 | 0.096 → 0.097 | true → false | 2.5 → 15 | 2.5 → 15 | 48.10 → 0 (held) |
+| stall-1-2 | 0.103 → 0.101 | true → false | 2.5 → 15 | 2.5 → 15 | 48.11 → 0 (held) |
+| stall-2-1 | 0.748 → 0.748 | false → false | 15 → 15 | 15 → 9 | 0 (held) → 0 (held) |
+| stall-2-2 | 0.749 → 0.750 | false → false | 15 → 15 | 15 → 9 | 0 (held) → 0 (held) |
+| stall-3-1 | 0.423 → 0.421 | true → false | 5 → 15 | 5 → 15 | 41.42 → 0 (held) |
+| stall-3-2 | 0.433 → 0.441 | true → false | 5 → 15 | 5 → 9 | 53.43 → 0 (held) |
+
+
+The R5 minimum of 9 Mbit/s in three runs came from two consecutive
+ordinary congestion samples, with non-stale video. The first such
+downsteps were 91.75 s after resume in phase 2 seed 1, 30.75 s in phase
+2 seed 2, and 29.44 s in phase 3 seed 2. Phase 2 seed 2 returned to
+15 Mbit/s at 46.75 s and later stepped down again at 92.75 s. Phase 3
+seed 2 returned at 45.44 s. The runs ended before recovery from the
+late phase 2 downsteps.
+
+- The 20 → 2 Mbit/s live collapse first stepped to 1.25 Mbit/s in
+  1.144 s on R4 and 1.132 s on R5, measured from the relay rate change.
+- Audio drops while a keyframe was outstanding were zero in all four
+  runs. The 5G-ok fixture sent 414 → 404 audio packets while a keyframe
+  was outstanding. The bad fixture sent 1,317 → 1,540.
+- On a clean link with 560 ms added RTT, R4 held the 0.25 Mbit/s
+  startup rung throughout the 42 s replay. R5 reached 0.65 Mbit/s
+  7.25 s after that rung was selected and 1.25 Mbit/s at 15.26 s.
+  Measured median ping RTT was 562.72 → 563.71 ms.
+
+### Paired mobile matrix
+
+R4 is `5992fbd8`. R5's code tip is `b2155611`. Each pair used the
+same relay profile, random seed and synthetic viewer. The mobile
+summary measures thin links starting ten seconds after first picture,
+switches after the reconnect picture, and other cases five seconds
+after connect. Mbit/s is received wire throughput. All 30 viewers
+completed. The first R5 LAN launch hit a certificate/key mismatch
+before connecting while disposable harness identities were being
+generated in parallel. The same seed completed on retry.
+
+| Case and seed | First key s | FPS | Age p50/p95 ms | Longest gap s | Keys/min | Switch s | Mbit/s | Resume max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lan-1 | 0.38 → 0.41 | 60.06 → 60.06 | 0.41/0.59 → 0.52/0.84 | 0.05 → 0.04 | 13.69 → 13.70 | – | 15.05 → 15.05 | – |
+| 5g-ok-1 | 0.62 → 0.63 | 60.34 → 58.46 | 122.42/306.37 → 120.03/277.69 | 0.31 → 0.47 | 13.71 → 17.12 | – | 15.11 → 14.92 | – |
+| 5g-ok-2 | 0.66 → 0.67 | 57.94 → 57.86 | 121.52/325.07 → 122.41/326.96 | 0.48 → 0.49 | 18.84 → 20.58 | – | 14.97 → 15.09 | – |
+| 5g-poor-1 | 1.35 → 1.31 | 14.43 → 13.93 | 120.52/361.08 → 119.57/364.32 | 0.74 → 0.75 | 14.76 → 14.74 | – | 0.25 → 0.28 | – |
+| 5g-poor-2 | 1.28 → 1.36 | 14.18 → 23.00 | 117.56/357.45 → 158.65/373.76 | 0.71 → 0.57 | 16.70 → 14.68 | – | 0.32 → 0.66 | – |
+| 5g-poor-3 | 1.10 → 1.32 | 14.18 → 19.46 | 116.92/354.10 → 128.59/361.26 | 0.80 → 0.66 | 14.54 → 14.63 | – | 0.31 → 0.54 | – |
+| bad-1 | 1.67 → 1.67 | 13.25 → 13.46 | 370.24/644.55 → 389.70/619.99 | 1.44 → 1.27 | 23.25 → 23.33 | – | 0.43 → 0.45 | – |
+| bad-2 | 1.33 → 1.62 | 14.46 → 13.61 | 296.25/602.37 → 340.98/612.15 | 1.29 → 1.12 | 14.94 → 21.10 | – | 0.46 → 0.46 | – |
+| bad-3 | 1.73 → 1.73 | 13.61 → 19.68 | 366.08/610.79 → 442.12/617.89 | 1.06 → 1.09 | 19.42 → 21.34 | – | 0.44 → 0.62 | – |
+| bg-1 | 0.63 → 0.64 | 38.60 → 39.29 | 123.92/299.84 → 122.21/293.76 | 15.45 → 15.40 | 10.65 → 10.65 | – | 9.98 → 10.12 | 429.00 → 383.72 |
+| bg-2 | 0.67 → 0.68 | 38.73 → 38.91 | 119.43/315.74 → 122.32/288.62 | 15.49 → 15.50 | 13.31 → 11.99 | – | 10.19 → 10.16 | 502.06 → 482.33 |
+| switch-1 | 0.64 → 0.64 | 61.00 → 60.87 | 124.33/290.61 → 120.70/283.54 | 9.64 → 9.57 | 19.29 → 19.30 | 9.60 → 9.54 | 15.50 → 15.46 | – |
+| switch-2 | 0.68 → 0.69 | 59.73 → 59.33 | 122.57/280.01 → 121.60/305.03 | 9.55 → 9.81 | 19.24 → 23.18 | 9.53 → 9.81 | 15.19 → 15.39 | – |
+| switch-1s-1 | 0.64 → 0.64 | 59.47 → 60.71 | 124.87/316.20 → 119.79/311.03 | 7.93 → 7.54 | 24.02 → 20.40 | 7.93 → 7.51 | 15.49 → 15.21 | – |
+| switch-1s-2 | 0.66 → 0.67 | 58.53 → 60.41 | 125.25/343.71 → 119.17/270.61 | 7.60 → 7.78 | 23.99 → 20.49 | 7.53 → 7.78 | 15.26 → 15.45 | – |
+
+
+### Gate verdicts
+
+- LAN held 60.06 fps. Both 5G-ok seeds passed startup, FPS and median
+  age. All three 5G-poor seeds passed FPS and both age percentiles.
+- All three bad seeds passed first picture, FPS and both age
+  percentiles. They showed 21.10–23.33 keys/min against a 15 keys/min
+  periodic GOP, with longest gaps of 1.09–1.27 s and bounded recovery.
+- Both background seeds passed startup and resume age. The first
+  frame after each resume was a keyframe. Maximum post-resume age
+  was 383.72 and 482.33 ms.
+- Both one-second retry seeds passed at 7.51 and 7.78 s, with
+  post-switch FPS above 60. Both three-second retry seeds cleared the
+  FPS gate. Their switch times were 9.54 and 9.81 s, the accepted
+  historical exception to the 9.50 s gate.
+
+### Verification and review
+
+- `Tests/checks/run-all.sh` passed all 104 suites in six shards.
+  Frame pacing passed 67 assertions. Link judge passed 92 checks,
+  including 20,000 random runs against its model.
+- Offline Android Gradle ran `:protocol:test` and `:app:testDebugUnitTest`
+  with 159 protocol and 36 app tests reported green. Two opt-in live
+  protocol fixtures returned early without credentials or a live host.
+- `Scripts/pacing/credit-check.py` passed four Home scenarios.
+- Mac Release and unsigned Release iPad for the generic simulator
+  destination built successfully. The iPad executable contains arm64
+  and x86_64. The generic destination build did not boot a simulator.
+- The paired matrix, 12 short stalls, six collapse and audio runs, and
+  two high-RTT runs used disposable loopback fixtures. The harness
+  executables link no capture or video frameworks.
+
+Raw replay logs, build and check receipts, and the commands and trace
+instrumentation used to collect the evidence are under
+`~/orca/tmp/appshare-mobile-net/round5.11Akgt/`.
+
+Review the advancing ACK timestamp across sweep boundaries, especially
+partial keyframe ACKs and the first advancing interval. Check that the
+upstep gate uses the propagation floor while the congestion gate still
+uses the smoothed RTT. Check the catalog timer against a keyframe
+completion and current scoped-publication and lock state. Loopback
+qualification covers synthetic traffic. Physical radio, capture,
+decode, and audio playout remain unverified.
