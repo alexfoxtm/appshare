@@ -9,7 +9,7 @@ AppShare is developed and shipped under its own product identities. The referenc
 | Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
 
-Sill #432, #406, #427 and the encoder changes #122, #295 and #71 are outstanding on the mobile-net branch. The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
+Sill #406 and the encoder changes #122, #295 and #71 remain outstanding. The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
 
@@ -17,3 +17,6 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 - 2026-11-25 — [Saffsanity/sill#432](https://github.com/Saffsanity/sill/pull/432), head `28c16f17`. Ported the frame queue age rule, keyframe recovery spacing, and per-viewer queue limits with AppShare's route and background handling. Adapted the pure checks.
 - 2026-11-25 — [Saffsanity/sill#427](https://github.com/Saffsanity/sill/issues/427). Moved the initial away catalog icons and app list behind the first keyframe. Added Compact startup and live bitrate adaptation for paired AppShare viewers that opt in.
+- 2026-11-25 — [Saffsanity/sill#405](https://github.com/Saffsanity/sill/pull/405) and [#370](https://github.com/Saffsanity/sill/issues/370). Added eligible external volumes to the whole-host app catalog and launch fallback.
+- 2026-11-25 — [Saffsanity/sill#414](https://github.com/Saffsanity/sill/pull/414), [#418](https://github.com/Saffsanity/sill/pull/418), [#410](https://github.com/Saffsanity/sill/pull/410), and [#393](https://github.com/Saffsanity/sill/pull/393). Ported Hold, Then Drag for whole-host direct touch, portrait keyboard avoidance, the optional iPhone arrow row, and full-screen viewer Settings.
+- 2026-11-25 — [aminehmida/sill-android@283f334a](https://github.com/aminehmida/sill-android/commit/283f334a). Ported LAN browser recovery and integrated it with AppShare's reconnect path.

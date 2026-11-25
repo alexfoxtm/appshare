@@ -89,6 +89,7 @@ let withAudio = args.contains("--audio")
 let followTargets = args.contains("--follow-targets")
 let legacyTargets = args.contains("--legacy-targets")
 let creditCheck = args.contains("--credit-check")
+let volumeCatalog = args.contains("--volume-catalog")
 let stoppedCatalog = args.contains("--stopped-catalog")
 let idleConnect = args.contains("--idle-connect")
 let catalogOnly = stoppedCatalog || args.contains("--catalog-only")
@@ -240,10 +241,15 @@ func sendFixtureCatalog(to connection: NWConnection) {
         server.send(StreamMessage(kind: .windowList, timestamp: now, isKeyframe: false, payload: listPayload), to: connection)
         server.send(StreamMessage(kind: .hostSettings, timestamp: now, isKeyframe: false, payload: Data(count: 400)), to: connection)
         server.send(StreamMessage(kind: .macInfo, timestamp: now, isKeyframe: false, payload: Data(count: 900)), to: connection)
-        for _ in 0..<icons {
-            server.send(StreamMessage(kind: .appIcon, timestamp: now, isKeyframe: false, payload: Data(count: iconBytes)), to: connection)
+        func sendAppAsset(_ message: StreamMessage) {
+            // A finished volume scan publishes to every connected viewer.
+            if volumeCatalog { server.broadcast(message) }
+            else { server.send(message, to: connection) }
         }
-        server.send(StreamMessage(kind: .appList, timestamp: now, isKeyframe: false, payload: Data(count: 20000)), to: connection)
+        for _ in 0..<icons {
+            sendAppAsset(StreamMessage(kind: .appIcon, timestamp: now, isKeyframe: false, payload: Data(count: iconBytes)))
+        }
+        sendAppAsset(StreamMessage(kind: .appList, timestamp: now, isKeyframe: false, payload: Data(count: 20000)))
         server.send(StreamMessage(kind: .cursorShape, timestamp: now, isKeyframe: false, payload: Data(count: 2000)), to: connection)
         sendThumbnails()
         encoder.requestKeyframe()
