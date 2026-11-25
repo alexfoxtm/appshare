@@ -1,5 +1,14 @@
 # Compatibility floor
 
+## Compact away quality
+
+Paired AppShare viewers can advertise `Hello.compactQuality = 1`. On an away
+one-window session, the Mac may then start the existing HEVC stream at 15 fps
+and 250 kbit/s following sustained pre-picture RTT above 150 ms. The same opt-in
+allows the live bitrate adaptation to go below its previous 1.2 Mbit/s floor.
+The Mac sends the existing kinds and payloads. A viewer that omits the field
+keeps its existing quality behavior, and an older Mac skips the hello field.
+
 ## iTerm2 keyboard availability
 
 An unlocked shared iTerm2 window advertises `terminalInput = 1` when it can accept terminal text. A paired Galaxy client can request `Hello.terminalInputFeedback = 1`. For that connection, the Mac may send `terminalInput = 0` when terminal control was requested and setup failed. The Galaxy shows a setup message in that case. Older clients receive the existing grant or an omitted field. Only value 1 enables terminal input.

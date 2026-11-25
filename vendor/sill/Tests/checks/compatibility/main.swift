@@ -193,6 +193,14 @@ check(Wire.decode(OldHello.self, from: Wire.encode(soundHello)) == OldHello(appV
       "an older host reads the new hello and skips its codecs")
 check(Wire.decode(Hello.self, from: Data(#"{"appVersion":"1.0","build":"42","protocol":1,"device":"iPad"}"#.utf8))?.audio == nil,
       "an older device's hello: no codecs")
+var compactHello = hello
+compactHello.compactQuality = 1
+check(Wire.decode(Hello.self, from: Wire.encode(compactHello))?.compactQuality == 1 &&
+      Wire.decode(OldHello.self, from: Wire.encode(compactHello)) == Wire.decode(OldHello.self, from: Wire.encode(hello)),
+      "Compact capability round-trips and older hosts skip it")
+check(Wire.decode(Hello.self, from: Wire.encode(hello))?.compactQuality == nil,
+      "an older viewer does not opt in to Compact")
+
 // The host's pick: the first of the device's list (best first) that the host makes.
 check(AudioCodec.choose(offered: nil) == nil, "choose: no list (an older device), no sound")
 check(AudioCodec.choose(offered: []) == nil, "choose: an empty list, no sound")

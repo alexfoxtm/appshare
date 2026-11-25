@@ -157,7 +157,7 @@ class Session(
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
-            scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired))
+            scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */

@@ -24,6 +24,13 @@ enum OriginPolicy {
         case relay
         /// The AppShare-owned Tailscale listener. Never inferred from an address or interface.
         case tailscale
+
+        var awayFromLocalNetwork: Bool {
+            switch self {
+            case .vpn, .internet, .relay, .tailscale: return true
+            default: return false
+            }
+        }
     }
 
     enum InterfaceKind: Sendable {

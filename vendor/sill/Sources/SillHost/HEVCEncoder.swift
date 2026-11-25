@@ -179,7 +179,7 @@ final class HEVCEncoder {
     /// Dynamically adjusts the live HEVC encoder's target bitrate without restarting capture or
     /// tearing down VideoToolbox (used for smooth 5G / Tailscale congestion adaptation).
     func updateBitrate(_ newBitrate: Int) {
-        let clamped = min(max(newBitrate, 1_000_000), 200_000_000)
+        let clamped = min(max(newBitrate, CompactQuality.bitrate), 200_000_000)
         encodeQueue.async { [weak self] in
             guard let self, clamped != self.bitrate else { return }
             self.bitrate = clamped

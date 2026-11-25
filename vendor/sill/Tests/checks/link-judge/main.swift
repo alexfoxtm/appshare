@@ -270,5 +270,22 @@ for _ in 0..<20_000 {
 }
 check(mismatches == 0, "20,000 random runs: the judge's state and reports follow the model (\(changes) changes, \(mismatches) mismatches)")
 
+var mobile = CompactQuality.Probe()
+mobile.observe(rttMs: 220, now: 1)
+mobile.observe(rttMs: 205, now: 2)
+eq(mobile.path, .probing, "a single second of elevated RTT cannot select Compact")
+mobile.observe(rttMs: 200, now: 3)
+eq(mobile.path, .relayed, "sustained elevated RTT selects Compact")
+eq(CompactQuality.lowerBitrate(current: 1_200_000, ceiling: 4_000_000, carriedKbps: 300, supported: true),
+   250_000, "a negotiated viewer can fit a 300 kbps link")
+eq(CompactQuality.lowerBitrate(current: 1_200_000, ceiling: 4_000_000, carriedKbps: 300, supported: false),
+   1_200_000, "a legacy viewer keeps the previous floor")
+
+var fast = CompactQuality.Probe()
+fast.observe(rttMs: 220, now: 1)
+fast.observe(rttMs: 150, now: 2)
+fast.observe(rttMs: 149, now: 3)
+eq(fast.path, .standard, "a spike followed by normal RTT keeps standard startup")
+
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -222,3 +222,48 @@ struct LinkJudge {
         return "\(Int((Double(n) / 1000).rounded())) kB"
     }
 }
+
+/// Compact is an automatic away rung for single-window AppShare sessions. At startup it uses
+/// 15 fps with a 250 kbit/s video target, leaving room for control traffic on a 300 kbit/s link.
+enum CompactQuality {
+    static let fps = 15
+    static let bitrate = 250_000
+
+    enum Path: Equatable {
+        case probing
+        case standard
+        case relayed
+    }
+
+    struct Probe {
+        private(set) var path = Path.probing
+        private var highSince: TimeInterval?
+        private var lastSample: TimeInterval?
+        private var lowSamples = 0
+
+        mutating func observe(rttMs: Int, now: TimeInterval) {
+            guard path == .probing, (1...60_000).contains(rttMs),
+                  lastSample.map({ now - $0 >= 0.5 }) ?? true else { return }
+            lastSample = now
+            guard rttMs > 150 else {
+                highSince = nil
+                lowSamples += 1
+                if lowSamples == 2 { path = .standard }
+                return
+            }
+            lowSamples = 0
+            if let highSince {
+                if now - highSince >= 1.5 { path = .relayed }
+            } else {
+                highSince = now
+            }
+        }
+    }
+
+    static func lowerBitrate(current: Int, ceiling: Int, carriedKbps: Int?, supported: Bool) -> Int {
+        let floor = supported ? bitrate : 1_200_000
+        // Leave room for pings, control traffic, and acknowledgements on cellular.
+        let proposed = carriedKbps.flatMap { $0 > 0 ? Int(Double($0) * 720) : nil } ?? current / 2
+        return min(current, max(floor, min(ceiling, proposed)))
+    }
+}

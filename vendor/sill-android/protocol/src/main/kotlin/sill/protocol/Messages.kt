@@ -317,11 +317,13 @@ object Payloads {
               terminalKeyExtras: Boolean = false, scopedMicSetup: Boolean = false,
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
-              scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false): Map<String, Any?> =
+              scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
+              compactQuality: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
+            if (compactQuality) put("compactQuality", 1)
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)

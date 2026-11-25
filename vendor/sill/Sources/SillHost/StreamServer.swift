@@ -61,6 +61,10 @@ final class StreamServer {
         var lastFrameDrainAt: TimeInterval?
         var pacing = FramePacing.State()
         var evicted = false
+        var firstPictureQueued = false
+        var deferredCatalog: [(StreamMessageKind, Data)]?
+        var compactProbe: CompactQuality.Probe?
+        var compactProbeUntil: TimeInterval = 0
         /// When it was admitted (registered), which is when the dead-peer grace starts.
         var connectedAt = Date().timeIntervalSince1970
         var lastStatsPrint = 0.0  // CFAbsoluteTime of the last clientStats line, to rate-limit the log
@@ -1127,10 +1131,31 @@ final class StreamServer {
             }
         }
         guard register(client) else { return }
+        if route.isAway, scopedPublication == nil {
+            client.deferredCatalog = []
+            queue.asyncAfter(deadline: .now() + 3) { [weak self, weak client] in
+                guard let self, let client, !client.firstPictureQueued else { return }
+                self.releaseCatalog(for: client)
+            }
+        }
         receiveLoop(client)
         onClientConnected?(connection, route, client.link)
         admitted()
         if let hello { took(hello, from: client) }
+    }
+
+    /// Read from the coordinator only, off the network queue. Nil means the peer did not opt in.
+    func compactPath(for connection: NWConnection) -> CompactQuality.Path? {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        return queue.sync {
+            guard let client = clients[ObjectIdentifier(connection)], !client.revoked, !client.evicted,
+                  let probe = client.compactProbe else { return nil }
+            if probe.path != .probing { return probe.path }
+            if client.firstPictureQueued || ProcessInfo.processInfo.systemUptime >= client.compactProbeUntil {
+                return .standard
+            }
+            return .probing
+        }
     }
 
     /// Admitted remote sessions: how many. On `queue`.
@@ -1355,6 +1380,10 @@ final class StreamServer {
     /// `queue`.
     private func took(_ hello: Hello, from client: Client) {
         client.helloSeen = true
+        if hello.compactQuality == 1, client.route.isAway, client.route.fingerprint != nil {
+            client.compactProbe = CompactQuality.Probe()
+            client.compactProbeUntil = ProcessInfo.processInfo.systemUptime + 3.5
+        }
         let c = client.connection
         let name = SafeText.label(hello.device ?? "")
         if client.device == nil, !name.isEmpty { client.device = name }
@@ -1502,7 +1531,7 @@ final class StreamServer {
                 if let scopedPublication,
                    lockGate.locked || !scopedPublication.allows(kind, to: id) { continue }
                 if lockGate.withholds(kind) { withheld(kind, for: id); continue }   // a locked Mac (LockPolicy)
-                send(data, to: client)
+                sendCatalogAware(data, kind: kind, to: client)
             }
         }
     }
@@ -1520,7 +1549,7 @@ final class StreamServer {
             }
             if kind == .macInfo, client.route.tailscaleIngress != nil { return }
             if lockGate.withholds(kind) { withheld(kind, for: ObjectIdentifier(connection)); return }   // a locked Mac (LockPolicy)
-            send(data, to: client)
+            sendCatalogAware(data, kind: kind, to: client)
         }
     }
 
@@ -1765,6 +1794,10 @@ final class StreamServer {
                             client.worstFrameAgeSincePrint = -1
                             client.worstRttSincePrint = -1
                         }
+                        if !client.firstPictureQueued, !client.backgroundPaused,
+                           ProcessInfo.processInfo.systemUptime < client.compactProbeUntil {
+                            client.compactProbe?.observe(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
+                        }
                         self.onClientStats?(c, stats)
                     }
                 } else if header.kind == .hello {
@@ -1832,7 +1865,7 @@ final class StreamServer {
                 if let restricted, (client.revoked || ObjectIdentifier(client.connection) != restricted.recipient
                                      || client.scopedPictureGeneration != restricted.generation
                                      || scopedPublication?.grant != restricted) { continue }
-                guard message.kind == .frame else { send(data, to: client); continue }
+                guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
                 if pace(client, message: message, data: data, now: now) { wantKeyframe = true }
             }
@@ -2033,6 +2066,27 @@ final class StreamServer {
         return true
     }
 
+    private func sendCatalogAware(_ data: Data, kind: StreamMessageKind, to client: Client) {
+        if client.deferredCatalog != nil, kind == .appIcon || kind == .appList {
+            client.deferredCatalog?.append((kind, data))
+        } else {
+            send(data, to: client)
+        }
+    }
+
+    /// App icons and the app list can wait behind the first picture. The window list, settings
+    /// and picker protocol still go out immediately. Recheck the lock when releasing the assets.
+    private func releaseCatalog(for client: Client) {
+        guard let items = client.deferredCatalog else { return }
+        client.deferredCatalog = nil
+        guard !client.revoked, !client.evicted, client.connection.state == .ready else { return }
+        let id = ObjectIdentifier(client.connection)
+        for (kind, data) in items {
+            if lockGate.withholds(kind) { withheld(kind, for: id) }
+            else { send(data, to: client) }
+        }
+    }
+
     private func send(_ data: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false) {
         let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
@@ -2049,11 +2103,13 @@ final class StreamServer {
                 client.keyframeBytesInFlight += data.count
             }
         }
+        let firstPicture = isFrame && isKeyframe && !client.firstPictureQueued
+        if firstPicture { client.firstPictureQueued = true }
         if isFrame {
             if client.frameTimes.oldest == nil { client.lastFrameDrainAt = now }
             client.frameTimes.append(now)
         }
-        client.connection.send(content: data, completion: .contentProcessed { [weak client] _ in
+        client.connection.send(content: data, completion: .contentProcessed { [weak self, weak client] error in
             guard let client else { return }
             client.inflight -= 1
             client.pendingBytes -= data.count
@@ -2069,6 +2125,7 @@ final class StreamServer {
                 client.frameTimes.removeOldest()
                 client.lastFrameDrainAt = client.frameTimes.oldest == nil ? nil : Date().timeIntervalSince1970
             }
+            if firstPicture, error == nil { self?.releaseCatalog(for: client) }
         })
     }
 }
@@ -2092,6 +2149,10 @@ enum ClientRoute: Equatable {
     case tailscale(ingress: UUID, fingerprint: Data, name: String)
 
     var isRemote: Bool { if case .home = self { return false }; return true }
+
+    var isAway: Bool {
+        isRemote && origin.awayFromLocalNetwork
+    }
     var tailscaleIngress: UUID? { if case .tailscale(let id, _, _) = self { return id }; return nil }
     var origin: OriginPolicy.Origin {
         switch self {

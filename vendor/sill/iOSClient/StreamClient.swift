@@ -2720,6 +2720,7 @@ final class StreamClient: ObservableObject {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
             hello.scopedFieldFocus = ScopedFieldFocus.generation
+            hello.compactQuality = 1
             hello.terminalInputFeedback = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration

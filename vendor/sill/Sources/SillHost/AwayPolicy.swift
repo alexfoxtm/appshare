@@ -16,7 +16,7 @@ enum AwayPolicy {
     /// is at home, since a device that dials the Mac's LAN address is in the house, and so is every
     /// connection through the home door.
     static func isAway(remoteDoor: Bool, origin: OriginPolicy.Origin) -> Bool {
-        remoteDoor && (origin == .vpn || origin == .internet || origin == .relay || origin == .tailscale)
+        remoteDoor && origin.awayFromLocalNetwork
     }
 
     /// Whether the away quality is the target: while at least one device is connected and every

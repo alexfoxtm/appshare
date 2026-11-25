@@ -1554,20 +1554,14 @@ package final class StreamCoordinator {
         guard scopedWindowMode, let share = scopedShare, share.publication.recipient == id,
               !share.backgroundPaused, routes[id]?.isRemote == true, let enc = encoder else { return }
         let ceiling = streamBitrate
-        let floor = 1_200_000
         let current = adaptiveRemoteBitrate ?? ceiling
         switch v.state {
         case .behind, .stalled:
             adaptiveRecoveryTask?.cancel()
             adaptiveRecoveryTask = nil
-            let proposed: Int
-            if let carried = v.carriedKbps, carried > 0 {
-                // Keep 28% headroom for pings, input, inline typing, audio, and TCP ACKs on 5G.
-                proposed = Int(Double(carried) * 1000.0 * 0.72)
-            } else {
-                proposed = current / 2
-            }
-            let next = min(current, max(floor, min(ceiling, proposed)))
+            let supportsCompact = server.compactPath(for: share.connection) != nil
+            let next = CompactQuality.lowerBitrate(current: current, ceiling: ceiling,
+                                                   carriedKbps: v.carriedKbps, supported: supportsCompact)
             guard next < current else { return }
             adaptiveRemoteBitrate = next
             enc.updateBitrate(next)
@@ -2927,7 +2921,9 @@ package final class StreamCoordinator {
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                scopedGeneration: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
+        let startingBitrate = scopedGeneration != nil && fps == CompactQuality.fps
+            ? min(streamBitrate, CompactQuality.bitrate) : streamBitrate
+        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
@@ -3001,11 +2997,12 @@ package final class StreamCoordinator {
         }
         encoder = enc
         resetAdaptiveRemoteBitrate()
+        if startingBitrate < streamBitrate { adaptiveRemoteBitrate = startingBitrate }
         placeholderStreams = picture == .placeholder
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
-        print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(streamBitrate / 1_000_000) Mbps")
+        print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
                                                   mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
@@ -4491,14 +4488,6 @@ package final class StreamCoordinator {
     }
 }
 
-extension ClientRoute {
-    /// Away from home: the remote door from a VPN, the internet or a relay on this Mac
-    /// (AwayPolicy.isAway). Its Quality and Resolution picks set the away quality, which runs while
-    /// every connected device is away. Here, not beside ClientRoute in StreamServer.swift, which the
-    /// pacing harness compiles without the coordinator's files.
-    var isAway: Bool { AwayPolicy.isAway(remoteDoor: isRemote, origin: origin) }
-}
-
 @MainActor
 extension StreamCoordinator {
     package var scopedRecipients: [ScopedRecipientChoice] {
@@ -5059,7 +5048,14 @@ extension StreamCoordinator {
             await capture.stop()
             if let failure = controlFailure() { return abort(failure) }
         }
-        fps = min(60, effectiveFPS)
+        var path = server.compactPath(for: share.connection)
+        while path == .probing {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, fitCurrent() else { return abort() }
+            if let failure = controlFailure() { return abort(failure) }
+            path = server.compactPath(for: share.connection)
+        }
+        fps = path == .relayed ? CompactQuality.fps : min(60, effectiveFPS)
         lastParameterSets = nil
         server.resetForNewStream()
         let filter = SCContentFilter(desktopIndependentWindow: window)
