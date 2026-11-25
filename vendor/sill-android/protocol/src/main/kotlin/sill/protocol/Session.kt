@@ -146,7 +146,8 @@ class Session(
         val conn = when {
             prepared != null -> Tls.handshake(prepared, identity, Tls.SESSION_ALPN, target.pin, Tls.EMBEDDED_HANDSHAKE_MS)
             target.plain -> Tls.connectPlain(target.host, target.port)
-            else -> Tls.connect(target.host, target.port, identity, Tls.SESSION_ALPN, target.pin, directTimeoutMs)
+            else -> Tls.connect(target.host, target.port, identity, Tls.SESSION_ALPN, target.pin, directTimeoutMs,
+                shareTimeout = directTimeoutMs < Tls.DIAL_TIMEOUT_MS)
         }
         macFingerprint = conn.macFingerprint
         connectedAt = System.nanoTime()

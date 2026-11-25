@@ -41,14 +41,15 @@ object Tls {
      * where the proofs bind both keys, and a door that lets any device in).
      */
     fun connect(host: String, port: Int, identity: DeviceIdentity, alpn: String, pin: ByteArray?,
-                timeoutMs: Int = DIAL_TIMEOUT_MS): Connection {
+                timeoutMs: Int = DIAL_TIMEOUT_MS, shareTimeout: Boolean = false): Connection {
         val endpoint = directEndpoint(host, port)
         val raw = Socket()
         try {
             raw.tcpNoDelay = true
             val started = System.nanoTime()
             raw.connect(endpoint, timeoutMs)
-            val remaining = timeoutMs - (System.nanoTime() - started) / 1_000_000
+            val elapsed = if (shareTimeout) (System.nanoTime() - started) / 1_000_000 else 0
+            val remaining = timeoutMs - elapsed
             if (remaining <= 0) throw java.net.SocketTimeoutException("direct dial timed out")
             raw.soTimeout = remaining.toInt()
             return layer(raw, identity, alpn, pin)
