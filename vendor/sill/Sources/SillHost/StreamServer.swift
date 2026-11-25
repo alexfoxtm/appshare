@@ -1525,8 +1525,7 @@ final class StreamServer {
                 }
                 credit.acknowledgedThisSecond = 0
                 client.credit = credit
-                if !credit.advancingKeyframe(now: now), let oldest = client.waitingFrames.first,
-                   now - oldest.queuedAt > 0.15 {
+                if let oldest = client.waitingFrames.first, now - oldest.queuedAt > 0.15 {
                     requireFreshPicture(client)
                 }
             }
@@ -2164,8 +2163,8 @@ final class StreamServer {
                 return
             }
             if now - frame.queuedAt > 0.15 {
-                // Keep a bounded sequence behind a keyframe that is still crossing the wire.
-                if !credit.advancingKeyframe(now: now) { requireFreshPicture(client) }
+                // Its dependents cannot be decoded after this frame is discarded.
+                requireFreshPicture(client)
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
@@ -2184,8 +2183,10 @@ final class StreamServer {
             client.pacing.awaitingFirst = false
             client.sentThisSecond += 1
             Stats.shared.bump("net.sent")
-            send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt,
-                 indivisible: separateKeyframe || (indivisible && packetBytes > credit.budget(bitrate: bitrate)))
+            // A drain-first key can consume most of a thin link's window even when it fits.
+            // Give it the same accounting as a separate keyframe so its deltas can follow.
+            let keyframeAllowance = separateKeyframe || (indivisible && packetBytes > credit.budget(bitrate: bitrate) / 2)
+            send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt, indivisible: keyframeAllowance)
         }
     }
 
@@ -2244,12 +2245,6 @@ final class StreamServer {
             if sets != nil || (credit.confirmed && !message.isKeyframe && !client.pacing.needsKeyframe) {
                 let queuedBytes = client.waitingFrames.reduce(0) { $0 + $1.bytes.count }
                 if client.waitingFrames.count >= 12 || (queuedBytes > 0 && queuedBytes + data.count > 1 << 20) {
-                    if client.credit?.advancingKeyframe(now: now) == true {
-                        client.pacing.needsKeyframe = true
-                        client.pacing.wantsKeyframe = true
-                        client.withheldThisSecond += 1
-                        return false
-                    }
                     requireFreshPicture(client)
                 }
                 if sets != nil || !client.pacing.needsKeyframe {
