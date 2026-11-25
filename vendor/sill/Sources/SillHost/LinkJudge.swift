@@ -270,8 +270,50 @@ enum CompactQuality {
 
 /// The same ladder feeds the scoped encoder and the fake harness encoder.
 /// The last rung is the viewer's saved maximum. Increases probe one rung at a time.
+///
+/// On a path whose RTT floor is at least 360 ms an increase is a trial: a pulse at the next rung
+/// plus headroom, with the current capture, for `pulseDuration`, then the stable bitrate again while
+/// the pulse's frames are acknowledged. The pulse bounds the queue a failed trial leaves behind (about
+/// a quarter second on a link at two thirds of the pulse), and the verdict reads the pulse's own
+/// frames:
+/// - accepted when the encoder offered at least 90 % of the next rung and the least delay among the
+///   pulse's last frames stayed within `growthLimit` of the same measure before it;
+/// - congested when that delay grew further, the frames were not acknowledged in time, or the flight
+///   limit held a pulse frame back: the next wait doubles;
+/// - inconclusive when the encoder under-produced (VBR on still content), a lock or a background pause
+///   interrupted the trial, or a keyframe cut the pulse short: the stable rung, without doubling.
+/// Every verdict clears the congestion count and opens a drain cooldown in which ordinary pressure
+/// cannot step the stable rung down. Times are the server's wall clock, like the frames' encode
+/// stamps they are compared with.
 struct AwayVideoQuality {
-    static let upwardProbeDuration: TimeInterval = 1.65
+    static let pulseDuration: TimeInterval = 0.45
+    /// A rung equal to the link's rate would queue without bound once committed. With a quarter more, a
+    /// link no faster than the next rung queues 0.25 s per second of pulse: about 75 ms in the last
+    /// window, clear of `growthLimit` and of jitter; a link that takes the pulse queues nothing.
+    static let pulseHeadroom = 0.25
+    /// The pulse's growth: the least frame delay over its last 150 ms of encode stamps.
+    static let growthWindow: TimeInterval = 0.15
+    /// The baseline: the least frame delay in each quarter second ignores jitter and frames behind a keyframe.
+    static let delayWindow: TimeInterval = 0.25
+    static let growthLimit: TimeInterval = 0.05
+    static let abortGrowth: TimeInterval = 0.12
+    static let verdictSlack: TimeInterval = 0.5
+    static let drainCooldown: TimeInterval = 2.5
+    /// A pulse that measured less than this has no evidence either way.
+    static let minimumEvidence: TimeInterval = 0.2
+    static let delayHistory: TimeInterval = 2.5
+    /// HEVCEncoder's periodic keyframe (MaxKeyFrameInterval: fps × 4 frames). A pulse starts only while the
+    /// next one is due 0.7 s or more ahead: after the pulse and most of a failed pulse's queue, which a
+    /// keyframe behind it would add to the trial's oldest frame.
+    static let keyframeInterval: TimeInterval = 4
+    static let keyframeRoom: TimeInterval = keyframeInterval - 0.7
+
+    /// Whether a keyframe keeps a pulse from starting: one still unacknowledged, or the next periodic one
+    /// too close. The interval counts frames, so content that repaints less often has no cadence to wait for
+    /// once a keyframe is overdue.
+    static func keyframeBlocksProbe(inFlight: Bool, sinceKeyframe: TimeInterval?) -> Bool {
+        inFlight || (sinceKeyframe.map { $0 > keyframeRoom && $0 < keyframeInterval + 0.5 } ?? false)
+    }
 
     struct Target: Equatable {
         let bitrate: Int
@@ -279,9 +321,12 @@ struct AwayVideoQuality {
         let scale: Double
     }
 
-    struct ProbeOutcome {
-        let target: Target
-        let accepted: Bool
+    enum ProbeResult: Equatable { case accepted, congested, inconclusive }
+
+    /// What a trial event asks of the encoder (`target`, nil when it stays) and its verdict, if any.
+    struct ProbeStep: Equatable {
+        var target: Target?
+        var result: ProbeResult?
     }
 
     let ceiling: Target
@@ -289,25 +334,47 @@ struct AwayVideoQuality {
     private var clean = 0
     private var congested = 0
     private var previousCarried = 0
-    private var upwardWait = 8
+    private(set) var upwardWait = 8
+    /// The RTT floor of a long path whose clean wait is over: a trial starts once no keyframe is in flight.
+    private var armedFloor: TimeInterval?
+    private var cooldownUntil = -TimeInterval.infinity
+    /// Acknowledged video frames of the last `delayHistory` seconds: encode stamp and acknowledgement.
+    private var delays: [(at: TimeInterval, acked: TimeInterval)] = []
     private struct UpwardProbe {
         let stable: Target
         let next: Target
-        let bitrate: Int
+        let pulse: Target
         let started: TimeInterval
         let floor: TimeInterval
-        var firstACK: (at: TimeInterval, offset: UInt64)?
+        let baseline: TimeInterval
+        let sentAtStart: UInt64
+        var pulseEnd: TimeInterval?
+        var through: UInt64?
+        var offered = 0
+        var firstFrame: TimeInterval?
+        var lastFrame: TimeInterval?
+        var keyframe = false
+        var acked: [(at: TimeInterval, delay: TimeInterval)] = []
     }
     private var probe: UpwardProbe?
     var probingUpward: Bool { probe != nil }
+    var armed: Bool { probe == nil && armedFloor != nil }
+    /// In-flight bytes while the pulse runs: the pulse rate over the RTT floor plus 150 ms for a
+    /// frame, ACK batching and jitter. A failed pulse cannot open a window of seconds.
     var probeFlightLimit: Int? {
-        probe.map {
-            // Below the middle rungs, leave room for periodic keyframes and batched ACKs.
-            // At higher rates keep one frame interval free in the propagation window
-            // so an ACK batch does not turn a whole frame into excess flight.
-            let flightTime = max(0, $0.floor - 1 / Double(max(1, $0.stable.fps)))
-            return max(160 * 1024, Int(Double($0.bitrate) * flightTime / 8))
-        }
+        guard let trial = probe, trial.pulseEnd == nil else { return nil }
+        return max(64 * 1024, Int(Double(trial.pulse.bitrate) / 8 * (trial.floor + 0.15)))
+    }
+    /// The credit window's bitrate: the pulse's until its frames are acknowledged, so that the stable
+    /// frames after it do not wait behind the pulse's own flight.
+    var windowBitrate: Int { probe?.pulse.bitrate ?? target.bitrate }
+    /// The rung the link holds without the trial: what anything but the stream is sent within.
+    var stableBitrate: Int { probe?.stable.bitrate ?? target.bitrate }
+    /// When the trial needs a look without an event: the pulse's end, then the verdict's deadline.
+    var probeDeadline: TimeInterval? {
+        guard let trial = probe else { return nil }
+        if let end = trial.pulseEnd { return end + trial.floor + Self.verdictSlack }
+        return trial.started + Self.pulseDuration
     }
 
     private var rungs: [Target] {
@@ -330,18 +397,22 @@ struct AwayVideoQuality {
     }
 
     mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval,
-                         staleDelivery: Bool = false, rttFloor: TimeInterval = 0, now: TimeInterval = 0) -> Target? {
+                         staleDelivery: Bool = false, rttFloor: TimeInterval = 0, now: TimeInterval = 0,
+                         keyframeInFlight: Bool = false, sent: UInt64 = 0) -> Target? {
         guard probe == nil else { return nil }
-        guard offered > 0 else { clean = 0; congested = 0; return nil }
+        guard offered > 0 else { clean = 0; congested = 0; armedFloor = nil; return nil }
         let crowded = withheld >= 3 && withheld * 5 >= offered
         let late = queuedFor > max(0.45, rtt * 2.5) && withheld > 0
         if crowded || late {
             clean = 0
-            congested += 1
+            armedFloor = nil
             defer { previousCarried = carried }
             // A full second of age and severe pressure despite advancing ACKs is
-            // enough evidence of a live collapse. Ordinary pressure needs two samples.
+            // enough evidence of a live collapse. Ordinary pressure needs two samples,
+            // and none while a trial's leftover queue drains.
             let collapse = staleDelivery && withheld * 2 >= offered && carried < target.bitrate / 3
+            guard now >= cooldownUntil || collapse else { congested = 0; return nil }
+            congested += 1
             guard congested >= 2 || collapse, target != rungs[0] else { return nil }
             let lower = rungs.filter { $0.bitrate < target.bitrate }
             let capacity = congested >= 2 ? Int(Double(carried + previousCarried) * 0.375) : carried * 3 / 4
@@ -355,50 +426,149 @@ struct AwayVideoQuality {
         // A high RTT can include queueing. Do not use it to widen the age limit for a quality increase.
         let needsProbe = rttFloor >= 0.36
         let cleanAge = needsProbe ? rttFloor + 0.10 : 0.36
-        guard withheld == 0, queuedFor < cleanAge else { clean = 0; return nil }
+        guard withheld == 0, queuedFor < cleanAge else { clean = 0; armedFloor = nil; return nil }
         clean += 1
         guard clean >= upwardWait, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
-        clean = 0
         if needsProbe {
-            // Leave room for the keyframe bursts that a short probe can miss.
-            let bitrate = next.bitrate + min(next.bitrate / 8, ceiling.bitrate - next.bitrate)
-            probe = UpwardProbe(stable: target, next: next, bitrate: bitrate, started: now, floor: rttFloor)
-            // Test the extra bitrate with the current capture. Only a successful probe may
-            // change cadence or resolution and incur the corresponding capture restart.
-            target = Target(bitrate: bitrate, fps: target.fps, scale: target.scale)
-            return target
+            armedFloor = rttFloor
+            return startProbe(now: now, sent: sent, keyframeInFlight: keyframeInFlight)
         }
+        clean = 0
         target = next
         return next
     }
 
-    mutating func observeProbe(now: TimeInterval, queuedFor: TimeInterval, acknowledged: UInt64,
-                               interrupted: Bool) -> ProbeOutcome? {
-        guard var trial = probe else { return nil }
-        let elapsed = now - trial.started
-        // A regular keyframe can delay its dependent frames even after its own
-        // final ACK. Allow that burst while checking delivered rate separately.
-        let bad = interrupted || queuedFor > trial.floor + 0.24
-        // Allow the encoder update and a round trip before measuring delivered bitrate.
-        if !bad, elapsed < Self.upwardProbeDuration {
-            if trial.firstACK == nil, elapsed >= trial.floor + 0.35 {
-                trial.firstACK = (now, acknowledged)
-                probe = trial
+    /// Starts an armed trial (the sweep's sample, or an acknowledgement after a keyframe): never with a
+    /// keyframe in flight, whose burst would hide the link's answer, nor before the frame delays before
+    /// it are known. Returns the pulse's target.
+    mutating func startProbe(now: TimeInterval, sent: UInt64, keyframeInFlight: Bool) -> Target? {
+        guard probe == nil, let floor = armedFloor, !keyframeInFlight,
+              let next = rungs.first(where: { $0.bitrate > target.bitrate }),
+              let baseline = delayBaseline(now: now) else { return nil }
+        armedFloor = nil
+        clean = 0
+        let bitrate = min(ceiling.bitrate, next.bitrate + Int(Double(next.bitrate) * Self.pulseHeadroom))
+        // Only a successful trial may change cadence or resolution and restart capture.
+        let pulse = Target(bitrate: bitrate, fps: target.fps, scale: target.scale)
+        probe = UpwardProbe(stable: target, next: next, pulse: pulse, started: now, floor: floor,
+                            baseline: baseline, sentAtStart: sent)
+        target = pulse
+        return pulse
+    }
+
+    /// Video frames just acknowledged (`ViewerCredit.justAcked`): encode stamps and end offsets.
+    mutating func observeAcked(_ frames: [(at: TimeInterval, end: UInt64)], now: TimeInterval) {
+        for frame in frames {
+            delays.append((frame.at, now))
+            if let trial = probe, frame.end > trial.sentAtStart, trial.through.map({ frame.end <= $0 }) ?? true {
+                probe?.acked.append((frame.at, now - frame.at))
             }
-            return nil
         }
-        let keepsUp = trial.firstACK.map {
-            let measuredFor = now - $0.at
-            return measuredFor >= 0.35 && Double(acknowledged - $0.offset) * 8 >= measuredFor * Double(trial.bitrate) * 0.92
-        } ?? false
+        if let keep = delays.firstIndex(where: { $0.acked >= now - Self.delayHistory }) {
+            delays.removeFirst(keep)
+        } else {
+            delays.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// A video frame the encoder offered while the pulse runs, before the server queues it. A keyframe
+    /// ends the pulse first, so that it never queues behind the pulse's extra bytes.
+    mutating func recordProbeFrame(bytes: Int, keyframe: Bool, at: TimeInterval, now: TimeInterval,
+                                   sent: UInt64) -> ProbeStep? {
+        guard var trial = probe, trial.pulseEnd == nil else { return nil }
+        if keyframe {
+            probe?.keyframe = true
+            return endPulse(now: now, sent: sent)
+        }
+        guard at >= trial.started else { return nil }
+        trial.offered += bytes
+        if trial.firstFrame == nil { trial.firstFrame = at }
+        trial.lastFrame = at
+        probe = trial
+        return nil
+    }
+
+    /// The trial at an event: the sweep, a frame, an acknowledgement, its deadline, or the flight
+    /// limit holding a pulse frame back (`creditBlocked`).
+    mutating func observeProbe(now: TimeInterval, sent: UInt64, acknowledged: UInt64, interrupted: Bool,
+                               creditBlocked: Bool = false) -> ProbeStep? {
+        guard let trial = probe else { return nil }
+        // A lock, a background pause or a revoked session says nothing about the link.
+        if interrupted { return finish(.inconclusive, now: now) }
+        if creditBlocked, trial.pulseEnd == nil { return finish(.congested, now: now) }
+        if let growth = Self.growth(trial), growth > Self.abortGrowth { return finish(.congested, now: now) }
+        guard let end = trial.pulseEnd, let through = trial.through else {
+            guard now - trial.started >= Self.pulseDuration else { return nil }
+            return endPulse(now: now, sent: sent)
+        }
+        if acknowledged < through {
+            guard now - end >= trial.floor + Self.verdictSlack else { return nil }
+            return finish(.congested, now: now)
+        }
+        guard let first = trial.firstFrame, let last = trial.lastFrame else { return finish(.inconclusive, now: now) }
+        let measured = last - first + 1 / Double(max(1, trial.stable.fps))
+        // VBR content can stay under its target. A pulse that offered less than 90 % of the next rung
+        // did not test it: no promotion, and no longer wait either.
+        guard measured >= Self.minimumEvidence,
+              Double(trial.offered) * 8 >= 0.9 * Double(trial.next.bitrate) * measured else {
+            return finish(.inconclusive, now: now)
+        }
+        guard let growth = Self.growth(trial) else { return finish(.inconclusive, now: now) }
+        return finish(growth <= Self.growthLimit ? .accepted : .congested, now: now)
+    }
+
+    private mutating func endPulse(now: TimeInterval, sent: UInt64) -> ProbeStep {
+        guard let trial = probe else { return ProbeStep() }
+        probe?.pulseEnd = now
+        probe?.through = sent
+        target = trial.stable
+        if sent <= trial.sentAtStart { return finish(.inconclusive, now: now, from: trial.pulse) }
+        return ProbeStep(target: trial.stable, result: nil)
+    }
+
+    private mutating func finish(_ result: ProbeResult, now: TimeInterval, from previous: Target? = nil) -> ProbeStep {
+        guard let trial = probe else { return ProbeStep() }
+        let before = previous ?? target
         probe = nil
-        let accepted = !bad && keepsUp
-        if !accepted {
+        congested = 0
+        previousCarried = 0
+        clean = 0
+        cooldownUntil = now + Self.drainCooldown
+        switch result {
+        case .accepted:
+            target = trial.next
+        case .congested:
             target = trial.stable
             upwardWait = min(60, upwardWait * 2)
-        } else {
-            target = trial.next
+        case .inconclusive:
+            target = trial.stable
+            // A keyframe that cut the pulse short: try again once it has been delivered.
+            if trial.keyframe {
+                armedFloor = trial.floor
+                clean = upwardWait
+            }
         }
-        return ProbeOutcome(target: target, accepted: accepted)
+        return ProbeStep(target: target != before ? target : nil, result: result)
+    }
+
+    /// The least delay among the pulse's latest acknowledged frames (a `growthWindow` of encode stamps)
+    /// above the baseline; nil with fewer than two such frames.
+    private static func growth(_ trial: UpwardProbe) -> TimeInterval? {
+        guard let last = trial.acked.last?.at else { return nil }
+        let window = trial.acked.filter { $0.at >= last - growthWindow }
+        guard window.count >= 2, let least = window.map(\.delay).min() else { return nil }
+        return least - trial.baseline
+    }
+
+    /// The median over the last two seconds of the least frame delay acknowledged in each `delayWindow`.
+    private func delayBaseline(now: TimeInterval) -> TimeInterval? {
+        var least: [Int: TimeInterval] = [:]
+        for d in delays where d.acked <= now && d.acked >= now - 2 {
+            let bin = Int((now - d.acked) / Self.delayWindow)
+            least[bin] = min(least[bin] ?? .infinity, d.acked - d.at)
+        }
+        guard least.count >= 2 else { return nil }
+        let sorted = least.values.sorted()
+        return sorted[(sorted.count - 1) / 2]
     }
 }

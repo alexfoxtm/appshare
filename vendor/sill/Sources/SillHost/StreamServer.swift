@@ -86,6 +86,9 @@ final class StreamServer {
         var waitingFrames: [CreditFrame] = []
         var awayVideo: AwayVideoQuality?
         var awayVideoScope: UUID?
+        /// The credit offset where the last video keyframe sent to it ends.
+        var videoKeyframeEnd: UInt64 = 0
+        var videoKeyframeAt: TimeInterval?
         var bulk: [(StreamMessageKind, Data)] = []
         var bulkBytes = 0
         var compactProbe: CompactQuality.Probe?
@@ -348,7 +351,7 @@ final class StreamServer {
             // The USB cable has no radio to keep awake.
             if client.encrypted, client.onCable { continue }
             if let credit = client.credit {
-                if client.backgroundPaused || (credit.confirmed && !credit.fits(data.count, bitrate: creditBitrate(client))) { continue }
+                if client.backgroundPaused || (credit.confirmed && !credit.fits(data.count, bitrate: streamCreditBitrate(client))) { continue }
                 send(data, to: client)
             }
             else { client.connection.send(content: data, completion: .contentProcessed { _ in }) }
@@ -1550,18 +1553,13 @@ final class StreamServer {
                     let target = quality.sample(offered: client.pacing.awaitingFirst ? 0 : offered,
                                                 withheld: client.withheldThisSecond,
                                                 carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale,
-                                                rttFloor: credit.minimumRTT, now: now)
+                                                rttFloor: credit.minimumRTT, now: now,
+                                                keyframeInFlight: probeKeyframeBlocks(client, credit: credit, now: now), sent: credit.sent)
                     client.awayVideo = quality
                     if let target {
                         credit.resetThroughputEstimate()
                         onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
-                        if quality.probingUpward {
-                            queue.asyncAfter(deadline: .now() + AwayVideoQuality.upwardProbeDuration) { [weak self, weak client] in
-                                guard let self, let client,
-                                      self.clients[ObjectIdentifier(client.connection)] === client else { return }
-                                self.updateAwayProbe(client, now: Date().timeIntervalSince1970)
-                            }
-                        }
+                        if quality.probingUpward { scheduleAwayProbeCheck(client) }
                     }
                 }
                 credit.acknowledgedThisSecond = 0
@@ -1854,6 +1852,13 @@ final class StreamServer {
                         let confirming = client.credit?.confirmed == false
                         if client.credit?.acknowledge(offset, now: now) == true {
                             if confirming { self.scheduleMeasuredIdleCatalog(for: client) }
+                            if client.awayVideo != nil, let credit = client.credit {
+                                client.awayVideo?.observeAcked(credit.justAcked, now: now)
+                                // A trial's verdict and an armed trial's start follow the acknowledgements,
+                                // not the one-second sample.
+                                self.updateAwayProbe(client, now: now)
+                                self.startArmedAwayProbe(client, now: now)
+                            }
                             self.drainCreditFrames(for: client, now: now)
                             if !client.backgroundPaused, !self.lockGate.locked,
                                self.requestRecovery(for: client, backlog: self.backlog(of: client, now: now), now: now) {
@@ -2166,7 +2171,7 @@ final class StreamServer {
     private func audioFitsCredit(_ packets: Data, for client: Client) -> Bool {
         guard let credit = client.credit else { return true }
         return !client.backgroundPaused
-            && credit.fits(packets.count, bitrate: creditBitrate(client), followingKeyframe: true)
+            && credit.fits(packets.count, bitrate: streamCreditBitrate(client), followingKeyframe: true)
     }
 
     /// On `queue`: one sound message to one device, counted as the section above says.
@@ -2219,17 +2224,18 @@ final class StreamServer {
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
             if let limit = client.awayVideo?.probeFlightLimit, credit.pending + packetBytes > limit {
-                // No indivisible-frame allowance on a trial. Old unsent frames would
-                // refill the ordinary window immediately after rollback.
-                if packetBytes > limit || now - frame.queuedAt >= 0.08 {
-                    updateAwayProbe(client, now: now, creditBlocked: true)
-                }
-                return
+                // No indivisible-frame allowance during a pulse. A frame held at its flight limit
+                // means the link did not take the pulse: the trial fails, and the frame goes on
+                // within the ordinary window.
+                guard packetBytes > limit || now - frame.queuedAt >= 0.08 else { return }
+                updateAwayProbe(client, now: now, creditBlocked: true)
+                if client.awayVideo?.probeFlightLimit != nil { return }
+                continue
             }
             let isDelta = frame.format == nil
             let startBeforeConfirmation = !client.firstPictureQueued
                 && (!client.route.isAway || client.compactProbe?.path == .standard)
-            let bitrate = creditBitrate(client)
+            let bitrate = streamCreditBitrate(client)
             let emptyVideo = credit.video.oldest == nil && (credit.confirmed || startBeforeConfirmation)
             let separateKeyframe = frame.format != nil && credit.canSendKeyframe(packetBytes, bitrate: bitrate, now: now)
             let indivisible = frame.format != nil && emptyVideo
@@ -2250,16 +2256,58 @@ final class StreamServer {
 
     private func creditBitrate(_ client: Client) -> Int {
         // A short startup allowance also covers the control and catalog traffic at Compact.
-        max(650_000, client.awayVideo?.target.bitrate ?? 15_000_000)
+        max(650_000, client.awayVideo?.stableBitrate ?? 15_000_000)
+    }
+
+    /// The window for what streams (frames, sound, ticks): an upward trial's pulse rate while it runs.
+    /// Anything else keeps `creditBitrate`, so a pulse never lets queued catalog bytes out with it.
+    private func streamCreditBitrate(_ client: Client) -> Int {
+        max(650_000, client.awayVideo?.windowBitrate ?? 15_000_000)
     }
 
     private func updateAwayProbe(_ client: Client, now: TimeInterval, creditBlocked: Bool = false) {
         guard client.awayVideo?.probingUpward == true, let credit = client.credit else { return }
-        if let outcome = client.awayVideo?.observeProbe(now: now, queuedFor: credit.video.oldest.map { now - $0 } ?? 0,
-                                                        acknowledged: credit.acknowledged,
-                                                        interrupted: creditBlocked || client.backgroundPaused || client.revoked || lockGate.locked) {
-            if !outcome.accepted, !client.waitingFrames.isEmpty { requireFreshPicture(client) }
-            onAwayVideoTargets?(client.connection, client.awayVideoScope, outcome.target)
+        let step = client.awayVideo?.observeProbe(now: now, sent: credit.sent, acknowledged: credit.acknowledged,
+                                                  interrupted: client.backgroundPaused || client.revoked || lockGate.locked,
+                                                  creditBlocked: creditBlocked)
+        applyAwayProbe(step, to: client)
+    }
+
+    /// An armed long-path trial starts at the first acknowledgement with no keyframe in flight.
+    private func startArmedAwayProbe(_ client: Client, now: TimeInterval) {
+        guard client.awayVideo?.armed == true, let credit = client.credit, credit.confirmed,
+              !client.backgroundPaused, !client.revoked, !lockGate.locked,
+              let target = client.awayVideo?.startProbe(now: now, sent: credit.sent,
+                                                        keyframeInFlight: probeKeyframeBlocks(client, credit: credit, now: now))
+        else { return }
+        client.credit?.resetThroughputEstimate()
+        onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
+        scheduleAwayProbeCheck(client)
+    }
+
+    /// A keyframe in flight, or the encoder's next periodic one due within the pulse or its drain.
+    private func probeKeyframeBlocks(_ client: Client, credit: ViewerCredit, now: TimeInterval) -> Bool {
+        AwayVideoQuality.keyframeBlocksProbe(inFlight: credit.acknowledged < client.videoKeyframeEnd,
+                                             sinceKeyframe: client.videoKeyframeAt.map { now - $0 })
+    }
+
+    private func applyAwayProbe(_ step: AwayVideoQuality.ProbeStep?, to client: Client) {
+        guard let step else { return }
+        // The pulse's bytes leave no congestion estimate or count behind them (the drain cooldown is
+        // AwayVideoQuality's). A failed pulse's waiting frames are sent within the ordinary window.
+        if step.result != nil { client.credit?.resetThroughputEstimate() }
+        if let target = step.target { onAwayVideoTargets?(client.connection, client.awayVideoScope, target) }
+        if client.awayVideo?.probingUpward == true { scheduleAwayProbeCheck(client) }
+    }
+
+    /// The trial's next deadline (the pulse's end, then the verdict's), when no frame or
+    /// acknowledgement comes first.
+    private func scheduleAwayProbeCheck(_ client: Client) {
+        guard let deadline = client.awayVideo?.probeDeadline else { return }
+        let delay = max(0, deadline - Date().timeIntervalSince1970) + 0.005
+        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak client] in
+            guard let self, let client, self.clients[ObjectIdentifier(client.connection)] === client else { return }
+            self.updateAwayProbe(client, now: Date().timeIntervalSince1970)
         }
     }
 
@@ -2301,6 +2349,11 @@ final class StreamServer {
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
                       picture: LockPolicy.Picture?, generation: UUID?) -> Bool {
         updateAwayProbe(client, now: now)
+        if let credit = client.credit, client.awayVideo?.probingUpward == true {
+            let step = client.awayVideo?.recordProbeFrame(bytes: data.count, keyframe: message.isKeyframe,
+                                                          at: message.timestamp, now: now, sent: credit.sent)
+            applyAwayProbe(step, to: client)
+        }
         guard !exceedsPacingLimits(client, now: now) else { return false }
         let queue = backlog(of: client, now: now)
         if let credit = client.credit {
@@ -2518,6 +2571,7 @@ final class StreamServer {
         let remote = client.route.isRemote
         guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
         client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil)
+        if isFrame, isKeyframe, let credit = client.credit { client.videoKeyframeEnd = credit.sent; client.videoKeyframeAt = now }
         client.inflight += 1
         client.lastSentAt = now
         client.pendingBytes += data.count

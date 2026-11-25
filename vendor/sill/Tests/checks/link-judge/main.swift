@@ -11,7 +11,8 @@
 // report once more when the rate is first measured, once a spell; the suggestion at 60 and 120 fps,
 // Low when none fits, one step down without a measure, Standard only with Low from Retina, the same
 // bitrate at Standard below Low, nothing at Low · Standard, never higher; the host's lines. Then a
-// model of the rules against 20,000 random runs. (The rule that frames before a device's first
+// model of the rules against 20,000 random runs; the away ladder's long-path upward trial on a simulated
+// 560 ms link (LongPath, below). (The rule that frames before a device's first
 // keyframe do not count is StreamServer's, not the judge's: the pacing harness's slowkfB case, H11,
 // fails without it.)
 import Foundation
@@ -304,53 +305,229 @@ var queued = AwayVideoQuality(ceiling: ceiling, compact: true)
 for _ in 0..<8 { _ = queued.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.4, rtt: 0.3) }
 check(queued.target.bitrate == CompactQuality.bitrate, "high RTT cannot relax the age limit for an upstep")
 
-func startLongPathProbe() -> AwayVideoQuality {
+// The long path's trial (RTT floor 560 ms): a simulated link with its rate, the propagation and jitter of
+// bottleneck.py (order kept downstream, ±J/2 each way), one frame per 1/fps at the encoder's target, every
+// frame acknowledged when it has crossed and its acknowledgement has come back.
+struct Lcg { var x: UInt64; mutating func unit() -> Double { x = x &* 6364136223846793005 &+ 1442695040888963407; return Double(x >> 11) / Double(1 << 53) } }
+struct LongPath {
     var quality = AwayVideoQuality(ceiling: ceiling, compact: true)
-    for t in 1...8 {
-        _ = quality.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.58,
-                           rtt: 0.61, rttFloor: 0.56, now: Double(t))
+    var link: Double                     // bits per second
+    var jitter = 0.0                     // ±jitter/2 each way
+    var rng = Lcg(x: 1)
+    var offeredShare = 1.0               // what the encoder makes of its target (VBR)
+    var now = 0.0
+    var sent: UInt64 = 0
+    var acknowledged: UInt64 = 0
+    var linkFree = 0.0
+    var lastArrival = 0.0
+    var acks: [(due: Double, at: Double, end: UInt64)] = []
+    var lastAckDue = 0.0
+    var steps: [AwayVideoQuality.ProbeStep] = []
+    var targets: [(t: Double, target: AwayVideoQuality.Target)] = []
+    var worstDelay = 0.0
+    var trialsStarted = 0
+    var interruptAt: Double?
+    var creditBlockAt: Double?
+    var keyframeAt: Double?
+    var pressureFrom: Double?            // ordinary pressure (a crowded second) from this time on
+    var collapseFrom: Double?            // a live collapse from this time on
+    init(link: Double, jitter: Double = 0, seed: UInt64 = 1) { self.link = link; self.jitter = jitter; rng = Lcg(x: seed) }
+
+    mutating func record(_ step: AwayVideoQuality.ProbeStep?) {
+        guard let step else { return }
+        steps.append(step)
+        if let target = step.target { targets.append((now, target)) }
     }
-    return quality
+
+    mutating func run(until end: Double) {
+        let tick = 0.005
+        var nextFrame = now
+        var nextSecond = (now + 1).rounded(.down)
+        while now < end {
+            now += tick
+            while let ack = acks.first, ack.due <= now {
+                acks.removeFirst()
+                acknowledged = ack.end
+                worstDelay = max(worstDelay, ack.due - ack.at)
+                quality.observeAcked([(at: ack.at, end: ack.end)], now: ack.due)
+                record(quality.observeProbe(now: now, sent: sent, acknowledged: acknowledged, interrupted: false))
+            }
+            if let t = interruptAt, now >= t, quality.probingUpward {
+                interruptAt = nil
+                record(quality.observeProbe(now: now, sent: sent, acknowledged: acknowledged, interrupted: true))
+            }
+            if let t = creditBlockAt, now >= t, quality.probingUpward {
+                creditBlockAt = nil
+                record(quality.observeProbe(now: now, sent: sent, acknowledged: acknowledged, interrupted: false,
+                                            creditBlocked: true))
+            }
+            if now >= nextFrame {
+                let fps = Double(quality.target.fps)
+                nextFrame += 1 / fps
+                let key = keyframeAt.map { now >= $0 } ?? false
+                if key { keyframeAt = nil }
+                let bytes = key ? 50_000 : Int(Double(quality.target.bitrate) / 8 / fps * offeredShare)
+                if quality.probingUpward {
+                    record(quality.recordProbeFrame(bytes: bytes, keyframe: key, at: now, now: now, sent: sent))
+                }
+                sent += UInt64(bytes)
+                linkFree = max(linkFree, now) + Double(bytes) * 8 / link
+                lastArrival = max(lastArrival, linkFree + 0.28 + (rng.unit() - 0.5) * jitter)
+                lastAckDue = max(lastAckDue, lastArrival + 0.28 + (rng.unit() - 0.5) * jitter)
+                acks.append((lastAckDue, now, sent))
+            }
+            if quality.probingUpward {
+                record(quality.observeProbe(now: now, sent: sent, acknowledged: acknowledged, interrupted: false))
+            }
+            if now >= nextSecond {
+                nextSecond += 1
+                let wasProbing = quality.probingUpward
+                let fps = quality.target.fps
+                let pressure = pressureFrom.map { now >= $0 } ?? false
+                let collapse = collapseFrom.map { now >= $0 } ?? false
+                let carried = collapse ? quality.target.bitrate / 5 : min(quality.target.bitrate, Int(link))
+                let target = quality.sample(offered: fps, withheld: collapse ? fps * 3 / 4 : (pressure ? fps / 2 : 0),
+                                            carried: carried, queuedFor: pressure || collapse ? 1.2 : 0.58, rtt: 0.61,
+                                            staleDelivery: collapse, rttFloor: 0.56, now: now, sent: sent)
+                if let target { targets.append((now, target)) }
+                if !wasProbing, quality.probingUpward { trialsStarted += 1 }
+            }
+        }
+    }
+    var results: [AwayVideoQuality.ProbeResult] { steps.compactMap(\.result) }
 }
 
-var successful = startLongPathProbe()
-check(successful.probingUpward && successful.target.bitrate > 650_000 && successful.target.fps == 15,
-      "a long path trials the next bitrate without changing capture")
-_ = successful.observeProbe(now: 9, queuedFor: 0.58, acknowledged: 20_000, interrupted: false)
-let promoted = successful.observeProbe(now: 9.66, queuedFor: 0.58, acknowledged: 80_000,
-                                       interrupted: false)
-check(promoted?.target.bitrate == 650_000 && promoted?.target.fps == 24 && !successful.probingUpward,
-      "next rung commits only once delivery proves it can keep up")
+// A fast link: every trial is accepted, one rung at a time, each after its pulse is acknowledged.
+var fastPath = LongPath(link: 20_000_000)
+fastPath.run(until: 8.2)
+check(fastPath.quality.probingUpward && fastPath.quality.target == .init(bitrate: 812_500, fps: 15, scale: 1),
+      "a long path pulses the next rung plus a quarter at the current capture: \(fastPath.quality.target.bitrate)")
+eq(fastPath.quality.probeFlightLimit, 72_109, "the pulse's flight limit is its rate over the floor and 150 ms")
+fastPath.run(until: 9.5)
+eq(fastPath.results, [.accepted], "a link that carries the pulse accepts it")
+check(fastPath.quality.target == .init(bitrate: 650_000, fps: 24, scale: 1) && fastPath.quality.upwardWait == 8,
+      "an accepted trial commits the next rung with its own capture, and the wait stays 8 s")
+fastPath.run(until: 40)
+eq(fastPath.quality.target.bitrate, 5_000_000, "a 20 Mbit/s path climbs a rung per trial (0.65, 1.25, 2.5, 5)")
 
-var congestedProbe = startLongPathProbe()
-let rollback = congestedProbe.observeProbe(now: 8.8, queuedFor: 0.81, acknowledged: 20_000,
-                                           interrupted: false)
-check(rollback?.target.bitrate == 250_000 && !congestedProbe.probingUpward,
-      "first over-age sample rolls back immediately")
-for t in 9...23 {
-    _ = congestedProbe.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.58,
-                              rtt: 0.61, rttFloor: 0.56, now: Double(t))
-}
-check(!congestedProbe.probingUpward, "failed probe backs off to sixteen clean seconds")
+// A 2 Mbit/s link from 1.25: the 3.125 Mbit/s pulse queues; the trial fails, the rung stays, the wait doubles.
+var slowPath = LongPath(link: 2_000_000)
+slowPath.run(until: 24.9)
+eq(slowPath.quality.target.bitrate, 1_250_000, "a 2 Mbit/s path climbs to 1.25 Mbit/s")
+let slowResults = slowPath.results.count
+slowPath.worstDelay = 0
+slowPath.run(until: 27)
+eq(Array(slowPath.results.dropFirst(slowResults)), [.congested], "a 2 Mbit/s link fails the 2.5 Mbit/s trial")
+eq(slowPath.quality.probeFlightLimit, nil, "no flight limit once the trial is decided")
+check(slowPath.quality.target.bitrate == 1_250_000 && slowPath.quality.upwardWait == 16,
+      "a failed trial keeps the stable rung and doubles the wait to 16 s")
+check(slowPath.worstDelay < 0.56 + 0.30, "a failed pulse adds under 300 ms to the oldest frame: \(slowPath.worstDelay)")
+let slowStepBack = slowPath.targets.last { $0.target.bitrate == 1_250_000 }.map { $0.t }
+check(slowStepBack.map { $0 - 25 < 2 } ?? false, "the encoder is back at the stable rung within 2 s of the pulse")
 
-var boundedProbe = successful
-for t in 10...17 {
-    _ = boundedProbe.sample(offered: 24, withheld: 0, carried: 650_000, queuedFor: 0.58,
-                            rtt: 0.61, rttFloor: 0.56, now: Double(t))
+// A link exactly at the next rung fails: committing it would queue without bound.
+var atRung = LongPath(link: 650_000)
+atRung.run(until: 10)
+eq(atRung.results, [.congested], "a link no faster than the next rung fails the trial")
+eq(atRung.quality.target.bitrate, 250_000, "and the stable rung holds")
+
+// The ceiling clamps the pulse.
+var lowCeiling = LongPath(link: 20_000_000)
+lowCeiling.quality = AwayVideoQuality(ceiling: .init(bitrate: 1_000_000, fps: 30, scale: 1), compact: true)
+lowCeiling.run(until: 16.2)
+check(lowCeiling.quality.probingUpward && lowCeiling.quality.target.bitrate == 1_000_000,
+      "the pulse never exceeds the viewer's ceiling: \(lowCeiling.quality.target.bitrate)")
+
+// The verdict's deadline: a pulse whose frames are not acknowledged within the floor and 500 ms failed.
+var silent = LongPath(link: 20_000_000)
+silent.run(until: 8.3)
+silent.acks.removeAll()
+silent.link = 1          // nothing more crosses
+silent.run(until: 8.45 + 0.56 + 0.5 - 0.05)
+eq(silent.results, [], "no verdict before the deadline")
+silent.run(until: 8.45 + 0.56 + 0.5 + 0.05)
+eq(silent.results, [.congested], "the deadline without the pulse's acknowledgement fails the trial")
+
+// VBR: an encoder that makes half its target did not test the rung: inconclusive, no doubling.
+var vbr = LongPath(link: 20_000_000)
+vbr.run(until: 7.9)
+vbr.offeredShare = 0.5
+vbr.run(until: 9.5)
+eq(vbr.results, [.inconclusive], "a pulse offered at half the next rung is inconclusive")
+check(vbr.quality.target.bitrate == 250_000 && vbr.quality.upwardWait == 8,
+      "an inconclusive trial keeps the stable rung and does not double the wait")
+
+// A lock or background pause during the pulse: inconclusive, back to the stable rung at once.
+var locked = LongPath(link: 20_000_000)
+locked.interruptAt = 8.2
+locked.run(until: 9.5)
+eq(locked.results, [.inconclusive], "an interrupted trial is inconclusive")
+check(locked.targets.contains { $0.target.bitrate == 250_000 && $0.t < 8.25 } && locked.quality.upwardWait == 8,
+      "an interrupted trial returns the stable rung at once and does not double the wait")
+
+// The flight limit holding a pulse frame: congested at once.
+var blocked = LongPath(link: 20_000_000)
+blocked.creditBlockAt = 8.15
+blocked.run(until: 9.5)
+eq(blocked.results, [.congested], "a pulse frame held at the flight limit fails the trial")
+check(blocked.targets.contains { $0.target.bitrate == 250_000 && $0.t < 8.2 }, "and the stable rung returns at once")
+
+// A keyframe during the pulse ends it; with too little of the pulse measured, the trial is retried.
+var keyed = LongPath(link: 20_000_000)
+keyed.keyframeAt = 8.1
+keyed.run(until: 8.15)
+check(keyed.quality.probingUpward && keyed.quality.target.bitrate == 250_000, "a keyframe ends the pulse at once")
+keyed.run(until: 9.0)
+eq(keyed.results, [.inconclusive], "a pulse cut short by a keyframe is inconclusive")
+check(keyed.quality.armed || keyed.quality.probingUpward, "and the trial is armed again")
+keyed.run(until: 10.5)
+eq(keyed.results, [.inconclusive, .accepted], "the retried trial decides")
+
+// No downstep from ordinary pressure while a failed pulse's queue drains; a live collapse still steps down.
+var drain = LongPath(link: 650_000)
+drain.pressureFrom = 9.2
+drain.run(until: 11.3)
+eq(drain.results, [.congested], "the trial at the link's rate failed")
+check(!drain.targets.contains { $0.t > 9 && $0.target.bitrate < 250_000 } && drain.quality.target.bitrate == 250_000,
+      "no downstep below the stable rung during the drain cooldown")
+var drain2 = LongPath(link: 2_000_000)
+drain2.run(until: 26.1)
+eq(drain2.results.last, .congested, "the 2.5 Mbit/s trial on 2 Mbit/s failed")
+drain2.pressureFrom = 26.2
+drain2.run(until: 28.4)
+check(drain2.quality.target.bitrate == 1_250_000, "ordinary pressure within 2.5 s of a verdict leaves 1.25 Mbit/s")
+var drain3 = LongPath(link: 2_000_000)
+drain3.run(until: 26.1)
+drain3.collapseFrom = 26.5
+drain3.run(until: 27.1)
+check(drain3.quality.target.bitrate < 1_250_000, "a live collapse steps down even in the cooldown")
+
+// Jitter: ±60 ms (±30 ms each way) neither fails a link that carries the pulse nor passes one at the rung.
+var falseFails = 0, falsePasses = 0
+for seed in 1...100 as ClosedRange<UInt64> {
+    var fast = LongPath(link: 20_000_000, jitter: 0.06, seed: seed)
+    fast.run(until: 9.6)
+    if fast.results != [.accepted] { falseFails += 1 }
+    var flat = LongPath(link: 650_000, jitter: 0.06, seed: seed)
+    flat.run(until: 9.6)
+    if flat.results != [.congested] { falsePasses += 1 }
 }
-_ = boundedProbe.observeProbe(now: 18, queuedFor: 0.58, acknowledged: 80_000, interrupted: false)
-_ = boundedProbe.observeProbe(now: 18.66, queuedFor: 0.58, acknowledged: 200_000, interrupted: false)
-for t in 19...26 {
-    _ = boundedProbe.sample(offered: 30, withheld: 0, carried: 1_250_000, queuedFor: 0.58,
-                            rtt: 0.61, rttFloor: 0.56, now: Double(t))
+eq(falseFails, 0, "under ±60 ms jitter a link that carries the pulse never fails it (100 seeds)")
+eq(falsePasses, 0, "under ±60 ms jitter a link at the next rung never passes (100 seeds)")
+
+// Below the 360 ms floor there is no trial: the ladder steps up directly, as before.
+var shortPath = AwayVideoQuality(ceiling: ceiling, compact: true)
+var direct: AwayVideoQuality.Target?
+for t in 1...8 {
+    direct = shortPath.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.3, rtt: 0.31, rttFloor: 0.3, now: Double(t))
 }
-if let window = boundedProbe.probeFlightLimit {
-    let saturatedFlight = 140_000   // 2 Mbit/s * 560 ms
-    check(window == 185_156 && window - saturatedFlight <= 46_000,
-          "2.81 Mbit/s trial caps excess flight at 46 kB on a 2 Mbit/s, 560 ms path")
-} else {
-    check(false, "the third long-path trial has a flight cap")
-}
+check(direct?.bitrate == 650_000 && !shortPath.probingUpward, "a 300 ms floor steps up without a trial")
+
+// The encoder's periodic keyframe: a pulse waits for one in flight, and for one due within 0.7 s.
+check(AwayVideoQuality.keyframeBlocksProbe(inFlight: true, sinceKeyframe: 1), "a keyframe in flight blocks a pulse")
+check(!AwayVideoQuality.keyframeBlocksProbe(inFlight: false, sinceKeyframe: 2), "2 s after a keyframe a pulse may start")
+check(AwayVideoQuality.keyframeBlocksProbe(inFlight: false, sinceKeyframe: 3.5), "0.5 s before the next keyframe it may not")
+check(!AwayVideoQuality.keyframeBlocksProbe(inFlight: false, sinceKeyframe: 6), "an overdue keyframe (still content) blocks nothing")
 
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

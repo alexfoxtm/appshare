@@ -33,6 +33,21 @@ MUTANTS = [
     ("LJ24 only the bitrate compared", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new != old", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new?.bitrate != old?.bitrate"),
     ("LJ25 a stop keeps the judgement", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new != old", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new != nil && new != old"),
     ("LJ26 the resolution ignored", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new != old", "static func judgedAfresh(from old: Quality?, to new: Quality?) -> Bool {\n        new?.bitrate != old?.bitrate || new?.fps != old?.fps"),
+    # The long path's upward trial (mobile-net round 2, item A). Each restores a rule of the trial before it.
+    ("LJ27 the pulse at the next rung, no headroom", "static let pulseHeadroom = 0.25", "static let pulseHeadroom = 0.0"),
+    ("LJ28 the pulse's flight within the old 2 x RTT window", "return max(64 * 1024, Int(Double(trial.pulse.bitrate) / 8 * (trial.floor + 0.15)))", "return max(64 * 1024, Int(Double(trial.pulse.bitrate) / 8 * 0.6 * 2))"),
+    ("LJ29 an inconclusive trial doubles the wait", "        case .inconclusive:\n            target = trial.stable\n", "        case .inconclusive:\n            target = trial.stable\n            upwardWait = min(60, upwardWait * 2)\n"),
+    ("LJ30 promoted without 90 % of the next rung offered", "Double(trial.offered) * 8 >= 0.9 * Double(trial.next.bitrate) * measured", "true"),
+    ("LJ31 no drain cooldown", "cooldownUntil = now + Self.drainCooldown", "cooldownUntil = now"),
+    ("LJ32 no verdict deadline", "            guard now - end >= trial.floor + Self.verdictSlack else { return nil }\n            return finish(.congested, now: now)", "            return nil"),
+    ("LJ33 an interrupted trial counted as congested", "if interrupted { return finish(.inconclusive, now: now) }", "if interrupted { return finish(.congested, now: now) }"),
+    ("LJ34 the pulse above the ceiling", "let bitrate = min(ceiling.bitrate, next.bitrate + Int(Double(next.bitrate) * Self.pulseHeadroom))", "let bitrate = next.bitrate + Int(Double(next.bitrate) * Self.pulseHeadroom)"),
+    ("LJ35 a pulse frame held at the flight limit ignored", "        if creditBlocked, trial.pulseEnd == nil { return finish(.congested, now: now) }\n", ""),
+    ("LJ36 a keyframe left inside the pulse", "        if keyframe {\n            probe?.keyframe = true", "        if false {\n            probe?.keyframe = true"),
+    ("LJ37 the latest delay, not the least", "least = window.map(\\.delay).min()", "least = window.map(\\.delay).last"),
+    ("LJ38 an overdue keyframe still blocks", "$0 > keyframeRoom && $0 < keyframeInterval + 0.5", "$0 > keyframeRoom"),
+    ("LJ39 a keyframe due within the pulse ignored", "static let keyframeRoom: TimeInterval = keyframeInterval - 0.7", "static let keyframeRoom: TimeInterval = keyframeInterval"),
+    ("LJ40 a trial below the 360 ms floor", "let needsProbe = rttFloor >= 0.36", "let needsProbe = rttFloor >= 0.25"),
 ]
 caught = 0
 for name, old, new in MUTANTS:
