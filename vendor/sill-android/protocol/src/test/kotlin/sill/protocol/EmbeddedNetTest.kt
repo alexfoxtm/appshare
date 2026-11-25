@@ -414,12 +414,14 @@ class EmbeddedNetTest {
             (1..10).map { AppShareRoute.reconnectDelay(it, 0.0) })
         assertEquals(12_000L, AppShareRoute.reconnectDelay(11, -1.0))
         assertEquals(18_000L, AppShareRoute.reconnectDelay(100, 1.0))
+        assertEquals(800L, AppShareRoute.reconnectDelay(1, -10.0))
     }
 
     @Test fun directDialShortensOnlyForTheSavedOnlineEmbeddedPeer() {
         val peers = listOf(NetPeer("paired", "Known Mac", true), NetPeer("other", "Known Mac", true))
         val running = AccountSnapshot("running", null, null, null, peers, null, false)
         assertEquals(2_000, AppShareRoute.directDialTimeout("paired", running))
+        assertEquals(4_000, AppShareRoute.directDialTimeout("paired", running, nearby = true))
         assertEquals(Tls.DIAL_TIMEOUT_MS, AppShareRoute.directDialTimeout("paired", running.copy(peers = peers.drop(1))))
         assertEquals(Tls.DIAL_TIMEOUT_MS, AppShareRoute.directDialTimeout("paired", running.copy(remoteRevoked = true)))
     }

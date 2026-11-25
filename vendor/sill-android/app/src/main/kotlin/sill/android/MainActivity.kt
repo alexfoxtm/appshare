@@ -249,6 +249,7 @@ class MainActivity : Activity() {
             if (hasNearbyPairedMac()) cancelDeferredNetworkStart()
             renderList()
             reconnectIfRegistered()
+            scheduleReconnect()
         }
         buildConnectScreen()
         setContentView(connectRoot)
@@ -359,6 +360,18 @@ class MainActivity : Activity() {
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun nearbyRoute(mac: PairedMac): FoundMac? =
+        if (isOnWifi()) found.firstOrNull { matchPaired(it, listOf(mac)) != null } else null
+
+    private fun localReconnectTarget(c: Connection, first: Boolean): Target? {
+        val mac = c.mac ?: return null
+        nearbyRoute(mac)?.let { return Target(it.host, it.port, mac.fingerprint) }
+        // Discovery may still be restarting. Try the last verified LAN address once on Wi-Fi.
+        if (c.nodeId == null || !first || !isOnWifi()) return null
+        val host = mac.lastHost?.takeIf { NetAddress.allowsDirect(it) } ?: return null
+        return Target(host, mac.lastPort ?: 7455, mac.fingerprint)
     }
 
     private fun hasNearbyPairedMac(): Boolean {
@@ -1880,7 +1893,9 @@ class MainActivity : Activity() {
         val ticket = ++connectionGeneration
         current = c
         setStatus(if (reconnectAttempt > 0) "Reconnecting to ${c.name}…" else "Connecting to ${c.name}…")
-        val timeout = if (networkFallback) AppShareRoute.directDialTimeout(c.mac?.nodeID, netSnap)
+        val nearby = c.mac?.let(::nearbyRoute)
+        val listed = nearby != null && nearby.host == c.target.host && nearby.port == c.target.port
+        val timeout = if (networkFallback) AppShareRoute.directDialTimeout(c.mac?.nodeID, netSnap, listed)
             else Tls.DIAL_TIMEOUT_MS
         val canFallBack = networkFallback && (!retry || timeout < Tls.DIAL_TIMEOUT_MS)
         lateinit var s: Session
@@ -2178,7 +2193,7 @@ class MainActivity : Activity() {
             } else {
                 resumeGraceUntil = 0L
                 c?.let { conn ->
-                    if (conn.nodeId == null) startSession(conn)
+                    if (conn.nodeId == null) startSession(conn, networkFallback = conn.mac != null)
                     else if (!autoHold) {
                         reconnectAttempt = maxOf(1, reconnectAttempt)
                         resumeEmbeddedIfReady()
@@ -2289,7 +2304,7 @@ class MainActivity : Activity() {
         val c = current ?: return
         if (!inForeground || stopped || busy || session != null || userEnded || autoHold || reconnectRunnable != null) return
         if (reconnectAttempt == 0) return
-        if (c.nodeId != null && !embeddedReady(c)) {
+        if (c.nodeId != null && !embeddedReady(c) && localReconnectTarget(c, reconnectAttempt == 1) == null) {
             setStatus("Waiting for ${c.name}…")
             return
         }
@@ -2298,17 +2313,15 @@ class MainActivity : Activity() {
         val r = Runnable {
             reconnectRunnable = null
             if (!inForeground || stopped || busy || session != null || userEnded || autoHold || current !== c) return@Runnable
-            if (c.nodeId != null && !embeddedReady(c)) return@Runnable
             if (c.mac != null && store.pairedMacs().none { it.macID == c.mac.macID && it.fingerprint.contentEquals(c.mac.fingerprint) }) {
                 holdReconnect()
                 return@Runnable
             }
+            val local = localReconnectTarget(c, reconnectAttempt == 1)
+            if (local == null && c.nodeId != null && !embeddedReady(c)) return@Runnable
             reconnectAttempt = minOf(reconnectAttempt + 1, 5)
-            // A Mac whose address changed: the listed row with its tag wins over the old address.
-            val listed = c.mac?.let { m -> found.firstOrNull { f -> matchPaired(f, listOf(m)) != null } }
-            val target = if (c.nodeId != null) c.target
-                else listed?.let { Target(it.host, it.port, c.mac.fingerprint) } ?: c.target
-            startSession(c.copy(target = target), retry = true, networkFallback = c.mac != null)
+            val next = if (local == null) c else c.copy(target = local, nodeId = null)
+            startSession(next, retry = true, networkFallback = c.mac != null)
         }
         reconnectRunnable = r
         main.postDelayed(r, delay)

@@ -41,9 +41,11 @@ object Tls {
      * where the proofs bind both keys, and a door that lets any device in).
      */
     fun connect(host: String, port: Int, identity: DeviceIdentity, alpn: String, pin: ByteArray?,
-                timeoutMs: Int = DIAL_TIMEOUT_MS, shareTimeout: Boolean = false): Connection {
-        val endpoint = directEndpoint(host, port)
-        val raw = Socket()
+                timeoutMs: Int = DIAL_TIMEOUT_MS, shareTimeout: Boolean = false): Connection =
+        connectDirect(directEndpoint(host, port), identity, alpn, pin, timeoutMs, shareTimeout)
+
+    internal fun connectDirect(endpoint: InetSocketAddress, identity: DeviceIdentity, alpn: String, pin: ByteArray?,
+                               timeoutMs: Int, shareTimeout: Boolean, raw: Socket = Socket()): Connection {
         try {
             raw.tcpNoDelay = true
             val started = System.nanoTime()

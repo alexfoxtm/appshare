@@ -175,14 +175,16 @@ object AppShareRoute {
     fun embeddedReady(nodeId: String?, snapshot: AccountSnapshot) =
         nodeId != null && snapshot.state == "running" && snapshot.peers.any { it.online && it.id == nodeId }
 
-    fun directDialTimeout(nodeId: String?, snapshot: AccountSnapshot): Int =
+    fun directDialTimeout(nodeId: String?, snapshot: AccountSnapshot, nearby: Boolean = false): Int =
         if (nodeId != null && EmbeddedIds.isStable(nodeId) && !snapshot.remoteRevoked &&
-            embeddedReady(nodeId, snapshot)) 2_000 else Tls.DIAL_TIMEOUT_MS
+            embeddedReady(nodeId, snapshot)) {
+            if (nearby) 4_000 else 2_000
+        } else Tls.DIAL_TIMEOUT_MS
 
     /** Keep retrying while the caller has a live foreground reconnect intent. */
     fun reconnectDelay(attempt: Int, jitter: Double): Long {
         val delay = if (attempt in 1..4) 1000L shl (attempt - 1) else 15_000L
-        return (delay * (1 + jitter * 0.2)).toLong()
+        return (delay * (1 + jitter.coerceIn(-1.0, 1.0) * 0.2)).toLong()
     }
 
     /**

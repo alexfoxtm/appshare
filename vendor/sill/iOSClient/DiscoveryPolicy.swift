@@ -870,7 +870,7 @@ enum DiscoveryPolicy {
     }
 
     static func retryDelay(_ delay: Double, jitter: Double) -> Double {
-        delay * (1 + jitter * 0.2)
+        delay * (1 + min(1, max(-1, jitter)) * 0.2)
     }
 
     // MARK: Pairing at home (docs/home-pairing-plan.md §7.3–7.5)
