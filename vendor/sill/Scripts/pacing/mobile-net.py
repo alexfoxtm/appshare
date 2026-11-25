@@ -59,8 +59,8 @@ GROUPS = {
           for mode, credit in (("credit", True), ("legacy", False))),
         *(catalog(f"stopped-{profile}", relay, host="--stopped-catalog")
           for profile, relay in (("lan", LAN), ("5g-ok", OK), ("bad", BAD))),
-        catalog("volume-idle", BAD, delay=0, host="--idle-connect --volume-catalog"),
-        catalog("volume-streaming", BAD, host="--volume-catalog"),
+        catalog("volume-idle", OK, delay=0, host="--idle-connect --volume-catalog"),
+        catalog("volume-streaming", OK, host="--volume-catalog"),
     ],
 }
 
