@@ -127,7 +127,8 @@ enum FramePacing {
 /// The encoder is allowed one complete access unit when the wire is otherwise empty.
 struct ViewerCredit {
     static let staleAfter: TimeInterval = 1
-    static let reserve = 4096
+    static let confirmationTimeout: TimeInterval = 3
+    private static let baselineWindow: TimeInterval = 20
 
     let openedAt: TimeInterval
     let away: Bool
@@ -135,12 +136,13 @@ struct ViewerCredit {
     private(set) var acknowledged: UInt64 = 0
     private(set) var rtt: TimeInterval = 0.15
     private(set) var confirmed = false
-    private var offeredRTT: TimeInterval = 0.15
+    private var rttSamples: [(second: TimeInterval, rtt: TimeInterval)] = []
     var acknowledgedThisSecond = 0
     var measuredBitrate: Int?
-    private var congestedSeconds = 0
+    var congestedSeconds = 0
     private var priorCarried = 0
-    private(set) var minimumRTT = Double.infinity
+    var minimumRTT: TimeInterval { rttSamples.map(\.rtt).min() ?? 0.15 }
+    private var indivisibleKeyframe: (start: UInt64, end: UInt64, progressAt: TimeInterval)?
     var video = FramePacing.FrameTimes()
     var videoEnds: [UInt64] = []
 
@@ -152,7 +154,7 @@ struct ViewerCredit {
     var pending: Int { Int(sent - acknowledged) }
 
     func budget(bitrate: Int) -> Int {
-        let jitterFloor = away ? min(0.16, offeredRTT * 1.75 + 0.025) : 0.035
+        let jitterFloor = away ? min(0.16, minimumRTT * 1.75 + 0.025) : 0.035
         let feedbackDelay = min(max(rtt + 0.025, jitterFloor, 0.035), 0.6)
         let bytes = Double(min(bitrate, measuredBitrate ?? bitrate)) / 8 * feedbackDelay * 2
         return min(1 << 20, max(8192, Int(bytes)))
@@ -162,7 +164,19 @@ struct ViewerCredit {
         confirmed && (pending == 0 || pending + bytes <= budget(bitrate: bitrate))
     }
 
-    mutating func handed(_ bytes: Int, frameAt: TimeInterval? = nil) {
+    func advancingKeyframe(now: TimeInterval) -> Bool {
+        indivisibleKeyframe.map { now - $0.progressAt <= Self.staleAfter } ?? false
+    }
+
+    func staleVideo(now: TimeInterval) -> Bool {
+        guard let oldest = video.oldest, now - oldest > Self.staleAfter else { return false }
+        return !advancingKeyframe(now: now)
+    }
+
+    mutating func handed(_ bytes: Int, frameAt: TimeInterval? = nil, indivisibleAt: TimeInterval? = nil) {
+        if let indivisibleAt {
+            indivisibleKeyframe = (sent, sent + UInt64(bytes), indivisibleAt)
+        }
         sent += UInt64(bytes)
         if let frameAt {
             video.append(frameAt)
@@ -170,13 +184,22 @@ struct ViewerCredit {
         }
     }
 
-    mutating func observeRTT(milliseconds: Int) {
+    private mutating func recordRTT(_ rtt: TimeInterval, now: TimeInterval) {
+        let second = now.rounded(.down)
+        rttSamples.removeAll { $0.second <= second - Self.baselineWindow || $0.second > second }
+        if let last = rttSamples.indices.last, rttSamples[last].second == second {
+            rttSamples[last].rtt = min(rttSamples[last].rtt, rtt)
+        } else {
+            rttSamples.append((second, rtt))
+        }
+    }
+
+    mutating func observeRTT(milliseconds: Int, now: TimeInterval) {
         guard confirmed, (1...1000).contains(milliseconds) else { return }
-        // Allow for radio jitter and the acknowledgement interval without using
-        // a p95 measured behind an already congested send queue as the baseline.
         let sample = Double(milliseconds) / 1000
-        minimumRTT = min(minimumRTT, sample)
-        let limited = min(sample, offeredRTT * 2 + 0.035)
+        recordRTT(sample, now: now)
+        // Don't size the send window to a transient queue behind a single pong.
+        let limited = min(sample, minimumRTT * 2 + 0.035)
         rtt = rtt * 0.75 + limited * 0.25
     }
 
@@ -196,14 +219,17 @@ struct ViewerCredit {
         guard offset >= acknowledged, offset <= sent else { return false }
         if !confirmed {
             rtt = max(0.001, now - openedAt)
-            minimumRTT = rtt
-            offeredRTT = rtt
+            recordRTT(rtt, now: now)
             confirmed = true
         } else {
             guard offset > acknowledged else { return false }
         }
         acknowledgedThisSecond += Int(offset - acknowledged)
         acknowledged = offset
+        if let frame = indivisibleKeyframe, offset > frame.start {
+            if offset >= frame.end { indivisibleKeyframe = nil }
+            else { indivisibleKeyframe?.progressAt = now }
+        }
         let frames = videoEnds.prefix { $0 <= offset }.count
         for _ in 0..<frames { video.removeOldest() }
         videoEnds.removeFirst(frames)

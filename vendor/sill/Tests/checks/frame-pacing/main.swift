@@ -78,4 +78,36 @@ check(credit.acknowledge(UInt64(window / 2), now: 101.55) && credit.video.oldest
 check(credit.acknowledge(UInt64(window), now: 101.6) && credit.video.oldest == nil
       && credit.fits(window + 1, bitrate: 1_000_000), "a drained wire permits one indivisible access unit")
 
+// The replacement socket probes through macInfo. Legacy messages ahead of the offer
+// are outside the window. Both buffered and live bytes after it count on this socket.
+var replacement = ViewerCredit(now: 200, away: false)
+var reader = ViewerCreditReader(hostTime: 200, now: 500)
+let offerAck = reader.acknowledgement(now: 500, force: true)!
+check(replacement.acknowledge(offerAck.readBigEndian(UInt64.self, at: 0), now: 200.01),
+      "replaying the move offer confirms credit on the new socket")
+for (kind, payloadBytes) in [(StreamMessageKind.windowList, 5_000), (.hostSettings, 400), (.macInfo, 900)] {
+    let bytes = StreamMessage(kind: kind, timestamp: 200, isKeyframe: false, payload: Data(count: payloadBytes)).serialized()
+    replacement.handed(bytes.count)
+    reader.receivedBufferedMessage(payloadBytes: payloadBytes)
+}
+let replayAck = reader.acknowledgement(now: 500, force: true)!
+check(replacement.acknowledge(replayAck.readBigEndian(UInt64.self, at: 0), now: 200.02)
+      && replacement.pending == 0, "buffer replay acknowledges the exact cumulative offset")
+replacement.handed(80_014, frameAt: 200.03, indivisibleAt: 200.15)
+reader.receivedBytes(20_000)
+let partial = reader.acknowledgement(now: 500.8)!
+check(replacement.acknowledge(partial.readBigEndian(UInt64.self, at: 0), now: 200.8)
+      && !replacement.staleVideo(now: 201.5) && replacement.staleVideo(now: 201.81),
+      "only advancing bytes in the indivisible frame defer stale video recovery")
+reader.receivedBytes(60_014)
+let liveAck = reader.acknowledgement(now: 502, force: true)!
+check(replacement.acknowledge(liveAck.readBigEndian(UInt64.self, at: 0), now: 202)
+      && replacement.pending == 0 && replacement.video.oldest == nil,
+      "live credit continues from the buffered offset")
+
+var changedRTT = ViewerCredit(now: 0, away: true)
+_ = changedRTT.acknowledge(0, now: 0.02)
+for second in 1...28 { changedRTT.observeRTT(milliseconds: 180, now: Double(second)) }
+check(changedRTT.minimumRTT == 0.18 && changedRTT.rtt > 0.16, "RTT baseline learns a persistent path change")
+
 print("\(passed) frame-pacing checks passed")

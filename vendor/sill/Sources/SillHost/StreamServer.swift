@@ -58,6 +58,7 @@ final class StreamServer {
         let bytes: Data
         let format: Data?
         let queuedAt: TimeInterval
+        let encodedAt: TimeInterval
         let picture: LockPolicy.Picture?
         let generation: UUID?
     }
@@ -72,6 +73,7 @@ final class StreamServer {
         var firstPictureQueued = false
         var deferredCatalog: [(StreamMessageKind, Data)]?
         var credit: ViewerCredit?
+        var stampsCreditPongs = false
         var waitingFrames: [CreditFrame] = []
         var awayVideo: AwayVideoQuality?
         var awayVideoScope: UUID?
@@ -1192,6 +1194,7 @@ final class StreamServer {
         return queue.sync {
             guard let client = clients[ObjectIdentifier(connection)], !client.revoked, !client.evicted,
                   let probe = client.compactProbe else { return nil }
+            if probe.path == .standard { return .standard }
             if let credit = client.credit, credit.confirmed {
                 if credit.minimumRTT < 0.20 { return .standard }
                 let elapsed = Date().timeIntervalSince1970 - credit.openedAt
@@ -1432,10 +1435,11 @@ final class StreamServer {
             client.compactProbeUntil = ProcessInfo.processInfo.systemUptime + 3.5
         }
         let c = client.connection
-        if hello.viewerCredit == 1, client.route.pairedName != nil {
+        if hello.viewerCredit == 1, client.route.pairedName != nil, !client.stampsCreditPongs {
             let now = Date().timeIntervalSince1970
             let offer = StreamMessage(kind: .viewerCredit, timestamp: now, isKeyframe: false, payload: Data())
             send(offer.serialized(), to: client)
+            client.stampsCreditPongs = true
             client.credit = ViewerCredit(now: now, away: client.route.isAway)
             client.pacing.wantsKeyframe = true
         }
@@ -1484,13 +1488,36 @@ final class StreamServer {
         var request = false
         for client in clients.values {
             guard !client.evicted else { continue }
+            if !client.revoked, let credit = client.credit, !credit.confirmed,
+               now - credit.openedAt >= ViewerCredit.confirmationTimeout {
+                client.credit = nil
+                requireFreshPicture(client)
+                // Legacy recovery treats startup separately. Ask explicitly after the timeout.
+                if !client.backgroundPaused, !lockGate.locked,
+                   scopedPublication == nil || scopedPublication?.grant?.recipient == ObjectIdentifier(client.connection) {
+                    request = true
+                }
+                let queued = client.bulk
+                client.bulk.removeAll(keepingCapacity: true)
+                client.bulkBytes = 0
+                if !client.firstPictureQueued {
+                    client.deferredCatalog = (client.deferredCatalog ?? []) + queued
+                } else {
+                    let id = ObjectIdentifier(client.connection)
+                    for (kind, data) in queued {
+                        if !lockGate.withholds(kind), scopedPublication?.allows(kind, to: id) != false {
+                            sendCatalogAware(data, kind: kind, to: client)
+                        }
+                    }
+                }
+            }
             if var credit = client.credit {
                 if !client.backgroundPaused {
                     let offered = client.sentThisSecond + client.withheldThisSecond
                     let carried = credit.acknowledgedThisSecond * 8
                     let queuedFor = credit.video.oldest.map { now - $0 } ?? 0
                     credit.observeThroughput(carried: carried, offered: offered, withheld: client.withheldThisSecond)
-                    if queuedFor > ViewerCredit.staleAfter { requireFreshPicture(client) }
+                    if credit.staleVideo(now: now) { requireFreshPicture(client) }
                     if var quality = client.awayVideo, !client.pacing.awaitingFirst {
                         let target = quality.sample(offered: offered, withheld: client.withheldThisSecond,
                                                     carried: carried, queuedFor: queuedFor, rtt: credit.rtt)
@@ -1503,7 +1530,8 @@ final class StreamServer {
                 }
                 credit.acknowledgedThisSecond = 0
                 client.credit = credit
-                if let oldest = client.waitingFrames.first, now - oldest.queuedAt > 0.15 {
+                if !credit.advancingKeyframe(now: now), let oldest = client.waitingFrames.first,
+                   now - oldest.queuedAt > 0.15 {
                     requireFreshPicture(client)
                 }
             }
@@ -1583,6 +1611,10 @@ final class StreamServer {
             for client in clients.values {
                 client.pacing.restart()
                 client.waitingFrames.removeAll(keepingCapacity: true)
+                client.sentThisSecond = 0
+                client.withheldThisSecond = 0
+                client.credit?.acknowledgedThisSecond = 0
+                client.credit?.congestedSeconds = 0
                 if client.credit != nil { client.pacing.wantsKeyframe = true }
             }
         }
@@ -1779,7 +1811,7 @@ final class StreamServer {
                     if payload.count == 8, !client.evicted, client.credit != nil {
                         let offset = payload.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
                         let now = Date().timeIntervalSince1970
-                        if client.credit?.video.oldest.map({ now - $0 > ViewerCredit.staleAfter }) == true {
+                        if client.credit?.staleVideo(now: now) == true {
                             self.requireFreshPicture(client)
                         }
                         if client.credit?.acknowledge(offset, now: now) == true {
@@ -1862,7 +1894,7 @@ final class StreamServer {
                 if header.kind == .ping {
                     // Echo straight back from the network queue: the round trip should measure the
                     // network and nothing else.
-                    let stamp = client.credit != nil && payload.count == 8 ? Date().timeIntervalSince1970 : header.timestamp
+                    let stamp = client.stampsCreditPongs && payload.count == 8 ? Date().timeIntervalSince1970 : header.timestamp
                     self.send(StreamMessage(kind: .pong, timestamp: stamp, isKeyframe: false, payload: payload).serialized(), to: client)
                 } else if header.kind == .clientStats {
                     // What the device sees, printed here so the latency number is in the Mac's log.
@@ -1871,7 +1903,7 @@ final class StreamServer {
                     // A skipped report's maxima still reach the next line.
                     // Every report goes to `onClientStats` (the app's menu shows it live).
                     if let stats = Wire.decode(ClientStats.self, from: payload) {
-                        client.credit?.observeRTT(milliseconds: stats.rttMs)
+                        client.credit?.observeRTT(milliseconds: stats.rttMs, now: Date().timeIntervalSince1970)
                         // The device names itself: one clean line of at most 64 characters, never
                         // its raw text (a newline would forge a log line).
                         let name = SafeText.label(stats.device)
@@ -2127,6 +2159,8 @@ final class StreamServer {
     private func drainCreditFrames(for client: Client, now: TimeInterval) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused else { return }
         while let frame = client.waitingFrames.first, let credit = client.credit {
+            // Keep a bounded sequence behind a keyframe that is still crossing the wire.
+            if credit.advancingKeyframe(now: now), now - frame.queuedAt > 0.15 { return }
             if lockGate.withholds(.frame, picture: frame.picture)
                 || scopedPublication?.allows(.frame, to: ObjectIdentifier(client.connection), generation: frame.generation) == false
                 || now - frame.queuedAt > 0.15 {
@@ -2134,15 +2168,18 @@ final class StreamServer {
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
-            let fits = credit.fits(packetBytes, bitrate: creditBitrate(client))
-                || (frame.format != nil && credit.confirmed && credit.pending <= ViewerCredit.reserve)
-            guard fits else { return }
+            let startBeforeConfirmation = !client.firstPictureQueued
+                && (!client.route.isAway || client.compactProbe?.path == .standard)
+            let indivisible = frame.format != nil && credit.video.oldest == nil
+                && (credit.confirmed || startBeforeConfirmation)
+            guard indivisible || credit.fits(packetBytes, bitrate: creditBitrate(client)) else { return }
             client.waitingFrames.removeFirst()
             if let format = frame.format { send(format, to: client) }
             client.pacing.awaitingFirst = false
             client.sentThisSecond += 1
             Stats.shared.bump("net.sent")
-            send(frame.bytes, to: client, isFrame: true, isKeyframe: frame.format != nil)
+            send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt,
+                 indivisible: indivisible && packetBytes > credit.budget(bitrate: creditBitrate(client)))
         }
     }
 
@@ -2152,12 +2189,17 @@ final class StreamServer {
     }
 
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
+        let id = ObjectIdentifier(client.connection)
+        if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
             guard client.pacing.needsKeyframe, client.pacing.wantsKeyframe, credit.confirmed,
-                  credit.video.oldest == nil, credit.pending <= ViewerCredit.reserve else { return false }
+                  credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
             let lastRequest = max(lastRemoteKeyframeRequest, lastHomeKeyframeRequest)
-            let anotherViewer = clients.values.contains {
+            let anotherViewer = scopedPublication == nil && clients.values.contains {
                 $0 !== client && !$0.evicted && !$0.revoked && !$0.backgroundPaused && $0.firstPictureQueued
+                    && !$0.route.isRemote && $0.connection.state == .ready && now - $0.lastHeardAt < 2
+                    && !$0.pacing.needsKeyframe && FramePacing.calm($0.pacing, now: now)
+                    && $0.credit?.staleVideo(now: now) != true && self.backlog(of: $0, now: now).oldestWait < 1
             }
             if anotherViewer {
                 guard FramePacing.requestDue(now: now, lastRequest: lastRequest, lastKeyframe: lastKeyframeAt,
@@ -2169,7 +2211,7 @@ final class StreamServer {
         }
         guard FramePacing.readyToAsk(client.pacing, backlog: backlog) else { return false }
         let remote = client.route.isRemote
-        let beside = clients.values.contains {
+        let beside = scopedPublication == nil && clients.values.contains {
             $0 !== client && !$0.evicted && !$0.backgroundPaused && !$0.route.isRemote
                 && $0.connection.state == .ready && (remote || FramePacing.calm($0.pacing, now: now))
         }
@@ -2186,20 +2228,26 @@ final class StreamServer {
         guard !exceedsPacingLimits(client, now: now) else { return false }
         let queue = backlog(of: client, now: now)
         if let credit = client.credit {
-            if credit.video.oldest.map({ now - $0 > ViewerCredit.staleAfter }) == true {
+            if credit.staleVideo(now: now) {
                 if !client.pacing.needsKeyframe { requireFreshPicture(client) }
                 if !client.pacing.awaitingFirst { client.withheldThisSecond += 1 }
                 return false
             }
             drainCreditFrames(for: client, now: now)
             let sets = message.isKeyframe ? lastParameterSets : nil
-            if credit.confirmed, (sets != nil || (!message.isKeyframe && !client.pacing.needsKeyframe)) {
+            if sets != nil || (credit.confirmed && !message.isKeyframe && !client.pacing.needsKeyframe) {
                 let queuedBytes = client.waitingFrames.reduce(0) { $0 + $1.bytes.count }
                 if client.waitingFrames.count >= 12 || (queuedBytes > 0 && queuedBytes + data.count > 1 << 20) {
+                    if client.credit?.advancingKeyframe(now: now) == true {
+                        client.pacing.needsKeyframe = true
+                        client.pacing.wantsKeyframe = true
+                        client.withheldThisSecond += 1
+                        return false
+                    }
                     requireFreshPicture(client)
                 }
                 if sets != nil || !client.pacing.needsKeyframe {
-                    client.waitingFrames.append(CreditFrame(bytes: data, format: sets, queuedAt: now,
+                    client.waitingFrames.append(CreditFrame(bytes: data, format: sets, queuedAt: now, encodedAt: message.timestamp,
                                                             picture: picture, generation: generation))
                     client.pacing.needsKeyframe = false
                     client.pacing.wantsKeyframe = false
@@ -2219,7 +2267,7 @@ final class StreamServer {
             if format, let sets = lastParameterSets { send(sets, to: client) }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1
-            send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe)
+            send(data, to: client, isKeyframe: message.isKeyframe, frameAt: message.timestamp)
             return false
         case .wait(let counted):
             if counted { client.withheldThisSecond += 1 }
@@ -2244,6 +2292,9 @@ final class StreamServer {
         if client.evicted { return true }
         var pending = backlog(of: client, now: now)
         pending.bytes += bytes
+        if let oldest = client.credit?.video.oldest {
+            pending.oldestWait = max(pending.oldestWait, now - oldest)
+        }
         let sinceDrain = client.lastFrameDrainAt.map { now - $0 }
         switch FramePacing.eviction(awayOrBackground: client.route.isRemote || client.backgroundPaused,
                                     connectedFor: now - client.connectedAt, backlog: pending, sinceDrain: sinceDrain) {
@@ -2258,7 +2309,7 @@ final class StreamServer {
     }
 
     private func sendCatalogAware(_ data: Data, kind: StreamMessageKind, to client: Client) {
-        if client.deferredCatalog != nil, kind == .appIcon || kind == .appList {
+        if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             client.deferredCatalog?.append((kind, data))
         } else if client.credit != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             enqueueBulk(data, kind: kind, for: client)
@@ -2280,7 +2331,7 @@ final class StreamServer {
     private func drainBulk(for client: Client) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused, !lockGate.locked,
               client.waitingFrames.isEmpty, !client.pacing.wantsKeyframe,
-              !(client.firstPictureQueued && client.pacing.needsKeyframe),
+              client.firstPictureQueued, !client.pacing.needsKeyframe,
               client.credit?.confirmed == true else { return }
         while let (kind, data) = client.bulk.first, let credit = client.credit {
             let budget = credit.budget(bitrate: creditBitrate(client))
@@ -2294,7 +2345,7 @@ final class StreamServer {
         }
     }
 
-    /// App icons and the app list can wait behind the first picture. The window list, settings
+    /// Thumbnails, app icons and the app list can wait behind the first picture. The window list, settings
     /// and picker protocol still go out immediately. Recheck the lock when releasing the assets.
     private func releaseCatalog(for client: Client) {
         guard let items = client.deferredCatalog else { return }
@@ -2302,18 +2353,20 @@ final class StreamServer {
         guard !client.revoked, !client.evicted, client.connection.state == .ready else { return }
         let id = ObjectIdentifier(client.connection)
         for (kind, data) in items {
-            if lockGate.withholds(kind) { withheld(kind, for: id) }
+            if lockGate.withholds(kind) || scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
             else if client.credit != nil { enqueueBulk(data, kind: kind, for: client) }
             else { send(data, to: client) }
         }
         drainBulk(for: client)
     }
 
-    private func send(_ data: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false) {
+    private func send(_ data: Data, to client: Client, isKeyframe: Bool = false, frameAt: TimeInterval? = nil,
+                      indivisible: Bool = false) {
+        let isFrame = frameAt != nil
         let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
         guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
-        client.credit?.handed(data.count, frameAt: isFrame ? now : nil)
+        client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil)
         client.inflight += 1
         client.lastSentAt = now
         client.pendingBytes += data.count
