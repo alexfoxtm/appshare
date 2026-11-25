@@ -3755,6 +3755,7 @@ package final class StreamCoordinator {
     /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
     /// by liveness.
     package func shutdownForExit() {
+        catalog.stopWatchingVolumes()
         stopScopedShareAtMac()
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()

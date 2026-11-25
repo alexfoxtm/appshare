@@ -33,8 +33,14 @@ enum InstalledApps {
             // The folder itself may be a link (~/Applications on another disk, say): it is followed, as
             // before; the links inside it are not walked into. One that leads where the first look does
             // not go (the volumes, the home folder past its Applications folder) waits for the second.
-            let folder = URL(fileURLWithPath: dir).resolvingSymlinksInPath()
-            if reach.volumes == nil && !reach.allows(folder.path) { continue }
+            let requested = URL(fileURLWithPath: dir)
+            guard reach.allows(requested.path) else { continue }
+            if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: requested.path) {
+                let named = URL(fileURLWithPath: link, relativeTo: requested.deletingLastPathComponent()).standardizedFileURL
+                guard reach.allows(named.path) else { continue }
+            }
+            let folder = requested.resolvingSymlinksInPath()
+            guard reach.allows(folder.path) else { continue }
             for url in bundles(in: folder, reach: reach) {
                 guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !seen.contains(id) else { continue }
                 seen.insert(id)

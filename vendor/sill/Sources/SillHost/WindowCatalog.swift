@@ -630,7 +630,9 @@ final class WindowCatalog {
     /// Where the Apps list found the app with this bundle ID, if it did: a launch's way to an app Launch
     /// Services does not know (one on another disk it never registered, #370).
     func installedAppURL(for bundleID: String) -> URL? {
-        installedPaths[bundleID].map { URL(fileURLWithPath: $0) }
+        guard let path = installedPaths[bundleID] else { return nil }
+        let url = URL(fileURLWithPath: path)
+        return Bundle(url: url)?.bundleIdentifier == bundleID ? url : nil
     }
 
     /// Under the AppKit loop (AppShare.app; the CLI's dispatchMain never delivers these): a volume mounted,
@@ -648,7 +650,16 @@ final class WindowCatalog {
         }
     }
 
+    func stopWatchingVolumes() {
+        readsVolumes = false
+        volumesSettle?.cancel()
+        let center = NSWorkspace.shared.notificationCenter
+        volumeObservers.forEach { center.removeObserver($0) }
+        volumeObservers.removeAll()
+    }
+
     private func volumesChanged() {
+        guard readsVolumes else { return }
         volumesSettle?.cancel()
         volumesSettle = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.volumesSettleTime)
