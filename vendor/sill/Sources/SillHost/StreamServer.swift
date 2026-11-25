@@ -2353,10 +2353,10 @@ final class StreamServer {
         if kind == .windowList, client.deferredCatalog != nil, !streaming, !client.idleCatalogListSent {
             client.idleCatalogListSent = true
             let stopped = lastParameterSets != nil
-            scheduleIdleCatalog(for: client, after: 1.5, fastOnly: !stopped)
+            scheduleIdleCatalog(for: client, after: 0.35, fastOnly: true)
             // The decision starts at the viewer, after delivery of the list. Leave time
             // for both directions and a loss repair before treating the picker as idle.
-            if !stopped { scheduleIdleCatalog(for: client, after: 4.5) }
+            scheduleIdleCatalog(for: client, after: stopped ? 1.5 : 4.5)
         }
         if client.deferredCatalog != nil, kind == .appIcon || kind == .appList || kind == .thumbnail {
             client.deferredCatalog?.append((kind, data))
@@ -2390,8 +2390,10 @@ final class StreamServer {
         }
         while let (kind, data) = client.bulk.first, let credit = client.credit {
             let budget = credit.budget(bitrate: creditBitrate(client))
-            // Share the window with video. A single larger catalog message may cross when idle.
-            guard credit.pending == 0 || credit.pending + data.count <= budget / 3 else { return }
+            // A confirmed idle LAN can finish the catalog in fewer ACK rounds. Keep the
+            // smaller allowance when video shares the window or the RTT makes it costly.
+            let limit = !streaming && credit.minimumRTT <= 0.035 ? budget : budget / 3
+            guard credit.pending == 0 || credit.pending + data.count <= limit else { return }
             client.bulk.removeFirst()
             client.bulkBytes -= data.count
             let id = ObjectIdentifier(client.connection)
