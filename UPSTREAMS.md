@@ -10,3 +10,8 @@ AppShare is developed and shipped under its own product identities. The referenc
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
+
+## Adopted changes
+
+- 2026-11-25 — [Saffsanity/sill#432](https://github.com/Saffsanity/sill/pull/432), head `28c16f17`. Ported the frame queue age rule, keyframe recovery spacing, and per-viewer queue limits with AppShare's route and background handling. Adapted the pure checks.
+- 2026-11-25 — [Saffsanity/sill#427](https://github.com/Saffsanity/sill/issues/427). Moved the initial away catalog icons and app list behind the first keyframe. Added Compact startup and live bitrate adaptation for paired AppShare viewers that opt in.
