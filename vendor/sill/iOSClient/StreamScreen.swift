@@ -2060,7 +2060,7 @@ struct StreamScreen: View {
         let scoped = scopedWidth != nil
         return PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
-                             inlineFieldKeyboard: inlineFieldKeyboard,
+                             inlineFieldKeyboard: inlineFieldKeyboard || scopedFieldKeyboard,
                              textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
                              latched: $latched, overlay: overlay,
                              toggleStreamKeyboard: toggleStreamKeyboard,

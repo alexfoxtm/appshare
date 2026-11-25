@@ -213,6 +213,7 @@ struct PortraitStreamScreen: View {
     @Environment(\.duoFold) private var duoFold
     /// Where the software keyboard is: the laptop pose's key row goes above its glass (#215).
     @ObservedObject private var keyboardFrame = KeyboardFrameMonitor.shared
+    @AppStorage(PhoneKeyboardLift.switchKey) private var hideThumbnailsWhileTyping = PhoneKeyboardLift.defaultOn
 
     var body: some View {
         GeometryReader { geo in
@@ -515,22 +516,30 @@ struct PortraitStreamScreen: View {
     /// changes the arrangement and so sends one new viewport, as a rotation does.
     private func phone(_ layout: PhonePortraitLayout, origin: CGPoint) -> some View {
         let span = layout.trackpadSpan(video: client.videoSize)
-        return phoneStack(layout, span: span)
+        let glass = !hidden && !preview && (keyboardShown || inlineFieldKeyboard)
+            ? keyboardFrame.frame.map { $0.minY - origin.y } : nil
+        let lift = PhoneKeyboardLift(layout, glass: glass, tuck: hideThumbnailsWhileTyping)
+        return phoneStack(layout, lift: lift, span: span)
+            .animation(.easeOut(duration: 0.25), value: lift.lift)
+            .animation(.easeOut(duration: 0.25), value: lift.tucked)
+            .onChange(of: lift.tucked) { _, tucked in
+                if tucked { windowMenu = nil }
+            }
             // The viewport: the picture's pane, or with Larger Picture its whole room (never the pane
             // at the picture's shape, which would hold a window at the shape it has); full screen, the room.
             .onChange(of: hidden ? room.size : layout.picture.size, initial: true) { _, size in onPanelSize(size) }
             #if DEBUG
-            .modifier(PhoneConsole(layout: layout, span: span, video: client.videoSize, origin: origin, quiet: preview || hidden))
+            .modifier(PhoneConsole(layout: layout, lift: lift, span: span, video: client.videoSize, origin: origin, quiet: preview || hidden))
             #endif
     }
 
-    private func phoneStack(_ layout: PhonePortraitLayout, span: CGFloat) -> some View {
+    private func phoneStack(_ layout: PhonePortraitLayout, lift: PhoneKeyboardLift, span: CGFloat) -> some View {
         let larger = layout.largerPicture
         // In reading order, which is also top to bottom: the picture, row 1, the strip (none with
         // Larger Picture), the key row, the trackpad. Full screen: the picture alone, at the room; the rows keep
         // their rects for the moment they slide out (and in), so none is ever placed anywhere else.
-        let rows: [CGRect] = larger ? [layout.row1, layout.keys, layout.trackpad] : [layout.row1, layout.strip, layout.keys, layout.trackpad]
-        let rects: [CGRect] = [hidden ? room : larger ? layout.pane(video: client.videoSize) : layout.picture] + rows
+        let rows: [CGRect] = larger ? [lift.row1, lift.keys, lift.trackpad] : [lift.row1, lift.strip, lift.keys, lift.trackpad]
+        let rects: [CGRect] = [hidden ? room : lift.frame(video: client.videoSize)] + rows
         return ZStack(alignment: .topLeading) {
             // The swipe in's preview draws the rows with the black they sit on and nothing of the picture's place
             // (RevealCut.phone): the black from the bottom of the picture's room down, so the gap above row 1
@@ -553,8 +562,9 @@ struct PortraitStreamScreen: View {
                         .transition(chromeTransition)
                     if !larger {
                         phoneRow2(layout)
-                            .opacity(drawerOpen || settingsOpen ? 0 : 1)
-                            .accessibilityHidden(drawerOpen)
+                            .opacity(drawerOpen || settingsOpen || lift.tucked ? 0 : 1)
+                            .allowsHitTesting(!lift.tucked)
+                            .accessibilityHidden(drawerOpen || lift.tucked)
                             .transition(chromeTransition)
                     }
                     keyRow(.phone).accessibilityHidden(drawerOpen)
@@ -565,12 +575,12 @@ struct PortraitStreamScreen: View {
             }
 
             if drawerOpen, !preview {
-                ForEach(layout.dim.indices, id: \.self) { index in
-                    dim.placed(layout.dim[index], in: layout.size)
+                ForEach(lift.dim.indices, id: \.self) { index in
+                    dim.placed(lift.dim[index], in: layout.size)
                 }
                 drawer
                     .modifier(AfterRow1(active: larger))
-                    .placed(layout.drawer, in: layout.size)
+                    .placed(lift.drawer, in: layout.size)
                     .transition(.opacity)
             }
 
@@ -908,6 +918,7 @@ private struct PhoneRows: Layout {
 /// one went unheard now and then.
 private struct PhoneConsole: ViewModifier {
     let layout: PhonePortraitLayout
+    let lift: PhoneKeyboardLift
     let span: CGFloat
     let video: CGSize
     let origin: CGPoint
@@ -939,10 +950,10 @@ private struct PhoneConsole: ViewModifier {
     private func keyboardLine(_ end: CGRect) -> String {
         let top: CGFloat = end.minY - origin.y
         guard end.height > 0, top < layout.size.height else { return "keyboard: down" }
-        let clear: CGFloat = top - layout.keys.maxY
+        let clear: CGFloat = top - lift.keys.maxY
         var line = "keyboard: up, \(Self.points(end.height)) pt tall, its top at \(Self.points(top)) pt in the stream screen; "
         line += "the key row ends \(Self.points(abs(clear))) pt " + (clear >= 0 ? "above" : "under") + " it, "
-        line += "row 1 \(Self.points(top - layout.row1.maxY)) pt above it"
+        line += "row 1 \(Self.points(top - lift.row1.maxY)) pt above it"
         if let planned = layout.keyboard { line += " (Larger Picture, planned for a keyboard of \(Self.points(planned)) pt)" }
         return line
     }

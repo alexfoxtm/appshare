@@ -69,6 +69,7 @@ struct HostSettingsPanel: View {
     /// This device's switch for Reverse Scrolling (issue #143): off unless turned on, read by the
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
+    @AppStorage(PhoneKeyboardLift.switchKey) private var hideThumbnailsWhileTyping = PhoneKeyboardLift.defaultOn
     @AppStorage(TouchHold.key) private var holdThenDrag = TouchHold.defaultOn
     @AppStorage(StreamClient.reverseScrollKey) private var reverseScroll = false
     /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
@@ -812,6 +813,18 @@ struct HostSettingsPanel: View {
                 .rowFrame()
             }
             Footnote(text: Self.largerPictureFooter)
+        }
+        if PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+            Rows {
+                Toggle(isOn: $hideThumbnailsWhileTyping) {
+                    Text(PhoneKeyboardLift.Copy.title)
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                }
+                .rowFrame()
+            }
+            Footnote(text: PhoneKeyboardLift.Copy.footnote)
         }
         scopedAudioRows
         // The clipboard (docs/clipboard-plan.md): only while the Mac says it shares it.
