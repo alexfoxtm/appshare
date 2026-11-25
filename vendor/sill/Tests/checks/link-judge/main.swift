@@ -319,19 +319,38 @@ check(successful.probingUpward && successful.target.bitrate > 650_000 && success
 _ = successful.observeProbe(now: 9, queuedFor: 0.58, acknowledged: 20_000, interrupted: false)
 let promoted = successful.observeProbe(now: 9.66, queuedFor: 0.58, acknowledged: 80_000,
                                        interrupted: false)
-check(promoted?.bitrate == 650_000 && promoted?.fps == 24 && !successful.probingUpward,
+check(promoted?.target.bitrate == 650_000 && promoted?.target.fps == 24 && !successful.probingUpward,
       "next rung commits only once delivery proves it can keep up")
 
 var congestedProbe = startLongPathProbe()
 let rollback = congestedProbe.observeProbe(now: 8.8, queuedFor: 0.81, acknowledged: 20_000,
                                            interrupted: false)
-check(rollback?.bitrate == 250_000 && !congestedProbe.probingUpward,
+check(rollback?.target.bitrate == 250_000 && !congestedProbe.probingUpward,
       "first over-age sample rolls back immediately")
 for t in 9...23 {
     _ = congestedProbe.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.58,
                               rtt: 0.61, rttFloor: 0.56, now: Double(t))
 }
 check(!congestedProbe.probingUpward, "failed probe backs off to sixteen clean seconds")
+
+var boundedProbe = successful
+for t in 10...17 {
+    _ = boundedProbe.sample(offered: 24, withheld: 0, carried: 650_000, queuedFor: 0.58,
+                            rtt: 0.61, rttFloor: 0.56, now: Double(t))
+}
+_ = boundedProbe.observeProbe(now: 18, queuedFor: 0.58, acknowledged: 80_000, interrupted: false)
+_ = boundedProbe.observeProbe(now: 18.66, queuedFor: 0.58, acknowledged: 200_000, interrupted: false)
+for t in 19...26 {
+    _ = boundedProbe.sample(offered: 30, withheld: 0, carried: 1_250_000, queuedFor: 0.58,
+                            rtt: 0.61, rttFloor: 0.56, now: Double(t))
+}
+if let window = boundedProbe.probeFlightLimit {
+    let saturatedFlight = 140_000   // 2 Mbit/s * 560 ms
+    check(window == 196_875 && window - saturatedFlight <= 57_000,
+          "2.81 Mbit/s trial caps excess flight at 57 kB on a 2 Mbit/s, 560 ms path")
+} else {
+    check(false, "the third long-path trial has a flight cap")
+}
 
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

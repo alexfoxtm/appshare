@@ -2206,6 +2206,14 @@ final class StreamServer {
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
+            if let limit = client.awayVideo?.probeFlightLimit, credit.pending + packetBytes > limit {
+                // No indivisible-frame allowance on a trial. Old unsent frames would
+                // refill the ordinary window immediately after rollback.
+                if packetBytes > limit || now - frame.queuedAt >= 0.08 {
+                    updateAwayProbe(client, now: now, creditBlocked: true)
+                }
+                return
+            }
             let isDelta = frame.format == nil
             let startBeforeConfirmation = !client.firstPictureQueued
                 && (!client.route.isAway || client.compactProbe?.path == .standard)
@@ -2233,12 +2241,13 @@ final class StreamServer {
         max(650_000, client.awayVideo?.target.bitrate ?? 15_000_000)
     }
 
-    private func updateAwayProbe(_ client: Client, now: TimeInterval) {
+    private func updateAwayProbe(_ client: Client, now: TimeInterval, creditBlocked: Bool = false) {
         guard client.awayVideo?.probingUpward == true, let credit = client.credit else { return }
-        if let target = client.awayVideo?.observeProbe(now: now, queuedFor: credit.video.oldest.map { now - $0 } ?? 0,
+        if let outcome = client.awayVideo?.observeProbe(now: now, queuedFor: credit.video.oldest.map { now - $0 } ?? 0,
                                                         acknowledged: credit.acknowledged,
-                                                        interrupted: client.backgroundPaused || client.revoked || lockGate.locked) {
-            onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
+                                                        interrupted: creditBlocked || client.backgroundPaused || client.revoked || lockGate.locked) {
+            if !outcome.accepted, !client.waitingFrames.isEmpty { requireFreshPicture(client) }
+            onAwayVideoTargets?(client.connection, client.awayVideoScope, outcome.target)
         }
     }
 

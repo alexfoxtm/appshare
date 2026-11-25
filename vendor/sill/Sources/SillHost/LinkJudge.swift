@@ -279,6 +279,11 @@ struct AwayVideoQuality {
         let scale: Double
     }
 
+    struct ProbeOutcome {
+        let target: Target
+        let accepted: Bool
+    }
+
     let ceiling: Target
     private(set) var target: Target
     private var clean = 0
@@ -295,6 +300,13 @@ struct AwayVideoQuality {
     }
     private var probe: UpwardProbe?
     var probingUpward: Bool { probe != nil }
+    var probeFlightLimit: Int? {
+        probe.map {
+            // Below the middle rungs, leave room for periodic keyframes and batched ACKs.
+            // At higher rates the trial can use one propagation window of outstanding bytes.
+            max(160 * 1024, Int(Double($0.bitrate) * $0.floor / 8))
+        }
+    }
 
     private var rungs: [Target] {
         [
@@ -359,7 +371,7 @@ struct AwayVideoQuality {
     }
 
     mutating func observeProbe(now: TimeInterval, queuedFor: TimeInterval, acknowledged: UInt64,
-                               interrupted: Bool) -> Target? {
+                               interrupted: Bool) -> ProbeOutcome? {
         guard var trial = probe else { return nil }
         let elapsed = now - trial.started
         // A regular keyframe can delay its dependent frames even after its own
@@ -378,12 +390,13 @@ struct AwayVideoQuality {
             return measuredFor >= 0.35 && Double(acknowledged - $0.offset) * 8 >= measuredFor * Double(trial.bitrate) * 0.92
         } ?? false
         probe = nil
-        if bad || !keepsUp {
+        let accepted = !bad && keepsUp
+        if !accepted {
             target = trial.stable
             upwardWait = min(60, upwardWait * 2)
         } else {
             target = trial.next
         }
-        return target
+        return ProbeOutcome(target: target, accepted: accepted)
     }
 }
