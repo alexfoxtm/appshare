@@ -3022,7 +3022,7 @@ package final class StreamCoordinator {
         print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
-                                                  mbps: startingBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
+                                                  mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
                                                   softwareEncoder: useSoftwareEncoder)
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
