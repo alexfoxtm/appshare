@@ -304,7 +304,7 @@ struct AwayVideoQuality {
     }
 
     mutating func sample(offered: Int, withheld: Int, carried: Int, queuedFor: TimeInterval, rtt: TimeInterval,
-                         minimumRTT: TimeInterval, staleDelivery: Bool = false) -> Target? {
+                         staleDelivery: Bool = false) -> Target? {
         guard offered > 0 else { clean = 0; congested = 0; return nil }
         let crowded = withheld >= 3 && withheld * 5 >= offered
         let late = queuedFor > max(0.45, rtt * 2.5) && withheld > 0
@@ -325,9 +325,8 @@ struct AwayVideoQuality {
             return next
         }
         congested = 0
-        // Allow propagation delay. Recent RTT spikes can include queueing.
-        let cleanAge = max(0.36, minimumRTT * 1.5 + 0.1)
-        guard withheld == 0, queuedFor < cleanAge else { clean = 0; return nil }
+        // A high RTT can include queueing. Do not use it to widen the age limit for a quality increase.
+        guard withheld == 0, queuedFor < 0.36 else { clean = 0; return nil }
         clean += 1
         guard clean >= upwardWait, let next = rungs.first(where: { $0.bitrate > target.bitrate }) else { return nil }
         clean = 0

@@ -289,28 +289,20 @@ eq(fast.path, .standard, "a spike followed by normal RTT keeps standard startup"
 
 let ceiling = AwayVideoQuality.Target(bitrate: 15_000_000, fps: 60, scale: 2)
 var ladder = AwayVideoQuality(ceiling: ceiling, compact: true)
-for _ in 0..<8 { _ = ladder.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.2, rtt: 0.2, minimumRTT: 0.2) }
+for _ in 0..<8 { _ = ladder.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.2, rtt: 0.2) }
 check(ladder.target.bitrate == 650_000 && ladder.target.fps == 24, "Compact probes upward after eight clean active seconds")
-let firstShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2, minimumRTT: 0.2)
-let secondShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2, minimumRTT: 0.2)
+let firstShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2)
+let secondShort = ladder.sample(offered: 24, withheld: 10, carried: 300_000, queuedFor: 0.8, rtt: 0.2)
 check(firstShort == nil && secondShort?.fps == 15, "two short seconds return the ladder to the deliverable rung")
 
 var collapse = AwayVideoQuality(ceiling: ceiling, compact: false)
-let immediate = collapse.sample(offered: 60, withheld: 39, carried: 3_950_000, queuedFor: 1.1, rtt: 0.2, minimumRTT: 0.2,
+let immediate = collapse.sample(offered: 60, withheld: 39, carried: 3_950_000, queuedFor: 1.1, rtt: 0.2,
                                 staleDelivery: true)
 check(immediate?.bitrate == 2_500_000, "severe live pressure on stale video steps down in one sample")
 
-var distant = AwayVideoQuality(ceiling: ceiling, compact: true)
-for _ in 0..<8 {
-    _ = distant.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.6, rtt: 0.65, minimumRTT: 0.55)
-}
-check(distant.target.bitrate == 650_000, "a clean link can step up when the propagation delay exceeds 360 ms")
-
 var queued = AwayVideoQuality(ceiling: ceiling, compact: true)
-for _ in 0..<8 {
-    _ = queued.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.4, rtt: 0.6, minimumRTT: 0.15)
-}
-check(queued.target.bitrate == CompactQuality.bitrate, "RTT inflated by queueing cannot relax the clean age limit")
+for _ in 0..<8 { _ = queued.sample(offered: 15, withheld: 0, carried: 250_000, queuedFor: 0.4, rtt: 0.3) }
+check(queued.target.bitrate == CompactQuality.bitrate, "high RTT cannot relax the age limit for an upstep")
 
 print(failures == 0 ? "link-judge: all passed" : "link-judge: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
