@@ -287,9 +287,10 @@ public struct ViewerCreditReader {
             recoveryFloor = nil
             return true
         }
-        if !hasPicture || stale || recoveryFloor != nil {
+        if !hasPicture || stale || !afterGap {
             if waitingSince == nil { waitingSince = now }
         }
+        if waitingSince == nil { recoveryFloor = nil }
         return waitingSince == nil
     }
 

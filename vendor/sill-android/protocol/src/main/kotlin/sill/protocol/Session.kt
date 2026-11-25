@@ -821,9 +821,10 @@ class Session(
             creditRecoveryFloor = null
             return@synchronized true
         }
-        if (!creditHasPicture || stale || creditRecoveryFloor != null) {
+        if (!creditHasPicture || stale || !afterGap) {
             if (creditWaitingSince == null) creditWaitingSince = now
         }
+        if (creditWaitingSince == null) creditRecoveryFloor = null
         creditWaitingSince == null
     }
 

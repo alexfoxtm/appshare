@@ -480,6 +480,17 @@ func viewerCreditClock() {
           && !credit.shouldRequestKeyframe(now: 13.3), "credit: kind 44 is requested while a recovery picture is overdue")
     check(credit.allowsFrame(frame(1000.2, key: true), now: 13.4)
           && !credit.shouldRequestKeyframe(now: 14.5), "credit: a slow recovery keyframe ends the wait")
+    var gap = ViewerCreditReader(hostTime: 1000, now: 10)
+    _ = gap.allowsFrame(frame(1000, key: true), now: 10)
+    gap.receivedBytes(100, now: 12.2)
+    check(gap.allowsFrame(frame(1002.1), now: 12.2)
+          && !gap.shouldRequestKeyframe(now: 13.3), "credit: a fresh delta after silence keeps the intact chain")
+    gap.receivedBytes(100, now: 15)
+    check(!gap.allowsFrame(frame(1003, key: true), now: 15)
+          && !gap.allowsFrame(frame(1004.9), now: 15.1)
+          && gap.allowsFrame(frame(1005.2, key: true), now: 15.3),
+          "credit: rejecting a pre-gap frame still fences deltas until a fresh keyframe")
+
     credit.observePong(hostTime: 900.1, now: 14.8, pingSentAt: 14.6)
     check(credit.allowsFrame(frame(900.15), now: 14.9), "credit: a backward host clock step resets offset bounds")
     credit.observePong(hostTime: 1100.1, now: 15.2, pingSentAt: 15)

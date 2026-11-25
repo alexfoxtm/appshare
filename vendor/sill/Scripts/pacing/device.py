@@ -141,6 +141,7 @@ async def session(ctx, deadline, number):
                     if kind == 1:
                         encoded_at = ts + credit_clock
                         stale = now - encoded_at > 1
+                        after_gap = recovery_floor is None or encoded_at >= recovery_floor
                         if LEGACY_CREDIT:
                             if stale:
                                 wait_key = True
@@ -148,13 +149,14 @@ async def session(ctx, deadline, number):
                                 continue
                             if key: wait_key = False
                             if wait_key: continue
-                        elif (key and (recovery_floor is None or encoded_at >= recovery_floor)
+                        elif (key and after_gap
                               and (not has_picture or waiting_since is not None or not stale)):
                             has_picture, waiting_since, recovery_floor = True, None, None
                         else:
-                            if not has_picture or stale or recovery_floor is not None:
+                            if not has_picture or stale or not after_gap:
                                 if waiting_since is None: waiting_since = now
                             if waiting_since is not None: continue
+                            recovery_floor = None
                 if kind == 1:
                     st["frames"] += 1
                     NEWEST[0] = max(NEWEST[0], ts)
