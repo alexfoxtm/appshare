@@ -111,12 +111,12 @@ replacement.handed(80_014, frameAt: 200.03, indivisibleAt: 200.15)
 check(!replacement.fits(1000, bitrate: 650_000)
       && replacement.fits(1000, bitrate: 650_000, followingKeyframe: true),
       "only dependent video can follow an indivisible keyframe outside its own allowance")
-reader.receivedBytes(20_000)
+reader.receivedBytes(20_000, now: 500.8)
 let partial = reader.acknowledgement(now: 500.8)!
 check(replacement.acknowledge(partial.readBigEndian(UInt64.self, at: 0), now: 200.8)
       && !replacement.staleVideo(now: 201.5) && replacement.staleVideo(now: 201.81),
       "only advancing bytes in the indivisible frame defer stale video recovery")
-reader.receivedBytes(60_014)
+reader.receivedBytes(60_014, now: 502)
 let liveAck = reader.acknowledgement(now: 502, force: true)!
 check(replacement.acknowledge(liveAck.readBigEndian(UInt64.self, at: 0), now: 202)
       && replacement.pending == 0 && replacement.video.oldest == nil,

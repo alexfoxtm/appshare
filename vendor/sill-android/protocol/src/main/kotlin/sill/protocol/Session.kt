@@ -749,11 +749,16 @@ class Session(
         try {
             val s = socket ?: return
             val reader = MessageReader(s.getInputStream()) { count ->
-                lastReceived = System.nanoTime()
+                val now = System.nanoTime()
+                lastReceived = now
                 synchronized(creditLock) {
                     if (!creditClockOffset.isNaN()) {
                         creditOffset += count
-                        sendViewerCredit(lastReceived)
+                        if (creditHasPicture && now - creditLastBytesAt > 2_000_000_000) {
+                            creditRecoveryFloor = now / 1e9 - 1
+                        }
+                        creditLastBytesAt = now
+                        sendViewerCredit(now)
                     }
                 }
             }
@@ -775,6 +780,8 @@ class Session(
     private var creditLastAck = 0L
     private var creditClockOffset = Double.NaN
     private var creditHasPicture = false
+    private var creditLastBytesAt = 0L
+    private var creditRecoveryFloor: Double? = null
     private var creditWaitingSince: Long? = null
     private var creditLastKeyframeRequest: Long? = null
 
@@ -791,6 +798,7 @@ class Session(
         if (m.kind == Kind.VIEWER_CREDIT && m.payload.isEmpty() && paired &&
             creditClockOffset.isNaN() && m.timestamp.isFinite()) {
             creditClockOffset = seconds - m.timestamp
+            creditLastBytesAt = now
             sendViewerCredit(now, force = true)
             return@synchronized false
         }
@@ -804,13 +812,16 @@ class Session(
         }
         sendViewerCredit(now, force = m.kind == Kind.FRAME && m.isKeyframe)
         if (m.kind != Kind.FRAME) return@synchronized true
-        val stale = seconds - m.timestamp - creditClockOffset > 1
-        if (m.isKeyframe && (!creditHasPicture || creditWaitingSince != null || !stale)) {
+        val encodedAt = m.timestamp + creditClockOffset
+        val stale = seconds - encodedAt > 1
+        val afterGap = creditRecoveryFloor?.let { encodedAt >= it } ?: true
+        if (m.isKeyframe && afterGap && (!creditHasPicture || creditWaitingSince != null || !stale)) {
             creditHasPicture = true
             creditWaitingSince = null
+            creditRecoveryFloor = null
             return@synchronized true
         }
-        if (!creditHasPicture || stale) {
+        if (!creditHasPicture || stale || creditRecoveryFloor != null) {
             if (creditWaitingSince == null) creditWaitingSince = now
         }
         creditWaitingSince == null

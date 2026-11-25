@@ -5350,7 +5350,7 @@ final class StreamClient: ObservableObject {
                           let now = CACurrentMediaTime()
                           self.lastReceivedAt = now
                           if c === self.connection, c === self.creditConnection {
-                              self.viewerCredit?.receivedBytes(count)
+                              self.viewerCredit?.receivedBytes(count, now: now)
                               self.sendViewerCredit(on: c, now: now)
                           }
                       },

@@ -84,6 +84,8 @@ async def session(ctx, deadline, number):
     credit_clock = None
     credit_offset = credit_sent = 0
     last_ack = 0.0
+    credit_last_bytes_at = None
+    recovery_floor = None
     wait_key = False
     has_picture = False
     waiting_since = None
@@ -97,7 +99,7 @@ async def session(ctx, deadline, number):
             credit_sent, last_ack = credit_offset, now
 
     async def read():
-        nonlocal credit_clock, credit_offset, wait_key, has_picture, waiting_since
+        nonlocal credit_clock, credit_offset, wait_key, has_picture, waiting_since, credit_last_bytes_at, recovery_floor
         buf = bytearray()
         need = None   # (kind, ts, key, length) once a header is complete
         while st["open"]:
@@ -105,6 +107,10 @@ async def session(ctx, deadline, number):
             if not data: st["why"] = st["why"] or "host closed"; break
             st["bytes"] += len(data)
             if credit_clock is not None:
+                now = time.monotonic()
+                if has_picture and now - credit_last_bytes_at > 2:
+                    recovery_floor = now - 1
+                credit_last_bytes_at = now
                 credit_offset += len(data)
                 ack()
             if BYTES_LIVENESS: st["last"] = time.monotonic()      # any byte counts
@@ -122,6 +128,7 @@ async def session(ctx, deadline, number):
                 now = time.monotonic()
                 if kind == 208 and n == 0 and CREDIT and credit_clock is None:
                     credit_clock = now - ts
+                    credit_last_bytes_at = now
                     ack(force=True)
                     credit_offset += len(buf)
                     continue
@@ -132,7 +139,8 @@ async def session(ctx, deadline, number):
                         credit_clock = upper if sent - ts > credit_clock else min(credit_clock, upper)
                     ack(force=kind == 1 and key)
                     if kind == 1:
-                        stale = now - ts - credit_clock > 1
+                        encoded_at = ts + credit_clock
+                        stale = now - encoded_at > 1
                         if LEGACY_CREDIT:
                             if stale:
                                 wait_key = True
@@ -140,10 +148,11 @@ async def session(ctx, deadline, number):
                                 continue
                             if key: wait_key = False
                             if wait_key: continue
-                        elif key and (not has_picture or waiting_since is not None or not stale):
-                            has_picture, waiting_since = True, None
+                        elif (key and (recovery_floor is None or encoded_at >= recovery_floor)
+                              and (not has_picture or waiting_since is not None or not stale)):
+                            has_picture, waiting_since, recovery_floor = True, None, None
                         else:
-                            if not has_picture or stale:
+                            if not has_picture or stale or recovery_floor is not None:
                                 if waiting_since is None: waiting_since = now
                             if waiting_since is not None: continue
                 if kind == 1:

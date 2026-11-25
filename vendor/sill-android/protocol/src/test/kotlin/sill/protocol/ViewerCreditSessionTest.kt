@@ -45,9 +45,9 @@ class ViewerCreditSessionTest {
                 if (message.kind == kind && matches(message)) return message
             }
         }
-        fun frame(index: Int, keyframe: Boolean) =
+        fun frame(index: Int, keyframe: Boolean, age: Double = 2.0) =
             Wire.encode(Kind.FRAME, ByteArray(if (keyframe) 50_000 else 100) { index.toByte() },
-                keyframe, Wire.now() - 2.0)
+                keyframe, Wire.now() - age)
         try {
             session.start(emptyMap())
             host.write(Wire.encode(Kind.VIEWER_CREDIT))
@@ -62,7 +62,15 @@ class ViewerCreditSessionTest {
             val recovery = frame(3, true)
             host.write(recovery)
             assertEquals(3, viewerFrames.poll(4, TimeUnit.SECONDS))
-            val offset = (first.size + stale.size + recovery.size).toLong()
+            val bufferedDelta = frame(4, false)
+            val bufferedKey = frame(5, true)
+            Thread.sleep(2_100) // No receive progress, as when the viewer was frozen.
+            host.write(bufferedDelta)
+            host.write(bufferedKey)
+            val fresh = frame(6, true, age = 0.0)
+            host.write(fresh)
+            assertEquals(6, viewerFrames.poll(4, TimeUnit.SECONDS))
+            val offset = listOf(first, stale, recovery, bufferedDelta, bufferedKey, fresh).sumOf { it.size.toLong() }
             val ack = next(Kind.VIEWER_CREDIT) { ByteBuffer.wrap(it.payload).long >= offset }
             assertEquals(offset, ByteBuffer.wrap(ack.payload).long)
         } finally {

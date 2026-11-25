@@ -246,20 +246,27 @@ public struct ViewerCreditReader {
     private var lastAck: Double
     private var clockOffset: Double
     private var hasPicture = false
+    private var lastBytesAt: Double
+    private var recoveryFloor: Double?
     private var waitingSince: Double?
     private var lastKeyframeRequest: Double?
 
     public init(hostTime: Double, now: Double) {
         lastAck = now
+        lastBytesAt = now
         clockOffset = now - hostTime
     }
 
     public mutating func receivedBufferedMessage(payloadBytes: Int) {
-        receivedBytes(StreamMessage.headerLength + payloadBytes)
+        offset += UInt64(StreamMessage.headerLength + payloadBytes)
     }
 
-    public mutating func receivedBytes(_ count: Int) {
+    public mutating func receivedBytes(_ count: Int, now: Double) {
         offset += UInt64(count)
+        // A resumed read can contain an entire old GOP. Allow a recovery keyframe
+        // that was slow to cross the wire, but fence pictures encoded before this gap ended.
+        if hasPicture, now - lastBytesAt > 2 { recoveryFloor = now - 1 }
+        lastBytesAt = now
     }
 
     public mutating func observePong(hostTime: Double, now: Double, pingSentAt: Double) {
@@ -271,13 +278,16 @@ public struct ViewerCreditReader {
 
     /// Compare on the monotonic client clock using the best observed host timestamp sample.
     public mutating func allowsFrame(_ header: StreamHeader, now: Double) -> Bool {
-        let stale = now - header.timestamp - clockOffset > 1
-        if header.isKeyframe && (!hasPicture || waitingSince != nil || !stale) {
+        let encodedAt = header.timestamp + clockOffset
+        let stale = now - encodedAt > 1
+        let afterGap = recoveryFloor.map { encodedAt >= $0 } ?? true
+        if header.isKeyframe && afterGap && (!hasPicture || waitingSince != nil || !stale) {
             hasPicture = true
             waitingSince = nil
+            recoveryFloor = nil
             return true
         }
-        if !hasPicture || stale {
+        if !hasPicture || stale || recoveryFloor != nil {
             if waitingSince == nil { waitingSince = now }
         }
         return waitingSince == nil
