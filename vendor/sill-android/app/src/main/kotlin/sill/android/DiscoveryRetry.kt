@@ -1,6 +1,9 @@
 package sill.android
 
+import sill.protocol.Goodbye
+import sill.protocol.Plan
 import sill.protocol.Target
+import sill.protocol.Tls
 
 /** Backoff for consecutive NSD browser failures. A stable run resets the next wait. */
 internal object DiscoveryRetry {
@@ -17,6 +20,28 @@ internal object DiscoveryRetry {
 
     fun lanResume(fresh: Target?, attempt: Int) = LanResume(fresh, maxOf(1, attempt))
 
+    data class LanResumePlan(val target: Target?, val attempt: Int, val clearUserEnded: Boolean) {
+        val refreshDiscovery: Boolean get() = target == null
+    }
+
+    /**
+     * Foreground return of a LAN session. Auto-connect hold, a user end, and a goodbye that
+     * drops the pairing all stay down. A resume that proceeds clears the user-ended flag so
+     * the dial is allowed to run.
+     */
+    fun planLanResume(
+        autoHold: Boolean,
+        userEnded: Boolean,
+        goodbyeReason: String?,
+        fresh: Target?,
+        attempt: Int,
+    ): LanResumePlan? {
+        if (autoHold || userEnded) return null
+        if (goodbyeReason == Goodbye.REMOVED || goodbyeReason == Goodbye.PAIRING_REQUIRED) return null
+        val resume = lanResume(fresh, attempt)
+        return LanResumePlan(resume.target, resume.attempt, clearUserEnded = true)
+    }
+
     fun isListed(target: Target, nearby: FoundMac?) =
         nearby != null && nearby.host == target.host && nearby.port == target.port
 
@@ -28,4 +53,48 @@ internal object DiscoveryRetry {
             null, "needsLogin", "needsApproval", "error", "stopped" -> true
             else -> false
         }
+
+    enum class SavedRouteRetry { HOLD, REARM }
+
+    /**
+     * Sign-in and revocation need the user, so a retry holds: the banner already says why,
+     * and nothing may stay armed. A direct dial or a missing path is transient, so the
+     * existing backoff is re-armed. A first tap (retry false) only reports status.
+     */
+    fun savedRouteRetry(plan: Plan, retry: Boolean): SavedRouteRetry? = when {
+        !retry -> null
+        plan == Plan.SIGN_IN || plan == Plan.REVOKED -> SavedRouteRetry.HOLD
+        plan == Plan.DIRECT || plan == Plan.NO_PATH -> SavedRouteRetry.REARM
+        else -> null
+    }
+
+    /**
+     * How long a pending network dial may stay in "starting" before the LAN retry takes over.
+     * This is [Tls.DIAL_TIMEOUT_MS], the budget a LAN dial uses when the short network-ready
+     * timeout (2 s on a ready peer, 4 s when that peer is also nearby) does not apply.
+     */
+    val PENDING_NETWORK_DEADLINE_MS = Tls.DIAL_TIMEOUT_MS.toLong()
+
+    enum class PendingNetworkDial { ROUTE, DROP, LAN_RETRY, WAIT }
+
+    /**
+     * A running snapshot is routed as soon as the LAN dial is no longer busy. Terminal account
+     * failures use [retryLanAfterNetworkFailure]. Any other state, including "starting", waits
+     * until [PENDING_NETWORK_DEADLINE_MS] and then uses the LAN backoff.
+     */
+    fun pendingNetworkDial(
+        state: String,
+        retry: Boolean,
+        wanted: Boolean,
+        attempt: Int,
+        waitedMillis: Long,
+        deadlineMillis: Long = PENDING_NETWORK_DEADLINE_MS,
+    ): PendingNetworkDial {
+        if (state == "running") {
+            return if (!retry || wanted) PendingNetworkDial.ROUTE else PendingNetworkDial.DROP
+        }
+        if (retryLanAfterNetworkFailure(attempt, wanted, state)) return PendingNetworkDial.LAN_RETRY
+        if (wanted && attempt > 0 && waitedMillis >= deadlineMillis) return PendingNetworkDial.LAN_RETRY
+        return PendingNetworkDial.WAIT
+    }
 }

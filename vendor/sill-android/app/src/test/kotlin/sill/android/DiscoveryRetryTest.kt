@@ -7,8 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.AccountSnapshot
 import sill.protocol.AppShareRoute
+import sill.protocol.Goodbye
 import sill.protocol.NetPeer
+import sill.protocol.Plan
 import sill.protocol.Target
+import sill.protocol.Tls
 
 class DiscoveryRetryTest {
     private val found = FoundMac("Mac", "192.0.2.2", 7455, Door.PAIRING_REQUIRED, null)
@@ -49,6 +52,70 @@ class DiscoveryRetryTest {
         assertTrue(DiscoveryRetry.retryLanAfterNetworkFailure(attempt, wanted = true))
         assertFalse(DiscoveryRetry.retryLanAfterNetworkFailure(attempt, wanted = false))
         assertEquals(0, DiscoveryRetry.attemptDuringPinLookup(attempt = 2, retry = false))
+    }
+
+    @Test fun signInAndRevokedHoldTheLanRetryWhileDirectAndNoPathRearmIt() {
+        assertEquals(DiscoveryRetry.SavedRouteRetry.HOLD, DiscoveryRetry.savedRouteRetry(Plan.SIGN_IN, retry = true))
+        assertEquals(DiscoveryRetry.SavedRouteRetry.HOLD, DiscoveryRetry.savedRouteRetry(Plan.REVOKED, retry = true))
+        assertEquals(DiscoveryRetry.SavedRouteRetry.REARM, DiscoveryRetry.savedRouteRetry(Plan.DIRECT, retry = true))
+        assertEquals(DiscoveryRetry.SavedRouteRetry.REARM, DiscoveryRetry.savedRouteRetry(Plan.NO_PATH, retry = true))
+        assertNull(DiscoveryRetry.savedRouteRetry(Plan.SIGN_IN, retry = false))
+        assertNull(DiscoveryRetry.savedRouteRetry(Plan.DIRECT, retry = false))
+        assertNull(DiscoveryRetry.savedRouteRetry(Plan.EMBEDDED, retry = true))
+        assertNull(DiscoveryRetry.savedRouteRetry(Plan.PIN, retry = true))
+    }
+
+    @Test fun runningSnapshotRoutesWhenTheDialIsFreeAndStartingYieldsAfterTheDialTimeout() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(Tls.DIAL_TIMEOUT_MS.toLong(), deadline)
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.ROUTE,
+            DiscoveryRetry.pendingNetworkDial("running", retry = true, wanted = true, attempt = 2, waitedMillis = 0),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.DROP,
+            DiscoveryRetry.pendingNetworkDial("running", retry = true, wanted = false, attempt = 2, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 2, waitedMillis = deadline - 1),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.LAN_RETRY,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 2, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = false, attempt = 2, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.LAN_RETRY,
+            DiscoveryRetry.pendingNetworkDial("needsLogin", retry = true, wanted = true, attempt = 2, waitedMillis = 0),
+        )
+    }
+
+    @Test fun heldAutoConnectDoesNotResumeLan() {
+        assertNull(DiscoveryRetry.planLanResume(autoHold = true, userEnded = false, goodbyeReason = null, fresh = fresh, attempt = 1))
+        val proceed = DiscoveryRetry.planLanResume(
+            autoHold = false, userEnded = false, goodbyeReason = null, fresh = fresh, attempt = 0,
+        )
+        assertEquals(fresh, proceed?.target)
+        assertEquals(1, proceed?.attempt)
+        assertTrue(proceed!!.clearUserEnded)
+        assertFalse(proceed.refreshDiscovery)
+        assertNull(DiscoveryRetry.planLanResume(autoHold = false, userEnded = true, goodbyeReason = null, fresh = fresh, attempt = 1))
+        assertNull(DiscoveryRetry.planLanResume(
+            autoHold = false, userEnded = false, goodbyeReason = Goodbye.REMOVED, fresh = fresh, attempt = 1,
+        ))
+        assertNull(DiscoveryRetry.planLanResume(
+            autoHold = false, userEnded = false, goodbyeReason = Goodbye.PAIRING_REQUIRED, fresh = null, attempt = 2,
+        ))
+        val missing = DiscoveryRetry.planLanResume(
+            autoHold = false, userEnded = false, goodbyeReason = Goodbye.QUIT, fresh = null, attempt = 2,
+        )
+        assertEquals(2, missing?.attempt)
+        assertTrue(missing!!.refreshDiscovery)
+        assertTrue(missing.clearUserEnded)
     }
 
     @Test fun consecutiveFailuresBackOffWithACap() {

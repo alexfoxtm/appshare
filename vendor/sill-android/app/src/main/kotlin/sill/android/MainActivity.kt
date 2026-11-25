@@ -185,7 +185,7 @@ class MainActivity : Activity() {
     private enum class Cover { NONE, AUTH }
     private enum class Probe { MATCH, MISS, NONE }
     private data class RouteLookup(val account: AccountSnapshot, val macIDs: Set<String>, val retry: Boolean)
-    private data class PendingNetworkMac(val mac: PairedMac, val retry: Boolean)
+    private data class PendingNetworkMac(val mac: PairedMac, val retry: Boolean, val sinceElapsed: Long)
 
     private lateinit var hub: EmbeddedHub
     private var netSnap = AccountSnapshot("stopped", null, null, null, emptyList(), null, false)
@@ -232,6 +232,7 @@ class MainActivity : Activity() {
     private var backgroundHoldTimeout: Runnable? = null
     private var deferredNetworkStart: Runnable? = null
     private var pendingNetworkMac: PendingNetworkMac? = null
+    private var pendingNetworkDeadline: Runnable? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var stopped = false
     /** A session to make again once its Mac registers anew (Sill relaunched: a fresh tag). */
@@ -510,7 +511,7 @@ class MainActivity : Activity() {
         stopped = true
         unregisterNetworkCallback()
         cancelDeferredNetworkStart()
-        pendingNetworkMac = null
+        clearPendingNetwork()
         clearOffer()
         if ((session != null || connectPending) && !userEnded) {
             // Keep the shared app held for 5 minutes while the user switches to another Android app,
@@ -1175,17 +1176,8 @@ class MainActivity : Activity() {
         renderList()
         tryRedeem()
         if (inForeground && !stopped) {
-            val pending = pendingNetworkMac
-            if (pending != null && session == null && !busy) {
-                val wanted = pending.retry && wantsLanFallbackRetry(pending.mac)
-                if (snap.state == "running") {
-                    pendingNetworkMac = null
-                    if (!pending.retry || wanted) savedMac(pending.mac)?.let { routeSaved(it, reportUnavailable = true, retry = pending.retry) }
-                } else if (DiscoveryRetry.retryLanAfterNetworkFailure(reconnectAttempt, wanted, snap.state)) {
-                    pendingNetworkMac = null
-                    scheduleReconnect()
-                }
-            }
+            // A dial still in flight keeps the pending network mac until it fails or this deadline.
+            if (session == null && !busy) consumePendingNetwork()
             resumeEmbeddedIfReady()
             considerAuto()
         }
@@ -1609,8 +1601,7 @@ class MainActivity : Activity() {
             if (node != null) {
                 startEmbedded(mac, node, explicit = !retry)
             } else {
-                pendingNetworkMac = PendingNetworkMac(mac, retry)
-                setStatus("Starting AppShare Network…")
+                armPendingNetwork(mac, retry)
             }
             return true
         }
@@ -1629,14 +1620,95 @@ class MainActivity : Activity() {
             }
             Plan.SIGN_IN, Plan.REVOKED -> {
                 if (!reportUnavailable) return false
-                setStatus(netSnap.banner(loginCancelled))
+                applySavedRouteRetry(plan.plan, retry) { setStatus(netSnap.banner(loginCancelled)) }
             }
             Plan.DIRECT, Plan.NO_PATH -> {
                 if (!reportUnavailable) return false
-                setStatus("No path to ${mac.name}.")
+                applySavedRouteRetry(plan.plan, retry) { setStatus("No path to ${mac.name}.") }
             }
         }
         return true
+    }
+
+    /** Sign-in holds the retry. A transient miss re-arms the backoff already used by [scheduleReconnect]. */
+    private fun applySavedRouteRetry(plan: Plan, retry: Boolean, heldStatus: () -> Unit) {
+        when (DiscoveryRetry.savedRouteRetry(plan, retry)) {
+            DiscoveryRetry.SavedRouteRetry.HOLD -> {
+                heldStatus()
+                cancelReconnect()
+                reconnectAttempt = 0
+                clearPendingNetwork()
+            }
+            DiscoveryRetry.SavedRouteRetry.REARM -> {
+                scheduleReconnect()
+                if (reconnectRunnable == null) heldStatus()
+            }
+            null -> heldStatus()
+        }
+    }
+
+    private fun armPendingNetwork(mac: PairedMac, retry: Boolean) {
+        cancelPendingNetworkDeadline()
+        pendingNetworkMac = PendingNetworkMac(mac, retry, SystemClock.elapsedRealtime())
+        setStatus("Starting AppShare Network…")
+        val deadline = Runnable {
+            pendingNetworkDeadline = null
+            consumePendingNetwork()
+        }
+        pendingNetworkDeadline = deadline
+        main.postDelayed(deadline, DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS)
+    }
+
+    private fun cancelPendingNetworkDeadline() {
+        pendingNetworkDeadline?.let { main.removeCallbacks(it) }
+        pendingNetworkDeadline = null
+    }
+
+    private fun clearPendingNetwork() {
+        pendingNetworkMac = null
+        cancelPendingNetworkDeadline()
+    }
+
+    /**
+     * Applies [pendingNetworkMac] to the latest snapshot. A running snapshot that arrived while
+     * the LAN dial was busy is handled here once that dial is free. Returns true when this
+     * replaces the caller's next step.
+     */
+    private fun consumePendingNetwork(): Boolean {
+        val pending = pendingNetworkMac ?: return false
+        if (session != null || busy) return false
+        val wanted = pending.retry && wantsLanFallbackRetry(pending.mac)
+        val waited = SystemClock.elapsedRealtime() - pending.sinceElapsed
+        return when (DiscoveryRetry.pendingNetworkDial(
+            netSnap.state, pending.retry, wanted, reconnectAttempt, waited,
+        )) {
+            DiscoveryRetry.PendingNetworkDial.ROUTE -> {
+                clearPendingNetwork()
+                val saved = savedMac(pending.mac)
+                if (saved != null) routeSaved(saved, reportUnavailable = true, retry = pending.retry)
+                saved != null
+            }
+            DiscoveryRetry.PendingNetworkDial.DROP -> {
+                clearPendingNetwork()
+                false
+            }
+            DiscoveryRetry.PendingNetworkDial.LAN_RETRY -> {
+                clearPendingNetwork()
+                scheduleReconnect()
+                true
+            }
+            DiscoveryRetry.PendingNetworkDial.WAIT -> false
+        }
+    }
+
+    /**
+     * After a LAN dial fails, a pending network mac owns the next step when it routes, retries,
+     * or is still inside its deadline. A dial with nothing pending keeps the caller's fallback.
+     */
+    private fun pendingNetworkOwnsDialFailure(): Boolean {
+        if (pendingNetworkMac == null) return false
+        val handled = consumePendingNetwork()
+        return handled || pendingNetworkMac != null
     }
 
     private fun wantsLanFallbackRetry(mac: PairedMac): Boolean {
@@ -1934,6 +2006,7 @@ class MainActivity : Activity() {
                             continueSwitch()
                             return@post
                         }
+                        if (pendingNetworkOwnsDialFailure()) return@post
                         val saved = c.mac?.let(::savedMac)
                         if (!canFallBack || saved == null || !routeSaved(saved, reportUnavailable = true, retry = retry)) {
                             if (retry) scheduleReconnect() else setStatus("No path to ${c.name}.")
@@ -1982,6 +2055,7 @@ class MainActivity : Activity() {
                         setStatus(networkWords(e, c.name))
                         return@post
                     }
+                    if (pendingNetworkOwnsDialFailure()) return@post
                     if (networkFallback && e is IOException) {
                         val saved = c.mac?.let(::savedMac)
                         if (saved != null) {
@@ -2013,6 +2087,7 @@ class MainActivity : Activity() {
     /** Binds [session] and drops fit state from the previous one, including a stale window list. */
     private fun noteSession(next: Session?) {
         if (next != null && session === next) return
+        if (next != null) clearPendingNetwork()
         if (session !== next) signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
         session = next
         decoder.bind(next)
@@ -2226,7 +2301,7 @@ class MainActivity : Activity() {
                 resumeGraceUntil = 0L
                 c?.let { conn ->
                     if (conn.nodeId == null) {
-                        resumeLan(conn, restartIfMissing = true)
+                        resumeLan(conn, restartIfMissing = true, goodbyeReason = goodbye?.reason)
                     } else if (!autoHold) {
                         reconnectAttempt = maxOf(1, reconnectAttempt)
                         if (refreshNearby && localReconnectTarget(conn, first = false) == null) {
@@ -2317,11 +2392,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun resumeLan(c: Connection, restartIfMissing: Boolean) {
+    private fun resumeLan(c: Connection, restartIfMissing: Boolean, goodbyeReason: String? = null) {
         // Resolve before restart(): it publishes an empty list synchronously. On live
         // foreground return, the browser may still have been suppressed by sessionActive.
-        val resume = DiscoveryRetry.lanResume(localReconnectTarget(c, first = false), reconnectAttempt)
-        userEnded = false
+        val resume = DiscoveryRetry.planLanResume(
+            autoHold, userEnded, goodbyeReason, localReconnectTarget(c, first = false), reconnectAttempt,
+        ) ?: return
+        if (resume.clearUserEnded) userEnded = false
         reconnectAttempt = resume.attempt
         val target = resume.target
         if (target != null) {
@@ -2413,7 +2490,7 @@ class MainActivity : Activity() {
         cancelBackgroundHold()
         if (byUser) resumeOnStart = false
         userEnded = true
-        pendingNetworkMac = null
+        clearPendingNetwork()
         stopWindowSwitch()
         invalidateConnection()
         cancelReconnect()
