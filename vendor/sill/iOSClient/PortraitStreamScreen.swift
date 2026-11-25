@@ -1124,11 +1124,10 @@ private struct KeyRow: View {
         .spotlight,
     ]
 
-    /// The six that name a key.
-    private static let phone = Array(all.prefix(6))
+    @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
 
     private var shown: [Key] {
-        let candidates = keys == .phone ? Self.phone : Self.all
+        let candidates = keys == .phone ? Array(Self.all.prefix(PhoneKeyRow.capCount(arrowKeys: arrowKeys))) : Self.all
         return candidates.filter { key in
             switch key {
             case .spotlight: return showSpotlight && !scoped
@@ -1148,16 +1147,26 @@ private struct KeyRow: View {
     }
 
     var body: some View {
-        VStack(spacing: metrics.keyRowGap) {
-            ForEach(rows.indices, id: \.self) { row in
-                HStack(spacing: metrics.keyGap) {
-                    ForEach(rows[row].indices, id: \.self) { index in
-                        key(rows[row][index])
+        Group {
+            let caps = shown
+            if keys == .phone && PhoneKeyRow.scrolls(arrowKeys: arrowKeys) && caps.count > PhoneKeyRow.arrows {
+                PhoneKeyStrip(count: caps.count, gap: metrics.keyGap, height: metrics.capHeight) { index in
+                    key(caps[index])
+                }
+            } else {
+                VStack(spacing: metrics.keyRowGap) {
+                    ForEach(rows.indices, id: \.self) { row in
+                        HStack(spacing: metrics.keyGap) {
+                            ForEach(rows[row].indices, id: \.self) { index in
+                                key(rows[row][index])
+                            }
+                        }
+                        .frame(height: metrics.capHeight)
                     }
                 }
-                .frame(height: metrics.capHeight)
             }
         }
+        .onChange(of: arrowKeys) { _, _ in heldCap.releaseAll().forEach(send) }
         .frame(height: metrics.keyBlockHeight)
         // Gone from the screen (a turn, the stream's end) with a cap held: no release comes, so it
         // comes up here; and hidden under the key row alone, whose caps are now the ones to touch.
@@ -1321,5 +1330,80 @@ struct KeyboardToggleFrameKey: PreferenceKey {
 private struct KeyboardToggleFrame: View {
     var body: some View {
         GeometryReader { g in Color.clear.preference(key: KeyboardToggleFrameKey.self, value: g.frame(in: .named(TourSpace.name))) }
+    }
+}
+
+/// The phone's key row with Arrow Keys on (#287, PR #315 by oyyblin): every cap in one row that scrolls
+/// sideways, as the thumbnails above it do, laid out by `PhoneKeyRow.Strip`. As many caps as fit whole at
+/// 44 pt or wider (six at most, five at 320 pt) and over half of the next (the left arrow's chevron, or
+/// shift at 320 pt) show past them, fading out at the edge, so the row says there is more; a swipe brings
+/// the arrows in beside shift, and the first caps fade at the left edge once scrolled. It stops with a cap
+/// at the leading edge, never halfway. Its room is the row's 44 pt as before, so nothing else on the screen
+/// moves (PhonePortraitLayout's `keys`). A cap goes down only once the scroll view has let the touch be a
+/// press, so a swipe that starts on esc or an arrow should scroll and send nothing; a quick tap is still
+/// one press (HeldCap's `activated`). VoiceOver: every cap's action "Show the arrow keys" scrolls to them
+/// and moves VoiceOver to the left arrow, and at the end "Show the modifier keys" goes back to esc (#293's
+/// action, PhoneKeyRow.Copy). DEBUG: `-SillKeyScroll end` starts scrolled to the arrows.
+private struct PhoneKeyStrip<Cap: View>: View {
+    let count: Int
+    let gap: CGFloat
+    let height: CGFloat
+    @ViewBuilder let cap: (Int) -> Cap
+
+    /// How far the row has scrolled from its start: 0 at rest.
+    @State private var scrolled: CGFloat = 0
+    /// The cap VoiceOver's action puts VoiceOver on (PhoneKeyRow.voiceOverFocus).
+    @AccessibilityFocusState private var focus: Int?
+
+    /// The scroll view's own space, which the caps' place is read in (computed: a generic type stores none).
+    private static var space: String { "keyStrip" }
+
+    var body: some View {
+        GeometryReader { geo in
+            let strip = PhoneKeyRow.Strip(rowWidth: geo.size.width, gap: gap, count: count)
+            let atEnd = strip.atEnd(scrolled: scrolled)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: gap) {
+                        ForEach(0..<count, id: \.self) { index in
+                            cap(index)
+                                .frame(width: strip.capWidth, height: height)
+                                .accessibilityFocused($focus, equals: index)
+                                .accessibilityAction(named: Text(PhoneKeyRow.Copy.scrollAction(atEnd: atEnd))) {
+                                    // From the end back to the start, else on to the end, where the arrows are.
+                                    proxy.scrollTo(atEnd ? 0 : count - 1, anchor: atEnd ? UnitPoint.leading : UnitPoint.trailing)
+                                    focus = atEnd ? 0 : count - PhoneKeyRow.arrows
+                                }
+                                .id(index)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .onGeometryChange(for: CGFloat.self, of: { -$0.frame(in: .named(Self.space)).minX },
+                                      action: { scrolled = $0 })
+                }
+                .coordinateSpace(name: Self.space)
+                .scrollTargetBehavior(.viewAligned)
+                .mask(fade(strip))
+                #if DEBUG
+                .onAppear {
+                    guard UserDefaults.standard.string(forKey: "SillKeyScroll") == "end" else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(count - 1, anchor: .trailing) }
+                }
+                #endif
+            }
+        }
+        .frame(height: height)
+    }
+
+    /// Clear at an edge with caps past it (PhoneKeyRow.Strip), over the cut cap and the gap before it.
+    private func fade(_ strip: PhoneKeyRow.Strip) -> LinearGradient {
+        let span = strip.fadeShare
+        var stops: [Gradient.Stop] = strip.fadesLeading(scrolled: scrolled)
+            ? [.init(color: .clear, location: 0), .init(color: .black, location: span)]
+            : [.init(color: .black, location: 0)]
+        stops += strip.fadesTrailing(scrolled: scrolled)
+            ? [.init(color: .black, location: 1 - span), .init(color: .clear, location: 1)]
+            : [.init(color: .black, location: 1)]
+        return LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
     }
 }
