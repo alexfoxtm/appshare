@@ -29,7 +29,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     var scopedWindow = false {
         didSet {
             if scopedWindow != oldValue {
-                _ = hold.cancelled()
+                cancelHold()
                 twoFingerTap?.isEnabled = scopedWindow
             }
         }
@@ -367,11 +367,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let point = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            guard !strokes.silent, keyboardProxy?.policy.takers.isEmpty != false else { return }
+            guard !strokes.silent else { return }
             if scopedWindow || !TouchHold.enabled {
                 secondaryClick(at: point)
                 return
             }
+            guard keyboardProxy?.policy.takers.isEmpty != false else { return }
             setOwnPointer(nil, .none)
             guard sendPointer(.move, at: point, clamped: false) != nil else { return }
             forgetTyped()

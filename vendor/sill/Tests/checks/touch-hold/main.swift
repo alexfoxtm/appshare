@@ -15,6 +15,20 @@ func check(_ ok: Bool, _ name: String) { if ok { passes += 1; print("ok   \(name
 let o = CGPoint(x: 100, y: 200)
 func at(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { CGPoint(x: o.x + dx, y: o.y + dy) }
 
+// UIKit wiring, without a simulator: scoped secondary clicks must run before the keyboard-taker
+// guard for whole-host drags, even when an inline field owns the keyboard.
+let overlay = try String(contentsOfFile: "iOSClient/InputOverlay.swift", encoding: .utf8)
+let longPress = overlay.components(separatedBy: "private func handleLongPress(").dropFirst().first?
+    .components(separatedBy: "case .changed:").first ?? ""
+if let scoped = longPress.range(of: "if scopedWindow || !TouchHold.enabled"),
+   let click = longPress.range(of: "secondaryClick(at: point)"),
+   let takers = longPress.range(of: "keyboardProxy?.policy.takers") {
+    check(scoped.lowerBound < click.lowerBound && click.lowerBound < takers.lowerBound,
+          "a scoped hold can right-click while a field owns the keyboard")
+} else {
+    check(false, "the scoped click and whole-host drag guard are wired into the long press")
+}
+
 // MARK: - The constants
 
 check(H.press == 0.45, "the hold is 0.45 s, the right click's as before: \(H.press)")
