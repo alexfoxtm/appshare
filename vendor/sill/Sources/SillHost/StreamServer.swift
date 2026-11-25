@@ -1519,7 +1519,8 @@ final class StreamServer {
                 if var quality = client.awayVideo {
                     let target = quality.sample(offered: client.pacing.awaitingFirst ? 0 : offered,
                                                 withheld: client.withheldThisSecond,
-                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt, staleDelivery: stale)
+                                                carried: carried, queuedFor: queuedFor, rtt: credit.rtt,
+                                                minimumRTT: credit.minimumRTT, staleDelivery: stale)
                     client.awayVideo = quality
                     if let target {
                         credit.resetThroughputEstimate()
