@@ -97,6 +97,11 @@ public enum SelfSignedCertificate {
     /// to 9999-12-31. About 310 bytes. Rebuilt at every launch from the stored key: the pin is the
     /// key, so the certificate is never stored. Nil if the key cannot sign.
     public static func make(key: SecKey) -> Data? {
+        var signingError: CFError?
+        return make(key: key, signingError: &signingError)
+    }
+
+    static func make(key: SecKey, signingError: inout CFError?) -> Data? {
         guard let pub = SecKeyCopyPublicKey(key),
               let point = SecKeyCopyExternalRepresentation(pub, nil) as Data?, point.count == 65 else { return nil }
         var cn = [UInt8](repeating: 0, count: 8)
@@ -117,7 +122,11 @@ public enum SelfSignedCertificate {
             name,                                                 // subject
             [UInt8](SPKI.der(point: point)),
         ])
-        guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, Data(tbs) as CFData, nil) as Data? else { return nil }
+        var error: Unmanaged<CFError>?
+        guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, Data(tbs) as CFData, &error) as Data? else {
+            signingError = error?.takeRetainedValue()
+            return nil
+        }
         return Data(DER.sequence([tbs, algorithm, DER.bitString([UInt8](sig))]))
     }
 }
@@ -135,8 +144,14 @@ public struct RemoteIdentity: @unchecked Sendable {
     /// Builds the certificate and the TLS identity for `privateKey` (P-256). Nil when the key is
     /// not P-256, cannot sign, or the system refuses the result.
     public init?(privateKey: SecKey) {
+        var signingError: CFError?
+        self.init(privateKey: privateKey, signingError: &signingError)
+    }
+
+    /// Also returns the Security.framework error if the certificate signature fails.
+    public init?(privateKey: SecKey, signingError: inout CFError?) {
         guard let fp = SPKI.fingerprint(of: privateKey),
-              let der = SelfSignedCertificate.make(key: privateKey),
+              let der = SelfSignedCertificate.make(key: privateKey, signingError: &signingError),
               let cert = SecCertificateCreateWithData(nil, der as CFData),
               SPKI.fingerprint(of: cert) == fp,
               let identity = SecIdentityCreate(nil, cert, privateKey),

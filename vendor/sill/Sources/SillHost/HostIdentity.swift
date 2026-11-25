@@ -63,8 +63,12 @@ package final class HostIdentity: @unchecked Sendable {
 
     package var fingerprint: Data { remote.fingerprint }
 
-    package init?(privateKey: SecKey, recognitionKey: Data) {
+    package convenience init?(privateKey: SecKey, recognitionKey: Data) {
         guard recognitionKey.count == 32, let remote = RemoteIdentity(privateKey: privateKey) else { return nil }
+        self.init(remote: remote, recognitionKey: recognitionKey)
+    }
+
+    init(remote: RemoteIdentity, recognitionKey: Data) {
         self.remote = remote
         self.recognitionKey = recognitionKey
         macID = MacID.make(fingerprint: remote.fingerprint)

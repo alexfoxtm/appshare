@@ -194,10 +194,11 @@ enum StatusText {
                                  _ hasCoordinator: Bool) -> (String, String?) {
         if let startupError { return ("AppShare Couldn’t Start", startupError) }
         if !hasCoordinator { return ("Starting…", nil) }
-        // No listener at all (fail closed): no device can find or reach this Mac.
+        // The closed listener admits no devices and has no Bonjour registration.
         if homeDoorUnavailable(s.remote) {
+            let reason = s.remote?.identityProblem ?? "AppShare couldn’t use its key in your keychain."
             return ("Not Visible on the Network",
-                    "AppShare couldn’t use its key in your keychain. Quit AppShare and open it again, and choose Always Allow if the keychain asks.")
+                    "\(reason) If macOS asks, choose Always Allow. To retry after a denial, quit and reopen AppShare.")
         }
         switch s.network {
         case .starting:

@@ -1,14 +1,16 @@
 #!/bin/bash
 # Embeds AppShare's on-demand sign-in verifier daemon (vendor/sill/Sources/SignInVerifierCore) into an unsigned
 # AppShare.app and signs the helper. The caller signs the app afterwards with the same identity.
-#   scripts/embed-signin-verifier.sh APP HELPER_BINARY SIGN_IDENTITY
-# SIGN_IDENTITY is "-" (ad hoc: the helper then refuses to start, by design) or the 40-digit fingerprint of an Apple
-# Development identity. Never registers, installs or approves anything: SMAppService does that from the app, after
-# the user's approval in System Settings.
+#   scripts/embed-signin-verifier.sh APP HELPER_BINARY
+# Never registers, installs or approves anything. SMAppService does that from the app
+# after approval in System Settings.
 set -euo pipefail
-app="$1" helper_bin="$2" identity="$3"
+[[ $# == 2 ]] || { echo "Usage: $0 APP HELPER_BINARY" >&2; exit 2; }
+app="$1" helper_bin="$2"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-label=dev.appshare.mac.signin-verifier
+source "$root/scripts/mac-signing.sh"
+mac_check_fingerprint_format
+label="$mac_verifier_id"
 helper="$app/Contents/Library/HelperTools/$label"
 plist="$app/Contents/Library/LaunchDaemons/$label.plist"
 
@@ -24,4 +26,4 @@ if otool -L "$helper" | tail -n +2 | awk '{print $1}' | grep -vqE '^/(usr/lib|Sy
     exit 1
 fi
 # Hardened runtime, no entitlements: library validation on, no DYLD_* honoured.
-codesign --force --sign "$identity" --identifier "$label" --options runtime --timestamp=none "$helper"
+/usr/bin/codesign --force --sign "$mac_fingerprint" --identifier "$label" --options runtime --timestamp=none "$helper"

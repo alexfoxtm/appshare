@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Mac:** Builds and deployments verify the required Apple Development signature, including the
+  sign-in verifier, so updates keep the app's Keychain and macOS permission identity.
+- **Mac:** The LAN listener starts while AppShare waits for Keychain approval. Pairing stays closed
+  until AppShare can read its existing identity and paired devices.
+
 - **iPad:** Choose App keeps your selection while the shared app follows another window and waits out
   the Mac’s cooldown before reloading. Window changes can recover from a brief connection drop.
   Switch Window uses the same titles as the tabs, and the active tab scrolls into view when the header resizes.

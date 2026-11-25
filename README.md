@@ -55,6 +55,14 @@ Build the Mac host, Galaxy APK, or iPad simulator app with the matching command.
 ./scripts/build-ipad.sh simulator
 ```
 
+Mac builds require the Apple Development identity ending in `(86RNYWFF97)` on team
+`5H4D7574Z4`. The default certificate fingerprint is `80F731EE19E02914C4634D57E8F7B1ADDDD63FD2`.
+To select a replacement certificate for the same signing identity, set
+`APPSHARE_MAC_SIGN_IDENTITY=<40-hex-fingerprint>` for both the build and the deploy.
+Keep the certificate's common name when renewing to preserve the app's designated requirement.
+Use `./scripts/deploy-mac-app.sh` to build, verify, install to `/Applications/AppShare.app`, and
+reopen AppShare. Pass the path to a staged app to verify and install that build.
+
 Use `./scripts/build-ipad.sh device` for an unsigned hardware build. The network library requires Go 1.27.4. Apple builds require Xcode. The Android build requires JDK 17, SDK platform 36 and NDK 29.0.14206865.
 
 [Design system](design/README.md) · [Shared tokens](design/tokens.json) · [Screen structure](design/surfaces.json) · [Qualification and device tests](docs/QUALIFICATION.md) · [Developer source tracking and notices](UPSTREAMS.md)

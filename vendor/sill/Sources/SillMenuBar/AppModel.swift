@@ -75,6 +75,7 @@ final class AppModel {
     /// TEST ONLY (-SillSettingsAfter): the Settings window's controller, once it has been made.
     @ObservationIgnored var settingsWindowForTests: (() -> SettingsWindowController?)?
 
+    @ObservationIgnored private var quitting = false
     @ObservationIgnored private var loggedStatus: String?
     @ObservationIgnored private var napActivity: NSObjectProtocol?
     @ObservationIgnored private var napHold = NapHold.none
@@ -147,49 +148,26 @@ final class AppModel {
         SessionLock.shared.watchNotifications()
         Task { @MainActor in
             do {
-                // The identity before the coordinator: its TXT record (the tag, and `p` for Require
-                // pairing) goes into the first Bonjour registration, and the home door speaks TLS
-                // with it. A keychain failure leaves the home door closed and remote access
-                // unavailable, not the app (docs/home-pairing-plan.md §6.1).
-                let remote = makeRemoteAccess()
-                settings.config.requirePairing = launchRequirePairing(remote)
-                // The window lists carry this Sill's version, when it has one (the bare binary's
-                // "dev" does not parse): later devices can tell which Mac to update.
-                let c = try StreamCoordinator(config: settings.config, synthetic: synthetic, appKitLoop: true, remote: remote,
-                                              homePairing: true, testHooks: !Self.bundled,
-                                              hostVersion: SillVersion(Self.version) != nil ? Self.version : nil,
-                                              scopedWindowMode: Self.usesScopedWindows,
-                                              advertisedName: Self.isAppShare ? "AppShare on \(Host.current().localizedName ?? "Mac")" : nil)
-                c.keepRunningOnListenerFailure()
-                coordinator = c
-                permissions.coordinator = c
-                // A paired device chooses the app to share with no approval here (Alex, 2026-11-21); what the pick
-                // may do follows this Mac's stored settings, and the one Mac-wide effect its own opt-in.
-                if c.scopedWindowMode {
-                    c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
-                    settings.onPickerPolicyChange = { [settings, weak c] in
-                        c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
-                    }
+                let store = makeIdentityStore()
+                var pending: Task<HostIdentityStartup.IdentityLoad, Never>?
+                let loaded: HostIdentityStartup.IdentityLoad
+                if let keychain = store as? KeychainIdentityStore {
+                    let (first, work) = await HostIdentityStartup.first { keychain.loadWithoutInteraction() }
+                    if first == nil { pending = work }
+                    loaded = first ?? .failure(IdentityStoreError("AppShare is waiting for the keychain."))
+                } else {
+                    loaded = HostIdentityStartup.load(store)
                 }
-                // One path from the controls to the host, synchronous: the host's target equals
-                // settings.config at every main-actor turn, so a device's change and a menu click
-                // never undo each other.
-                settings.onChange = { [settings, weak c] in c?.setTarget(settings.config) }
-                // A device's change goes through HostSettings like a menu click: saved (only the keys
-                // it changed) and shown live in Settings and the menu. Laid over settings.config, never
-                // over the host's value: over the away quality for a device away from home, which
-                // never changes the home one (docs/remote-bundle-plan.md §5). No validated(): the host
-                // accepted only menu values, and validating here would rewrite unrelated hand-set
-                // keys (which save(changedFrom:) would then write).
-                c.onDeviceSettingsChange = { [settings] change, away in
-                    settings.config = away ? settings.config.applyingAway(change) : settings.config.applying(change)
-                    return settings.config
+                guard !quitting else { return }
+                let remote = makeRemoteAccess(store, loaded: loaded)
+                let c = try await startHost(remote)
+                guard !quitting else { return }
+                if let keychain = store as? KeychainIdentityStore,
+                   pending != nil || HostIdentityStartup.needsApproval(loaded) {
+                    recoverIdentity(keychain, initial: loaded, pending: pending, replacing: c)
+                } else if showsTailscale {
+                    tailscale.restore(remote: remote)
                 }
-                // Not in HostConfig (it moves no listener): handed over on its own.
-                remote.setAddressName(settings.remoteAddressName)
-                settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
-                await c.start(preselect: nil, promptForPermissions: false)
-                if showsTailscale { tailscale.restore(remote: remote) }
                 Stats.shared.startPrinting()
                 print("\(Self.displayName) \(Self.version) (\(Self.build)) running from \(Bundle.main.bundlePath); log file \(HostLog.shared.fileURL?.path ?? "none")")
                 // Off by default, and worth seeing in a log someone sends (issue #108).
@@ -207,6 +185,71 @@ final class AppModel {
             // Never before the host is up, and also when it could not start: a newer Sill may be the fix.
             startUpdates()
         }
+    }
+
+    private func startHost(_ remote: RemoteAccess, replacing old: StreamCoordinator? = nil) async throws -> StreamCoordinator {
+        // Set identity and pairing before the first Bonjour registration. A closed listener
+        // binds without advertising or accepting sessions while keychain access is unavailable.
+        var config = settings.config
+        config.requirePairing = launchRequirePairing(remote)
+        let c = try StreamCoordinator(config: config, synthetic: synthetic, appKitLoop: true, remote: remote,
+                                      homePairing: true, testHooks: !Self.bundled,
+                                      hostVersion: SillVersion(Self.version) != nil ? Self.version : nil,
+                                      scopedWindowMode: Self.usesScopedWindows,
+                                      advertisedName: Self.isAppShare ? "AppShare on \(Host.current().localizedName ?? "Mac")" : nil)
+        c.keepRunningOnListenerFailure()
+        if let old { await old.retireClosedHomeListener() }
+        guard !quitting else { c.shutdownForExit(); throw CancellationError() }
+
+        // Settings may have changed while waiting for the old socket to close.
+        settings.config.requirePairing = config.requirePairing
+        if old != nil, settings.config != config { c.setTarget(settings.config) }
+        coordinator = c
+        permissions.coordinator = c
+        if c.scopedWindowMode {
+            c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
+            settings.onPickerPolicyChange = { [settings, weak c] in
+                c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
+            }
+        }
+        settings.onChange = { [settings, weak c] in c?.setTarget(settings.config) }
+        c.onDeviceSettingsChange = { [settings] change, away in
+            settings.config = away ? settings.config.applyingAway(change) : settings.config.applying(change)
+            return settings.config
+        }
+        remote.setAddressName(settings.remoteAddressName)
+        settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
+        await c.start(preselect: nil, promptForPermissions: false)
+        return c
+    }
+
+    private func recoverIdentity(_ store: KeychainIdentityStore, initial: HostIdentityStartup.IdentityLoad,
+                                 pending: Task<HostIdentityStartup.IdentityLoad, Never>?, replacing old: StreamCoordinator) {
+        Task { [weak self] in
+            var loaded = await pending?.value ?? initial
+            guard self?.quitting == false else { return }
+            if HostIdentityStartup.needsApproval(loaded) {
+                if case .failure(let error) = loaded { old.remote?.reportIdentityProblem(error) }
+                loaded = await HostIdentityStartup.retry { HostIdentityStartup.load(store) }
+            }
+            guard let self, !quitting, coordinator === old else { return }
+            do {
+                _ = try loaded.get()
+                let remote = makeRemoteAccess(store, loaded: loaded)
+                _ = try await startHost(remote, replacing: old)
+                if !quitting, showsTailscale { tailscale.restore(remote: remote) }
+            } catch {
+                guard !quitting else { return }
+                old.remote?.reportIdentityProblem(error)
+                print("Remote access unavailable: \(error)")
+                if showsTailscale, let remote = old.remote { tailscale.restore(remote: remote) }
+            }
+        }
+    }
+
+    func quitBegins() {
+        quitting = true
+        coordinator?.quitBegins()
     }
 
     // MARK: Updates
@@ -236,9 +279,8 @@ final class AppModel {
     /// binary with `--synthetic` (a test host) keeps them in SILL_TEST_REMOTE_DIR (a 0700 directory)
     /// instead; a real Sill.app ignores it with a line (a caller could hand it a trust list of its
     /// own).
-    private func makeRemoteAccess() -> RemoteAccess {
-        let store = makeIdentityStore()
-        let remote = RemoteAccess(store: store, addressRoutingAllowed: !Self.isAppShare)
+    private func makeRemoteAccess(_ store: IdentityStore, loaded: HostIdentityStartup.IdentityLoad) -> RemoteAccess {
+        let remote = RemoteAccess(store: store, loaded: loaded, addressRoutingAllowed: !Self.isAppShare)
         if let problem = remote.identityProblem { print("Remote access unavailable: \(problem)") }
         remote.restoreSeen(settings.remoteDevicesSeen())
         remote.onSeen = { [weak self, weak remote] prefix, at, route in
@@ -302,7 +344,7 @@ final class AppModel {
     /// `-requirePairing YES|NO` and saves it in its own store (memory, or the test directory);
     /// Sill.app ignores the argument with a line.
     private func launchRequirePairing(_ remote: RemoteAccess) -> Bool {
-        let stored = remote.storedRequirePairing()
+        let stored = remote.launchRequirePairing
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: "requirePairing") != nil else { return stored }
         if Self.bundled {

@@ -12,9 +12,16 @@ Only the shared app hears the voice. The driver tells the signed AppShare host w
 
 ## Build
 
-Use Xcode Command Line Tools, CMake and the final signed executable or app bundle from the AppShare build. By default, the driver authorizes that exact build’s code-signing hash. An ad hoc host rebuild requires a matching driver rebuild.
+Use Xcode Command Line Tools, CMake and the final signed AppShare app. The Mac build requires
+the Apple Development identity ending in `(86RNYWFF97)` on team `5H4D7574Z4`, pinned by default to
+`80F731EE19E02914C4634D57E8F7B1ADDDD63FD2`. Build with `./scripts/build-mac-app.sh` and deploy
+the signed bundle with `./scripts/deploy-mac-app.sh /path/to/AppShare.app`. If the certificate is
+renewed, set `APPSHARE_MAC_SIGN_IDENTITY=<40-hex-fingerprint>` for both commands and build
+a matching driver.
 
-For local updates with a stable signing identity, select the 40-digit fingerprint of a specific valid **Apple Development** code-signing identity and build with `APPSHARE_MAC_SIGN_IDENTITY=<fingerprint> bash scripts/build-mac-app.sh`. The Mac build uses the hardened runtime. Build the driver below against that signed app. The driver verifies Apple’s signing chain, the AppShare identifier, the exact signing certificate and its team. Later hardened AppShare builds signed with that same certificate can use the active driver. A different or renewed certificate requires a matching driver.
+The driver verifies Apple's signing chain, the AppShare identifier, the exact signing certificate
+and its team. Later hardened AppShare builds signed with that same certificate can use the active
+driver.
 
 Switching from an existing exact-hash driver requires installing and activating the new driver once. Building a new app or driver has no effect on the driver already loaded by Core Audio.
 

@@ -71,7 +71,7 @@ package final class RemoteAccess {
     package let identity: HostIdentity?
     /// Why there is no identity (the keychain failed); remote access, and a TLS home door, are
     /// then unavailable.
-    package let identityProblem: String?
+    package private(set) var identityProblem: String?
     /// Where the key lives, as the home door's unavailable line names it: "in the keychain" (the
     /// app), "in memory", "in the test directory …".
     package let keyPlace: String
@@ -100,7 +100,7 @@ package final class RemoteAccess {
     /// The home door speaks TLS (Sill.app, SillHost --pairing): its asks and proofs come here, its
     /// TXT record carries `p`, and a window a device opens there is its alone.
     private var homeTLS = false
-    /// The home door has no listener at all (fail closed), and why.
+    /// Why the home door is closed to connections.
     private var homeUnavailable: String?
     private var announcedHomeDoor = false
     private var reachability: Reachability?
@@ -173,27 +173,36 @@ package final class RemoteAccess {
     /// `identityProblem` says why. That includes a trust list that cannot be read: kept with an
     /// empty list, the store would save the next pairing over it and every earlier pairing would be
     /// gone.
-    package init(store: IdentityStore, addressRoutingAllowed: Bool = true) {
+    package convenience init(store: IdentityStore, addressRoutingAllowed: Bool = true) {
+        self.init(store: store, loaded: HostIdentityStartup.load(store, readRequirePairing: false),
+                  addressRoutingAllowed: addressRoutingAllowed)
+    }
+
+    package let launchRequirePairing: Bool
+
+    package init(store: IdentityStore, loaded: HostIdentityStartup.IdentityLoad, addressRoutingAllowed: Bool) {
         self.addressRoutingAllowed = addressRoutingAllowed
-        var identity: HostIdentity?
-        var problem: String?
-        var paired: [PairedDevice] = []
-        do {
-            let key = try store.loadOrCreateKey()
-            let recognition = try store.loadOrCreateRecognitionKey()
-            guard let id = HostIdentity(privateKey: key, recognitionKey: recognition) else {
-                throw IdentityStoreError("the key could not make a TLS identity")
-            }
-            paired = try store.loadPaired()
-            identity = id
-        } catch {
-            problem = "\(error)"
-        }
-        self.identity = identity
-        identityProblem = problem
         keyPlace = store is KeychainIdentityStore ? "in the keychain" : store.summary
-        self.store = identity == nil ? nil : store
-        self.paired = paired
+        switch loaded {
+        case .success(let value):
+            identity = value.identity
+            paired = value.paired
+            launchRequirePairing = value.requirePairing
+            self.store = store
+        case .failure(let error):
+            identity = nil
+            identityProblem = String(describing: error)
+            launchRequirePairing = true
+            self.store = nil
+        }
+    }
+
+    package func reportIdentityProblem(_ error: any Error) {
+        guard identity == nil else { return }
+        let reason = String(describing: error)
+        identityProblem = reason
+        homeUnavailable = "AppShare couldn’t use its key \(keyPlace) (\(reason))"
+        publish()
     }
 
     /// Called by the coordinator's init, before the server starts: the TXT record (the tag, and
@@ -341,25 +350,6 @@ package final class RemoteAccess {
         } else {
             print("Home door: TLS, pairing not required.")
         }
-    }
-
-    /// Require pairing as the identity store keeps it (docs/home-pairing-plan.md §6.5): off only
-    /// when the record carries this Mac's own signature (RequirePairingValue); on when it was never
-    /// saved, on, with a line, when it cannot be read, and on, with a line, when it is not this
-    /// Mac's own (another app may have made the item: the security review, 2026-09-27).
-    package func storedRequirePairing() -> Bool {
-        guard let store, let identity else { return true }
-        let record: Data?
-        do { record = try store.loadRequirePairing() } catch {
-            print("Require pairing: couldn’t read it \(keyPlace) (\(error)); pairing stays required.")
-            return true
-        }
-        guard let record else { return true }
-        let on = RequirePairingValue.decode(record, macID: identity.macID, verify: { identity.verifyRecord($0, signature: $1) })
-        if on, record != RequirePairingValue.on {
-            print("Require pairing: the setting \(keyPlace) isn’t signed by this Mac’s key; pairing stays required.")
-        }
-        return on
     }
 
     /// Saves Require pairing with the trust list, off signed by this Mac's key. Nil when saved;

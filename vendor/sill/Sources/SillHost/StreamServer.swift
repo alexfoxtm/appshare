@@ -421,7 +421,7 @@ final class StreamServer {
         case plain
         /// TLS 1.3, both keys pinned, admission by `Door(.home)`: Sill.app, SillHost --pairing.
         case tls(HomeTLS)
-        /// No listener at all (the identity could not be loaded: fail closed); why, for the log.
+        /// Identity unavailable. The app binds TCP without advertising or admitting connections.
         case closed(String)
     }
     /// What a TLS home door needs: the Mac's identity and the trust list's snapshot, both the
@@ -448,6 +448,7 @@ final class StreamServer {
     /// The service to attach: built anew at init, in `start()` and after a Direct Wireless
     /// replacement, so every registration carries a fresh tag. On `queue` (or before `start()`).
     private func makeService() -> NWListener.Service? {
+        if case .closed = homeMode { return nil }
         guard let s = serviceNameAndType else { return nil }
         if let txt = txtRecord?() { return NWListener.Service(name: s.name, type: s.type, domain: nil, txtRecord: txt) }
         return NWListener.Service(name: s.name, type: s.type)
@@ -761,6 +762,7 @@ final class StreamServer {
     func setPeerToPeer(_ on: Bool) {
         queue.async { [self] in
             wantedPeerToPeer = on
+            if case .closed = homeMode { return }
             if started { beginSwap() }
         }
     }
@@ -939,14 +941,13 @@ final class StreamServer {
     }
 
     /// Starts listening and advertising. Thread-safe: from here on the listener lives on `queue`.
-    /// A closed home door (no identity) never listens: one line, and the CLI exits as it does when
-    /// its listener fails; the app keeps running and says why.
+    /// With a closed home door the app binds TCP and rejects every connection. The CLI exits
+    /// as when its listener fails.
     func start() {
         queue.async { [self] in
             if case .closed(let why) = homeMode {
                 print("Home door unavailable: \(why).")
                 if onListenerFailed == nil { exit(1) }   // the CLI, as when its listener fails
-                return
             }
             // Set before start (the setting at launch): build the listener with it, nothing to replace.
             if wantedPeerToPeer != peerToPeer {
@@ -964,6 +965,22 @@ final class StreamServer {
             // The TXT record is set by now (the coordinator sets it before start): a fresh tag.
             if txtRecord != nil { listener.service = makeService() }
             listener.start(queue: queue)
+        }
+    }
+
+    /// Retire the closed listener before a newly authenticated coordinator starts.
+    func stopClosedListener() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async(execute: DispatchWorkItem { [self] in
+                started = false
+                listener.serviceRegistrationUpdateHandler = nil
+                listener.newConnectionHandler = nil
+                guard listener.state != .cancelled else { done.resume(); return }
+                listener.stateUpdateHandler = { state in
+                    if case .cancelled = state { done.resume() }
+                }
+                listener.cancel()
+            })
         }
     }
 
@@ -991,6 +1008,7 @@ final class StreamServer {
     /// a hello the floor admits: until then it gets nothing, counts for nothing, and prints nothing.
     /// `peerToPeer`: the accepting listener included peer-to-peer Wi-Fi.
     private func accept(_ connection: NWConnection, peerToPeer: Bool) {
+        if case .closed = homeMode { connection.cancel(); return }
         if let homeDoor { homeDoor.accept(connection, peerToPeer: peerToPeer); return }
         let client = Client(connection)
         client.acceptedPeerToPeer = peerToPeer

@@ -536,8 +536,8 @@ package final class StreamCoordinator {
     /// `config` is validated, and its virtual display forced off without the AppKit loop, which
     /// the display needs (VirtualDisplay.swift, "Event loop"). `appKitLoop`: see the property.
     /// `homePairing`: the home door speaks TLS with `remote`'s identity and trust list
-    /// (docs/home-pairing-plan.md §4.9; Sill.app, SillHost --pairing), or has no listener at all
-    /// when that identity could not be loaded; without it the home door is plain, as before (the
+    /// (docs/home-pairing-plan.md §4.9; Sill.app, SillHost --pairing), or remains closed when the
+    /// identity could not be loaded. With home pairing disabled the door is plain (the
     /// CLI's default). `testHooks`: false for Sill.app's own executable, which honours no TEST ONLY
     /// hook that bears on who gets in or what pairing needs (§4.3): with it false, or on a host
     /// that advertises, those hooks are ignored with one line each. `hostVersion`: Sill.app's
@@ -1179,6 +1179,8 @@ package final class StreamCoordinator {
             guard network == .registering else { $0.network = network; return }
             if synthetic {
                 $0.network = .notAdvertised(port: Int(server.port ?? 0))
+            } else if case .closed = server.homeMode {
+                return  // the remote status shows why the host is unavailable
             } else if case .advertising = $0.network {
                 return
             } else {
@@ -1242,6 +1244,13 @@ package final class StreamCoordinator {
         if config.offConsoleView { print(LockPolicy.offConsoleViewStartLine) }
         // Lock this Mac when the last device leaves: a test host's hooks, and one line, only when on.
         for line in privacy.startLines { print(line) }
+        let closedHome: Bool
+        if case .closed = server.homeMode, appKitLoop {
+            closedHome = true
+            server.start()
+        } else {
+            closedHome = false
+        }
         checkFirewall()                                         // at launch, beside the listener's own check
         if !synthetic, !scopedWindowMode, promptForPermissions { InputInjector.ensureAccessibility() }   // prompts once; input is dropped silently without it
         if softwareOnly {
@@ -1276,7 +1285,7 @@ package final class StreamCoordinator {
         }
         if let testMenuLine { print(testMenuLine) }   // TEST ONLY, and only with SILL_TEST_MENU_PID set
         if config.sendAudio && !scopedWindowMode { audio.prepare() }       // the codec, loaded before the first chunk needs it
-        server.start()
+        if !closedHome { server.start() }
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
         if !scopedWindowMode && (promptForPermissions || CGPreflightScreenCaptureAccess()) { await catalog.refreshWindows() }
         if let match = preselect?.lowercased(),
@@ -3698,6 +3707,13 @@ package final class StreamCoordinator {
             status.update { $0.virtualDisplayProblem = stage.disabledReason }
         }
         if case .window = active { await select(active) }
+    }
+
+    package func retireClosedHomeListener() async {
+        guard case .closed = server.homeMode else { return }
+        await server.stopClosedListener()
+        stopRecheck()
+        shutdownForExit()
     }
 
     /// Called by HostShutdown on the main queue just before `exit` (or, for the app's Quit, just
