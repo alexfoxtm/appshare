@@ -66,3 +66,30 @@ device Release built. The slow-state suite passed 1,211 checks and caught 33 mut
 
 The network qualification still has open gates. Per-seed tables, paired reruns,
 and raw receipts are in `~/orca/tmp/appshare-mobile-net/net2.dfvk72/net2-results.md`.
+
+## Follow-up
+
+The initial picker grace now uses the credit handshake or the minimum valid RTT
+reported by a legacy viewer. The measured grace rises from 350 ms at LAN speed
+to 1.3 s at 130 ms RTT and to 4.5 s at 200 ms. An idle viewer without an RTT
+still uses 4.5 s. The stopped fixture clears the capture format as the coordinator
+does. Legacy batches recheck the lock per item and use monotonic time.
+
+The pictureless-pick fallback also fires when the idle release has already moved
+work to the bulk queue. Credit and legacy fixtures completed at about three
+seconds after the pick. Both stalled on the previous tip. The dedicated legacy
+batch check saw 60,140 bytes ahead of the key. The bad-profile late picks
+require zero. The 5G-ok cases check pick-to-key and report pre-key catalog bytes.
+
+In paired replays the idle credit catalog arrived in 1.43–1.47 s on 5G-ok and
+about 1.01 s on LAN. The two primary late-pick timing misses cleared on rerun.
+All bad-profile late picks had zero pre-key catalog bytes. The 5G-poor cases
+record where the timing lands between the fast and bad profiles.
+
+Android preserves the LAN retry attempt while resolving a saved pairing through
+the deferred network. A failed account start or missed peer lookup lets a still
+wanted LAN retry continue. Resume restores the LAN retry intent and the goodbye
+path retains its specific reason while waiting to reconnect.
+
+Further long-RTT probe work was handed off. The two existing trial-limit commits
+are kept as the starting point for that work.
