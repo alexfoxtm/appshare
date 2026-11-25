@@ -2178,6 +2178,7 @@ class MainActivity : Activity() {
 
     private fun sessionEnded(goodbye: Goodbye?, error: Throwable?) {
         val now = SystemClock.uptimeMillis()
+        val refreshNearby = sessionLive && inForeground && !stopped
         val ending = if (userEnded) WindowChoice.Ending.Stop
             else if (goodbye != null) windowChoice.onGoodbye(goodbye.reason, now)
             else windowChoice.onSocketFailure(now)
@@ -2266,6 +2267,7 @@ class MainActivity : Activity() {
             }
             val refused = goodbye.reason == Goodbye.BUSY && c?.nodeId != null
             if (again && !refused && c != null) {
+                if (refreshNearby) discovery.restart()
                 reconnectAttempt = maxOf(1, reconnectAttempt)
                 scheduleReconnect()
             } else {
@@ -2277,6 +2279,8 @@ class MainActivity : Activity() {
         }
         Log.w(TAG, "session ended: $error")
         if (c != null) {
+            // A paused or outdated LAN browser must resolve routes before the first reconnect.
+            if (refreshNearby) discovery.restart()
             reconnectAttempt = maxOf(1, reconnectAttempt)
             setStatus("Lost the connection to $name. Reconnecting…")
             scheduleReconnect()

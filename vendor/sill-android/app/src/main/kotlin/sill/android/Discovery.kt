@@ -166,11 +166,11 @@ class Discovery(context: Context, private val onChange: (List<FoundMac>) -> Unit
         for (name in infoCallbacks.keys.toList()) unregisterInfo(name)
     }
 
-    /** An explicit search retires callbacks from the old browser and resolves every service afresh. */
+    /** A fresh search retires callbacks from the old browser and resolves every service afresh. */
     fun restart() {
         stop()
-        publish()
         start(userRequested = true)
+        publish()
     }
 
     private fun resolve(info: NsdServiceInfo) {
