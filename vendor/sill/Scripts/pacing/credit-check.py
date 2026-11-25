@@ -75,14 +75,14 @@ async def catalog_session(port):
         await writer.wait_closed()
 
 
-async def check_host(binary, *, catalog_only=False):
+async def check_host(binary, *, catalog_fixture=None):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
     host = await asyncio.create_subprocess_exec(
         str(binary.resolve()), "--synthetic", "--seconds", "15", "--home-paired", "--plain",
         "--credit-check", "--kf", "50000", "--delta", "300000", "--fps", "12",
-        "--icons", "1" if catalog_only else "0", "--thumbs", "0",
-        *(["--catalog-only"] if catalog_only else []),
+        "--icons", "1" if catalog_fixture else "0", "--thumbs", "0",
+        *([catalog_fixture] if catalog_fixture else []),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         while True:
@@ -93,8 +93,8 @@ async def check_host(binary, *, catalog_only=False):
             if match:
                 port = int(match[1])
                 break
-        if catalog_only:
-            await asyncio.wait_for(catalog_session(port), 5)
+        if catalog_fixture:
+            await asyncio.wait_for(catalog_session(port), 8)
             return
         old = await asyncio.wait_for(credit_session(port, keep_open=True), 5)
         try:
@@ -111,8 +111,9 @@ async def check_host(binary, *, catalog_only=False):
 
 async def main(binary):
     await check_host(binary)
-    await check_host(binary, catalog_only=True)
-    print("3 passed: paired Home move keeps credit live, unconfirmed credit falls back, idle catalog releases")
+    await check_host(binary, catalog_fixture="--catalog-only")
+    await check_host(binary, catalog_fixture="--stopped-catalog")
+    print("4 passed: paired Home move keeps credit live, unconfirmed credit falls back, idle and stopped catalogs release")
 
 
 if __name__ == "__main__":

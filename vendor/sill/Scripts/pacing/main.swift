@@ -87,7 +87,8 @@ let withAudio = args.contains("--audio")
 let followTargets = args.contains("--follow-targets")
 let legacyTargets = args.contains("--legacy-targets")
 let creditCheck = args.contains("--credit-check")
-let catalogOnly = args.contains("--catalog-only")
+let stoppedCatalog = args.contains("--stopped-catalog")
+let catalogOnly = stoppedCatalog || args.contains("--catalog-only")
 #if !FOLLOW_TARGETS
 if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
 #endif
@@ -295,8 +296,15 @@ door.newConnectionHandler = { c in
     }
     c.start(queue: server.queue)
 }
+if stoppedCatalog {
+    // An earlier stream left its format cached. There is no capture to supply a new keyframe.
+    server.broadcast(StreamMessage(kind: .parameterSets, timestamp: Date().timeIntervalSince1970,
+                                   isKeyframe: true, payload: psPayload))
+    server.setStreaming(false)
+} else {
+    server.setStreaming(true)
+}
 door.start(queue: server.queue)
-server.setStreaming(true)
 
 // The fake encoder's output, one frame per 1/fps on its own queue (the VT callback thread's role).
 let captureQueue = DispatchQueue(label: "harness.capture", qos: .userInteractive)

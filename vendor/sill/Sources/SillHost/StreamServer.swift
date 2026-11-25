@@ -1155,10 +1155,7 @@ final class StreamServer {
         guard register(client) else { return }
         if route.isAway, scopedPublication == nil {
             client.deferredCatalog = []
-            queue.asyncAfter(deadline: .now() + 3) { [weak self, weak client] in
-                guard let self, let client, !client.firstPictureQueued else { return }
-                self.releaseCatalog(for: client)
-            }
+            scheduleCatalogRelease(for: client, waitingForFirstPicture: true)
         }
         receiveLoop(client)
         onClientConnected?(connection, route, client.link)
@@ -1503,8 +1500,8 @@ final class StreamServer {
                     client.bulk.removeAll(keepingCapacity: true)
                     client.bulkBytes = 0
                 }
-                if scopedPublication == nil && lastParameterSets == nil {
-                    releaseCatalog(for: client)
+                if scopedPublication == nil && client.deferredCatalog != nil {
+                    scheduleCatalogRelease(for: client, waitingForFirstPicture: false)
                 }
             }
             if var credit = client.credit {
@@ -2347,6 +2344,13 @@ final class StreamServer {
             let id = ObjectIdentifier(client.connection)
             if lockGate.withholds(kind) || scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
             else { send(data, to: client) }
+        }
+    }
+
+    private func scheduleCatalogRelease(for client: Client, waitingForFirstPicture: Bool) {
+        queue.asyncAfter(deadline: .now() + 3) { [weak self, weak client] in
+            guard let self, let client, !waitingForFirstPicture || !client.firstPictureQueued else { return }
+            self.releaseCatalog(for: client)
         }
     }
 
