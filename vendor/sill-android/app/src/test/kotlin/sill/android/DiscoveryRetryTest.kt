@@ -1,17 +1,40 @@
 package sill.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.AccountSnapshot
+import sill.protocol.AppShareRoute
+import sill.protocol.NetPeer
+import sill.protocol.Target
 
 class DiscoveryRetryTest {
+    private val found = FoundMac("Mac", "192.0.2.2", 7455, Door.PAIRING_REQUIRED, null)
+    private val fresh = Target(found.host, found.port, byteArrayOf(1))
+
     @Test fun resumeGraceKeepsTheAddressResolvedAfterForegrounding() {
-        val stale = "192.0.2.1"
-        val fresh = "192.0.2.2"
-        val restart = DiscoveryRetry.refreshAfterDrop(wasLive = true, foreground = true, stopped = false, inResumeGrace = true)
-        val found = listOf(fresh).filterNot { restart }
-        assertEquals(fresh, found.firstOrNull() ?: stale)
-        assertEquals(true, DiscoveryRetry.refreshAfterDrop(wasLive = true, foreground = true, stopped = false, inResumeGrace = false))
+        val plan = DiscoveryRetry.lanResume(fresh, attempt = 0)
+        assertEquals(fresh, plan.target)
+        assertFalse(plan.refreshDiscovery)
     }
+
+    @Test fun missingResumeRouteKeepsRetryArmedEvenIfTheSavedDialFails() {
+        val plan = DiscoveryRetry.lanResume(fresh = null, attempt = 0)
+        assertTrue(plan.refreshDiscovery)
+        assertNull(plan.target)
+        assertEquals(1, plan.attempt)
+        assertEquals(3, DiscoveryRetry.lanResume(fresh = null, attempt = 3).attempt)
+    }
+
+    @Test fun resumeGracePreservesTheListedLanTlsBudget() {
+        val plan = DiscoveryRetry.lanResume(fresh, attempt = 0)
+        val listed = DiscoveryRetry.isListed(requireNotNull(plan.target), found.takeUnless { plan.refreshDiscovery })
+        val net = AccountSnapshot("running", null, null, null, listOf(NetPeer("paired", "Mac", true)), null, false)
+        assertEquals(4_000, AppShareRoute.directDialTimeout("paired", net, nearby = listed))
+    }
+
     @Test fun consecutiveFailuresBackOffWithACap() {
         var failures = 0
         val waits = List(8) {

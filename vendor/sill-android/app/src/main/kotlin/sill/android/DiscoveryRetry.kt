@@ -1,5 +1,7 @@
 package sill.android
 
+import sill.protocol.Target
+
 /** Backoff for consecutive NSD browser failures. A stable run resets the next wait. */
 internal object DiscoveryRetry {
     private val delays = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000, 30_000)
@@ -9,7 +11,12 @@ internal object DiscoveryRetry {
 
     fun delay(failures: Int): Long = delays[failures.coerceIn(1, delays.size) - 1]
 
-    // onStart already started a fresh browse. A restart would clear its results just before redial.
-    fun refreshAfterDrop(wasLive: Boolean, foreground: Boolean, stopped: Boolean, inResumeGrace: Boolean): Boolean =
-        wasLive && foreground && !stopped && !inResumeGrace
+    data class LanResume(val target: Target?, val attempt: Int) {
+        val refreshDiscovery: Boolean get() = target == null
+    }
+
+    fun lanResume(fresh: Target?, attempt: Int) = LanResume(fresh, maxOf(1, attempt))
+
+    fun isListed(target: Target, nearby: FoundMac?) =
+        nearby != null && nearby.host == target.host && nearby.port == target.port
 }

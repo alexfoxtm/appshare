@@ -482,8 +482,7 @@ class MainActivity : Activity() {
                 if (hadBackgroundHold) resumeGraceUntil = SystemClock.elapsedRealtime() + 8_000L
                 current?.let { c ->
                     if (c.nodeId == null) {
-                        val target = localReconnectTarget(c, first = false) ?: c.target
-                        startSession(c.copy(target = target), networkFallback = c.mac != null)
+                        resumeLan(c, restartIfMissing = false)
                     } else if (!autoHold) {
                         userEnded = false
                         reconnectAttempt = maxOf(1, reconnectAttempt)
@@ -1897,7 +1896,7 @@ class MainActivity : Activity() {
         current = c
         setStatus(if (reconnectAttempt > 0) "Reconnecting to ${c.name}…" else "Connecting to ${c.name}…")
         val nearby = c.mac?.let(::nearbyRoute)
-        val listed = nearby != null && nearby.host == c.target.host && nearby.port == c.target.port
+        val listed = DiscoveryRetry.isListed(c.target, nearby)
         val timeout = if (networkFallback) AppShareRoute.directDialTimeout(c.mac?.nodeID, netSnap, listed)
             else Tls.DIAL_TIMEOUT_MS
         val canFallBack = networkFallback && (!retry || timeout < Tls.DIAL_TIMEOUT_MS)
@@ -2178,7 +2177,7 @@ class MainActivity : Activity() {
 
     private fun sessionEnded(goodbye: Goodbye?, error: Throwable?) {
         val now = SystemClock.uptimeMillis()
-        val wasLive = sessionLive
+        val refreshNearby = sessionLive && inForeground && !stopped
         val ending = if (userEnded) WindowChoice.Ending.Stop
             else if (goodbye != null) windowChoice.onGoodbye(goodbye.reason, now)
             else windowChoice.onSocketFailure(now)
@@ -2192,7 +2191,6 @@ class MainActivity : Activity() {
         // so the Mac's 5-minute background hold resumes the exact same shared app.
         val inBgHold = !inForeground && backgroundHoldSince > 0L
         val inResumeGrace = inForeground && SystemClock.elapsedRealtime() < resumeGraceUntil
-        val refreshNearby = DiscoveryRetry.refreshAfterDrop(wasLive, inForeground, stopped, inResumeGrace)
         if ((inBgHold || inResumeGrace) && error !is Session.Refused &&
             (goodbye == null || (goodbye.reason != Goodbye.REMOVED && goodbye.reason != Goodbye.PAIRING_REQUIRED))) {
             if (inBgHold) {
@@ -2200,13 +2198,15 @@ class MainActivity : Activity() {
             } else {
                 resumeGraceUntil = 0L
                 c?.let { conn ->
-                    if (refreshNearby) discovery.restart()
                     if (conn.nodeId == null) {
-                        val target = localReconnectTarget(conn, first = false) ?: conn.target
-                        startSession(conn.copy(target = target), networkFallback = conn.mac != null)
+                        resumeLan(conn, restartIfMissing = true)
                     } else if (!autoHold) {
                         reconnectAttempt = maxOf(1, reconnectAttempt)
-                        resumeEmbeddedIfReady()
+                        if (refreshNearby && localReconnectTarget(conn, first = false) == null) {
+                            setStatus("Reconnecting to ${conn.name}…")
+                            discovery.restart()
+                        }
+                        scheduleReconnect()
                     }
                 }
             }
@@ -2268,23 +2268,38 @@ class MainActivity : Activity() {
                 renderList()
             }
             val refused = goodbye.reason == Goodbye.BUSY && c?.nodeId != null
+            setStatus(if (refused) "$name has too many devices connected. Try again later." else words)
             if (again && !refused && c != null) {
-                if (refreshNearby) discovery.restart()
                 reconnectAttempt = maxOf(1, reconnectAttempt)
+                if (refreshNearby) discovery.restart()
                 scheduleReconnect()
             } else {
                 holdReconnect()
                 if (goodbye.reason == Goodbye.QUIT && c != null && c.nodeId == null) waitForRegistration(c)
             }
-            setStatus(if (refused) "$name has too many devices connected. Try again later." else words)
             return
         }
         Log.w(TAG, "session ended: $error")
         if (c != null) {
             // A paused or outdated LAN browser must resolve routes before the first reconnect.
-            if (refreshNearby) discovery.restart()
             reconnectAttempt = maxOf(1, reconnectAttempt)
             setStatus("Lost the connection to $name. Reconnecting…")
+            if (refreshNearby) discovery.restart()
+            scheduleReconnect()
+        }
+    }
+
+    private fun resumeLan(c: Connection, restartIfMissing: Boolean) {
+        // Resolve before restart(): it publishes an empty list synchronously. On live
+        // foreground return, the browser may still have been suppressed by sessionActive.
+        val resume = DiscoveryRetry.lanResume(localReconnectTarget(c, first = false), reconnectAttempt)
+        reconnectAttempt = resume.attempt
+        val target = resume.target
+        if (target != null) {
+            startSession(c.copy(target = target), retry = true, networkFallback = c.mac != null)
+        } else {
+            setStatus("Reconnecting to ${c.name}…")
+            if (resume.refreshDiscovery && restartIfMissing) discovery.restart()
             scheduleReconnect()
         }
     }
