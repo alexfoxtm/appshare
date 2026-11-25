@@ -708,6 +708,7 @@ enum MockCatalog {
                            mac("Noah Saffer’s iMac on the Desk by the Window", .wifi),
                            mac("MacBook Air", .direct)]
         case .denied:
+            client.localNetworkAccess = .denied
             client.status = StreamClient.allowLocalNetwork
         case .update, .notice:
             // As a session ends with it (StreamClient.endWithNotice): the words as the status line,

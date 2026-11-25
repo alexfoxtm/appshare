@@ -3,7 +3,6 @@ package sill.android.embedded
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
@@ -28,12 +27,17 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import java.util.UUID
 import java.util.concurrent.Executors
+import sill.android.PERMISSION_ALLOWED_COLOR
+import sill.android.PermissionAction
+import sill.android.ViewerPermission
+import sill.android.openPermissionSettings
 import sill.protocol.PairLink
 
 /** Decodes pairing QR codes on the device and returns only an in-memory result handle. */
 internal class NetworkPairScanner : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusView: TextView
+    private lateinit var cameraAction: Button
     private var selectedNodeID: String? = null
     private val analyzer = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
@@ -45,8 +49,8 @@ internal class NetworkPairScanner : ComponentActivity() {
     private var lastScan = 0L
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startCamera()
-        else message("Camera access is off. Use the pairing code instead.")
+        ViewerPermission.CAMERA.recordResult(this, granted)
+        if (resumed && !isFinishing) refreshCameraAccess()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,15 +63,12 @@ internal class NetworkPairScanner : ComponentActivity() {
         }
         selectedNodeID = node
         makeContent()
-        if (savedInstanceState == null && !hasCameraPermission()) {
-            cameraPermission.launch(Manifest.permission.CAMERA)
-        }
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (!isFinishing && hasCameraPermission()) startCamera()
+        if (!isFinishing) refreshCameraAccess()
     }
 
     override fun onPause() {
@@ -96,6 +97,17 @@ internal class NetworkPairScanner : ComponentActivity() {
             setPadding(0, dp(16), 0, dp(12))
         }
         message("Point the camera at the pairing QR code on your Mac.")
+        cameraAction = Button(this).apply {
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(Color.rgb(37, 37, 37))
+            setOnClickListener {
+                when (ViewerPermission.CAMERA.action(this@NetworkPairScanner)) {
+                    PermissionAction.ALLOWED -> refreshCameraAccess()
+                    PermissionAction.REQUEST -> cameraPermission.launch(Manifest.permission.CAMERA)
+                    PermissionAction.SETTINGS -> openPermissionSettings()
+                }
+            }
+        }
         val cancel = Button(this).apply {
             setText(android.R.string.cancel)
             setTextColor(Color.WHITE)
@@ -107,6 +119,9 @@ internal class NetworkPairScanner : ComponentActivity() {
             setBackgroundColor(Color.BLACK)
             addView(previewView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(statusView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(cameraAction, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
             addView(cancel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             })
@@ -119,7 +134,17 @@ internal class NetworkPairScanner : ComponentActivity() {
         setContentView(content)
     }
 
-    private fun hasCameraPermission() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun refreshCameraAccess() {
+        val action = ViewerPermission.CAMERA.action(this)
+        cameraAction.visibility = if (action == PermissionAction.ALLOWED) View.GONE else View.VISIBLE
+        cameraAction.text = action.button
+        if (action == PermissionAction.ALLOWED) {
+            message("Camera allowed. Point it at the pairing code on your Mac.", allowed = true)
+            startCamera()
+        } else {
+            message("${ViewerPermission.CAMERA.reason} You can also enter the code.")
+        }
+    }
 
     private fun startCamera() {
         if (!resumed || isFinishing || starting || analysis != null) return
@@ -216,8 +241,9 @@ internal class NetworkPairScanner : ComponentActivity() {
         }
     }
 
-    private fun message(text: String) {
+    private fun message(text: String, allowed: Boolean = false) {
         if (statusView.text != text) statusView.text = text
+        statusView.setTextColor(if (allowed) PERMISSION_ALLOWED_COLOR else Color.WHITE)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

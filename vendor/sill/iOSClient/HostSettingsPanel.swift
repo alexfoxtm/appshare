@@ -743,9 +743,16 @@ struct HostSettingsPanel: View {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     } label: {
-                        Text(MicrophonePolicy.Copy.openSettings).foregroundStyle(Palette.accent)
+                        Label(MicrophonePolicy.Copy.openSettings, systemImage: "mic")
+                            .foregroundStyle(Palette.accent)
                     }
+                    .accessibilityLabel("Open Settings for Microphone")
                     .rowFrame()
+                } else if microphoneSwitch.permission == .granted {
+                    RowDivider()
+                    Label("Microphone allowed", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .rowFrame()
                 }
             }
             .id(Self.microphoneRowID)

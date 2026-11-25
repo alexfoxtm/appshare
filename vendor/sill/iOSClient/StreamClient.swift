@@ -693,8 +693,9 @@ final class StreamClient: ObservableObject {
     var searchingSince = ProcessInfo.processInfo.systemUptime
     /// Search Nearby tapped since the last connection.
     var askedNearby = false
-    /// The network browser waits with PolicyDenied: Local Network access is off for Sill.
-    var localNetworkDenied = false
+    enum LocalNetworkAccess { case checking, ready, denied }
+    @Published var localNetworkAccess: LocalNetworkAccess = .checking
+    var localNetworkDenied: Bool { localNetworkAccess == .denied }
     /// The policy's next look (its 3 s mark).
     private var discoveryRecheck: DispatchWorkItem?
     /// When each Direct row was first seen as one (DiscoveryPolicy.directSince): an automatic
@@ -1941,20 +1942,28 @@ final class StreamClient: ObservableObject {
     /// network would be wrong. The browser becomes ready once Settings allows it. Main thread.
     private func browserChanged(_ kind: BrowserKind, _ state: NWBrowser.State) {
         if case .failed(let e) = state {
+            if kind == .network, localNetworkAccess == .ready { localNetworkAccess = .checking }
             browserFailed(kind, e)
             return
         }
         guard kind == .network else { return }
         switch state {
         case .waiting(let e):
-            guard case .dns(let code) = e, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied), !localNetworkDenied else { return }
-            localNetworkDenied = true
-            updateDiscovery()
+            if case .dns(let code) = e, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                if !localNetworkDenied {
+                    localNetworkAccess = .denied
+                    updateDiscovery()
+                }
+            } else if localNetworkAccess == .ready {
+                localNetworkAccess = .checking
+            }
         case .ready:
-            guard localNetworkDenied else { return }
-            localNetworkDenied = false
-            searchingSince = ProcessInfo.processInfo.systemUptime   // no hint before the network answers
-            updateDiscovery()
+            let recovered = localNetworkDenied
+            if localNetworkAccess != .ready { localNetworkAccess = .ready }
+            if recovered {
+                searchingSince = ProcessInfo.processInfo.systemUptime
+                updateDiscovery()
+            }
         default:
             break
         }

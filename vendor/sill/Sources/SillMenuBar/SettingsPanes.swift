@@ -16,7 +16,7 @@ struct SettingsPane: View {
     var previewClipboardAccess: ClipboardPolicy.MacAccess?
     /// …and what the macOS firewall does as given (FirewallRule), never asked.
     var previewFirewall: FirewallRule.Verdict?
-    var previewPermissions: PermissionState?
+    var previewPermissions: PermissionChecklist?
 
     var body: some View {
         Group {
@@ -47,6 +47,7 @@ struct SettingsPane: View {
             guard model.visibleSettingsTab == tab, tab != .streaming, tab != .devices, tab != .remoteAccess else { return }
             while !Task.isCancelled {
                 model.permissions.refresh()
+                if tab == .permissions, !model.synthetic { model.permissions.refreshAutomation() }
                 model.loginItem.refresh()
                 model.signInVerifier.refresh()
                 // Where Sill runs, for Update Now (nothing unless a release is offered and it is available).
@@ -55,7 +56,6 @@ struct SettingsPane: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.permissions.refresh()
             model.loginItem.refresh()
             model.signInVerifier.refresh()
             if tab == .general { model.updater.refresh() }
@@ -645,103 +645,134 @@ private struct VirtualDisplayPane: View {
 
 private struct PermissionsPane: View {
     let model: AppModel
-    let preview: PermissionState?
+    let preview: PermissionChecklist?
 
     var body: some View {
         let permissions = model.permissions
-        let screenRecording = preview?.screenRecording ?? permissions.screenRecording
-        let accessibility = preview?.accessibility ?? permissions.accessibility
-        let network = model.coordinator?.status.snapshot.network
+        let checklist = preview ?? permissions.checklist
+        let readiness = preview.map {
+            $0.screenRecording ? CaptureReadiness.ready(eligibleWindows: 2) : .denied
+        } ?? permissions.captureReadiness
         Form {
             Section {
-                PermissionRow(title: "Screen Recording", allowed: screenRecording,
-                              // Not "on this network": a device connected over Direct Wireless shares none.
-                              explanation: "Lets AppShare capture the windows you share and their sound when Send Audio is on. AppShare sends the picture and sound to your devices without recording them.",
-                              button: model.settings.askedScreenRecording ? "Open System Settings…" : "Allow…") {
-                    permissions.requestScreenRecording()
+                ForEach(checklist.steps.filter { $0 != .clipboard && $0 != .automation }) {
+                    row($0, checklist: checklist)
                 }
-                PermissionRow(title: "Accessibility", allowed: accessibility,
-                              explanation: "Lets connected devices click, scroll and type on this Mac, and lets AppShare move and resize the window it streams.",
-                              button: model.settings.askedAccessibility ? "Open System Settings…" : "Allow…") {
-                    permissions.requestAccessibility()
-                }
-            } footer: {
-                Footnote("Access belongs to AppShare itself. Access you gave Terminal for the command-line host doesn’t carry over.")
-            }
-            if preview == nil {
-                Section {
-                    LabeledContent {
-                        Button(permissions.captureReadiness == .checking ? "Checking…" : "Check Access") {
-                            permissions.checkCaptureAccess()
-                        }
-                        .appShareSecondaryAction()
-                        .disabled(permissions.captureReadiness == .checking || model.coordinator == nil)
-                        .accessibilityHint("Asks macOS whether AppShare can capture windows now.")
-                    } label: {
-                        Text("Screen capture: \(permissions.captureReadiness.title)")
-                        if let detail = permissions.captureReadiness.detail { Text(detail) }
+                LabeledContent {
+                    Button(readiness == .checking ? "Checking…" : "Check Access") {
+                        permissions.checkCaptureAccess()
                     }
+                    .appShareSecondaryAction()
+                    .disabled(readiness == .checking || (preview == nil && model.coordinator == nil))
+                    .accessibilityHint("Asks macOS whether AppShare can capture windows now.")
+                } label: {
+                    Text("Screen capture · \(readiness.title)")
+                    if let detail = readiness.detail { Text(detail) }
                 }
-            }
-            if permissions.relaunchSuggested, !screenRecording {
-                Section {
-                    LabeledContent("Screen Recording starts working once AppShare opens again.") {
+                if preview == nil, permissions.relaunchSuggested {
+                    LabeledContent("After turning on Screen Recording, reopen AppShare to apply the grant.") {
                         Button(permissions.canRelaunch ? "Relaunch AppShare" : "Quit AppShare") { permissions.relaunch() }
                             .appShareSecondaryAction()
                     }
                 }
+            } header: {
+                Text("Sharing and discovery")
             }
-            if Self.networkNeedsHelp(network) {
-                Section {
-                    LabeledContent {
-                        Button("Open Local Network…") { permissions.openPrivacyPane("Privacy_LocalNetwork") }
-                            .appShareSecondaryAction()
-                    } label: {
-                        Text("Local Network")
-                        Text("If your device can’t find this Mac, allow AppShare in Privacy & Security › Local Network.")
-                    }
+            Section {
+                ForEach(checklist.steps.filter { $0 == .clipboard || $0 == .automation }) {
+                    row($0, checklist: checklist)
                 }
+            } header: {
+                Text("Feature permissions")
             }
-            if screenRecording && accessibility {
+            if checklist.ready {
                 Section {
-                    Label("You’re all set. Open AppShare on your device.", systemImage: "checkmark.seal.fill")
+                    Label("Ready to share. Open AppShare on your device.", systemImage: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
                 }
             }
         }
     }
 
-    private static func networkNeedsHelp(_ network: HostStatusSnapshot.Network?) -> Bool {
-        switch network {
-        case .waiting, .failed: return true
-        default: return false
+    private func row(_ step: PermissionStep, checklist: PermissionChecklist) -> PermissionRow {
+        let permissions = model.permissions
+        let allowed = checklist.isAllowed(step)
+        switch step {
+        case .screenRecording:
+            return PermissionRow(title: "Screen Recording", icon: "rectangle.inset.filled",
+                                 explanation: "Turn on AppShare in Screen & System Audio Recording to share windows and their sound.",
+                                 allowed: allowed,
+                                 button: model.settings.askedScreenRecording ? "Open Settings…" : "Allow…",
+                                 action: permissions.requestScreenRecording)
+        case .accessibility:
+            return PermissionRow(title: "Accessibility", icon: "accessibility",
+                                 explanation: "Turn on AppShare to let paired devices click, scroll and type, and to let AppShare move and resize shared windows.",
+                                 allowed: allowed,
+                                 button: model.settings.askedAccessibility ? "Open Settings…" : "Allow…",
+                                 action: permissions.requestAccessibility)
+        case .localNetwork:
+            return PermissionRow(title: "Local Network", icon: "network",
+                                 explanation: "For same-Wi-Fi discovery, connect this Mac to the network and turn on AppShare in Local Network.",
+                                 allowed: allowed,
+                                 status: allowed ? "Discoverable" : checklist.network == .checking ? "Starting discovery…" : "Discovery unavailable",
+                                 button: "Open Settings…", action: permissions.openLocalNetwork)
+        case .clipboard:
+            return PermissionRow(title: "Paste from Other Apps", icon: "clipboard",
+                                 explanation: "Set AppShare to Allow to sync copied text while Share clipboard is on.",
+                                 allowed: allowed,
+                                 button: permissions.clipboardAccess == .notAsked ? "Allow…" : "Open Settings…",
+                                 action: permissions.allowClipboard)
+        case .automation:
+            let state = checklist.automation
+            let status: String?
+            switch state {
+            case .notRunning: status = "Open iTerm2 to check"
+            case .checking: status = "Checking…"
+            case .unavailable: status = "Couldn’t check access"
+            default: status = nil
+            }
+            return PermissionRow(title: "Automation · iTerm2", icon: "terminal",
+                                 explanation: "Allow AppShare to control iTerm2 to type in a shared iTerm2 session.",
+                                 allowed: allowed, status: status,
+                                 button: state == .notAsked ? "Allow…" :
+                                     (state == .denied || state == .unavailable ? "Open Settings…" : nil),
+                                 action: permissions.requestAutomation)
         }
     }
 }
 
 private struct PermissionRow: View {
     let title: String
-    let allowed: Bool
+    let icon: String
     let explanation: String
-    let button: String
+    let allowed: Bool
+    var status: String?
+    let button: String?
     let action: () -> Void
 
     var body: some View {
         LabeledContent {
             if allowed {
-                Label("Allowed", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(AppShareAppearance.ink)
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(AppShareAppearance.ink)
-                        .accessibilityHidden(true)
-                    Button(button, action: action)
-                        .appShareSecondaryAction()
-                }
+                Label(status ?? "Allowed", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else if let button {
+                Button(button, action: action)
+                    .appShareSecondaryAction()
+                    .accessibilityLabel("\(button) \(title)")
             }
         } label: {
-            Text(title)
-            Text(explanation)
+            Label {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    Text(title)
+                    Text(explanation)
+                        .foregroundStyle(.secondary)
+                    if !allowed, let status {
+                        Text(status).foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: icon).accessibilityHidden(true)
+            }
         }
     }
 }

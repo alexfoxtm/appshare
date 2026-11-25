@@ -628,7 +628,7 @@ struct StreamScreen: View {
                 // view, only a sibling drawn after it received the touches (measured on the
                 // simulator: an overlay's buttons were drawn but never tapped).
                 if overlayShown {
-                    PairingOverlay(client: client, scannerMode: scannerOverride ?? CodeScanner.currentMode,
+                    PairingOverlay(client: client, scannerMode: scannerOverride ?? .live,
                                    close: { withAnimation(.easeOut(duration: 0.2)) { pairingOverlay = false } })
                 }
             }

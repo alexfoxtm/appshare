@@ -4,5 +4,6 @@
 # only) with this check's main.swift. No AppKit, no window, no screen.
 WT=$1; OUT=$2; T=$(mktemp -d)
 cp "${3:-$WT/Sources/SillMenuBar/SettingsWindowFit.swift}" "$T/SettingsWindowFit.swift"
+cp "$WT/Sources/SillMenuBar/PermissionChecklist.swift" "$T/PermissionChecklist.swift"
 cp "$(dirname "$0")/main.swift" "$T/main.swift"
 swiftc -O "$T"/*.swift -o "$OUT" 2>&1 | grep -E "error" ; rm -rf "$T"

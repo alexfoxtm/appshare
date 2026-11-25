@@ -82,6 +82,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.permissions.refresh()
+        guard !model.synthetic else { return }
+        model.permissions.checkAfterScreenSetup()
+        if model.visibleSettingsTab == .permissions { model.permissions.refreshAutomation() }
+    }
+
     /// Quit ⌘Q, logout and Screen Recording's "Quit & Reopen" all arrive here from the event loop.
     /// The streamed window goes home and the virtual display goes away before AppKit exits. A
     /// window in a full-screen Space on the virtual display cannot be moved, so it is taken out of

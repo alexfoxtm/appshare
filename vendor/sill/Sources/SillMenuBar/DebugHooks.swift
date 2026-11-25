@@ -412,14 +412,17 @@ enum DebugHooks {
         for tab in SettingsTab.allCases where tab != .remoteAccess && tab != .devices {
             for (name, appearance) in appearances {
                 render(SettingsPane(tab: tab, model: model, previewUpdates: previewUpdates, previewClipboardAccess: .allowed,
-                                    previewPermissions: PermissionState(screenRecording: true, accessibility: true))
+                                    previewPermissions: PermissionChecklist(screenRecording: true, accessibility: true,
+                                                                            network: .discoverable, clipboardEnabled: true,
+                                                                            clipboardAllowed: true, automation: .allowed))
                         .background(Color(nsColor: .windowBackgroundColor)),
                        appearance: appearance, to: out.appendingPathComponent("pane-\(tab.rawValue)-\(name).png"))
             }
         }
         for (name, appearance) in appearances {
             render(SettingsPane(tab: .permissions, model: model,
-                                previewPermissions: PermissionState(screenRecording: false, accessibility: false)),
+                                previewPermissions: PermissionChecklist(network: .unavailable, clipboardEnabled: true,
+                                                                        automation: .denied)),
                    appearance: appearance, to: out.appendingPathComponent("pane-permissions-missing-\(name).png"))
         }
         for sample in devicesPaneSamples() {

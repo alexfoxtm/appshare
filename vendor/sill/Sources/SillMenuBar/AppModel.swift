@@ -83,6 +83,7 @@ final class AppModel {
     /// changing then (the older-device item's 10 minutes).
     @ObservationIgnored private var presentationExpiry: Task<Void, Never>?
     @ObservationIgnored private var presentationExpiryAt: Date?
+    @ObservationIgnored private var lastMissingPermissions: Set<PermissionStep>?
 
     init() {
         let scopedApp = Self.isAppShare && Self.usesScopedWindows
@@ -444,8 +445,8 @@ final class AppModel {
     /// once, before the change lands, so each change hops to the next main-actor turn, re-reads
     /// the permissions (a revoked one shows with the status change it causes) and re-arms.
     private func observePresentation() {
-        let next = withObservationTracking {
-            currentPresentation()
+        let (next, missing) = withObservationTracking {
+            (currentPresentation(), permissions.checklist.missing)
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.permissions.refresh()
@@ -453,6 +454,7 @@ final class AppModel {
             }
         }
         publish(next)
+        if let lastMissingPermissions, missing != lastMissingPermissions { onboardIfNeeded() }
     }
 
     private func currentPresentation() -> StatusPresentation {
@@ -535,11 +537,13 @@ final class AppModel {
         }
     }
 
-    /// First launch, or any launch until the user closes Settings on it: when a permission is
-    /// missing, Settings opens on Permissions. The test pattern needs none.
+    /// A new gap can reopen the checklist after launch. Closing it dismisses the current gaps.
     private func onboardIfNeeded() {
         permissions.refresh()
-        guard !synthetic, !permissions.allGranted, !settings.permissionsOnboardingDismissed else { return }
+        let checklist = permissions.checklist
+        lastMissingPermissions = checklist.missing
+        guard checklist.shouldOnboard(dismissed: settings.dismissedPermissionSteps, synthetic: synthetic,
+                                      settingsVisible: visibleSettingsTab != nil) else { return }
         showSettings?(.permissions)
     }
 }

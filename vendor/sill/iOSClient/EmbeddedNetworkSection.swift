@@ -316,7 +316,7 @@ private struct EmbeddedPairingForm: View {
                         Label("QR code ready", systemImage: "checkmark.circle")
                         formAction("Scan Again") { resetScanner(scanning: true) }
                     } else if scanning {
-                        CodeScanner(mode: CodeScanner.currentMode, onLink: { _, _ in }, mac: peer.label,
+                        CodeScanner(mode: .live, onLink: { _, _ in }, mac: peer.label,
                                     onEmbeddedLink: received)
                             .frame(minHeight: 220)
                         formAction("Enter Code") { resetScanner(scanning: false) }

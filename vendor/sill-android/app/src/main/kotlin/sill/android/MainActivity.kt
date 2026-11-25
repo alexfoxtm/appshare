@@ -164,6 +164,10 @@ class MainActivity : Activity() {
     }
     @Volatile private var micPermission: MicPermission? = null
     private var micPermissionInFlight = false
+    private var permissionsDialog: AlertDialog? = null
+    private var permissionsRows: LinearLayout? = null
+    private var guidedPermissions = emptyList<ViewerPermission>()
+    private var permissionGuideRequest: ViewerPermission? = null
     private val voiceMicGate = Any()
     /** The live scoped consent (standalone or combined voice), bound to session, launch, window and grants. */
     @Volatile private var micScope: MicScope? = null
@@ -284,6 +288,8 @@ class MainActivity : Activity() {
         mic?.setInForeground(true)
         finishMicPermission()
         renderMic()
+        refreshPermissionGuide()
+        if (streamView == null) renderList()
         if (netSnap.state != "stopped" || returning == Cover.AUTH || !isOnWifi() || current?.nodeId != null) {
             hub.pollNow()
         }
@@ -526,6 +532,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        permissionsDialog?.dismiss()
         cancelBackgroundHold()
         decoder.setForeground(false)
         signInForeground = false
@@ -550,16 +557,25 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_PERMISSION_GUIDE) {
+            val permission = ViewerPermission.entries.firstOrNull { it.platformName == permissions.firstOrNull() }
+            grantResults.firstOrNull()?.let { permission?.recordResult(this, it == PackageManager.PERMISSION_GRANTED) }
+            permissionGuideRequest = null
+            refreshPermissionGuide()
+            if (streamView == null) renderList()
+            return
+        }
         if (requestCode == MicUplink.PERMISSION_REQUEST) {
             micPermissionInFlight = false
+            grantResults.firstOrNull()?.let { ViewerPermission.MICROPHONE.recordResult(this, it == PackageManager.PERMISSION_GRANTED) }
             val pending = micPermission ?: return renderMic()
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 pending.approved = true
                 finishMicPermission()
             } else {
                 micPermission = null
-                if (grantResults.isNotEmpty() && session === pending.bound) {
-                    tell("Allow AppShare to use the microphone in Android app permissions.")
+                if (grantResults.isNotEmpty() && session === pending.bound && pending.matches(windowList)) {
+                    showPermissionGuide(listOf(ViewerPermission.MICROPHONE))
                 }
             }
             renderMic()
@@ -741,7 +757,75 @@ class MainActivity : Activity() {
             },
             onAddMac = { showAddMac() },
             onToggleStyle = { setTilesShown(!tilesShown()) },
+            onPermissions = viewerPermissions().takeIf { permissions ->
+                permissions.any { it.action(this) != PermissionAction.ALLOWED }
+            }?.let { permissions -> { if (!busy) showPermissionGuide(permissions) } },
         )
+    }
+
+    private fun viewerPermissions(): List<ViewerPermission> = ViewerPermission.entries.filter {
+        it != ViewerPermission.CAMERA || packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+    }
+
+    private fun showPermissionGuide(permissions: List<ViewerPermission>) {
+        if (isFinishing || isDestroyed) return
+        permissionsDialog?.dismiss()
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(pad, 0, pad, pad)
+        }
+        permissionsRows = rows
+        guidedPermissions = permissions
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("App permissions")
+            .setView(ScrollView(this).apply { addView(rows) })
+            .setNegativeButton("Done", null)
+            .create()
+        permissionsDialog = dialog
+        dialog.setOnDismissListener {
+            if (permissionsDialog === dialog) {
+                permissionsDialog = null
+                permissionsRows = null
+                guidedPermissions = emptyList()
+            }
+        }
+        refreshPermissionGuide()
+        dialog.show()
+    }
+
+    private fun refreshPermissionGuide() {
+        val rows = permissionsRows ?: return
+        rows.removeAllViews()
+        for (permission in guidedPermissions) {
+            val action = permission.action(this)
+            val title = TextView(this).apply {
+                DiscoveryStyle.styleBody(this)
+                text = if (action == PermissionAction.ALLOWED) "${permission.title} · Allowed" else permission.title
+                if (action == PermissionAction.ALLOWED) setTextColor(PERMISSION_ALLOWED_COLOR)
+                isAccessibilityHeading = true
+            }
+            rows.addView(title, lp(top = DesignTokens.Space.MD_DP))
+            rows.addView(TextView(this).apply {
+                DiscoveryStyle.styleBody(this)
+                text = if (action == PermissionAction.SETTINGS) {
+                    "${permission.reason} In Settings, choose Permissions → ${permission.title}."
+                } else permission.reason
+            })
+            action.button?.let { label ->
+                rows.addView(sheetButton(label, primary = false) {
+                    if (permissionGuideRequest != null || micPermissionInFlight) return@sheetButton
+                    when (permission.action(this)) {
+                        PermissionAction.ALLOWED -> refreshPermissionGuide()
+                        PermissionAction.SETTINGS -> openPermissionSettings()
+                        PermissionAction.REQUEST -> {
+                            permissionGuideRequest = permission
+                            requestPermissions(arrayOf(permission.platformName), REQUEST_PERMISSION_GUIDE)
+                        }
+                    }
+                }.apply { contentDescription = "$label ${permission.title}" }, lp(top = DesignTokens.Space.XS_DP))
+            }
+        }
     }
 
     private fun tilesShown(): Boolean =
@@ -2951,8 +3035,13 @@ class MainActivity : Activity() {
     }
 
     private fun requestMicPermission(bound: Session, uplink: MicUplink, scope: MicScope?, output: ScopedAudioOutput?) {
-        if (micPermission != null || micPermissionInFlight) return
-        val granted = checkSelfPermission(MicUplink.PERMISSION) == PackageManager.PERMISSION_GRANTED
+        if (micPermission != null || micPermissionInFlight || permissionGuideRequest != null) return
+        val action = ViewerPermission.MICROPHONE.action(this)
+        if (action == PermissionAction.SETTINGS) {
+            showPermissionGuide(listOf(ViewerPermission.MICROPHONE))
+            return
+        }
+        val granted = action == PermissionAction.ALLOWED
         micPermission = MicPermission(bound, uplink, scope, output, granted)
         if (granted) {
             finishMicPermission()
@@ -3303,6 +3392,7 @@ class MainActivity : Activity() {
         private const val TAG = "AppShare"
         private const val REQUEST_NETWORK_PAIR = 0x4E50
         private const val REQUEST_LAN_PAIR = 0x4C41
+        private const val REQUEST_PERMISSION_GUIDE = 0x5047
         private const val LAN_HOLD_MS = 15_000L
         private const val OFFER_MS = 90_000L
         private const val BACKGROUND_HOLD_MS = 300_000L

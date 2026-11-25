@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import Observation
 import SillHostCore
@@ -15,47 +16,109 @@ import StreamProtocol
 /// (a revoked Screen Recording stops the capture, which shows up here on the next read).
 @MainActor @Observable
 final class PermissionsModel {
+    struct Checks {
+        var screenRecording: @MainActor (StreamCoordinator?) -> Bool = {
+            $0?.captureAccessEffective ?? CGPreflightScreenCaptureAccess()
+        }
+        var accessibility: () -> Bool = AXIsProcessTrusted
+        var clipboard: () -> ClipboardPolicy.MacAccess = MacClipboard.access
+        var automation: () -> OSStatus? = { ITermAutomation.permissionStatus() }
+    }
+
     /// Effective Screen Recording: preflight, or a live ScreenCaptureKit answer no older than
     /// CaptureAccessGate.lifetime, never over a fresh refusal (StreamCoordinator.captureAccessEffective).
     /// Preflight alone until the coordinator exists.
-    private(set) var screenRecording = CGPreflightScreenCaptureAccess()
+    private(set) var screenRecording: Bool
     /// What the last live capture check said (the idle panel's and this pane's words), read with the rest.
     /// `.checking` while Check Access runs.
     private(set) var captureReadiness: CaptureReadiness = .unchecked
-    private(set) var accessibility = AXIsProcessTrusted()
-    /// A Screen Recording request was made. A grant reaches ScreenCaptureKit only in a new
-    /// process, so the pane offers Relaunch Sill (macOS itself offers Quit & Reopen).
-    private(set) var relaunchSuggested = false
+    private(set) var accessibility: Bool
+    private var screenSetupStarted = false
+    private var returnedFromScreenSetup = false
     /// What macOS lets Sill do with the clipboard (ClipboardPolicy.MacAccess, macOS 15.4 and later):
     /// Settings › General's clipboard section says so while it does not allow every read. Read with
     /// the rest (MacClipboard.access), which never reads the clipboard itself; `.allowed` until then.
     private(set) var clipboardAccess = ClipboardPolicy.MacAccess.allowed
+    private(set) var automation: PermissionChecklist.Automation = .notRunning
+    @ObservationIgnored private var automationCheck: Task<Void, Never>?
 
     var allGranted: Bool { screenRecording && accessibility }
+    var relaunchSuggested: Bool {
+        captureReadiness != .checking && checklist.offersRelaunch(returnedFromScreenSetup: returnedFromScreenSetup)
+    }
+
+    var checklist: PermissionChecklist {
+        let network: PermissionChecklist.Network
+        switch coordinator?.status.snapshot.network {
+        case .advertising: network = .discoverable
+        case .waiting, .failed: network = .unavailable
+        default: network = .checking
+        }
+        return PermissionChecklist(screenRecording: screenRecording, accessibility: accessibility,
+                                   network: network, clipboardEnabled: settings.config.shareClipboard,
+                                   clipboardAllowed: clipboardAccess == .allowed, automation: automation)
+    }
 
     /// Only inside Sill.app: relaunching the bare binary would open its folder instead.
     let canRelaunch = Bundle.main.bundleURL.pathExtension == "app"
 
     @ObservationIgnored private let settings: HostSettings
+    @ObservationIgnored private let checks: Checks
     /// The host whose CaptureAccessGate every capture guard shares; set when AppModel makes it.
     @ObservationIgnored weak var coordinator: StreamCoordinator? {
         didSet { refresh() }
     }
     @ObservationIgnored private var captureCheck: Task<Void, Never>?
 
-    init(settings: HostSettings) {
+    init(settings: HostSettings, checks: Checks = Checks()) {
         self.settings = settings
+        self.checks = checks
+        screenRecording = checks.screenRecording(nil)
+        accessibility = checks.accessibility()
     }
 
     func refresh() {
-        let sr = coordinator?.captureAccessEffective ?? CGPreflightScreenCaptureAccess(), ax = AXIsProcessTrusted()
+        let sr = checks.screenRecording(coordinator), ax = checks.accessibility()
         if sr != screenRecording { screenRecording = sr }
+        if sr && screenSetupStarted {
+            screenSetupStarted = false
+            returnedFromScreenSetup = false
+        }
         let readiness: CaptureReadiness = captureCheck != nil ? .checking : (coordinator?.captureReadiness ?? .unchecked)
         if readiness != captureReadiness { captureReadiness = readiness }
         if ax != accessibility { accessibility = ax }
-        let clipboard = MacClipboard.access()
+        let clipboard = checks.clipboard()
         if clipboard != clipboardAccess { clipboardAccess = clipboard }
-        if sr && ax && settings.permissionsOnboardingDismissed { settings.permissionsOnboardingDismissed = false }
+        let dismissed = checklist.retainedDismissals(settings.dismissedPermissionSteps)
+        if dismissed != settings.dismissedPermissionSteps { settings.dismissedPermissionSteps = dismissed }
+    }
+
+    func refreshAutomation() {
+        guard automationCheck == nil else { return }
+        let status = Self.automationState(checks.automation())
+        if status != automation { automation = status }
+    }
+
+    func requestAutomation() {
+        guard automationCheck == nil else { return }
+        guard automation == .notAsked else { openPrivacyPane(.automation); return }
+        automation = .checking
+        automationCheck = Task { @MainActor [weak self] in
+            let status = await Task.detached { ITermAutomation.permissionStatus(requestConsent: true) }.value
+            guard let self else { return }
+            automationCheck = nil
+            automation = Self.automationState(status)
+        }
+    }
+
+    private static func automationState(_ status: OSStatus?) -> PermissionChecklist.Automation {
+        switch status {
+        case nil: .notRunning
+        case noErr: .allowed
+        case OSStatus(errAEEventWouldRequireUserConsent): .notAsked
+        case OSStatus(errAEEventNotPermitted): .denied
+        default: .unavailable
+        }
     }
 
     /// Check Access: one bounded live ScreenCaptureKit query (StreamCoordinator.checkCaptureAccess), the
@@ -82,11 +145,20 @@ final class PermissionsModel {
     func requestScreenRecording() {
         let previouslyAsked = settings.askedScreenRecording
         settings.askedScreenRecording = true
-        if !CGRequestScreenCaptureAccess(), previouslyAsked {
-            openPrivacyPane("Privacy_ScreenCapture")
+        screenSetupStarted = true
+        returnedFromScreenSetup = false
+        if previouslyAsked {
+            openPrivacyPane(.screenRecording)
+        } else {
+            _ = CGRequestScreenCaptureAccess()
         }
-        relaunchSuggested = true
         refresh()
+    }
+
+    func checkAfterScreenSetup() {
+        guard screenSetupStarted, !returnedFromScreenSetup else { return }
+        returnedFromScreenSetup = true
+        checkCaptureAccess()
     }
 
     /// Allow… for Accessibility: the system's alert once, then the pane. A grant takes effect at
@@ -94,9 +166,11 @@ final class PermissionsModel {
     func requestAccessibility() {
         let previouslyAsked = settings.askedAccessibility
         settings.askedAccessibility = true
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-        if !AXIsProcessTrustedWithOptions(options), previouslyAsked {
-            openPrivacyPane("Privacy_Accessibility")
+        if previouslyAsked {
+            openPrivacyPane(.accessibility)
+        } else {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
         }
         refresh()
     }
@@ -106,22 +180,24 @@ final class PermissionsModel {
     /// (`notAsked`), it is not listed there, so one read first has macOS ask (MacClipboard.askOnce),
     /// and the pane opens once that alert is answered.
     func allowClipboard() {
-        guard clipboardAccess == .notAsked else { openPrivacyPane("Privacy_Pasteboard"); return }
+        guard clipboardAccess == .notAsked else { openPrivacyPane(.clipboard); return }
         MacClipboard.askOnce { [weak self] in
             Task { @MainActor in
                 self?.refresh()
-                self?.openPrivacyPane("Privacy_Pasteboard")
+                self?.openPrivacyPane(.clipboard)
             }
         }
     }
 
     /// System Settings › Privacy & Security, at `anchor`'s pane when that link opens, else at the
     /// top of Privacy & Security.
-    func openPrivacyPane(_ anchor: String? = nil) {
+    func openPrivacyPane(_ step: PermissionStep? = nil) {
         let root = "x-apple.systempreferences:com.apple.preference.security"
-        if let anchor, let url = URL(string: "\(root)?\(anchor)"), NSWorkspace.shared.open(url) { return }
+        if let step, let url = URL(string: step.settingsURL), NSWorkspace.shared.open(url) { return }
         if let url = URL(string: root) { NSWorkspace.shared.open(url) }
     }
+
+    func openLocalNetwork() { openPrivacyPane(.localNetwork) }
 
     /// Quits and opens Sill again, so a Screen Recording grant takes effect. A shell outlives this
     /// process, waits until it has exited, then has LaunchServices open the bundle, so Sill, not

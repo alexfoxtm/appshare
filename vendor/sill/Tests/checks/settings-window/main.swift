@@ -25,6 +25,49 @@ let m = Fit.margin
 same(m, 12, "the margin")
 same(Fit.minimumContent, 200, "the least a pane is given")
 
+// The checklist consumes fake capture, Accessibility, Bonjour, clipboard and Automation answers.
+var permissionsState = PermissionChecklist()
+check(permissionsState.steps == [.screenRecording, .accessibility, .localNetwork, .automation], "Clipboard is conditional and iTerm2 is situational")
+check(permissionsState.missing == [.screenRecording, .accessibility], "Only definite gaps trigger initial guidance")
+check(permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: false), "First run opens the checklist")
+check(!permissionsState.shouldOnboard(dismissed: [], synthetic: true, settingsVisible: false), "Synthetic host does not onboard")
+check(!permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: true), "An open Settings window stays on its current tab")
+check(!permissionsState.offersRelaunch(returnedFromScreenSetup: false), "Relaunch is absent before a Screen Recording setup attempt")
+check(permissionsState.offersRelaunch(returnedFromScreenSetup: true), "Returning from Screen Recording setup with no access offers relaunch")
+
+let dismissed = permissionsState.missing
+check(!permissionsState.shouldOnboard(dismissed: dismissed, synthetic: false, settingsVisible: false), "Closing the checklist dismisses current gaps")
+permissionsState.network = .unavailable
+permissionsState.clipboardEnabled = true
+check(permissionsState.missing == [.screenRecording, .accessibility, .localNetwork, .clipboard], "Discovery and enabled clipboard also require attention")
+check(permissionsState.shouldOnboard(dismissed: dismissed, synthetic: false, settingsVisible: false), "New gaps reopen the checklist after dismissal")
+check(permissionsState.steps == PermissionStep.allCases, "Core rows appear before optional feature permissions")
+check(
+    permissionsState.steps.map(\.settingsURL) == [
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+    ],
+    "Each action has an exact Privacy & Security destination"
+)
+
+let allDismissed = permissionsState.missing
+permissionsState.screenRecording = true
+permissionsState.accessibility = true
+permissionsState.network = .discoverable
+permissionsState.clipboardAllowed = true
+permissionsState.automation = .allowed
+check(permissionsState.ready, "Live grants and discovery success mark the checklist ready")
+check(permissionsState.steps.allSatisfy(permissionsState.isAllowed), "Each live-granted row shows its green state")
+check(!permissionsState.offersRelaunch(returnedFromScreenSetup: true), "Current working capture hides relaunch")
+check(permissionsState.retainedDismissals(allDismissed).isEmpty, "New grants clear the corresponding dismissals")
+permissionsState.network = .checking
+check(permissionsState.retainedDismissals(allDismissed) == [.localNetwork], "An unresolved network at launch keeps the previous dismissal")
+permissionsState.accessibility = false
+check(permissionsState.shouldOnboard(dismissed: [], synthetic: false, settingsVisible: false), "A later revocation opens the checklist again")
+
 // The title bar and the toolbar of Sill's Settings window as macOS 27.0.1 draws them: 80 pt
 // (-SillSettingsAfter's "chrome"; the plan's probe, with a toolbar of its own, had 88).
 let chrome: CGFloat = 80
@@ -32,11 +75,10 @@ let chrome: CGFloat = 80
 func shown(_ pane: CGFloat, _ limit: CGFloat) -> CGFloat { min(pane, limit) }
 func windowHeight(_ pane: CGFloat, _ limit: CGFloat) -> CGFloat { shown(pane, limit) + chrome }
 
-// The panes' natural heights: Remote Access's from the previews at 985a733 (pixels ÷ 2), with the
-// internet switch on and with Tailscale; the others from the live window in test pattern mode
-// (-SillSettingsAfter); and rosstex's window, 951 pt.
+// Natural heights from previews at 2x (Remote Access and Permissions) or the live test-pattern
+// window (-SillSettingsAfter), plus rosstex's 951 pt window.
 let remoteInternet: CGFloat = 983, remoteTailscale: CGFloat = 701, general: CGFloat = 727
-let streaming: CGFloat = 568, permissions: CGFloat = 275, rosstexPane: CGFloat = 951 - chrome
+let streaming: CGFloat = 568, permissions: CGFloat = 591, rosstexPane: CGFloat = 951 - chrome
 
 // MARK: The cases
 
@@ -68,7 +110,8 @@ for (screen, noDock, dock) in [(878.0, 741.0, 671.0), (745.0, 608.0, 538.0), (66
 let small = CGRect(x: 0, y: 70, width: 1024, height: 665 - 33 - 70)   // the smallest: 1,024 × 665 with the Dock
 check(shown(general, Fit.contentLimit(visible: small, chrome: chrome)) < general, "General capped at 1,024 × 665 with the Dock")
 check(shown(streaming, Fit.contentLimit(visible: small, chrome: chrome)) < streaming, "Streaming capped there too")
-check(shown(permissions, Fit.contentLimit(visible: small, chrome: chrome)) == permissions, "Permissions fits there")
+same(shown(permissions, Fit.contentLimit(visible: small, chrome: chrome)), 458, "Permissions scrolls at the smallest height")
+same(shown(permissions, mbpDockLimit), permissions, "Permissions fits at default MacBook scaling with the Dock")
 
 // Which pane fits which 14-inch scaling (the plan's "The problem, measured"): General fits at the
 // default scaling, Dock or not, and at 1,352 × 878 only with the Dock hidden. Remote Access with the

@@ -1300,7 +1300,7 @@ struct ConnectScreen: View {
     }
 
     private var device: String { StreamClient.deviceWord }
-    private var scannerMode: CodeScanner.Mode { scannerOverride ?? CodeScanner.currentMode }
+    private var scannerMode: CodeScanner.Mode { scannerOverride ?? .live }
     /// Where the scanner cannot run (the simulator), the card starts on the typed path.
     private var scannerUsable: Bool { scannerOverride != nil || CodeScanner.isSupported }
 
@@ -1514,11 +1514,26 @@ struct ConnectScreen: View {
         let sections = ConnectionList.sections(for: client.macs, macID: { ConnectionList.tileMac(macID: $0.macID, savedByName: $0.savedByName) },
                                                 groups: client.macGroups)
         let idle = [StreamClient.lookingOnNetwork, StreamClient.lookingNearby].contains(client.status)
-        if !idle {
+        if !idle && client.status != StreamClient.allowLocalNetwork {
             Text(client.status)
                 .font(.subheadline)
                 .foregroundStyle(WorkspacePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if client.localNetworkDenied {
+            Text(StreamClient.allowLocalNetwork)
+                .font(.subheadline)
+                .foregroundStyle(WorkspacePalette.muted)
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            .frame(minHeight: 44)
+            .accessibilityLabel("Open Settings for Local Network")
+        } else if client.localNetworkAccess == .ready {
+            Label("Local Network available", systemImage: "checkmark.circle.fill")
+                .font(.footnote)
+                .foregroundStyle(.green)
         }
 
         if let notice = client.notice, notice.storeLink, notice.text == client.status, let url = SillLinks.appStore {

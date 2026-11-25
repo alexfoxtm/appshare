@@ -97,10 +97,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        // Closed by the user while a permission is still missing: later launches (a login item)
-        // stop opening it and only mark the status item.
-        model.permissions.refresh()
-        if !model.permissions.allGranted { model.settings.permissionsOnboardingDismissed = true }
+        if model.visibleSettingsTab == .permissions {
+            model.permissions.refresh()
+            model.settings.dismissedPermissionSteps.formUnion(model.permissions.checklist.missing)
+        }
         return true
     }
 

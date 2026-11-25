@@ -44,7 +44,7 @@ final class HostSettings {
         static let prioritizeSpeed = "prioritizeSpeed", virtualDisplay = "virtualDisplay", directWireless = "directWireless"
         static let remoteAccess = "remoteAccess", remotePort = "remotePort", internetAccess = "internetAccess"
         static let remoteAddressName = "remoteAddressName", remoteDevicesSeen = "remoteDevicesSeen"
-        static let settingsTab = "settingsTab", permissionsOnboardingDismissed = "permissionsOnboardingDismissed"
+        static let settingsTab = "settingsTab", dismissedPermissionSteps = "dismissedPermissionSteps"
         static let askedScreenRecording = "askedScreenRecording", askedAccessibility = "askedAccessibility"
         static let logShowsStats = "logShowsStats"
         static let updateCheck = "updateCheck"
@@ -73,7 +73,9 @@ final class HostSettings {
     var settingsTab: SettingsTab { didSet { defaults.set(settingsTab.rawValue, forKey: Key.settingsTab) } }
     /// The user closed the onboarding Settings window while a permission was still missing: later
     /// launches (a login item, say) only mark the status item. Cleared once both are allowed.
-    var permissionsOnboardingDismissed: Bool { didSet { defaults.set(permissionsOnboardingDismissed, forKey: Key.permissionsOnboardingDismissed) } }
+    var dismissedPermissionSteps: Set<PermissionStep> {
+        didSet { defaults.set(dismissedPermissionSteps.map(\.rawValue).sorted(), forKey: Key.dismissedPermissionSteps) }
+    }
     /// The system's permission alerts appear once per app; after that, Allow… opens System Settings.
     var askedScreenRecording: Bool { didSet { defaults.set(askedScreenRecording, forKey: Key.askedScreenRecording) } }
     var askedAccessibility: Bool { didSet { defaults.set(askedAccessibility, forKey: Key.askedAccessibility) } }
@@ -199,7 +201,11 @@ final class HostSettings {
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
         pickerDefaultInput = defaults.bool(forKey: Key.pickerDefaultInput)
         settingsTab = defaults.string(forKey: Key.settingsTab).flatMap(SettingsTab.init(rawValue:)) ?? .general
-        permissionsOnboardingDismissed = defaults.bool(forKey: Key.permissionsOnboardingDismissed)
+        if let steps = defaults.stringArray(forKey: Key.dismissedPermissionSteps) {
+            dismissedPermissionSteps = Set(steps.compactMap(PermissionStep.init(rawValue:)))
+        } else {
+            dismissedPermissionSteps = defaults.bool(forKey: "permissionsOnboardingDismissed") ? [.screenRecording, .accessibility] : []
+        }
         askedScreenRecording = defaults.bool(forKey: Key.askedScreenRecording)
         askedAccessibility = defaults.bool(forKey: Key.askedAccessibility)
         logShowsStats = defaults.bool(forKey: Key.logShowsStats)

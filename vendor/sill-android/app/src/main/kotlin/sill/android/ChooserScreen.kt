@@ -59,6 +59,7 @@ internal data class ChooserModel(
     val onCancelConnection: () -> Unit = {},
     val onToggleStyle: () -> Unit = {},
     val onUpdateLink: () -> Unit = {},
+    val onPermissions: (() -> Unit)? = null,
 )
 
 /** Account-card words. Authorizing does not also set signed-out, so Sign In and Cancel never share the card. */
@@ -240,6 +241,9 @@ internal object ChooserScreen {
                     DesignTokens.Space.SM_DP,
                 )
             }
+        }
+        model.onPermissions?.let {
+            add(plain(context, "Set up app permissions", it, scale), DesignTokens.Space.SM_DP)
         }
         bindFooter(footer, model, scale, stacked)
         if (restoreToggleFocus) column.findViewWithTag<View>(styleToggle)?.requestFocus()

@@ -14,6 +14,7 @@ import StreamProtocol
 /// card goes straight to the typed path; with the camera refused it says so, with Open Settings.
 struct CodeScanner: View {
     @Environment(\.workspaceAppearance) private var workspace
+    @Environment(\.scenePhase) private var scenePhase
     /// What the viewfinder shows.
     enum Mode: Equatable {
         /// The live scanner (on a device that supports it, with the camera allowed or not yet asked).
@@ -35,39 +36,40 @@ struct CodeScanner: View {
     var onEmbeddedLink: ((EmbeddedPairLink) -> Void)? = nil
     @State private var notSill = false
     @State private var notSillToken = 0
-    /// The camera as this view knows it. DataScannerViewController never asks by itself (it only
-    /// reports itself unavailable until the camera is allowed), so the first live viewfinder asks.
     @State private var access = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var requestingAccess = false
 
     /// Whether this device can scan at all; false in the simulator.
     static var isSupported: Bool { DataScannerViewController.isSupported }
 
-    /// The camera as it stands: refused (or restricted) means the typed path and a way to Settings.
-    static var cameraDenied: Bool {
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-        return status == .denied || status == .restricted
-    }
-
-    /// The mode for this device now.
-    static var currentMode: Mode { cameraDenied ? .denied : .live }
-
-    /// Refused, now or just now in answer to this view's own question.
-    private var denied: Bool { mode == .denied || (mode == .live && (access == .denied || access == .restricted)) }
+    private var needsAccess: Bool { mode == .denied || (mode == .live && access != .authorized) }
+    private var mayRequest: Bool { mode == .live && access == .notDetermined }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(workspace ? WorkspacePalette.canvas : Palette.control)
-                if denied {
+                if needsAccess {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("AppShare can’t use the camera. Enter the code instead, or allow camera access in Settings.")
+                        Label(mayRequest ? "Allow Camera to scan the pairing code on your Mac." :
+                              "Allow Camera for AppShare in Settings, or enter the pairing code.", systemImage: "camera")
                             .font(.system(size: 15))
                             .foregroundStyle(workspace ? Color.white : Palette.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Open Settings") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        Button(mayRequest ? "Allow Camera" : "Open Settings") {
+                            if mayRequest {
+                                requestingAccess = true
+                                Task { @MainActor in
+                                    _ = await AVCaptureDevice.requestAccess(for: .video)
+                                    access = AVCaptureDevice.authorizationStatus(for: .video)
+                                    requestingAccess = false
+                                }
+                            } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
                         }
+                        .disabled(requestingAccess)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(workspace ? WorkspacePalette.accent : Palette.accent)
                         .frame(minHeight: 44)
@@ -75,11 +77,8 @@ struct CodeScanner: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 } else if mode == .live {
-                    // Not yet asked: the frame alone while the system's question is up.
-                    if access == .authorized {
-                        ScannerRepresentable(onPayload: { handle($0, tapped: $1) })
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
+                    ScannerRepresentable(onPayload: { handle($0, tapped: $1) })
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Frame()
                 } else {
                     Frame()
@@ -88,11 +87,12 @@ struct CodeScanner: View {
                         .foregroundStyle(workspace ? WorkspacePalette.muted : Palette.muted)
                 }
             }
-            .accessibilityElement(children: denied ? .contain : .ignore)
-            .accessibilityLabel(denied ? "" : mac.map(DiscoveryPolicy.HomeCopy.viewfinderLabel) ?? "Camera. Point it at the code on your Mac.")
-            if !denied {
+            .accessibilityElement(children: needsAccess ? .contain : .ignore)
+            .accessibilityLabel(needsAccess ? "" : mac.map(DiscoveryPolicy.HomeCopy.viewfinderLabel) ?? "Camera allowed. Point it at the code on your Mac.")
+            if !needsAccess {
                 HStack(alignment: .firstTextBaseline, spacing: AppShareDesign.Space.xs) {
                     if notSill { Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true) }
+                    else if mode == .live { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true) }
                     Text(notSill ? invalidCode : retryNeedsTap ? "Tap the code to try again."
                          : mac.map(DiscoveryPolicy.HomeCopy.viewfinderCaption) ?? "Point at the code on your Mac")
                         .fixedSize(horizontal: false, vertical: true)
@@ -107,11 +107,8 @@ struct CodeScanner: View {
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { notSill = false }
         }
-        .task {
-            // The person opened the scanner, so this is the moment to ask for the camera.
-            guard mode == .live, Self.isSupported, access == .notDetermined else { return }
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
-            access = granted ? .authorized : .denied
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if mode == .live, phase == .active { access = AVCaptureDevice.authorizationStatus(for: .video) }
         }
     }
 
