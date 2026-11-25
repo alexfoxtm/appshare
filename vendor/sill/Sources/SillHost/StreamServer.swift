@@ -2436,7 +2436,7 @@ final class StreamServer {
 
     private func drainLegacyCatalog(for client: Client) {
         guard !client.bulk.isEmpty, !streaming || client.firstPictureQueued || client.catalogFallback else { return }
-        let now = Date().timeIntervalSince1970
+        let now = ProcessInfo.processInfo.systemUptime
         guard now >= client.nextIdleCatalogBatch else { return }
         let limit = 64 * 1024
         var sent = 0
@@ -2444,7 +2444,7 @@ final class StreamServer {
             client.bulk.removeFirst()
             client.bulkBytes -= data.count
             let id = ObjectIdentifier(client.connection)
-            if scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
+            if lockGate.withholds(kind) || scopedPublication?.allows(kind, to: id) == false { withheld(kind, for: id) }
             else { send(data, to: client) }
             sent += data.count
         }
