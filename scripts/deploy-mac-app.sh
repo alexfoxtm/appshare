@@ -71,28 +71,36 @@ function run(argv) {
     for (let i = 0; i < apps.count; i++) {
         const app = apps.objectAtIndex(i)
         const pid = app.processIdentifier
-        if (pid <= 0 || !isAlive(pid) || !app.bundleURL) continue
-        if (ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path) === argv[1]) {
+        if (pid <= 0 || !isAlive(pid)) continue
+        const bundleURL = app.bundleURL
+        if (bundleURL.isNil()) continue
+        const resolvedURL = bundleURL.URLByResolvingSymlinksInPath
+        if (resolvedURL.isNil()) continue
+        const path = resolvedURL.path
+        if (!path.isNil() && ObjC.unwrap(path) === argv[1]) {
             matches.push({app, pid})
             app.terminate
         }
     }
-    function waitForExit(seconds) {
+    function waitForExit(targets, seconds) {
         const deadline = Date.now() + seconds * 1000
-        while (matches.some(({pid}) => isAlive(pid))) {
+        while (targets.some(({pid}) => isAlive(pid))) {
             if (Date.now() >= deadline) return false
             delay(0.2)
         }
         return true
     }
-    if (!waitForExit(10)) {
-        for (const {app, pid} of matches) {
-            if (!isAlive(pid)) continue
-            const current = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
-            if (current && current.isEqual(app)) current.forceTerminate
+    if (waitForExit(matches, 10)) return
+    const forced = []
+    for (const match of matches) {
+        const {app, pid} = match
+        if (!isAlive(pid)) continue
+        const current = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
+        if (!current.isNil() && current.isEqual(app) && current.forceTerminate) {
+            forced.push(match)
         }
-        if (!waitForExit(5)) throw Error('AppShare did not quit after force termination.')
     }
+    if (!waitForExit(forced, 5)) throw Error('AppShare did not quit after force termination.')
 }
 JXA
 fi
