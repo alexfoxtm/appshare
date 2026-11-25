@@ -63,7 +63,7 @@ async def credit_session(port, *, move=False, fallback=False, keep_open=False):
 
 
 async def catalog_session(port, *, confirmed_away=False, pick_without_picture=False, credit=True,
-                          icons=1, report_rtt=False):
+                          icons=1, report_rtt=False, pick_after_idle_release=False):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     opened = time.monotonic()
     try:
@@ -80,6 +80,10 @@ async def catalog_session(port, *, confirmed_away=False, pick_without_picture=Fa
             assert kind != 1, "the catalog fixture unexpectedly started video"
             if kind == 4:
                 received_icons += 1
+            if pick_after_idle_release and picked_at is None and kind in expected:
+                # Queue the pick ahead of ACKing the first catalog batch.
+                writer.write(message(6, DESKTOP))
+                picked_at = time.monotonic()
             if report_rtt and kind == 11:
                 sent, = struct.unpack(">d", payload)
                 stats = {"fps": 0, "frameAgeMs": -1, "rttMs": round((time.monotonic() - sent) * 1000),
@@ -103,7 +107,11 @@ async def catalog_session(port, *, confirmed_away=False, pick_without_picture=Fa
                 assert picked_at is not None and time.monotonic() - picked_at >= 2.8, "catalog escaped before the capture fallback"
             kinds.add(kind)
         assert (208 in kinds) == credit, "unexpected catalog credit negotiation"
-        if pick_without_picture:
+        if pick_after_idle_release:
+            elapsed = time.monotonic() - picked_at
+            assert 2.8 <= elapsed <= 3.7, f"released bulk finished {elapsed:.3f} s after the pick"
+            print(f"{'credit' if credit else 'legacy'} idle bulk then pick without a picture: complete at +{elapsed:.3f} s")
+        elif pick_without_picture:
             print(f"{'credit' if credit else 'legacy'} pick without a picture: all three kinds at {time.monotonic() - picked_at:.3f} s")
         elif icons > 1:
             print(f"{'credit' if credit else 'legacy'} RTT-scaled idle catalog: {icons} icons and all kinds "
@@ -131,7 +139,8 @@ async def deferred_catalog_limit(port):
         await writer.wait_closed()
 
 
-async def first_key_session(port, *, idle_pick, label, credit=True, pick_delay=0, fast_catalog=False):
+async def first_key_session(port, *, idle_pick, label, credit=True, pick_delay=0, fast_catalog=False,
+                            legacy_batch=False):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     opened = time.monotonic()
     offset = None
@@ -140,9 +149,12 @@ async def first_key_session(port, *, idle_pick, label, credit=True, pick_delay=0
     first_key_ms = None
     catalog_after_key = set()
     pick = None
+    picked_at = None
 
     async def pick_source():
+        nonlocal picked_at
         await asyncio.sleep(pick_delay)
+        picked_at = time.monotonic()
         writer.write(message(6, DESKTOP))
 
     try:
@@ -158,19 +170,25 @@ async def first_key_session(port, *, idle_pick, label, credit=True, pick_delay=0
             if kind == 2 and not listed:
                 if idle_pick:
                     assert json.loads(payload)["active"] == {"none": {}}, "expected an idle window list"
-                    pick = asyncio.create_task(pick_source())
+                    if not legacy_batch:
+                        pick = asyncio.create_task(pick_source())
                 listed = True
             if first_key_ms is None:
                 if kind in (3, 4, 5):
                     catalog_bytes += wire_bytes
+                    if legacy_batch and pick is None:
+                        pick = asyncio.create_task(pick_source())
                 if kind == 1:
                     assert key and listed and (offset is not None) == credit, "unexpected first keyframe or credit state"
-                    limit = 64 * 1024 if pick_delay and not credit else 0
-                    if not fast_catalog:
-                        assert catalog_bytes <= limit, f"{catalog_bytes} deferred catalog bytes preceded the first keyframe (limit {limit})"
+                    if legacy_batch:
+                        assert 0 < catalog_bytes <= 64 * 1024, f"legacy batch placed {catalog_bytes} bytes ahead of video"
+                    elif not fast_catalog:
+                        assert catalog_bytes == 0, f"{catalog_bytes} deferred catalog bytes preceded the first keyframe"
                     first_key_ms = (time.monotonic() - opened) * 1000
                     if fast_catalog:
-                        print(f"{label}: first keyframe at {first_key_ms:.1f} ms, "
+                        pick_to_key = time.monotonic() - picked_at
+                        assert pick_to_key <= 0.4, f"{label}: pick-to-key took {pick_to_key * 1000:.1f} ms"
+                        print(f"{label}: pick to key {pick_to_key * 1000:.1f} ms, "
                               f"{catalog_bytes} catalog bytes before it")
                         return
             elif kind in (3, 4, 5):
@@ -197,18 +215,21 @@ async def listening_port(process, pattern):
 
 
 async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volume_catalog=False,
-                     credit=True, pick_delay=0, profile=None, missing_picture=False, overflow=False, scaled_idle=False):
+                     credit=True, pick_delay=0, profile=None, missing_picture=False, overflow=False, scaled_idle=False,
+                     idle_bulk_fallback=False, legacy_batch=False):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
     route = [] if confirmed_away else ["--home-paired"]
     door = b"Remote" if confirmed_away else b"Home"
+    icons = (28 if credit else 10) if idle_bulk_fallback else 28 if legacy_batch else (
+        91 if profile else 1 if catalog_fixture or volume_catalog else 0)
     host = await asyncio.create_subprocess_exec(
         str(binary.resolve()), "--synthetic", "--seconds", "15", "--plain", *route,
         "--credit-check", "--kf", "50000", "--delta", "1000" if profile else "300000", "--fps", "12",
-        "--icons", "91" if profile else "1" if catalog_fixture or volume_catalog else "0",
+        "--icons", str(icons),
         "--thumbs", "9" if overflow else "1" if confirmed_away else "0",
         *(["--thumb-bytes", str(8 * 1024 * 1024)] if overflow else []),
-        *(["--catalog-only"] if missing_picture else []),
+        *(["--catalog-only"] if missing_picture or idle_bulk_fallback else []),
         *([catalog_fixture] if catalog_fixture else []), *(["--volume-catalog"] if volume_catalog else []),
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     relay = None
@@ -219,6 +240,10 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
             return
         if missing_picture:
             await asyncio.wait_for(catalog_session(port, confirmed_away=True, pick_without_picture=True, credit=credit), 4)
+            return
+        if idle_bulk_fallback:
+            await asyncio.wait_for(catalog_session(port, confirmed_away=True, credit=credit, icons=icons,
+                                                   pick_after_idle_release=True), 9)
             return
         if profile:
             rate, delay, jitter, loss = {"5G-ok": ("20", "80", "20", ".01"), "bad": ("2", "300", "100", ".05")}[profile]
@@ -240,10 +265,13 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
             if volume_catalog:
                 startup = "idle pick" if idle_pick else "streaming at connect"
                 label = f"confirmed away volume catalog ({startup})"
+            if legacy_batch:
+                label = "legacy pick after first idle batch"
             await asyncio.wait_for(first_key_session(port, idle_pick=idle_pick, label=label,
                                                      credit=credit, pick_delay=pick_delay,
-                                                     fast_catalog=credit and profile == "5G-ok" and pick_delay > 0),
-                                   12 if profile else 2)
+                                                     fast_catalog=profile == "5G-ok" and pick_delay > 0,
+                                                     legacy_batch=legacy_batch),
+                                   12 if profile else 9 if legacy_batch else 2)
             return
         if catalog_fixture:
             await asyncio.wait_for(catalog_session(port, confirmed_away=confirmed_away), 2 if confirmed_away else 8)
@@ -278,6 +306,11 @@ async def check_scaled_idle_catalog(binary):
     await check_host(binary, **options, credit=False)
 
 
+async def check_idle_bulk_fallback(binary):
+    options = {"catalog_fixture": "--idle-connect", "confirmed_away": True, "idle_bulk_fallback": True}
+    await asyncio.gather(check_host(binary, **options), check_host(binary, **options, credit=False))
+
+
 async def main(binary):
     await check_host(binary)
     await check_host(binary, catalog_fixture="--catalog-only")
@@ -296,11 +329,14 @@ async def main(binary):
             raise result
     await check_catalog_fallback(binary)
     await check_scaled_idle_catalog(binary)
-    print("22 passed, including late picks, catalog fallback and RTT-scaled idle delivery")
+    await check_idle_bulk_fallback(binary)
+    await check_host(binary, catalog_fixture="--idle-connect", confirmed_away=True, credit=False, legacy_batch=True)
+    print("25 passed, including late picks, catalog fallback and RTT-scaled idle delivery")
 
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1])
     entry = next((check for flag, check in (("--catalog-fallback-only", check_catalog_fallback),
-                  ("--scaled-idle-only", check_scaled_idle_catalog)) if flag in sys.argv), main)
+                  ("--scaled-idle-only", check_scaled_idle_catalog),
+                  ("--bulk-fallback-only", check_idle_bulk_fallback)) if flag in sys.argv), main)
     asyncio.run(entry(binary))

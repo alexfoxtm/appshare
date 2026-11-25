@@ -78,6 +78,9 @@ final class StreamServer {
         var pacedIdleCatalog = false
         var catalogFallback = false
         var nextIdleCatalogBatch: TimeInterval = 0
+        var waitsForCatalogRelease: Bool {
+            deferredCatalog != nil || (!bulk.isEmpty && !firstPictureQueued)
+        }
         var credit: ViewerCredit?
         var stampsCreditPongs = false
         var waitingFrames: [CreditFrame] = []
@@ -299,7 +302,7 @@ final class StreamServer {
             streaming = on
             updateTicking()
             if started {
-                for client in clients.values where client.deferredCatalog != nil {
+                for client in clients.values where client.waitsForCatalogRelease {
                     scheduleCatalogRelease(for: client)
                 }
             } else if stopped {
@@ -2480,14 +2483,15 @@ final class StreamServer {
 
     private func scheduleCatalogRelease(for client: Client) {
         queue.asyncAfter(deadline: .now() + 3) { [weak self, weak client] in
-            guard let self, let client, self.streaming, client.deferredCatalog != nil else { return }
+            guard let self, let client, self.streaming, client.waitsForCatalogRelease else { return }
             if !client.firstPictureQueued {
                 // Capture has produced no picture for this viewer. Give it the catalog in
                 // bounded batches until video becomes available.
                 client.catalogFallback = true
                 client.pacedIdleCatalog = true
             }
-            self.releaseCatalog(for: client)
+            if client.deferredCatalog != nil { self.releaseCatalog(for: client) }
+            else { self.drainBulk(for: client) }
         }
     }
 
