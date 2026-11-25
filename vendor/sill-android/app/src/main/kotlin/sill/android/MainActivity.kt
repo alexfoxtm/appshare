@@ -2280,6 +2280,7 @@ class MainActivity : Activity() {
                 reconnectAttempt = maxOf(1, reconnectAttempt)
                 if (refreshNearby) discovery.restart()
                 scheduleReconnect()
+                setStatus(words)
             } else {
                 holdReconnect()
                 if (goodbye.reason == Goodbye.QUIT && c != null && c.nodeId == null) waitForRegistration(c)
@@ -2300,6 +2301,7 @@ class MainActivity : Activity() {
         // Resolve before restart(): it publishes an empty list synchronously. On live
         // foreground return, the browser may still have been suppressed by sessionActive.
         val resume = DiscoveryRetry.lanResume(localReconnectTarget(c, first = false), reconnectAttempt)
+        userEnded = false
         reconnectAttempt = resume.attempt
         val target = resume.target
         if (target != null) {
