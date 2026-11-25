@@ -86,6 +86,7 @@ let linkBitrate = Int(value("--bitrate", "40000000"))!
 let withAudio = args.contains("--audio")
 let followTargets = args.contains("--follow-targets")
 let legacyTargets = args.contains("--legacy-targets")
+let creditCheck = args.contains("--credit-check")
 #if !FOLLOW_TARGETS
 if followTargets { print("--follow-targets needs a host with a target ladder."); exit(2) }
 #endif
@@ -203,7 +204,7 @@ server.onAudioListenersChanged = { n in
 #else
 if withAudio { print("--audio needs a build with the sound (Scripts/pacing/build.sh defines SILL_AUDIO)."); exit(2) }
 #endif
-server.onClientConnected = { connection, route, _ in
+func sendFixtureCatalog(to connection: NWConnection) {
     // The coordinator hops to the main actor first; so does this.
     DispatchQueue.main.async {
         let now = Date().timeIntervalSince1970
@@ -219,6 +220,13 @@ server.onClientConnected = { connection, route, _ in
         sendThumbnails()
         encoder.requestKeyframe()
     }
+}
+
+server.onClientConnected = { connection, _, _ in
+    if !creditCheck { sendFixtureCatalog(to: connection) }
+}
+if creditCheck {
+    server.onClientHello = { connection, _ in sendFixtureCatalog(to: connection) }
 }
 
 func sendThumbnails() {
