@@ -555,15 +555,16 @@ header: kind, then the payload's length at bytes 10–13) and drops kind 8
 `scripts/stage-ipad-app.sh [--out DIR] [--force]` stores the unsigned `dev.appshare.ipad` as
 `AppShare.ipa` and `AppShare.ipa.stamp` in `~/Library/Application Support/AppShare/ios-developer`
 (`--out` elsewhere), built from `git archive HEAD`, only when its inputs (`--print-inputs`,
-`--inputs-hash`), Xcode or the stored IPA's bytes changed; `scripts/deploy-mac-app.sh` runs it before
+`--inputs-hash`), Xcode, Go or the stored IPA's bytes changed; `scripts/deploy-mac-app.sh` runs it before
 it replaces the installed app and stops when it fails. Its test hooks, used only by
-`Tests/checks/ipad-stage`: `APPSHARE_STAGE_BUILD`, `APPSHARE_STAGE_VERIFY`, `APPSHARE_STAGE_TOOLCHAIN`.
+`Tests/checks/ipad-stage`: `APPSHARE_STAGE_BUILD`, `APPSHARE_STAGE_VERIFY`, `APPSHARE_STAGE_TOOLCHAIN`,
+`APPSHARE_STAGE_GO`.
 
 ```
 swift build -c release --product appshare-ipad-refresh
 .build/release/appshare-ipad-refresh [--state-dir DIR] [--log-file FILE] status [--scan]
 .build/release/appshare-ipad-refresh configure --device UDID [--on|--off] [--auto on|off]
-.build/release/appshare-ipad-refresh refresh-now            # one attempt: renews when due, signs, installs
+.build/release/appshare-ipad-refresh refresh-now            # one attempt: always renews first, signs, installs
 .build/release/appshare-ipad-refresh verify FILE.ipa        # the stored build's inventory
 .build/release/appshare-ipad-refresh sign-copy DIR          # signs the stored build into DIR; never installs
 .build/release/appshare-ipad-refresh stub-project DIR       # the provisioning stub, to inspect
@@ -575,8 +576,8 @@ its `[ipad-refresh]` lines also go to `~/Library/Logs/AppShare/AppShare.log`, wh
 the armed line (`automatic refresh armed for UDID from …`), each attempt's start and result, and a
 `[ipad-refresh] page:` line when the page's facts change. `status`, `verify`, `sign-copy` and
 `stub-project` never provision or install; `configure` without `--name` runs one read-only `devicectl
-list devices`; `refresh-now` and AppShare's own refresh run the guarded renewal (only when the profile is
-due or missing) and install. The page and the automatic refresh run only in AppShare.app itself (not the
+list devices`; `refresh-now` and AppShare's Refresh Now always run the guarded renewal first, and the automatic
+refresh runs it only when the profile is due or missing; each then signs and installs. The page and the automatic refresh run only in AppShare.app itself (not the
 bare binary or `--synthetic`). `-SillRenderPreviews <dir>` draws
-`pane-iosDevices-{live,signedout,failed,nostored,refreshing}-{light,dark}.png`, the live pane reading the
-real folder without scanning, renewing or installing.
+`pane-iosDevices-{live,signedout,failed,nostored,refreshing,newidentity}-{light,dark}.png`, the live pane reading the
+real folder without scanning, renewing or installing, with a synthetic device name and UDID.
