@@ -75,13 +75,18 @@ internal object DiscoveryRetry {
      */
     val PENDING_NETWORK_DEADLINE_MS = Tls.DIAL_TIMEOUT_MS.toLong()
 
-    enum class PendingNetworkDial { ROUTE, DROP, LAN_RETRY, WAIT }
+    /** Shown when a pending start gives up. A sign-in still in progress does not use this. */
+    const val PENDING_NETWORK_EXPIRED = "Couldn't start AppShare Network. Tap again."
+
+    enum class PendingNetworkDial { ROUTE, DROP, LAN_RETRY, WAIT, EXPIRED }
 
     /**
      * A running snapshot is routed as soon as the LAN dial is no longer busy. Terminal account
-     * failures use [retryLanAfterNetworkFailure]. Any other state, including "starting", waits
-     * until [PENDING_NETWORK_DEADLINE_MS] and then uses the LAN backoff. A first tap has no
-     * backoff, so that same deadline drops the pending entry instead of leaving it.
+     * failures use [retryLanAfterNetworkFailure]. Any other state waits until
+     * [PENDING_NETWORK_DEADLINE_MS]. A wanted retry with an attempt then uses the LAN backoff.
+     * A first tap, or a retry whose attempt was cleared, expires instead, unless the account
+     * state is a sign-in the user is still completing. [deadlineReached] covers a timer tick
+     * whose measured wait is a millisecond short of the deadline.
      */
     fun pendingNetworkDial(
         state: String,
@@ -90,15 +95,25 @@ internal object DiscoveryRetry {
         attempt: Int,
         waitedMillis: Long,
         deadlineMillis: Long = PENDING_NETWORK_DEADLINE_MS,
+        deadlineReached: Boolean = false,
     ): PendingNetworkDial {
+        val waited = if (deadlineReached) maxOf(waitedMillis, deadlineMillis) else waitedMillis
         if (state == "running") {
             return if (!retry || wanted) PendingNetworkDial.ROUTE else PendingNetworkDial.DROP
         }
         if (retryLanAfterNetworkFailure(attempt, wanted, state)) return PendingNetworkDial.LAN_RETRY
-        if (wanted && attempt > 0 && waitedMillis >= deadlineMillis) return PendingNetworkDial.LAN_RETRY
-        if (!retry && waitedMillis >= deadlineMillis) return PendingNetworkDial.DROP
+        if (wanted && attempt > 0 && waited >= deadlineMillis) return PendingNetworkDial.LAN_RETRY
+        if (waited >= deadlineMillis && !signInInProgress(state) && (!retry || attempt == 0)) {
+            return PendingNetworkDial.EXPIRED
+        }
         return PendingNetworkDial.WAIT
     }
+
+    /** needsLogin and needsApproval still route when the network later reaches "running". */
+    private fun signInInProgress(state: String) = state == "needsLogin" || state == "needsApproval"
+
+    /** An explicit session replaces any pending network dial. A retry keeps the one it armed. */
+    fun explicitSessionSupersedesPending(retry: Boolean) = !retry
 
     /**
      * A pending network dial owns a failed dial only when it is that same Mac.

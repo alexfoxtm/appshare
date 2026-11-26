@@ -24,7 +24,7 @@ class DiscoveryTest {
     private val executor: Executor = Executor { it.run() }
     private val discovery = Discovery(nsd, posts, { now }, { published.add(it.toList()) }, executor)
 
-    @After fun stopTheExecutor() {
+    @After fun closeDiscovery() {
         discovery.close()
     }
 

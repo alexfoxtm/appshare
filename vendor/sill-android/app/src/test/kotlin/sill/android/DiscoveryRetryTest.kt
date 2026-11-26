@@ -101,9 +101,74 @@ class DiscoveryRetryTest {
             DiscoveryRetry.pendingNetworkDial("starting", retry = false, wanted = false, attempt = 0, waitedMillis = deadline - 1),
         )
         assertEquals(
-            DiscoveryRetry.PendingNetworkDial.DROP,
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
             DiscoveryRetry.pendingNetworkDial("starting", retry = false, wanted = false, attempt = 0, waitedMillis = deadline),
         )
+    }
+
+    @Test fun signInPastTheDeadlineKeepsThePendingDial() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("needsLogin", retry = false, wanted = false, attempt = 0, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("needsApproval", retry = false, wanted = false, attempt = 0, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.ROUTE,
+            DiscoveryRetry.pendingNetworkDial(
+                "running", retry = false, wanted = false, attempt = 0, waitedMillis = deadline + 60_000,
+            ),
+        )
+    }
+
+    @Test fun retryWithoutAnAttemptExpiresAtTheDeadline() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 0, waitedMillis = deadline - 1),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 0, waitedMillis = deadline),
+        )
+    }
+
+    @Test fun stuckStartExpiresAndTheDeadlineTickCountsAShortReading() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = false, wanted = false, attempt = 0, waitedMillis = deadline),
+        )
+        assertEquals("Couldn't start AppShare Network. Tap again.", DiscoveryRetry.PENDING_NETWORK_EXPIRED)
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingNetworkDial(
+                "starting", retry = false, wanted = false, attempt = 0,
+                waitedMillis = deadline - 1, deadlineReached = true,
+            ),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.LAN_RETRY,
+            DiscoveryRetry.pendingNetworkDial(
+                "starting", retry = true, wanted = true, attempt = 2,
+                waitedMillis = deadline - 1, deadlineReached = true,
+            ),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial(
+                "needsLogin", retry = false, wanted = false, attempt = 0,
+                waitedMillis = deadline - 1, deadlineReached = true,
+            ),
+        )
+    }
+
+    @Test fun userTapSupersedesAPendingEntryAndARetryKeepsIt() {
+        assertTrue(DiscoveryRetry.explicitSessionSupersedesPending(retry = false))
+        assertFalse(DiscoveryRetry.explicitSessionSupersedesPending(retry = true))
     }
 
     @Test fun pendingNetworkOwnsOnlyTheMacThatIsWaiting() {

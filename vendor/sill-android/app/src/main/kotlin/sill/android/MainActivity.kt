@@ -185,7 +185,7 @@ class MainActivity : Activity() {
     private enum class Cover { NONE, AUTH }
     private enum class Probe { MATCH, MISS, NONE }
     private data class RouteLookup(val account: AccountSnapshot, val macIDs: Set<String>, val retry: Boolean)
-    private data class PendingNetworkMac(val mac: PairedMac, val retry: Boolean, val sinceElapsed: Long)
+    private data class PendingNetworkMac(val mac: PairedMac, val retry: Boolean, val sinceUptime: Long)
 
     private lateinit var hub: EmbeddedHub
     private var netSnap = AccountSnapshot("stopped", null, null, null, emptyList(), null, false)
@@ -1575,6 +1575,7 @@ class MainActivity : Activity() {
         if (!inForeground || stopped || busy || session != null) return
         val saved = savedMac(mac) ?: return
         clearOffer()
+        clearPendingNetwork()
         cancelReconnect()
         reconnectAttempt = 0
         waitingFor = null
@@ -1650,11 +1651,11 @@ class MainActivity : Activity() {
 
     private fun armPendingNetwork(mac: PairedMac, retry: Boolean) {
         cancelPendingNetworkDeadline()
-        pendingNetworkMac = PendingNetworkMac(mac, retry, SystemClock.elapsedRealtime())
+        pendingNetworkMac = PendingNetworkMac(mac, retry, SystemClock.uptimeMillis())
         setStatus("Starting AppShare Network…")
         val deadline = Runnable {
             pendingNetworkDeadline = null
-            consumePendingNetwork()
+            consumePendingNetwork(deadlineReached = true)
         }
         pendingNetworkDeadline = deadline
         main.postDelayed(deadline, DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS)
@@ -1675,13 +1676,14 @@ class MainActivity : Activity() {
      * the LAN dial was busy is handled here once that dial is free. Returns true when this
      * replaces the caller's next step.
      */
-    private fun consumePendingNetwork(): Boolean {
+    private fun consumePendingNetwork(deadlineReached: Boolean = false): Boolean {
         val pending = pendingNetworkMac ?: return false
         if (session != null || busy) return false
         val wanted = pending.retry && wantsLanFallbackRetry(pending.mac)
-        val waited = SystemClock.elapsedRealtime() - pending.sinceElapsed
+        val waited = SystemClock.uptimeMillis() - pending.sinceUptime
         return when (DiscoveryRetry.pendingNetworkDial(
             netSnap.state, pending.retry, wanted, reconnectAttempt, waited,
+            deadlineReached = deadlineReached,
         )) {
             DiscoveryRetry.PendingNetworkDial.ROUTE -> {
                 clearPendingNetwork()
@@ -1691,6 +1693,11 @@ class MainActivity : Activity() {
             }
             DiscoveryRetry.PendingNetworkDial.DROP -> {
                 clearPendingNetwork()
+                false
+            }
+            DiscoveryRetry.PendingNetworkDial.EXPIRED -> {
+                clearPendingNetwork()
+                setStatus(DiscoveryRetry.PENDING_NETWORK_EXPIRED)
                 false
             }
             DiscoveryRetry.PendingNetworkDial.LAN_RETRY -> {
@@ -1972,6 +1979,7 @@ class MainActivity : Activity() {
         if (node != null) {
             val mac = c.mac
             if (mac == null) { setStatus("No path to ${c.name}."); return }
+            if (DiscoveryRetry.explicitSessionSupersedesPending(retry)) clearPendingNetwork()
             startEmbedded(mac, node, explicit = !retry)
             return
         }
@@ -1979,7 +1987,8 @@ class MainActivity : Activity() {
         if (waitingFor?.mac?.macID != c.mac?.macID || c.mac == null) waitingFor = null
         if (!inForeground || stopped || busy) return
         if (retry && userEnded) return
-        if (!retry) {
+        if (DiscoveryRetry.explicitSessionSupersedesPending(retry)) {
+            clearPendingNetwork()
             reconnectAttempt = 0
             if (c.mac != null) autoHold = false
             userEnded = false

@@ -67,7 +67,7 @@ internal class DiscoveryLoop(
         failed = null
     }
 
-    /** Stop browsing, then refuse every later NSD callback. The caller shuts the executor down. */
+    /** Stop browsing, then refuse every later NSD callback. */
     fun close() {
         if (closed) return
         stop()
