@@ -646,7 +646,21 @@ enum DebugHooks {
     /// action: the stored build, the profiles, Xcode's account, the identity, the schedule), and the
     /// samples (signed out, failed with a retry time, no stored app, refreshing).
     private static func renderIPadRefreshPanes(appearances: [(String, NSAppearance.Name)], to out: URL) {
-        let live = RefreshEngine(.live(log: { _ in })).page(devices: nil)
+        var live = RefreshEngine(.live(log: { _ in })).page(devices: nil)
+        // The PNG names a synthetic device, never this Mac's real iPad name or UDID.
+        if let real = live.configured {
+            let udid = "00008142-000000000000001E", name = "Test \(real.type)"
+            live.configured = .init(udid: udid, name: name, type: real.type, on: real.on, auto: real.auto)
+            func scrub(_ s: String) -> String {
+                let s = s.replacingOccurrences(of: real.udid, with: udid)
+                return real.name == real.type || real.name.isEmpty ? s : s.replacingOccurrences(of: real.name, with: name)
+            }
+            if var last = live.last {
+                last.message = scrub(last.message)
+                last.renewalMessage = last.renewalMessage.map(scrub)
+                live.last = last
+            }
+        }
         var states: [(String, PageModel, Bool)] = [("live", live, false)]
         states += IPadRefreshPane.samples(now: previewNow).map { ($0.name, $0.page, $0.running) }
         for (state, page, running) in states {
