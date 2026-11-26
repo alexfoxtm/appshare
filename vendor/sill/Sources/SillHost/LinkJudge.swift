@@ -281,10 +281,14 @@ enum CompactQuality {
 ///   second of queue on any link at least the known rate.
 /// - The verdict reads the pulse's own frames: the least delay among its last frames above the same
 ///   measure before it gives the rate the link carried (the offered rate over the queue's growth).
-///   Accepted when that reaches `acceptMargin` × the next rung; congested when the link carried less
-///   than `keptUp` of the offer, the frames were not acknowledged in time, or the flight limit held a
-///   pulse frame back: the next wait doubles, up to `longestWait`; raised when the link carried all of
-///   a bounded pulse and more than was known: the next trial follows at once; inconclusive otherwise,
+///   Jitter moves that one delay by about as much as the delays before the pulse spread above their
+///   baseline (see `delayWindow`), so a promotion reads the growth with that spread added: the least
+///   the link can have carried. Accepted when the least reaches `acceptMargin` × the next rung;
+///   inconclusive when only the rate read without the spread does, and then repeated at once, though
+///   not twice in a row; congested when the link carried
+///   less than `keptUp` of the offer, the frames were not acknowledged in time, or the flight limit
+///   held a pulse frame back: the next wait doubles, up to `longestWait`; raised when the link carried
+///   all of a bounded pulse and more than was known: the next trial follows at once; inconclusive otherwise,
 ///   or when the pulse measured too little, a lock or a background pause interrupted it, a keyframe cut
 ///   it short or the wall clock stepped back: the stable rung, without doubling.
 /// Every verdict clears the congestion count and opens a drain cooldown in which ordinary pressure
@@ -322,6 +326,8 @@ struct AwayVideoQuality {
     /// The pulse's growth: the least frame delay over its last 150 ms of encode stamps.
     static let growthWindow: TimeInterval = 0.15
     /// The baseline: the least frame delay in each quarter second ignores jitter and frames behind a keyframe.
+    /// The spread is the median delay's height above it: about half the jitter (±30 ms each way gives
+    /// 30 ms), none on a steady link. A promotion reads the growth with it added.
     static let delayWindow: TimeInterval = 0.25
     static let abortGrowth: TimeInterval = 0.12
     static let verdictSlack: TimeInterval = 0.5
@@ -371,6 +377,8 @@ struct AwayVideoQuality {
     /// The RTT floor of a long path whose clean wait is over: a trial starts once no keyframe is in flight.
     private var armedFloor: TimeInterval?
     private var cooldownUntil = -TimeInterval.infinity
+    /// The last verdict was left open by jitter and its trial repeated at once: the next open one waits.
+    private var reopened = false
     /// Acknowledged video frames of the last `delayHistory` seconds: encode stamp and acknowledgement.
     private var delays: [(at: TimeInterval, acked: TimeInterval)] = []
     /// The last keyframes' delivery rates (bit/s) and when they were measured (uptime).
@@ -387,6 +395,8 @@ struct AwayVideoQuality {
         let startedUp: TimeInterval
         let floor: TimeInterval
         let baseline: TimeInterval
+        /// The delays' spread above the baseline before the pulse (see `delayWindow`).
+        let spread: TimeInterval
         let sentAtStart: UInt64
         var pulseEnd: TimeInterval?
         var through: UInt64?
@@ -518,7 +528,7 @@ struct AwayVideoQuality {
         // Only a successful trial may change cadence or resolution and restart capture.
         let pulse = Target(bitrate: Int(min(full, bounded)), fps: target.fps, scale: target.scale)
         probe = UpwardProbe(stable: target, next: next, pulse: pulse, known: known, started: now, startedUp: up,
-                            floor: floor, baseline: baseline, sentAtStart: sent)
+                            floor: floor, baseline: baseline.least, spread: baseline.spread, sentAtStart: sent)
         target = pulse
         return pulse
     }
@@ -595,13 +605,28 @@ struct AwayVideoQuality {
         guard measured >= Self.minimumEvidence, let growth = Self.growth(trial) else {
             return finish(.inconclusive, uptime: up)
         }
-        // The queue grows by (offer ÷ link − 1) per second of offer: the rate the link carried.
+        // The queue grows by (offer ÷ link − 1) per second of offer: the rate the link carried. Jitter
+        // moves the one delay read by about the spread before the pulse: a promotion needs the least
+        // the link can have carried with that spread added to the growth.
         let offer = Double(trial.offered) * 8 / measured
         let before = max(interval, growth.at - first + interval)
-        let carried = growth.delay <= 0 ? offer : offer * before / (before + growth.delay)
+        let carried = offer * before / (before + max(0, growth.delay))
+        let least = offer * before / (before + max(0, growth.delay) + trial.spread)
         let result: ProbeResult
-        if carried >= Self.acceptMargin * Double(trial.next.bitrate) {
+        if least >= Self.acceptMargin * Double(trial.next.bitrate) {
             result = .accepted
+        } else if carried >= Self.acceptMargin * Double(trial.next.bitrate) {
+            // Only the reading without the spread passes the next rung: neither a promotion nor a
+            // failure. The trial is repeated at once, but not twice in a row.
+            proven = (Int(carried), up)
+            let again = !reopened
+            let step = finish(.inconclusive, uptime: up)
+            if again {
+                armedFloor = trial.floor
+                clean = upwardWait
+                reopened = true
+            }
+            return step
         } else if carried < Self.keptUp * offer {
             result = .congested
         } else if carried >= Self.raiseMargin * Double(trial.known) {
@@ -630,6 +655,7 @@ struct AwayVideoQuality {
         congested = 0
         previousCarried = 0
         clean = 0
+        reopened = false
         cooldownUntil = uptime + Self.drainCooldown
         switch result {
         case .accepted:
@@ -662,16 +688,21 @@ struct AwayVideoQuality {
         return (least.delay - trial.baseline, least.at)
     }
 
-    /// The median over the last two seconds of the least frame delay acknowledged in each `delayWindow`.
-    private func delayBaseline(now: TimeInterval) -> TimeInterval? {
+    /// Over the last two seconds: the median of the least frame delay acknowledged in each `delayWindow`,
+    /// and the median delay's height above it, the spread.
+    private func delayBaseline(now: TimeInterval) -> (least: TimeInterval, spread: TimeInterval)? {
         var least: [Int: TimeInterval] = [:]
+        var all: [TimeInterval] = []
         for d in delays where d.acked <= now && d.acked >= now - 2 {
             let bin = Int((now - d.acked) / Self.delayWindow)
             least[bin] = min(least[bin] ?? .infinity, d.acked - d.at)
+            all.append(d.acked - d.at)
         }
         guard least.count >= 2 else { return nil }
         let sorted = least.values.sorted()
-        return sorted[(sorted.count - 1) / 2]
+        let baseline = sorted[(sorted.count - 1) / 2]
+        all.sort()
+        return (baseline, max(0, all[(all.count - 1) / 2] - baseline))
     }
 }
 
