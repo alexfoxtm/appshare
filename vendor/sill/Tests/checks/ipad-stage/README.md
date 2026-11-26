@@ -1,0 +1,5 @@
+# `ipad-stage`
+
+**Checks:** `scripts/stage-ipad-app.sh` (2026-11-26, branch `ipad-profile-refresh`), in a throwaway git repository with its test hooks (a fake build and verifier, a fixed toolchain line; never xcodebuild or the real ios-developer folder): the first run builds and stamps the IPA's sha256, the inputs hash, head, version, build and toolchain; the next run skips; a commit outside the inputs or an uncommitted change skips; an input commit, another Xcode, `--force` or an IPA that is not the stamp's rebuilds; a failed build or inventory check keeps the stored IPA and stamp; no temporary file or lock is left; a dead owner's lock is taken over; a missing input fails. `coverage.py`: the real input list covers everything Sill.xcodeproj builds from (its paths outside iOSClient, the package products it links and their targets, the binary target's `network`) and what the script reads from the export, and dropping any input is noticed
+
+**Compiles:** nothing: `run.sh` (bash) runs the script; `coverage.py` reads `Sill.xcodeproj` and `swift package dump-package`

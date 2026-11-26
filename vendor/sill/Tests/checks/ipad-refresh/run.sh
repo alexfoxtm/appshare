@@ -25,7 +25,7 @@ make_cert other "/CN=Apple Development: Other (OTHERCERT1)/OU=OTHERTEAM1/O=Other
 
 signing="$root/../../scripts/mac-signing.sh"
 value() { sed -n "s/^$1=\\([A-Za-z0-9]*\\).*/\\1/p" "$signing" | head -n 1; }
-export IPAD_CHECK_CERT_DIR="$certs" MAC_TEAM="$(value mac_team)" MAC_CERT_ID="$(value mac_cert_id)" \
-    MAC_FINGERPRINT="$(value mac_default_fingerprint)"
+MAC_TEAM="$(value mac_team)"; MAC_CERT_ID="$(value mac_cert_id)"; MAC_FINGERPRINT="$(value mac_default_fingerprint)"
+export IPAD_CHECK_CERT_DIR="$certs" MAC_TEAM MAC_CERT_ID MAC_FINGERPRINT
 if [ "$mode" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 "$out/check"

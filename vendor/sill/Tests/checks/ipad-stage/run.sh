@@ -1,0 +1,131 @@
+#!/bin/bash
+# scripts/stage-ipad-app.sh, run in a throwaway git repository with its test hooks (a fake build, a
+# fake verifier and a fixed toolchain line), never xcodebuild or the real ios-developer folder: the
+# first run builds; the next skips; an input commit, another toolchain or a changed IPA rebuild, and a
+# commit elsewhere does not; a failed build or verify keeps the stored IPA and stamp; the stamp's
+# sha256 is the IPA's; no temporary file or lock is left; a dead owner's lock is taken over; a missing
+# input fails. Then coverage.py: the real input list covers everything the iPad app is built from,
+# and dropping any one input from it fails.
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../common.sh"
+repo_root="$(cd "$root/../.." && pwd)"
+failures=0 checks=0
+check() {   # check DESCRIPTION COMMAND...
+    local what="$1"; shift
+    checks=$((checks + 1))
+    if ! "$@"; then failures=$((failures + 1)); echo "FAIL: $what"; fi
+}
+fails() { ! "$@"; }
+
+# Coverage: the real list covers the build, and each input it needs is needed.
+inputs=(); while IFS= read -r i; do inputs+=("$i"); done < <("$repo_root/scripts/stage-ipad-app.sh" --print-inputs)
+check "the input list covers everything the iPad app is built from" python3 "$here/coverage.py" "$repo_root" "${inputs[@]}"
+for drop in "${inputs[@]}"; do
+    [ "$drop" = scripts/stage-ipad-app.sh ] && continue   # the script itself: in the list so its own changes rebuild
+    rest=(); for i in "${inputs[@]}"; do [ "$i" = "$drop" ] || rest+=("$i"); done
+    check "dropping $drop from the inputs is noticed" fails python3 "$here/coverage.py" "$repo_root" "${rest[@]}" >/dev/null
+done
+check "the script is one of its own inputs" grep -qx '    scripts/stage-ipad-app.sh' "$repo_root/scripts/stage-ipad-app.sh"
+
+t="$(mktemp -d "${TMPDIR:-/tmp}/ipad-stage-check.XXXXXX")"
+trap 'rm -rf "$t"' EXIT
+repo="$t/repo" store="$t/store" log="$t/log"
+mkdir -p "$repo/scripts" "$repo/docs"
+cp "$repo_root/scripts/stage-ipad-app.sh" "$repo/scripts/"
+while IFS= read -r input; do
+    case "$input" in
+        scripts/stage-ipad-app.sh) ;;
+        VERSION) echo 0.0.1 > "$repo/VERSION" ;;
+        *.swift|*/LICENSE) mkdir -p "$repo/$(dirname "$input")"; echo "$input" > "$repo/$input" ;;
+        *) mkdir -p "$repo/$input"; echo "$input" > "$repo/$input/file" ;;
+    esac
+done < <("$repo_root/scripts/stage-ipad-app.sh" --print-inputs)
+echo docs > "$repo/docs/README"
+git -C "$repo" init -q
+commit() { git -C "$repo" add -A && git -C "$repo" -c user.name=check -c user.email=check@invalid commit -q -m "$1"; }
+commit first
+
+# The fake build counts its runs; FAKE_FAIL=build or verify fails that step.
+cat > "$t/build" <<'B'
+#!/bin/bash
+n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
+[ "${FAKE_FAIL:-}" = build ] && exit 1
+mkdir -p "$2/AppShare.app"; echo "build $n $(cat "$1/VERSION")" > "$2/AppShare.app/AppShare"
+B
+cat > "$t/verify" <<'V'
+#!/bin/bash
+[ "${FAKE_FAIL:-}" = verify ] && exit 1
+[ "$1" = verify ] && [ -f "$2" ] || exit 1
+printf '{"bundleId":"dev.appshare.ipad","version":"0.0.1","build":"%s","sha256":"x"}\n' "$(cat "$COUNT")"
+V
+chmod +x "$t/build" "$t/verify"
+export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check"
+stage() { "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"; }
+runs() { [ "$(cat "$COUNT" 2>/dev/null || echo 0)" = "$1" ]; }
+value() { sed -n "s/^$1=//p" "$store/AppShare.ipa.stamp"; }
+sha_ok() { [ "$(shasum -a 256 "$store/AppShare.ipa" | awk '{print $1}')" = "$(value sha256)" ]; }
+clean() { [ -z "$(find "$store" -name '.*' -not -path "$store" | head -n 1)" ]; }
+logged() { grep -q "$1" "$log"; }
+ipa_unzips() { /usr/bin/unzip -l "$store/AppShare.ipa" | grep -q 'Payload/AppShare.app/AppShare'; }
+
+check "the first run builds" stage
+check "  once" runs 1
+check "  the IPA holds Payload/AppShare.app" ipa_unzips
+check "  the stamp's sha256 is the IPA's" sha_ok
+check "  the stamp's inputs are --inputs-hash" [ "$(value inputs)" = "$("$repo/scripts/stage-ipad-app.sh" --inputs-hash)" ]
+check "  the stamp's head, version, build, toolchain" [ "$(value head)" = "$(git -C "$repo" rev-parse HEAD)" -a "$(value version)" = 0.0.1 -a "$(value build)" = 1 -a "$(value toolchain)" = "Xcode check" ]
+check "  no temporary file or lock left" clean
+first_ipa="$(shasum -a 256 < "$store/AppShare.ipa")"
+
+check "the second run skips" stage
+check "  without building" runs 1
+check "  and says up to date" logged "up to date: 0.0.1 (1)"
+
+echo more >> "$repo/docs/README"; commit "not an input"
+check "a commit outside the inputs skips" stage
+check "  without building" runs 1
+
+echo dirty >> "$repo/vendor/sill/iOSClient/file"
+check "uncommitted input changes skip, and are named" stage
+check "  without building" runs 1
+git -C "$repo" checkout -q -- vendor/sill/iOSClient/file
+
+echo change >> "$repo/vendor/sill/iOSClient/file"; commit "an input"
+check "an input commit rebuilds" stage
+check "  once more" runs 2
+check "  with the new inputs hash" [ "$(value inputs)" = "$("$repo/scripts/stage-ipad-app.sh" --inputs-hash)" ]
+check "  and the new IPA" sha_ok
+
+check "another Xcode rebuilds" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  once more" runs 3
+check "--force rebuilds" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" --force 2>"$log"
+check "  once more" runs 4
+
+echo tampered >> "$store/AppShare.ipa"
+check "an IPA that is not the stamp's is rebuilt" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  once more" runs 5
+check "  and matches its stamp again" sha_ok
+
+echo change >> "$repo/network/file"; commit "another input"
+kept_ipa="$(shasum -a 256 < "$store/AppShare.ipa")" kept_stamp="$(shasum -a 256 < "$store/AppShare.ipa.stamp")"
+kept() { [ "$(shasum -a 256 < "$store/AppShare.ipa")" = "$kept_ipa" ] && [ "$(shasum -a 256 < "$store/AppShare.ipa.stamp")" = "$kept_stamp" ]; }
+check "a failed build fails the run" fails env FAKE_FAIL=build "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  and says the stored app is kept" logged "the stored iPad app is kept"
+check "  keeping the IPA and stamp" kept
+check "  leaving nothing behind" clean
+check "a failed inventory check fails the run" fails env FAKE_FAIL=verify "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  keeping the IPA and stamp" kept
+check "  leaving nothing behind" clean
+
+mkdir -m 700 "$store/.stage.lock"; echo 999999 > "$store/.stage.lock/pid"
+check "a dead owner's lock is taken over" stage
+check "  and said so" logged "taking over the lock of exited process 999999"
+check "  and released" clean
+check "  the build ran" [ "$first_ipa" != "$(shasum -a 256 < "$store/AppShare.ipa")" ]
+
+git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
+check "a missing input fails" fails stage
+check "  naming it" logged "input vendor/sill/Sources/StreamProtocol is not in HEAD"
+
+echo "ipad-stage: $((checks - failures)) of $checks checks passed"
+[ "$failures" = 0 ]
