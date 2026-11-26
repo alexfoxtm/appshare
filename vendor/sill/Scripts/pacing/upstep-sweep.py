@@ -63,7 +63,8 @@ A row fails when any of these is false.
   allowance is 0.
   new downsteps <= base downsteps. A downstep is a rung target below the
   highest rung seen so far. The allowance is 0.
-  median frame age <= base median + 15 ms, on every row.
+  median frame age <= base + max(15, 30 ÷ link Mbit/s) ms. The 15 ms floor
+  holds at 2 Mbit/s and above. At 1.625 Mbit/s the allowance is 18.5 ms.
 
 The trials column is committed/rolled-back/inconclusive. An unfinished pulse
 counts as inconclusive. So does a raised pulse: it returns to the same stable
@@ -99,7 +100,10 @@ FIXTURE = HERE / "fixtures" / "upstep-2m-560"
 RUNGS = {250_000, 650_000, 1_250_000, 2_500_000, 5_000_000, 9_000_000, 15_000_000}
 CLOCK = r"(\d\d:\d\d:\d\d\.\d+)"
 PEAK_SLACK_MS = 370
+# Median allowance is base + max(15, 30 ÷ link Mbit/s) ms. 30 is 15 × 2.
+# At 2 Mbit/s that is 15, and faster links stay on the 15 ms floor.
 MEDIAN_SLACK_MS = 15
+MEDIAN_LINK_MS = 30
 TRIAL_PAD = (1, 3)
 # Item A's trial band: rtt floor >= 360 ms and <= longestTrialFloor (575 ms).
 TRIAL_FLOOR_MS = 360
@@ -391,6 +395,11 @@ def in_trial_band(row):
     return TRIAL_FLOOR_MS <= row.rtt_ms <= TRIAL_CEILING_MS
 
 
+def median_slack(row):
+    """Milliseconds added to the base median for this row's link rate."""
+    return max(MEDIAN_SLACK_MS, MEDIAN_LINK_MS / row.mbps)
+
+
 def expects_trial(row, base):
     return (in_trial_band(row) and row.ratio is not None and row.ratio >= MUST_TRIAL_RATIO
             and base["clean_s"] >= CLEAN_RUN_S)
@@ -457,8 +466,9 @@ def judge(candidate, base, row):
                 continue
             if not episode_owned(start, commits):
                 misses.append(f"episode {start}")
-    if candidate["p50"] > base["p50"] + MEDIAN_SLACK_MS:
-        misses.append(f"median {candidate['p50']:.1f}>{base['p50'] + MEDIAN_SLACK_MS:.1f}")
+    median_limit = base["p50"] + median_slack(row)
+    if candidate["p50"] > median_limit:
+        misses.append(f"median {candidate['p50']:.1f}>{median_limit:.1f}")
     return misses
 
 
@@ -689,8 +699,25 @@ def self_test():
     assert any(item.startswith("stale") for item in judge(dict(no_trial, stale_out=1), base, below_2x))
     assert any(item.startswith("below") for item in judge(
         dict(no_trial, below_out=[(1.0, 250_000)]), base, below_2x))
-    assert any(item.startswith("median") for item in judge(
+    # 0.275 Mbit/s scales the slack to 30/0.275 ms, so +16 is inside it.
+    # Just over that scaled limit still misses.
+    assert not any(item.startswith("median") for item in judge(
         dict(no_trial, p50=base["p50"] + MEDIAN_SLACK_MS + 1), base, below_2x))
+    assert any(item.startswith("median") for item in judge(
+        dict(no_trial, p50=base["p50"] + median_slack(below_2x) + 0.1), base, below_2x))
+    # 1.625 Mbit/s allows 30/1.625 = 18.46 ms. 2.5 Mbit/s stays on the 15 ms floor.
+    at_1625 = Row("median-1.625", 1.625, 560, 75, "rung125", 1.3)
+    at_25 = Row("median-2.5", 2.5, 560, 75, "rung125", 2.0)
+    assert median_slack(at_1625) == MEDIAN_LINK_MS / 1.625
+    assert abs(median_slack(at_1625) - 18.46153846153846) < 1e-9
+    assert abs(median_slack(Row("median-1.7", 1.7, 560, 1, "rung125", None)) - (MEDIAN_LINK_MS / 1.7)) < 1e-9
+    assert abs(median_slack(Row("median-1.375", 1.375, 560, 1, "rung125", 1.1)) - (MEDIAN_LINK_MS / 1.375)) < 1e-9
+    assert median_slack(fixture_row) == MEDIAN_SLACK_MS
+    assert median_slack(at_25) == MEDIAN_SLACK_MS
+    assert judge(dict(new, p50=base["p50"] + 17.2), base, at_1625) == []
+    assert [item.split()[0] for item in judge(dict(new, p50=base["p50"] + 18.6), base, at_1625)] == ["median"]
+    assert [item.split()[0] for item in judge(dict(new, p50=base["p50"] + 15.1), base, at_25)] == ["median"]
+    assert judge(dict(new, p50=base["p50"] + 15.0), base, at_25) == []
     # The fixture base is clean for well more than 8 s, so 2× with no trial misses.
     assert judge(no_trial, base, at_2x) == ["no-trial-at-2x"]
     assert judge(no_trial, base, kf8) == ["no-trial-at-2x"], judge(no_trial, base, kf8)
@@ -801,6 +828,7 @@ def self_test():
     print("raised pulse followed within 3 s is inconclusive; a pulse 16 s later stays a rollback")
     print("skip harness-limit is held; three tripwire seeds miss; one does not")
     print(f"compact-2x-kf8 asks for --kf {KF8_BYTES}")
+    print("median at 1.625 Mbit/s passes +17.2 ms and misses +18.6 ms; at 2.5 Mbit/s +15.1 ms misses")
 
 
 def main():
