@@ -137,6 +137,8 @@ check(XcodebuildOutput.classify("error: No Account for Team \"CHECKTEAM1\". Add 
       "No Account for Team → Sign in to Xcode")
 check(XcodebuildOutput.classify("xcode-select: error: tool 'xcodebuild' requires Xcode", status: 1) == .noXcode, "requires Xcode")
 check(XcodebuildOutput.classify("** BUILD SUCCEEDED **", status: 0) == .succeeded, "success")
+check(XcodebuildOutput.classify("warning: check the team in Accounts settings\n** BUILD SUCCEEDED **", status: 0) == .succeeded,
+      "status 0 succeeds whatever the output says about accounts")
 check(XcodebuildOutput.classify("error: Signing for \"AppShareProvision\" requires a development team.", status: 65) == .failed, "other failure")
 
 // MARK: The fake world
@@ -275,7 +277,8 @@ do {  // No account for the team: Sign in to Xcode, and no xcodebuild.
     let w = World("noaccount", account: false)
     let p = populate(w)
     let r = w.renewer().renew(udid: udid)
-    check(r.state == .signedOut && r.message.hasPrefix("Sign in to Xcode"), "no account → Sign in to Xcode, got \(r.state)")
+    check(r.state == .signedOut && r.message == "Sign in to Xcode: Xcode › Settings › Accounts, team CHECKTEAM1",
+          "no account → Sign in to Xcode with the pinned team, got \(r.state) \(r.message)")
     check(w.fake.count("xcodebuild") == 0, "no account → no xcodebuild")
     check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "no account → nothing moved")
 }
@@ -334,6 +337,18 @@ do {  // A new identity during the run fails it and restores.
     check(r.state == .newIdentity && r.addedIdentities == ["2222222222222222222222222222222222222222"], "a new identity fails the run: \(r.state)")
     check(r.message.contains("did not use or revoke"), "its message says AppShare did not use or revoke it")
     check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "a new identity → the profiles are back, the backup gone")
+}
+do {  // A signing identity removed during the run fails it too, with its own message.
+    let w = World("removedidentity")
+    let p = populate(w)
+    w.fake.xcodebuild = { a in
+        w.fake.identities = "  1) \(pins.identity) \"Apple Development: Check (CHECKCERT1)\"\n     1 valid identities found\n"
+        return issues(w, fresh)(a)
+    }
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .newIdentity && r.addedIdentities.isEmpty && r.message == RenewalOutcome.identityRemovedMessage,
+          "a removed identity → its own message, not \"Xcode created\": \(r.message)")
+    check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "a removed identity → the profiles are back")
 }
 for (name, bad) in [("missingudid", profileData(uuid: "fresh", devices: [otherUDID], created: clock, expires: week)),
                     ("missingcert", profileData(uuid: "fresh", certs: [otherDER], created: clock, expires: week))] {

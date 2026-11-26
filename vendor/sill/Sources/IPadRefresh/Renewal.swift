@@ -35,10 +35,11 @@ public struct RenewalOutcome: Equatable, Sendable {
         self.addedIdentities = addedIdentities
     }
 
-    public static let signInMessage = "Sign in to Xcode: Xcode › Settings › Accounts, team 5H4D7574Z4"
+    public static func signInMessage(team: String) -> String { "Sign in to Xcode: Xcode › Settings › Accounts, team \(team)" }
     public static let noXcodeMessage = "Install Xcode to renew the iPad app’s profile"
     public static let noIdentityMessage = "This Mac’s AppShare signing certificate is unavailable"
     public static let newIdentityMessage = "Xcode created a new signing certificate. AppShare did not use or revoke it; check Xcode › Settings › Accounts"
+    public static let identityRemovedMessage = "A signing certificate left this Mac’s keychain during the renewal. AppShare did not use or revoke any; check Xcode › Settings › Accounts"
     public static let failedMessage = "Xcode could not renew the iPad app’s profile"
     public static let busyMessage = "Another renewal is running"
 }
@@ -48,13 +49,15 @@ public enum XcodebuildOutput {
     public enum Verdict: Equatable, Sendable { case succeeded, signedOut, noXcode, failed }
 
     public static func classify(_ output: String, status: Int32) -> Verdict {
+        // A build that succeeded succeeded, whatever its warnings say about accounts.
+        if status == 0 { return .succeeded }
         let text = output.lowercased()
         let account = ["no accounts", "no account for team", "accounts settings", "accounts have valid credentials",
                        "not signed in", "sign in with your apple id", "add an account in accounts"]
         if account.contains(where: text.contains) { return .signedOut }
         let xcode = ["unable to find utility \"xcodebuild\"", "requires xcode", "is a command line tools instance"]
         if xcode.contains(where: text.contains) { return .noXcode }
-        return status == 0 ? .succeeded : .failed
+        return .failed
     }
 }
 
@@ -205,7 +208,7 @@ public final class ProfileRenewer {
         let probe = XcodeProbe(runner: runner, preferences: paths.xcodePreferences)
         guard probe.installed() else { return RenewalOutcome(.noXcode, RenewalOutcome.noXcodeMessage) }
         guard probe.hasAccount(team: pins.team) else {
-            return RenewalOutcome(.signedOut, RenewalOutcome.signInMessage)
+            return RenewalOutcome(.signedOut, RenewalOutcome.signInMessage(team: pins.team))
         }
         guard let before = try? runner.run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], timeout: 30),
               before.status == 0, Certificates.pinnedListed(before.out, pins: pins),
@@ -268,10 +271,11 @@ public final class ProfileRenewer {
             if identitiesAfter != identitiesBefore {
                 let added = identitiesAfter.subtracting(identitiesBefore).sorted()
                 log("[ipad-refresh] the codesigning identities changed during the renewal; added: \(added.isEmpty ? "none" : added.joined(separator: ", ")) (not used, not revoked)")
-                return RenewalOutcome(.newIdentity, RenewalOutcome.newIdentityMessage, addedIdentities: added)
+                return RenewalOutcome(.newIdentity, added.isEmpty ? RenewalOutcome.identityRemovedMessage : RenewalOutcome.newIdentityMessage,
+                                      addedIdentities: added)
             }
             switch XcodebuildOutput.classify(output, status: status) {
-            case .signedOut: return RenewalOutcome(.signedOut, RenewalOutcome.signInMessage)
+            case .signedOut: return RenewalOutcome(.signedOut, RenewalOutcome.signInMessage(team: pins.team))
             case .noXcode: return RenewalOutcome(.noXcode, RenewalOutcome.noXcodeMessage)
             case .failed:
                 let lastError = output.split(separator: "\n").last { $0.contains("error:") }.map { String($0.prefix(240)) }
