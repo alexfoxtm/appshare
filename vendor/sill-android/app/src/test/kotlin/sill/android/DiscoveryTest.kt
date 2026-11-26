@@ -56,6 +56,106 @@ class DiscoveryTest {
         assertEquals(browsed + 1, nsd.browsed.size)
     }
 
+    @Test fun pauseStopsTheRetryAndStillExpiresUnconfirmedRows() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        assertEquals(listOf(mac), published.last())
+
+        now += 10
+        discovery.nsdFailed(generation, "Nearby Mac search stopped.")
+        assertEquals(listOf(mac), published.last())
+        assertTrue(posts.delays().contains(DiscoveryLoop.REBUILD_SETTLE_MS))
+
+        discovery.setSessionActive(true)
+        assertEquals(listOf(DiscoveryLoop.REBUILD_SETTLE_MS), posts.delays())
+        assertEquals(1, nsd.browsed.size)
+        posts.runAll()
+        assertTrue(published.last().isEmpty())
+        assertEquals(1, nsd.browsed.size)
+        assertEquals(1, nsd.retired.size)
+    }
+
+    @Test fun pauseLeavesALiveBrowseAndItsResolvedMacInPlace() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        val emissions = published.size
+
+        discovery.setSessionActive(true)
+        assertEquals(emissions, published.size)
+        assertEquals(listOf(mac), published.last())
+        assertTrue(nsd.retired.isEmpty())
+        assertEquals(1, nsd.browsed.size)
+
+        discovery.setSessionActive(false)
+        assertEquals(1, nsd.browsed.size)
+        assertTrue(posts.delays().isEmpty())
+    }
+
+    @Test fun resumeAfterTheBrowserIsGoneStartsOneBrowse() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        now += 10
+        discovery.nsdFailed(generation, "Couldn't look for Macs.")
+        discovery.setSessionActive(true)
+        assertEquals(1, nsd.browsed.size)
+
+        discovery.setSessionActive(false)
+        assertEquals(1, nsd.browsed.size)
+        posts.runAll()
+        assertEquals(2, nsd.browsed.size)
+        posts.runAll()
+        assertEquals(2, nsd.browsed.size)
+    }
+
+    @Test fun retiredBrowserCallbacksAreIgnored() {
+        discovery.start()
+        val first = nsd.browsed.single()
+        now += 10
+        discovery.nsdFailed(first, "Couldn't look for Macs.")
+        posts.runAll()
+        val second = nsd.browsed.last()
+        assertTrue(second != first)
+
+        discovery.nsdFound(second, "Mac")
+        discovery.nsdResolved(second, "Mac", mac)
+        val live = published.size
+
+        assertFalse(discovery.nsdFound(first, "Ghost"))
+        discovery.nsdResolved(first, "Ghost", ghost)
+        discovery.nsdLost(first, "Mac")
+        discovery.nsdFailed(first, "Couldn't look for Macs.")
+        assertEquals(live, published.size)
+        assertEquals(listOf(mac), published.last())
+
+        discovery.nsdFound(second, "Other")
+        discovery.nsdResolved(second, "Other", other)
+        assertEquals(listOf(mac, other), published.last())
+    }
+
+    @Test fun stopDropsFoundAndIgnoresTheRetiredBrowser() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        val emissions = published.size
+
+        discovery.stop()
+        assertEquals(listOf(generation), nsd.retired)
+        assertEquals(emissions, published.size)
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        discovery.nsdInfoLost("Mac")
+        assertEquals(emissions, published.size)
+
+        discovery.restart()
+        assertTrue(published.last().isEmpty())
+        assertEquals(2, nsd.browsed.size)
+    }
+
     private class FakeNsd : DiscoveryTransport {
         val browsed = mutableListOf<Int>()
         val retired = mutableListOf<Int>()
