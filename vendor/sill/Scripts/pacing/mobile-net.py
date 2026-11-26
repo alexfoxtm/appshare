@@ -70,6 +70,21 @@ GROUPS = {
 }
 
 
+def launch_args(case):
+    """Host arguments ahead of the relay. The harness keeps the first --kf.
+
+    MOBILE carries the 562500-byte keyframe the other groups use. A case that
+    sets --kf, such as the compact-2x row with an 8 KB keyframe, has to win.
+    """
+    mobile = MOBILE.split()
+    host = case.host.split()
+    if "--kf" in host:
+        while "--kf" in mobile:
+            index = mobile.index("--kf")
+            del mobile[index:index + 2]
+    return [*mobile, *host]
+
+
 def replay(case, seed, side, output):
     name = f"{case.name}-{seed}-{side}"
     if not os.environ.get("PACING_QUIET"):
@@ -78,7 +93,7 @@ def replay(case, seed, side, output):
            "DOOR": "Home" if "--home-paired" in case.host else "Remote"}
     with (output / f"{name}.run.txt").open("w") as log:
         subprocess.run([sys.executable, str(HERE / "run.py"), name, side, str(case.seconds),
-                        *MOBILE.split(), *case.host.split(), "--", *case.relay.split(), "--seed", str(seed),
+                        *launch_args(case), "--", *case.relay.split(), "--seed", str(seed),
                         "--", *VIEWER.split(), *(["--viewer-credit"] if case.credit else []), *case.device.split()],
                        env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     viewer = (output / f"{name}.device.txt").read_text()
