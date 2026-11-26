@@ -9,6 +9,8 @@ import IPadRefresh
 //   appshare-ipad-refresh configure [--device UDID] [--on|--off] [--auto on|off]
 //   appshare-ipad-refresh refresh-now [--device UDID]           exactly one attempt; its result as JSON
 //   appshare-ipad-refresh verify FILE.ipa                       the stored build's inventory (stage script)
+//   appshare-ipad-refresh sign-copy DIR                         the stored build signed for the configured device
+//                                                               into DIR as an install signs it; never installed
 //   appshare-ipad-refresh stub-project DIR                      writes the provisioning stub project
 //
 // --state-dir DIR or APPSHARE_IPAD_STATE_DIR: another ios-developer folder (tests). --log-file FILE:
@@ -21,6 +23,7 @@ usage: appshare-ipad-refresh [--state-dir DIR] [--log-file FILE] COMMAND
   configure [--device UDID] [--name NAME] [--type iPad|iPhone] [--on|--off] [--auto on|off]
   refresh-now [--device UDID]
   verify FILE.ipa
+  sign-copy DIR
   stub-project DIR
 """
 
@@ -147,6 +150,15 @@ case "verify":
         print("{\"bundleId\":\"\(IPadRefreshPins.appShare.bundleID)\",\"version\":\"\(found.version)\",\"build\":\"\(found.build)\",\"sha256\":\"\(sha)\"}")
     } catch {
         fail("verify: \(error)", code: 1)
+    }
+
+case "sign-copy":
+    guard let dir = args.first else { fail(usage) }
+    do {
+        let signed = try engine.signCopy(into: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
+        print("{\"app\":\"\(signed.app.path)\",\"profileUUID\":\"\(signed.profileUUID)\",\"profileExpiry\":\"\(IPadRefreshTime.iso(signed.profileExpiry))\"}")
+    } catch {
+        fail("sign-copy: \(error)", code: 1)
     }
 
 case "stub-project":

@@ -70,6 +70,15 @@ public enum RefreshScheduler {
             + "(\(IPadRefreshRules.renewBeforeDays) days before), retry every \(IPadRefreshRules.retryAfterHours) h"
     }
 
+    /// The armed line once per device, source and schedule in one process (so again after a restart).
+    public struct LineLog: Sendable {
+        var seen = Set<String>()
+        public init() {}
+        public mutating func line(for a: Arming, timeZone: TimeZone = .current) -> String? {
+            seen.insert(armedKey(a)).inserted ? armedLine(a, timeZone: timeZone) : nil
+        }
+    }
+
     /// The key that decides whether the armed line is logged again (per device, source and schedule).
     public static func armedKey(_ a: Arming) -> String {
         "\(a.udid) \(a.source.rawValue) \(Int(a.expiry.timeIntervalSince1970)) \(Int(a.due.timeIntervalSince1970))"

@@ -27,7 +27,7 @@ final class IPadRefreshController {
     @ObservationIgnored private let work = DispatchQueue(label: "dev.appshare.ipad-refresh.work", qos: .utility)
     @ObservationIgnored private let reads = DispatchQueue(label: "dev.appshare.ipad-refresh.reads", qos: .utility)
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var loggedArmings = Set<String>()
+    @ObservationIgnored private var armedLog = RefreshScheduler.LineLog()
     @ObservationIgnored private var lastPageLine: String?
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
@@ -120,10 +120,7 @@ final class IPadRefreshController {
     private func apply(_ page: PageModel, _ arming: RefreshScheduler.Arming?) {
         evaluating = false
         self.page = page
-        if let arming {
-            let key = RefreshScheduler.armedKey(arming)
-            if loggedArmings.insert(key).inserted { print(RefreshScheduler.armedLine(arming)) }
-        }
+        if let arming, let line = armedLog.line(for: arming) { print(line) }
         let line = page.logLine
         if line != lastPageLine { lastPageLine = line; print(line) }
         if evaluateAgain { evaluateAgain = false; evaluate(); return }

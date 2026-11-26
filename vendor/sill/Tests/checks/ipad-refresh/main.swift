@@ -1,0 +1,606 @@
+import Foundation
+// The iPad refresh (Sources/IPadRefresh): profile selection, the renewal's guard, "No Accounts", the
+// entitlements and the code requirement, the install's one retry, the scheduler, the stored build's
+// stamp and inventory, and the pins against scripts/mac-signing.sh. Every external command is the
+// fake runner below: nothing here provisions, installs, signs or moves a real profile. Its files live
+// in a temporary folder; the certificate is a throwaway self-signed one run.sh makes.
+var failures = 0, checks = 0
+func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
+    checks += 1
+    if !ok { failures += 1; print("FAIL (line \(line)): \(what())") }
+}
+
+let env = ProcessInfo.processInfo.environment
+let fm = FileManager.default
+let certDir = URL(fileURLWithPath: env["IPAD_CHECK_CERT_DIR"] ?? "")
+guard let der = try? Data(contentsOf: certDir.appendingPathComponent("cert.der")),
+      let pem = try? String(contentsOf: certDir.appendingPathComponent("cert.pem"), encoding: .utf8),
+      let otherDER = try? Data(contentsOf: certDir.appendingPathComponent("other.der")) else {
+    print("FAIL: run.sh makes the test certificates (IPAD_CHECK_CERT_DIR)")
+    exit(1)
+}
+let pemText = pem
+let pins = IPadRefreshPins(team: "CHECKTEAM1", certID: "CHECKCERT1", identity: Certificates.sha1(der), bundleID: "dev.appshare.ipad")
+let udid = "00008142-0016603C1A80C01C"
+let otherUDID = "00008150-0005392621DBC01C"
+let ny = TimeZone(identifier: "America/New_York")!
+let iso = ISO8601DateFormatter()
+func date(_ s: String) -> Date { iso.date(from: s)! }
+var clock = date("2026-11-26T13:00:00Z")
+let day: TimeInterval = 86_400
+
+// MARK: The pins equal scripts/mac-signing.sh
+
+check(IPadRefreshPins.appShare.team == env["MAC_TEAM"], "team \(IPadRefreshPins.appShare.team) vs mac_team \(env["MAC_TEAM"] ?? "-")")
+check(IPadRefreshPins.appShare.certID == env["MAC_CERT_ID"], "certID vs mac_cert_id \(env["MAC_CERT_ID"] ?? "-")")
+check(IPadRefreshPins.appShare.identity == env["MAC_FINGERPRINT"], "identity vs mac_default_fingerprint \(env["MAC_FINGERPRINT"] ?? "-")")
+check(IPadRefreshPins.appShare.bundleID == "dev.appshare.ipad", "bundle ID")
+check(IPadRefreshPins.appShare.applicationIdentifier == "5H4D7574Z4.dev.appshare.ipad", "application-identifier")
+
+// MARK: Entitlements and the code requirement
+
+check(IPadRefreshPins.appShare.requirement
+      == #"anchor apple generic and certificate leaf = H"80F731EE19E02914C4634D57E8F7B1ADDDD63FD2" and certificate leaf[subject.OU] = "5H4D7574Z4""#,
+      "requirement: \(IPadRefreshPins.appShare.requirement)")
+let ents = IPadRefreshPins.appShare.entitlements
+check(Set(ents.keys) == ["application-identifier", "com.apple.developer.team-identifier", "get-task-allow"], "exactly three entitlements: \(ents.keys)")
+check(ents["application-identifier"] as? String == "5H4D7574Z4.dev.appshare.ipad", "entitlement application-identifier")
+check(ents["com.apple.developer.team-identifier"] as? String == "5H4D7574Z4", "entitlement team")
+check(ents["get-task-allow"] as? Bool == true, "entitlement get-task-allow")
+let signer = AppSigner(runner: ProcessRunner(), pins: .appShare)
+let appURL = URL(fileURLWithPath: "/x/AppShare.app"), entURL = URL(fileURLWithPath: "/x/e.plist")
+check(signer.codesignArguments(app: appURL, entitlements: entURL)
+      == ["--force", "--sign", "80F731EE19E02914C4634D57E8F7B1ADDDD63FD2", "--timestamp=none", "--generate-entitlement-der",
+          "--entitlements", "/x/e.plist", "/x/AppShare.app"], "codesign arguments: \(signer.codesignArguments(app: appURL, entitlements: entURL))")
+check(!signer.codesignArguments(app: appURL, entitlements: entURL).contains("-"), "never ad hoc (--sign -)")
+check(signer.verifyArguments(app: appURL) == ["--verify", "--deep", "--strict", "-R", "=" + IPadRefreshPins.appShare.requirement, "/x/AppShare.app"],
+      "verify arguments")
+let goodDisplay = "Executable=/x\nIdentifier=dev.appshare.ipad\nCodeDirectory v=20400 size=1 flags=0x0(none)\nAuthority=Apple Development: Someone (86RNYWFF97)\nAuthority=Apple Worldwide Developer Relations Certification Authority\nTeamIdentifier=5H4D7574Z4\n"
+check((try? AppSigner.judgeDisplay(goodDisplay, pins: .appShare)) != nil, "a pinned signature passes")
+func displayFails(_ text: String, _ expected: AppSigner.Failure) -> Bool {
+    do { try AppSigner.judgeDisplay(text, pins: .appShare); return false } catch let f as AppSigner.Failure { return f == expected } catch { return false }
+}
+check(displayFails("Identifier=dev.appshare.ipad\nCodeDirectory v=20400 size=1 flags=0x2(adhoc)\nSignature=adhoc\nTeamIdentifier=not set\n", .adHoc), "ad hoc refused")
+check(displayFails(goodDisplay.replacingOccurrences(of: "TeamIdentifier=5H4D7574Z4", with: "TeamIdentifier=OTHERTEAM1"), .wrongSigner("team")), "other team refused")
+check(displayFails(goodDisplay.replacingOccurrences(of: "(86RNYWFF97)", with: "(OTHERCERT1)"), .wrongSigner("authority")), "other certificate refused")
+check(displayFails(goodDisplay.replacingOccurrences(of: "Identifier=dev.appshare.ipad", with: "Identifier=dev.appshare.ipad.x"), .wrongSigner("identifier")),
+      "other identifier refused")
+func plist(_ d: [String: Any]) -> Data { try! PropertyListSerialization.data(fromPropertyList: d, format: .xml, options: 0) }
+check(AppSigner.exactlyPinned(plist(ents), pins: .appShare), "the three entitlements are exact")
+var extra = ents; extra["aps-environment"] = "development"
+check(!AppSigner.exactlyPinned(plist(extra), pins: .appShare), "a fourth entitlement refused")
+var noDebug = ents; noDebug["get-task-allow"] = false
+check(!AppSigner.exactlyPinned(plist(noDebug), pins: .appShare), "get-task-allow false refused")
+var missingTeam = ents; missingTeam.removeValue(forKey: "com.apple.developer.team-identifier")
+check(!AppSigner.exactlyPinned(plist(missingTeam), pins: .appShare), "a missing entitlement refused")
+
+// MARK: Profiles
+
+func facts(uuid: String, app: String? = nil, team: String? = nil, devices: [String] = [udid], certs: [Data]? = nil,
+           getTaskAllow: Bool = true, platforms: [String] = ["iOS"], created: Date? = nil, expires: Date) -> ProfileFacts {
+    var c: [String: [String]] = [:]
+    for d in certs ?? [der] { c[Certificates.sha1(d)] = Certificates.subjectOUs(der: d) }
+    let t = team ?? pins.team
+    return ProfileFacts(path: "/p/\(uuid).mobileprovision", uuid: uuid, applicationIdentifier: app ?? pins.applicationIdentifier,
+                        teamIdentifiers: [t], entitlementTeam: t, getTaskAllow: getTaskAllow, platforms: platforms, devices: devices,
+                        certificates: c, creation: created ?? clock.addingTimeInterval(-day), expiration: expires, raw: Data())
+}
+check(Certificates.subjectOUs(der: der) == ["CHECKTEAM1"], "the test certificate's OU: \(Certificates.subjectOUs(der: der))")
+let week = clock.addingTimeInterval(7 * day)
+typealias R = ProfileSelection.Rejection
+func judged(_ p: ProfileFacts) -> R? { ProfileSelection.judge(p, udid: udid, pins: pins, now: clock) }
+check(judged(facts(uuid: "ok", expires: week)) == nil, "a right profile passes")
+check(judged(facts(uuid: "w", app: "CHECKTEAM1.*", expires: week)) == .wildcard, "a wildcard is refused")
+check(judged(facts(uuid: "w2", app: "CHECKTEAM1.dev.appshare.*", expires: week)) == .wildcard, "a partial wildcard is refused")
+check(judged(facts(uuid: "td", app: "CHECKTEAM1.com.twindesk.ios", expires: week)) == .otherApp, "TwinDesk's is another app's")
+check(judged(facts(uuid: "sfx", app: "CHECKTEAM1.dev.appshare.ipad.widget", expires: week)) == .otherApp, "a suffixed app ID is another app's")
+check(judged(facts(uuid: "ot", app: "OTHERTEAM1.dev.appshare.ipad", team: "OTHERTEAM1", expires: week)) == .otherApp, "another team's app ID")
+var mixedTeam = facts(uuid: "mt", expires: week); mixedTeam.entitlementTeam = "OTHERTEAM1"
+check(judged(mixedTeam) == .otherTeam, "another entitlement team")
+check(judged(facts(uuid: "gt", getTaskAllow: false, expires: week)) == .noGetTaskAllow, "no get-task-allow")
+check(judged(facts(uuid: "tv", platforms: ["tvOS"], expires: week)) == .notIOS, "not iOS")
+check(judged(facts(uuid: "dv", devices: [otherUDID], expires: week)) == .deviceMissing, "the device missing")
+check(judged(facts(uuid: "cm", certs: [otherDER], expires: week)) == .certificateMissing, "the pinned certificate missing")
+check(judged(facts(uuid: "ex", expires: clock.addingTimeInterval(-1))) == .expired, "expired")
+check(judged(facts(uuid: "lc", devices: [udid.lowercased()], expires: week)) == nil, "UDIDs compare upper-case")
+check(ProfileSelection.isAppShares(facts(uuid: "a", expires: week), pins: pins), "exact app ID is AppShare's")
+check(!ProfileSelection.isAppShares(facts(uuid: "b", app: "CHECKTEAM1.com.twindesk.ios", expires: week), pins: pins), "TwinDesk's is not AppShare's")
+let longest = ProfileSelection.choose([facts(uuid: "short", expires: clock.addingTimeInterval(3 * day)),
+                                       facts(uuid: "long", expires: week),
+                                       facts(uuid: "longer-but-other-device", devices: [otherUDID], expires: clock.addingTimeInterval(9 * day)),
+                                       facts(uuid: "wild", app: "CHECKTEAM1.*", expires: clock.addingTimeInterval(9 * day))],
+                                      udid: udid, pins: pins, now: clock)
+check(longest?.uuid == "long", "choose: the longest-lasting usable profile, got \(longest?.uuid ?? "none")")
+let tie = ProfileSelection.choose([facts(uuid: "old", created: clock.addingTimeInterval(-5 * day), expires: week),
+                                   facts(uuid: "new", created: clock.addingTimeInterval(-1 * day), expires: week)], udid: udid, pins: pins, now: clock)
+check(tie?.uuid == "new", "choose: a tie goes to the newest")
+check(ProfileSelection.choose([facts(uuid: "x", expires: clock.addingTimeInterval(-1))], udid: udid, pins: pins, now: clock) == nil, "choose: none")
+
+// MARK: Identities
+
+let listing = "  1) \(pins.identity) \"Apple Development: Check (CHECKCERT1)\"\n  2) 1111111111111111111111111111111111111111 \"Developer ID Application: X (ZZZZZZZZZZ)\"\n     2 valid identities found\n"
+check(Certificates.pinnedListed(listing, pins: pins), "the pinned identity is listed")
+check(Certificates.sha1Set(listing) == [pins.identity, "1111111111111111111111111111111111111111"], "the SHA-1 set")
+check(!Certificates.pinnedListed("     0 valid identities found\n", pins: pins), "no identity")
+check(!Certificates.pinnedListed(listing.replacingOccurrences(of: "(CHECKCERT1)", with: "(OTHERCERT1)"), pins: pins), "a renamed identity")
+check(Certificates.pinnedTeam(pem, pins: pins), "the pinned certificate's OU is the team")
+check(!Certificates.pinnedTeam(pem, pins: IPadRefreshPins(team: "OTHERTEAM1", certID: "CHECKCERT1", identity: pins.identity, bundleID: pins.bundleID)),
+      "another team's OU refused")
+
+// MARK: "No Accounts" means Sign in to Xcode
+
+check(XcodebuildOutput.classify("error: No Accounts: Add a new account in Accounts settings. (in target 'AppShareProvision')", status: 65) == .signedOut,
+      "No Accounts → Sign in to Xcode")
+check(XcodebuildOutput.classify("error: No Accounts (in target 'AppShareProvision' from project 'AppShareProvision')", status: 65) == .signedOut,
+      "a bare No Accounts → Sign in to Xcode")
+check(XcodebuildOutput.classify("error: No Account for Team \"CHECKTEAM1\". Add a new account in Accounts settings", status: 65) == .signedOut,
+      "No Account for Team → Sign in to Xcode")
+check(XcodebuildOutput.classify("xcode-select: error: tool 'xcodebuild' requires Xcode", status: 1) == .noXcode, "requires Xcode")
+check(XcodebuildOutput.classify("** BUILD SUCCEEDED **", status: 0) == .succeeded, "success")
+check(XcodebuildOutput.classify("error: Signing for \"AppShareProvision\" requires a development team.", status: 65) == .failed, "other failure")
+
+// MARK: The fake world
+
+final class Fake: CommandRunner, @unchecked Sendable {
+    var calls: [[String]] = []
+    var xcodeInstalled = true
+    var identities: String
+    var certificatePEM: String
+    var xcodebuild: (([String]) -> CommandResult)?
+    var devicectl: (([String]) -> (Int32, String))?
+    init(identities: String, certificatePEM: String) { self.identities = identities; self.certificatePEM = certificatePEM }
+    func count(_ word: String) -> Int { calls.filter { $0.contains(word) }.count }
+    func ok(_ s: String = "") -> CommandResult { CommandResult(status: 0, stdout: Data(s.utf8), stderr: Data()) }
+    func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> CommandResult {
+        calls.append([executable] + arguments)
+        switch (executable, arguments.first) {
+        case ("/usr/bin/xcode-select", _): return xcodeInstalled ? ok("/Applications/Xcode.app/Contents/Developer\n") : CommandResult(status: 2, stdout: Data(), stderr: Data())
+        case ("/usr/bin/security", "find-identity"): return ok(identities)
+        case ("/usr/bin/security", "find-certificate"): return ok(certificatePEM)
+        case ("/usr/bin/security", "cms"):
+            return ok(String(decoding: (try? Data(contentsOf: URL(fileURLWithPath: arguments[3]))) ?? Data(), as: UTF8.self))
+        case ("/usr/bin/xcrun", "xcodebuild"): return xcodebuild?(arguments) ?? ok("** BUILD SUCCEEDED **")
+        case ("/usr/bin/xcrun", "devicectl"):
+            let (status, json) = devicectl?(arguments) ?? (1, "{}")
+            if let i = arguments.firstIndex(of: "--json-output") { try? Data(json.utf8).write(to: URL(fileURLWithPath: arguments[i + 1])) }
+            return CommandResult(status: status, stdout: Data(), stderr: Data((status == 0 ? "" : "ERROR: \(json)").utf8))
+        default: return CommandResult(status: 127, stdout: Data(), stderr: Data("not faked: \(executable)".utf8))
+        }
+    }
+}
+
+struct World {
+    let root: URL
+    let xcodeProfiles: URL, deviceProfiles: URL, userData: URL, prefs: URL, scratch: URL, state: URL
+    let fake: Fake
+    var logs: [String] = []
+
+    init(_ name: String, account: Bool = true) {
+        root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ipad-refresh-check-\(name)-\(UUID().uuidString)")
+        userData = root.appendingPathComponent("UserData")
+        xcodeProfiles = userData.appendingPathComponent("Provisioning Profiles")
+        deviceProfiles = root.appendingPathComponent("MobileDevice/Provisioning Profiles")
+        prefs = root.appendingPathComponent("com.apple.dt.Xcode.plist")
+        scratch = root.appendingPathComponent("scratch")
+        state = root.appendingPathComponent("ios-developer")
+        for d in [xcodeProfiles, deviceProfiles, scratch, state] { try! fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let teams: [[String: Any]] = [["teamID": account ? pins.team : "OTHERTEAM1", "teamName": "Check", "teamType": "Personal Team"]]
+        try! plist(["IDEProvisioningTeamByIdentifier": ["00000000-0000-0000-0000-000000000000": teams]]).write(to: prefs)
+        fake = Fake(identities: listing, certificatePEM: pemText)
+    }
+
+    var paths: ProfileRenewer.Paths { .init(profileDirs: [xcodeProfiles, deviceProfiles], backupRoot: userData, xcodePreferences: prefs, scratch: scratch) }
+    func renewer() -> ProfileRenewer { ProfileRenewer(runner: fake, pins: pins, paths: paths, now: { clock }, log: { _ in }) }
+    func engine(log: @escaping (String) -> Void = { _ in }) -> RefreshEngine {
+        RefreshEngine(.init(runner: fake, pins: pins, store: StateStore(dir: state), renewal: paths, scratch: scratch,
+                            now: { clock }, timeZone: ny, log: log))
+    }
+    func backups() -> [String] { ((try? fm.contentsOfDirectory(atPath: userData.path)) ?? []).filter { $0.hasPrefix(ProfileRenewer.backupPrefix) } }
+    func files(_ dir: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() }
+}
+
+func profileData(uuid: String, app: String? = nil, team: String? = nil, devices: [String] = [udid], certs: [Data]? = nil,
+                 created: Date? = nil, expires: Date) -> Data {
+    let t = team ?? pins.team
+    return plist(["UUID": uuid, "TeamIdentifier": [t], "Platform": ["iOS"], "ProvisionedDevices": devices,
+                  "DeveloperCertificates": certs ?? [der], "CreationDate": created ?? clock.addingTimeInterval(-day),
+                  "ExpirationDate": expires,
+                  "Entitlements": ["application-identifier": app ?? pins.applicationIdentifier,
+                                   "com.apple.developer.team-identifier": t, "get-task-allow": true]])
+}
+@discardableResult
+func put(_ data: Data, _ dir: URL, _ name: String) -> URL {
+    let url = dir.appendingPathComponent(name + ".mobileprovision")
+    try! data.write(to: url)
+    return url
+}
+/// AppShare's old profile in each folder, and others a renewal must never move.
+func populate(_ w: World) -> (ours: [URL: Data], others: [URL: Data]) {
+    let a = profileData(uuid: "old-xcode", expires: clock.addingTimeInterval(2 * day))
+    let b = profileData(uuid: "old-device", expires: clock.addingTimeInterval(1 * day))
+    let td = profileData(uuid: "twindesk", app: "CHECKTEAM1.com.twindesk.ios", expires: week)
+    let wc = profileData(uuid: "wildcard", app: "CHECKTEAM1.*", expires: week)
+    let ot = profileData(uuid: "otherteam", app: "OTHERTEAM1.dev.appshare.ipad", team: "OTHERTEAM1", expires: week)
+    let ours = [put(a, w.xcodeProfiles, "old-xcode"): a, put(b, w.deviceProfiles, "old-device"): b]
+    let others = [put(td, w.xcodeProfiles, "twindesk"): td, put(wc, w.deviceProfiles, "wildcard"): wc, put(ot, w.xcodeProfiles, "otherteam"): ot]
+    return (ours, others)
+}
+func intact(_ files: [URL: Data]) -> Bool { files.allSatisfy { (try? Data(contentsOf: $0.key)) == $0.value } }
+func gone(_ files: [URL: Data]) -> Bool { files.keys.allSatisfy { !fm.fileExists(atPath: $0.path) } }
+/// xcodebuild as Xcode would answer: writes a new profile into Xcode's folder.
+func issues(_ w: World, _ data: Data, output: String = "** BUILD SUCCEEDED **", status: Int32 = 0) -> ([String]) -> CommandResult {
+    { _ in put(data, w.xcodeProfiles, "new"); return CommandResult(status: status, stdout: Data(output.utf8), stderr: Data()) }
+}
+let fresh = profileData(uuid: "fresh", created: clock, expires: clock.addingTimeInterval(7 * day))
+
+// MARK: The renewal's guard
+
+do {  // No account for the team: Sign in to Xcode, and no xcodebuild.
+    let w = World("noaccount", account: false)
+    let p = populate(w)
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .signedOut && r.message.hasPrefix("Sign in to Xcode"), "no account → Sign in to Xcode, got \(r.state)")
+    check(w.fake.count("xcodebuild") == 0, "no account → no xcodebuild")
+    check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "no account → nothing moved")
+}
+do {  // No Xcode.
+    let w = World("noxcode")
+    w.fake.xcodeInstalled = false
+    let p = populate(w)
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .noXcode && w.fake.count("xcodebuild") == 0 && intact(p.ours), "no Xcode → nothing runs")
+    check(XcodeProbe(runner: w.fake, preferences: w.prefs).state(team: pins.team) == .missing, "the page says Install Xcode")
+}
+do {  // No pinned identity: nothing runs.
+    let w = World("noidentity")
+    w.fake.identities = "  1) 1111111111111111111111111111111111111111 \"Apple Development: Other (OTHERCERT1)\"\n     1 valid identities found\n"
+    let p = populate(w)
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .noIdentity, "no identity → noIdentity, got \(r.state)")
+    check(w.fake.count("xcodebuild") == 0 && intact(p.ours) && intact(p.others) && w.backups().isEmpty, "no identity → nothing runs or moves")
+    let w2 = World("wrongteam")
+    w2.fake.certificatePEM = ""
+    check(w2.renewer().renew(udid: udid).state == .noIdentity && w2.fake.count("xcodebuild") == 0, "the pinned certificate not found → nothing runs")
+}
+do {  // Success: the exact command, the stub, only AppShare's profiles moved and then deleted.
+    let w = World("success")
+    let p = populate(w)
+    var args: [String] = []
+    var stub = ""
+    w.fake.xcodebuild = { a in
+        args = a
+        if let i = a.firstIndex(of: "-project") {
+            stub = (try? String(contentsOf: URL(fileURLWithPath: a[i + 1]).appendingPathComponent("project.pbxproj"), encoding: .utf8)) ?? ""
+        }
+        check(gone(p.ours) && intact(p.others), "while xcodebuild runs, only AppShare's profiles are aside")
+        return issues(w, fresh)(a)
+    }
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .renewed && r.profileUUID == "fresh", "success → renewed fresh, got \(r.state) \(r.message)")
+    check(gone(p.ours), "success → the old AppShare profiles go with the backup")
+    check(intact(p.others), "success → TwinDesk's, wildcard and other team's untouched")
+    check(w.backups().isEmpty, "success → the backup is gone")
+    check(args.contains("-allowProvisioningUpdates") && !args.contains("-allowProvisioningDeviceRegistration"), "updates, never device registration")
+    check(Array(args.prefix(1)) == ["xcodebuild"] && args.contains("DEVELOPMENT_TEAM=CHECKTEAM1") && args.contains("CODE_SIGN_STYLE=Automatic")
+          && args.contains("generic/platform=iOS") && args.last == "build", "the xcodebuild command: \(args)")
+    check(stub.contains("PRODUCT_BUNDLE_IDENTIFIER = dev.appshare.ipad;") && stub.contains("DEVELOPMENT_TEAM = CHECKTEAM1;"), "the stub's bundle ID and team")
+    check(!stub.contains("CODE_SIGN_ENTITLEMENTS") && !stub.contains("SystemCapabilities"), "the stub has no entitlements or capabilities")
+    check(!fm.fileExists(atPath: w.userData.appendingPathComponent(ProfileRenewer.lockName).path), "the renewal lock is released")
+}
+do {  // A new identity during the run fails it and restores.
+    let w = World("newidentity")
+    let p = populate(w)
+    w.fake.xcodebuild = { a in
+        w.fake.identities = listing + "  3) 2222222222222222222222222222222222222222 \"Apple Development: Check (CHECKCERT2)\"\n"
+        return issues(w, fresh)(a)
+    }
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .newIdentity && r.addedIdentities == ["2222222222222222222222222222222222222222"], "a new identity fails the run: \(r.state)")
+    check(r.message.contains("did not use or revoke"), "its message says AppShare did not use or revoke it")
+    check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "a new identity → the profiles are back, the backup gone")
+}
+for (name, bad) in [("missingudid", profileData(uuid: "fresh", devices: [otherUDID], created: clock, expires: week)),
+                    ("missingcert", profileData(uuid: "fresh", certs: [otherDER], created: clock, expires: week))] {
+    let w = World(name)
+    let p = populate(w)
+    w.fake.xcodebuild = issues(w, bad)
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .failed, "\(name) → failed, got \(r.state)")
+    check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "\(name) → restored, backup gone")
+}
+do {  // No Accounts from xcodebuild itself: Sign in to Xcode, restored.
+    let w = World("xcbnoaccounts")
+    let p = populate(w)
+    w.fake.xcodebuild = { _ in CommandResult(status: 65, stdout: Data("error: No Accounts: Add a new account in Accounts settings.".utf8), stderr: Data()) }
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .signedOut && intact(p.ours) && w.backups().isEmpty, "xcodebuild's No Accounts → Sign in to Xcode, restored")
+}
+do {  // Xcode answers with a profile that was moved aside (not new): failed, restored.
+    let w = World("notnew")
+    let p = populate(w)
+    w.fake.xcodebuild = issues(w, profileData(uuid: "old-xcode", created: clock, expires: week))
+    check(w.renewer().renew(udid: udid).state == .failed && intact(p.ours), "a profile that was moved aside is not new")
+}
+do {  // An interrupted run's backup is restored first; nothing is ever overwritten.
+    let w = World("recover")
+    let orig = w.xcodeProfiles.appendingPathComponent("parked.mobileprovision")
+    let data = profileData(uuid: "parked", expires: week)
+    let backup = w.userData.appendingPathComponent(ProfileRenewer.backupPrefix + "AAAAAA")
+    try! fm.createDirectory(at: backup, withIntermediateDirectories: true)
+    let parked = backup.appendingPathComponent("000-parked.mobileprovision")
+    try! data.write(to: parked)
+    try! Data("\(orig.path)\t\(parked.path)\n\(orig.path)-killed\t\(backup.path)/001-never-moved.mobileprovision\n".utf8)
+        .write(to: backup.appendingPathComponent(ProfileRenewer.manifestName))
+    check(w.renewer().recoverIfIdle(), "recovery succeeds")
+    check((try? Data(contentsOf: orig)) == data && w.backups().isEmpty, "the parked profile is back and the backup gone")
+
+    let clash = World("clash")
+    let o2 = clash.xcodeProfiles.appendingPathComponent("taken.mobileprovision")
+    try! Data("newer bytes".utf8).write(to: o2)
+    let b2 = clash.userData.appendingPathComponent(ProfileRenewer.backupPrefix + "BBBBBB")
+    try! fm.createDirectory(at: b2, withIntermediateDirectories: true)
+    let p2 = b2.appendingPathComponent("000-taken.mobileprovision")
+    try! Data("older bytes".utf8).write(to: p2)
+    try! Data("\(o2.path)\t\(p2.path)\n".utf8).write(to: b2.appendingPathComponent(ProfileRenewer.manifestName))
+    check(!clash.renewer().recoverIfIdle(), "a name taken by other bytes is not overwritten (recovery reports it)")
+    check((try? String(contentsOf: o2, encoding: .utf8)) == "newer bytes" && fm.fileExists(atPath: p2.path), "both copies kept")
+    clash.fake.xcodebuild = issues(clash, fresh)
+    check(clash.renewer().renew(udid: udid).state == .failed && clash.fake.count("xcodebuild") == 0,
+          "a backup that cannot be restored stops the next renewal before xcodebuild")
+    try! Data("older bytes".utf8).write(to: o2, options: .atomic)
+    check(clash.renewer().recoverIfIdle() && !fm.fileExists(atPath: p2.path) && clash.backups().isEmpty, "identical bytes: the parked copy is dropped")
+
+    let w3 = World("recoverfirst")
+    let o3 = w3.deviceProfiles.appendingPathComponent("aside.mobileprovision")
+    let d3 = profileData(uuid: "aside", expires: clock.addingTimeInterval(2 * day))
+    let b3 = w3.userData.appendingPathComponent(ProfileRenewer.backupPrefix + "CCCCCC")
+    try! fm.createDirectory(at: b3, withIntermediateDirectories: true)
+    try! d3.write(to: b3.appendingPathComponent("000-aside.mobileprovision"))
+    try! Data("\(o3.path)\t\(b3.path)/000-aside.mobileprovision\n".utf8).write(to: b3.appendingPathComponent(ProfileRenewer.manifestName))
+    var sawRestored = false
+    w3.fake.xcodebuild = { a in sawRestored = !fm.fileExists(atPath: o3.path); return issues(w3, fresh)(a) }
+    let r3 = w3.renewer().renew(udid: udid)
+    check(r3.state == .renewed && sawRestored && w3.backups().isEmpty, "a renewal restores an interrupted backup first, then moves it aside itself")
+}
+do {  // One renewal at a time: a live owner blocks; a dead one is taken over.
+    let w = World("lock")
+    let lockURL = w.userData.appendingPathComponent(ProfileRenewer.lockName)
+    _ = try! PidLock(lockURL).acquire(pid: getppid())
+    check(w.renewer().renew(udid: udid).state == .busy && w.fake.count("xcodebuild") == 0, "a live owner's lock → busy, no xcodebuild")
+    PidLock(lockURL).release()
+    _ = try! PidLock(lockURL).acquire(pid: 999_999)
+    w.fake.xcodebuild = issues(w, fresh)
+    check(w.renewer().renew(udid: udid).state == .renewed, "a dead owner's lock is taken over")
+}
+
+// MARK: The install: one retry, no loop
+
+let deviceJSON = """
+{"result":{"devices":[
+ {"identifier":"11111111-AAAA-BBBB-CCCC-000000000001","properties":{"hardware":{"udid":"\(udid)","deviceType":"iPad","reality":"physical"},
+  "connection":{"pairingState":"paired","transportType":"localNetwork"},"state":{"name":"Test iPad","developerModeStatus":"enabled"}}},
+ {"identifier":"11111111-AAAA-BBBB-CCCC-000000000002","properties":{"hardware":{"udid":"\(otherUDID)","deviceType":"iPhone","reality":"physical"},
+  "connection":{"pairingState":"paired"},"state":{"name":"Test iPhone","developerModeStatus":"disabled"}}},
+ {"identifier":"11111111-AAAA-BBBB-CCCC-000000000003","properties":{"hardware":{"udid":"00008150-00000000000000AA","deviceType":"iPad","reality":"physical"},
+  "connection":{"pairingState":"unpaired"},"state":{"name":"Unpaired"}}},
+ {"identifier":"11111111-AAAA-BBBB-CCCC-000000000004","properties":{"hardware":{"udid":"ABCDEF01-0000000000000004","deviceType":"iPad","reality":"simulated"},
+  "connection":{"pairingState":"paired"},"state":{"name":"Simulator"}}}
+]}}
+"""
+let listed = DeviceList.parse(Data(deviceJSON.utf8))
+check(listed.map(\.udid) == [udid, otherUDID], "paired physical devices only: \(listed.map(\.udid))")
+check(listed.first?.name == "Test iPad" && listed.first?.developerMode == true && listed.last?.developerMode == false, "names and Developer Mode")
+let legacy = #"{"result":{"devices":[{"identifier":"X1","hardwareProperties":{"udid":"\#(udid)","deviceType":"iPad","reality":"physical"},"connectionProperties":{"pairingState":"paired"},"deviceProperties":{"name":"Legacy","developerModeStatus":"enabled"}}]}}"#
+check(DeviceList.parse(Data(legacy.utf8)).first?.name == "Legacy", "the older field names")
+let appsJSON = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","url":"file:///private/var/containers/Bundle/Application/A/AppShare.app/"},{"bundleIdentifier":"dev.appshare.ipad.QXYZ"},{"bundleIdentifier":"com.other"}]}}"#
+let apps = DeviceList.apps(Data(appsJSON.utf8), bundleID: "dev.appshare.ipad")
+check(apps?.exact == 1 && apps?.suffixed == ["dev.appshare.ipad.QXYZ"] && apps?.url?.hasSuffix("AppShare.app/") == true, "info apps: exact, suffixed, URL")
+
+let iPad = PairedDevice(udid: udid, identifier: "I", name: "Test iPad", type: "iPad", developerMode: true)
+let installedJSON = #"{"result":{"installedApplications":[{"bundleID":"dev.appshare.ipad","installationURL":"file:///private/var/containers/Bundle/Application/B/AppShare.app/"}]}}"#
+let coreError = #"{"error":{"domain":"com.apple.dt.CoreDeviceError","code":3002}}"#
+func installRun(_ answers: [(Int32, String)], locked: Bool?) -> (Result<String?, Error>, Fake) {
+    let w = World("install")
+    var queue = answers
+    w.fake.devicectl = { a in
+        if a.contains("install") { return queue.isEmpty ? (1, coreError) : queue.removeFirst() }
+        if a.contains("lockState") { return locked.map { (0, #"{"result":{"passcodeRequired":\#($0)}}"#) } ?? (1, "{}") }
+        return (1, "{}")
+    }
+    let control = DeviceControl(runner: w.fake, scratch: w.scratch, log: { _ in })
+    return (Result { try control.install(URL(fileURLWithPath: "/x/AppShare.app"), on: iPad, bundleID: "dev.appshare.ipad") }, w.fake)
+}
+do {
+    let (r, f) = installRun([(1, coreError), (0, installedJSON)], locked: nil)
+    check((try? r.get()) == "file:///private/var/containers/Bundle/Application/B/AppShare.app/", "a CoreDeviceError is retried once, then installs")
+    check(f.count("install") == 2, "two install calls, got \(f.count("install"))")
+    check(!f.calls.contains { $0.contains("uninstall") }, "never uninstall")
+}
+do {
+    let (r, f) = installRun([(1, coreError), (1, coreError), (1, coreError)], locked: true)
+    if case .failure(let e as DeviceControl.Failure) = r { check(e == .unlock("iPad") && e.description == "Unlock the iPad, then Refresh now", "locked → Unlock the iPad") }
+    else { check(false, "two CoreDeviceErrors on a locked iPad must fail with Unlock") }
+    check(f.count("install") == 2 && f.count("lockState") == 1 && f.calls.count == 3, "exactly one retry and one lock check, no loop: \(f.calls.count) calls")
+}
+do {
+    let (r, f) = installRun([(1, #"{"error":{"domain":"NSPOSIXErrorDomain","code":2}}"#)], locked: false)
+    if case .failure(let e as DeviceControl.Failure) = r, case .install = e { check(true, "") } else { check(false, "another error → install failure") }
+    check(f.count("install") == 1, "no retry on another error, got \(f.count("install"))")
+}
+do {
+    let (r, _) = installRun([(0, #"{"result":{"installedApplications":[{"bundleID":"com.other"}]}}"#)], locked: nil)
+    if case .failure(let e as DeviceControl.Failure) = r, case .unconfirmed = e { check(true, "") } else { check(false, "an answer without the bundle ID is unconfirmed") }
+}
+
+// MARK: The scheduler
+
+let expiry = date("2026-12-03T11:08:54Z")
+let on = RefreshSettings(device: udid, deviceName: "Test iPad", deviceType: "iPad", on: true, auto: true)
+let cachedArm = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: expiry, floor: nil)
+check(cachedArm.arming?.source == .cached && cachedArm.arming?.due == expiry.addingTimeInterval(-3 * day) && cachedArm.floor == expiry,
+      "cached: due = expiry − 3 d, floor kept")
+check(RefreshScheduler.armedLine(cachedArm.arming!, timeZone: ny)
+      == "[ipad-refresh] automatic refresh armed for \(udid) from cached profiles (no install receipt): profiles until 2026-12-03T06:08:54-05:00, due 2026-11-30T06:08:54-05:00 (3 days before), retry every 6 h",
+      "the armed line: \(RefreshScheduler.armedLine(cachedArm.arming!, timeZone: ny))")
+let receipt = InstallReceipt(udid: udid, bundleID: "dev.appshare.ipad", profileUUID: "r", profileExpiry: expiry.addingTimeInterval(2 * day),
+                             installed: clock, identity: pins.identity, team: pins.team, ipaSHA256: String(repeating: "a", count: 64),
+                             installURL: nil, version: "0.0.1", build: "18")
+let receiptArm = RefreshScheduler.arm(settings: on, receipt: receipt, cachedExpiry: expiry, floor: expiry)
+check(receiptArm.arming?.source == .receipt && receiptArm.arming?.expiry == receipt.profileExpiry && receiptArm.floor == nil,
+      "a receipt wins and drops the floor")
+check(RefreshScheduler.armedLine(receiptArm.arming!, timeZone: ny).contains("from install receipt: profiles until 2026-12-05T06:08:54-05:00"), "receipt line")
+let later = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: expiry.addingTimeInterval(7 * day), floor: expiry)
+check(later.arming?.expiry == expiry && later.floor == expiry, "a renewed but not installed profile never moves the due time later")
+let earlier = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: expiry.addingTimeInterval(-day), floor: expiry)
+check(earlier.arming?.expiry == expiry.addingTimeInterval(-day), "an earlier cached expiry lowers the floor")
+var off = on; off.on = false
+check(RefreshScheduler.arm(settings: off, receipt: nil, cachedExpiry: expiry, floor: expiry).arming == nil
+      && RefreshScheduler.arm(settings: off, receipt: nil, cachedExpiry: expiry, floor: expiry).floor == nil, "switched off: nothing armed, floor dropped")
+let due = cachedArm.arming!.due
+var noAuto = on; noAuto.auto = false
+check(RefreshScheduler.next(settings: noAuto, arming: cachedArm.arming, retryNotBefore: nil) == nil, "auto off: no next time")
+check(RefreshScheduler.next(settings: on, arming: cachedArm.arming, retryNotBefore: due.addingTimeInterval(3600)) == due.addingTimeInterval(3600), "a later retry wins")
+check(RefreshScheduler.next(settings: on, arming: cachedArm.arming, retryNotBefore: due.addingTimeInterval(-3600)) == due, "an earlier retry does not")
+check(RefreshScheduler.retryAfter(attemptStart: clock, succeeded: false, newExpiry: nil, now: clock) == clock.addingTimeInterval(6 * 3600), "failure → +6 h")
+check(RefreshScheduler.retryAfter(attemptStart: clock, succeeded: true, newExpiry: clock.addingTimeInterval(7 * day), now: clock) == nil, "success → no hold")
+check(RefreshScheduler.retryAfter(attemptStart: clock, succeeded: true, newExpiry: clock.addingTimeInterval(2 * day), now: clock) == clock.addingTimeInterval(6 * 3600),
+      "success with a profile still due → +6 h (no loop)")
+var log = RefreshScheduler.LineLog()
+check(log.line(for: cachedArm.arming!, timeZone: ny) != nil && log.line(for: cachedArm.arming!, timeZone: ny) == nil, "one armed line per schedule")
+check(log.line(for: receiptArm.arming!, timeZone: ny) != nil, "a new line for a new source")
+var restarted = RefreshScheduler.LineLog()
+check(restarted.line(for: cachedArm.arming!, timeZone: ny) != nil, "again after a restart")
+check(RefreshScheduler.newer(expiry.addingTimeInterval(1), than: expiry) && !RefreshScheduler.newer(expiry, than: expiry), "newer than armed")
+
+// MARK: The engine: configure, the floor, the retry persisted, no automatic run without the app
+
+func storeIPA(_ w: World) {
+    try! Data("not really an ipa".utf8).write(to: w.state.appendingPathComponent("AppShare.ipa"))
+    try! Data("inputs=x\nhead=y\nsha256=\(String(repeating: "c", count: 64))\nversion=0.0.1\nbuild=18\nstored=2026-11-26T12:00:00Z\n".utf8)
+        .write(to: w.state.appendingPathComponent("AppShare.ipa.stamp"))
+}
+do {
+    let w = World("engine")
+    put(profileData(uuid: "cached", expires: clock.addingTimeInterval(2 * day)), w.xcodeProfiles, "cached")
+    var lines: [String] = []
+    let e = w.engine { lines.append($0) }
+    let s = try! e.configure(device: udid.lowercased(), name: "Test iPad", type: "iPad", on: nil, auto: nil)
+    check(s.device == udid && !s.on && s.auto, "a new device: off, automatic on by default")
+    try! e.configure(device: nil, on: true, auto: nil)
+    let page = e.page()
+    check(page.configured?.on == true && page.armed?.source == RefreshScheduler.Source.cached.rawValue, "switched on: armed from cached profiles")
+    check(page.profile?.source == "cached Xcode profile" && page.profile?.uuid == "cached", "the page's profile and source")
+    check(StateStore(dir: w.state).schedule().devices[udid]?.floor == clock.addingTimeInterval(2 * day), "the floor is persisted")
+    check(page.storedProblem == "No stored iPad build yet; deploy AppShare to store one", "no stored app yet")
+    check(page.logLine.contains("[ipad-refresh] page: Test iPad \(udid), stored none"), "the page line: \(page.logLine)")
+
+    // Due now (2 days left) but no stored app: counts as failed; +6 h persisted.
+    let first = e.automaticIfDue()
+    check(first?.ok == false && first?.message == RefreshEngine.noIPA, "no stored app → failed: \(first?.message ?? "nil")")
+    check(StateStore(dir: w.state).schedule().devices[udid]?.retryNotBefore == clock.addingTimeInterval(6 * 3600), "the retry is persisted")
+    let relaunched = w.engine()
+    check(relaunched.page().retryNotBefore?.iso == IPadRefreshTime.iso(clock.addingTimeInterval(6 * 3600), timeZone: ny), "a relaunch keeps the retry")
+    check(relaunched.automaticIfDue() == nil, "no automatic run before the retry time")
+
+    // The app is not on the iPad: an automatic run never installs it, and counts as failed.
+    storeIPA(w)
+    clock = clock.addingTimeInterval(6 * 3600 + 1)
+    w.fake.devicectl = { a in
+        if a.contains("list") { return (0, deviceJSON) }
+        if a.contains("apps") { return (0, #"{"result":{"apps":[{"bundleIdentifier":"com.other"}]}}"#) }
+        return (1, coreError)
+    }
+    let second = relaunched.automaticIfDue()
+    check(second?.ok == false && second?.message.contains("never adds") == true, "no app on the device → no automatic run: \(second?.message ?? "nil")")
+    check(w.fake.count("install") == 0 && w.fake.count("xcodebuild") == 0, "nothing renewed or installed")
+    check(StateStore(dir: w.state).schedule().devices[udid]?.retryNotBefore == clock.addingTimeInterval(6 * 3600), "+6 h again")
+    check(lines.contains { $0.contains("automatic attempt for \(udid) started") }, "the attempt's start is logged")
+
+    // Renewed but not installed: a newer cached profile never moves the due time later.
+    put(profileData(uuid: "renewed", created: clock, expires: clock.addingTimeInterval(7 * day)), w.xcodeProfiles, "renewed")
+    check(relaunched.arming().arming?.expiry == date("2026-11-26T13:00:00Z").addingTimeInterval(2 * day), "the floor holds after a renewal without install")
+
+    // A receipt re-arms from it and drops the floor; another device or switching off drops it too.
+    try! StateStore(dir: w.state).save(receipt)
+    try! relaunched.configure(device: nil, on: nil, auto: true)
+    check(relaunched.arming().arming?.source == .receipt && StateStore(dir: w.state).schedule().devices[udid]?.floor == nil, "a receipt drops the floor")
+    try! relaunched.configure(device: otherUDID, on: nil, auto: nil)
+    check(relaunched.store.settings().on == false, "another device starts switched off")
+
+    // Refresh now for a device that is not the configured one, or switched off, does nothing.
+    let refused = relaunched.refreshNow(device: udid)
+    check(!refused.ok && refused.message.hasPrefix("Choose this device"), "Refresh now needs the device chosen and switched on")
+    check(w.fake.count("install") == 0, "still nothing installed")
+}
+do {  // A run already holding the lock (the CLI's): busy, nothing persisted as an attempt.
+    let w = World("busy")
+    let e = w.engine()
+    try! e.configure(device: udid, on: true, auto: true)
+    _ = try! StateStore(dir: w.state).runLock.acquire(pid: getppid())
+    let r = e.refreshNow()
+    check(r.message == RefreshEngine.busyMessage && StateStore(dir: w.state).schedule().devices[udid]?.lastAttemptStart == nil, "one run at a time")
+}
+
+// MARK: The stored build: stamp and inventory
+
+check(Stamp.parse("inputs=a\nsha256=\(String(repeating: "A", count: 64))\nversion=0.0.1\nbuild=18\n")?.sha256 == String(repeating: "a", count: 64), "a stamp")
+check(Stamp.parse("sha256=short\nversion=0.0.1\n") == nil && Stamp.parse("sha256=\(String(repeating: "a", count: 64))\n") == nil, "a bad stamp")
+do {
+    let w = World("inventory")
+    if case .failure(let e) = IPAInventory.stored(in: w.state) { check(e == .missing, "no IPA → missing") } else { check(false, "no IPA") }
+    storeIPA(w)
+    if case .success(let s) = IPAInventory.stored(in: w.state) {
+        do { _ = try IPAInventory.unpack(s, into: w.scratch, runner: w.fake, pins: pins); check(false, "a sha mismatch must fail") }
+        catch let e as StoredAppError { check(e == .shaMismatch, "the IPA's bytes are checked against the stamp") } catch { check(false, "\(error)") }
+    } else { check(false, "a stored IPA") }
+
+    func app(_ name: String, _ change: (URL) -> Void = { _ in }) -> URL {
+        let root = w.root.appendingPathComponent("inv-\(name)")
+        let a = root.appendingPathComponent("Payload/AppShare.app")
+        try! fm.createDirectory(at: a.appendingPathComponent("AppShare_AppShareNetwork.bundle"), withIntermediateDirectories: true)
+        try! plist(["CFBundleIdentifier": "dev.appshare.ipad", "CFBundleShortVersionString": "0.0.1", "CFBundleVersion": "18",
+                    "CFBundleExecutable": "AppShare"]).write(to: a.appendingPathComponent("Info.plist"))
+        fm.createFile(atPath: a.appendingPathComponent("AppShare").path, contents: Data("x".utf8), attributes: [.posixPermissions: 0o755])
+        for f in ["Info.plist", "NetworkNotices.txt"] { try! Data().write(to: a.appendingPathComponent("AppShare_AppShareNetwork.bundle/\(f)")) }
+        change(a)
+        return root
+    }
+    let good = try? IPAInventory.check(app("good"), pins: pins)
+    check(good?.version == "0.0.1" && good?.build == "18", "a valid unsigned app")
+    func refused(_ name: String, _ change: (URL) -> Void) -> Bool { (try? IPAInventory.check(app(name, change), pins: pins)) == nil }
+    check(refused("signed") { try! fm.createDirectory(at: $0.appendingPathComponent("_CodeSignature"), withIntermediateDirectories: true) }, "signed refused")
+    check(refused("profile") { try! Data().write(to: $0.appendingPathComponent("embedded.mobileprovision")) }, "an embedded profile refused")
+    check(refused("payload") { try! Data().write(to: $0.deletingLastPathComponent().appendingPathComponent("Other.app")) }, "more than AppShare.app")
+    check(refused("root") { try! Data().write(to: $0.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("x")) }, "more than Payload")
+    check(refused("bundleid") { a in
+        try! plist(["CFBundleIdentifier": "dev.appshare.ipad.x", "CFBundleShortVersionString": "0.0.1", "CFBundleExecutable": "AppShare"])
+            .write(to: a.appendingPathComponent("Info.plist"))
+    }, "another bundle ID")
+    check(refused("frameworks") { try! fm.createDirectory(at: $0.appendingPathComponent("Frameworks"), withIntermediateDirectories: true) }, "Frameworks refused")
+    check(refused("plugins") { try! fm.createDirectory(at: $0.appendingPathComponent("PlugIns/X.appex"), withIntermediateDirectories: true) }, "extensions refused")
+    check(refused("bundle") { try! Data().write(to: $0.appendingPathComponent("AppShare_AppShareNetwork.bundle/code.dylib")) }, "code in the resource bundle refused")
+    check(refused("otherbundle") { try! fm.createDirectory(at: $0.appendingPathComponent("Other.bundle"), withIntermediateDirectories: true) }, "another bundle refused")
+    check(refused("noversion") { a in
+        try! plist(["CFBundleIdentifier": "dev.appshare.ipad", "CFBundleExecutable": "AppShare"]).write(to: a.appendingPathComponent("Info.plist"))
+    }, "no version refused")
+}
+
+// MARK: The stub project
+
+do {
+    let w = World("stub")
+    let project = try! StubProject.write(to: w.scratch.appendingPathComponent("p"), pins: .appShare)
+    let text = (try? String(contentsOf: project.appendingPathComponent("project.pbxproj"), encoding: .utf8)) ?? ""
+    check(text.components(separatedBy: "PRODUCT_BUNDLE_IDENTIFIER = dev.appshare.ipad;").count == 3, "the stub's two configurations name dev.appshare.ipad")
+    check(text.contains("DEVELOPMENT_TEAM = 5H4D7574Z4;") && text.contains("CODE_SIGN_STYLE = Automatic;"), "the stub's team and automatic signing")
+    check(!text.contains("ENTITLEMENTS") && !text.contains("Capabilit") && !text.contains(".framework"), "no entitlements, capabilities or frameworks")
+    let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count == 24 && $0.contains(where: \.isNumber) }
+    check(!words.isEmpty && words.allSatisfy { $0.allSatisfy { $0.isHexDigit && !$0.isLowercase } }, "object IDs are 24 upper-case hex digits")
+}
+
+// Clean up the temporary worlds.
+for name in (try? fm.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [] where name.hasPrefix("ipad-refresh-check-") {
+    try? fm.removeItem(atPath: NSTemporaryDirectory() + name)
+}
+print("ipad-refresh: \(checks - failures) of \(checks) checks passed")
+exit(failures == 0 ? 0 : 1)

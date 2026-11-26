@@ -227,7 +227,30 @@ public final class RefreshEngine: @unchecked Sendable {
         return attempt(device: udid, automatic: true, armedExpiry: a.arming?.expiry)
     }
 
-    struct Stop: Error { let message: String }
+    struct Stop: Error, CustomStringConvertible {
+        let message: String
+        var description: String { message }
+    }
+
+    /// The stored build signed for the configured device into `dir` (empty or missing), exactly as an
+    /// install signs it, with the cached profile an install would use; nothing renewed or installed.
+    /// The CLI's `sign-copy`, the signing path's evidence.
+    public func signCopy(into dir: URL) throws -> (app: URL, profileUUID: String, profileExpiry: Date) {
+        let s = store.settings()
+        guard let udid = s.device else { throw Stop(message: "No device chosen (configure --device UDID)") }
+        let stored: StoredApp
+        switch IPAInventory.stored(in: store.dir) {
+        case .success(let app): stored = app
+        case .failure(let why): throw Stop(message: why.description)
+        }
+        guard let profile = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now()) else {
+            throw Stop(message: "No valid cached profile for \(udid)")
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let found = try IPAInventory.unpack(stored, into: dir, runner: env.runner, pins: pins)
+        try AppSigner(runner: env.runner, pins: pins).sign(app: found.app, profile: profile, work: dir)
+        return (found.app, profile.uuid, profile.expiration)
+    }
 
     func attempt(device requested: String?, automatic: Bool, armedExpiry: Date? = nil) -> AttemptResult {
         let s = store.settings()
