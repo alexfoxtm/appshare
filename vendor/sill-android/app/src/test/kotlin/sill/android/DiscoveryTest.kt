@@ -6,8 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.ArrayDeque
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
 /**
  * Drives [Discovery] through a fake NSD transport. Android's NsdManager is final and its unit-test
@@ -22,7 +21,7 @@ class DiscoveryTest {
     private val nsd = FakeNsd()
     private var now = 0L
     private val published = mutableListOf<List<FoundMac>>()
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: Executor = Executor { it.run() }
     private val discovery = Discovery(nsd, posts, { now }, { published.add(it.toList()) }, executor)
 
     @After fun stopTheExecutor() {
@@ -187,7 +186,7 @@ class DiscoveryTest {
         assertTrue(published.last().isEmpty())
     }
 
-    @Test fun closeIgnoresLaterNsdCallbacksAndStopsTheExecutor() {
+    @Test fun closeIgnoresLaterNsdCallbacks() {
         discovery.start()
         val generation = nsd.browsed.single()
         discovery.nsdFound(generation, "Mac")
@@ -195,7 +194,6 @@ class DiscoveryTest {
         val emissions = published.size
 
         discovery.close()
-        assertTrue(executor.isShutdown)
         assertEquals(listOf(generation), nsd.retired)
         assertFalse(discovery.nsdFound(generation, "Ghost"))
         discovery.nsdResolved(generation, "Ghost", ghost)
@@ -204,6 +202,24 @@ class DiscoveryTest {
         discovery.nsdInfoLost("Mac")
         discovery.start()
         discovery.setSessionActive(false)
+        posts.runAll()
+        assertEquals(emissions, published.size)
+        assertEquals(1, nsd.browsed.size)
+    }
+
+    @Test fun closeAcceptsALateExecutorCallbackWithoutChangingState() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        val emissions = published.size
+
+        discovery.close()
+        discovery.close()
+        // NsdManager delivers the unregister acknowledgement by calling executor.execute.
+        executor.execute {
+            posts.post { discovery.nsdInfoLost("Mac") }
+        }
         posts.runAll()
         assertEquals(emissions, published.size)
         assertEquals(1, nsd.browsed.size)

@@ -11,8 +11,7 @@ import android.util.Log
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
 /** How a Mac's home door speaks, from its TXT record's `p` (Pairing.swift's HomeDoorTXT). */
 enum class Door { PLAIN, PAIRING_REQUIRED, OPEN }
@@ -36,7 +35,7 @@ class Discovery private constructor(
     private val posts: DiscoveryPosts,
     now: () -> Long,
     onChange: (List<FoundMac>) -> Unit,
-    private val executor: ExecutorService,
+    private val executor: Executor,
     nsd: NsdManager?,
     transport: DiscoveryTransport?,
 ) {
@@ -47,7 +46,9 @@ class Discovery private constructor(
         HandlerPosts(Handler(Looper.getMainLooper())),
         { SystemClock.elapsedRealtime() },
         onChange,
-        Executors.newSingleThreadExecutor(),
+        // Service-info callbacks only post to the main thread, so they run inline.
+        // A pool rejects NsdManager's unregister acknowledgement after it is shut down.
+        Executor { it.run() },
         context.getSystemService(Context.NSD_SERVICE) as NsdManager,
         null,
     )
@@ -57,7 +58,7 @@ class Discovery private constructor(
         posts: DiscoveryPosts,
         now: () -> Long,
         onChange: (List<FoundMac>) -> Unit,
-        executor: ExecutorService,
+        executor: Executor,
     ) : this(posts, now, onChange, executor, null, transport)
 
     val failed: String? get() = loop.failed
@@ -71,10 +72,9 @@ class Discovery private constructor(
     /** A fresh search retires callbacks from the old browser and resolves every service afresh. */
     fun restart() = loop.restart()
 
-    /** Stop discovery and drop the NSD callback thread. Later NSD callbacks do nothing. */
+    /** Stop discovery. A later NSD callback, including one run on the service-info executor, does nothing. */
     fun close() {
         loop.close()
-        executor.shutdownNow()
     }
 
     internal fun nsdFailed(generation: Int, message: String) = loop.onBrowserFailed(generation, message)
