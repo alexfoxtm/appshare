@@ -286,17 +286,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// A point in this view as a fraction of the video frame. Points in the letterbox are clamped to
     /// the video's edge when `clamped` (moves and drags should keep working past the edge) and
     /// rejected otherwise (a tap on the black bars is not a click on the Mac).
+    /// The zoom comes off first (StreamZoom), then StreamFit maps it, as HEVCDisplayView draws it.
     private func normalized(_ point: CGPoint, clamped: Bool) -> (x: Double, y: Double)? {
-        let rect = videoRect
-        guard rect.width > 0, rect.height > 0 else { return nil }
         let u = zoom.unzoomedPoint(point, in: bounds.size)
-        let x = (u.x - rect.minX) / rect.width
-        let y = (u.y - rect.minY) / rect.height
-        if x < 0 || x > 1 || y < 0 || y > 1 {
-            guard clamped else { return nil }
-            return (Double(min(max(x, 0), 1)), Double(min(max(y, 0), 1)))
-        }
-        return (Double(x), Double(y))
+        guard let f = StreamFit.fraction(of: u, in: bounds, videoSize: videoSize, clamped: clamped) else { return nil }
+        return (Double(f.x), Double(f.y))
     }
 
     /// Sends `action` at `point` and returns the frame fraction it went out at, or nil when the point

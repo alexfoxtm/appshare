@@ -81,15 +81,10 @@ final class HEVCDisplayView: UIView {
     #endif
 
     /// Where `resizeAspect` actually draws a `videoSize` frame inside `bounds`: the same letterboxed
-    /// rect the layer uses, which is what maps a touch to a fraction of the frame.
-    /// Returns `.zero` while the video size is unknown, so callers can tell "no video" from "top left".
+    /// rect the layer uses, which is what maps a touch to a fraction of the frame (StreamFit, the one
+    /// source for drawing and mapping). `.zero` while the video size is unknown.
     static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
-        guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
-        let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
-        return CGRect(x: bounds.minX + (bounds.width - size.width) / 2,
-                      y: bounds.minY + (bounds.height - size.height) / 2,
-                      width: size.width, height: size.height)
+        StreamFit.videoRect(in: bounds, videoSize: videoSize)
     }
 
     override init(frame: CGRect) {
@@ -245,13 +240,11 @@ final class HEVCDisplayView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
-        guard let p = pointer, rect.width > 0, rect.height > 0 else {
+        guard let p = pointer, let at = StreamFit.point(at: p, in: bounds, videoSize: pointerVideoSize) else {
             cursorLayer.isHidden = true
             return
         }
-        let x = min(max(p.x, 0), 1), y = min(max(p.y, 0), 1)
-        cursorLayer.position = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        cursorLayer.position = at
         // About the anchor, which is the hotspot: the tip stays on the point.
         let unscale = 1 / max(StreamZoom.minScale, zoom.scale)
         cursorLayer.setAffineTransform(zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity)

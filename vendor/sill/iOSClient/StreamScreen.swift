@@ -249,8 +249,10 @@ struct StreamScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The stream panel's size in points, reported by whichever layout is showing.
     @State private var panelSize: CGSize = .zero
-    /// The scoped panel before keyboard occlusion. Only window geometry drives the Mac fit.
+    /// The area the Mac window is fitted to: the scoped pane above a docked keyboard (StreamFit.fitSize).
     @State private var scopedFitSize: CGSize = .zero
+    /// A hardware keyboard is attached: its docked shortcut bar takes height from the scoped picture.
+    @State private var hardwareKeyboardAttached = false
     /// The picture's pinch zoom (StreamZoom, issue #65): one per stream screen, so a turn keeps it and
     /// the next session starts at 1×. Held, not watched (`@State`, as `overlay` is; a `@StateObject`
     /// would redraw this whole screen at every step of a pinch): only the picture's own view watches it
@@ -773,7 +775,10 @@ struct StreamScreen: View {
         streamSession
         // A hardware keyboard (docs/hardware-keyboard-plan.md §2): the input view takes the keyboard by
         // itself while one is attached and nothing open takes it, never as the person's own.
-        .onReceive(HardwareKeyboardMonitor.shared.$attached) { overlay.update(attached: $0) }
+        .onReceive(HardwareKeyboardMonitor.shared.$attached) {
+            overlay.update(attached: $0)
+            hardwareKeyboardAttached = $0
+        }
         .onChange(of: keyboardTakers, initial: true) { _, takers in overlay.update(takers: takers) }
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in if !usesScopedViewer { sendViewport(after: 0.25) } }
@@ -2142,15 +2147,26 @@ struct StreamScreen: View {
         client.hostScopedWindow
     }
 
+    /// The stream's own input holds the keyboard (a field's, the person's, a hardware keyboard's hold)
+    /// and nothing open over the stream has it: only then does the keyboard take height from the picture.
+    private var streamHoldsKeyboard: Bool {
+        (inlineFieldKeyboard || scopedFieldKeyboard || keyboardShown || hardwareKeyboardAttached)
+            && !settingsOpen && !overlayShown && tour == nil && composerTarget == nil && !windowPickerPresented
+    }
+
+    /// The terminal's key bar sits on the keyboard (the person's keyboard while iTerm2 takes keys).
+    private var terminalKeyBarShown: Bool {
+        keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard
+    }
+
+    /// How much of the scoped pane (`picture`, in the window's space) a docked keyboard covers
+    /// (StreamFit.keyboardInset, TB-21): every keyboard of the stream's, not only iTerm2's.
     private func scopedKeyboardInset(in picture: CGRect) -> CGFloat {
-        guard (inlineFieldKeyboard || scopedFieldKeyboard || (keyboardShown && client.terminalInputAvailable)),
-              let screenKeyboard = inlineKeyboardFrame.frame,
+        guard let screenKeyboard = inlineKeyboardFrame.frame,
               let window = MacMenuHub.shared.window(for: client), let scene = window.windowScene else { return 0 }
         let keyboard = window.convert(screenKeyboard, from: scene.screen.coordinateSpace)
-        guard keyboard.minX <= picture.minX + 1, keyboard.maxX >= picture.maxX - 1,
-              keyboard.maxY >= picture.maxY else { return 0 }
-        let extraBar: CGFloat = (keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard) ? 46 : 0
-        return max(0, min(picture.height - 1, picture.maxY - keyboard.minY + extraBar))
+        return StreamFit.keyboardInset(pane: picture, keyboard: keyboard, streamKeyboard: streamHoldsKeyboard,
+                                       terminalBar: terminalKeyBarShown)
     }
 
     private func revealScopedEditor(in size: CGSize, inset: CGFloat) {
@@ -2231,10 +2247,9 @@ struct StreamScreen: View {
                 GeometryReader { picture in
                     let pictureFrame = picture.frame(in: .global)
                     let kbInset = scopedKeyboardInset(in: pictureFrame)
-                    let terminalFitHeight = (keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard)
-                        ? max(200, picture.size.height - kbInset) : picture.size.height
-                    let effectiveFit = CGSize(width: picture.size.width.rounded(.down),
-                                              height: terminalFitHeight.rounded(.down))
+                    // The Mac window takes the shape of the pane left above a docked keyboard, so its
+                    // picture fills that pane whole (TB-21); the whole pane again when the keyboard goes.
+                    let effectiveFit = StreamFit.fitSize(pane: picture.size, inset: kbInset)
                     streamSurface
                         .background(Color.black)
                         .overlay { LockedMacShade(client: client) }
@@ -2257,8 +2272,8 @@ struct StreamScreen: View {
                             measureScopedFit(next)
                         }
                         .overlay(alignment: .bottom) {
-                            if keyboardShown && client.terminalInputAvailable && !inlineFieldKeyboard {
-                                let kbHeight = max(0, kbInset - 46)
+                            if terminalKeyBarShown {
+                                let kbHeight = max(0, kbInset - StreamFit.terminalKeyBar)
                                 ScopedTerminalKeyBar(
                                     sendKey: { usage, mods in
                                         guard let startedAt = client.connectedAt else { return }

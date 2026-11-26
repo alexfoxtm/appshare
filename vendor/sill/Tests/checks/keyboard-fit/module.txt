@@ -1,0 +1,2 @@
+iOSClient/StreamFit.swift
+iOSClient/StreamZoom.swift
