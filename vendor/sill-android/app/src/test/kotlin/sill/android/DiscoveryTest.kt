@@ -156,6 +156,38 @@ class DiscoveryTest {
         assertEquals(2, nsd.browsed.size)
     }
 
+    @Test fun resolvingTheLastStaleRowDropsTheExpireCallback() {
+        assertEquals(3_000L, DiscoveryLoop.REBUILD_SETTLE_MS)
+        discovery.start()
+        val first = nsd.browsed.single()
+        discovery.nsdFound(first, "Mac")
+        discovery.nsdResolved(first, "Mac", mac)
+        discovery.nsdFound(first, "Other")
+        discovery.nsdResolved(first, "Other", other)
+        now += 10
+        discovery.nsdFailed(first, "Couldn't look for Macs.")
+        val queued = posts.delayedRunnables().filter { posts.delayOf(it) == DiscoveryLoop.REBUILD_SETTLE_MS }
+        assertEquals(1, queued.size)
+
+        posts.runDelaysOtherThan(DiscoveryLoop.REBUILD_SETTLE_MS)
+        val second = nsd.browsed.last()
+        discovery.nsdFound(second, "Mac")
+        discovery.nsdResolved(second, "Mac", mac)
+        assertEquals(queued, posts.delayedRunnables().filter { posts.delayOf(it) == DiscoveryLoop.REBUILD_SETTLE_MS })
+
+        discovery.nsdFound(second, "Other")
+        discovery.nsdResolved(second, "Other", other)
+        assertTrue(posts.delayedRunnables().none { it === queued.single() })
+        assertFalse(posts.delays().contains(DiscoveryLoop.REBUILD_SETTLE_MS))
+
+        now += 10
+        discovery.nsdFailed(second, "Couldn't look for Macs.")
+        val fresh = posts.delayedRunnables().filter { posts.delayOf(it) == DiscoveryLoop.REBUILD_SETTLE_MS }
+        assertEquals(1, fresh.size)
+        posts.runAll()
+        assertTrue(published.last().isEmpty())
+    }
+
     private class FakeNsd : DiscoveryTransport {
         val browsed = mutableListOf<Int>()
         val retired = mutableListOf<Int>()

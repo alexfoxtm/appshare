@@ -176,6 +176,7 @@ internal class DiscoveryLoop(
 
     private fun noteFresh(name: String) {
         stale.remove(name)
+        if (stale.isEmpty()) posts.removeCallbacks(expireStale)
     }
 
     private fun publish() = onChange(found.values.sortedBy { it.serviceName.lowercase() })
