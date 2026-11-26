@@ -71,6 +71,12 @@ class Discovery private constructor(
     /** A fresh search retires callbacks from the old browser and resolves every service afresh. */
     fun restart() = loop.restart()
 
+    /** Stop discovery and drop the NSD callback thread. Later NSD callbacks do nothing. */
+    fun close() {
+        loop.close()
+        executor.shutdownNow()
+    }
+
     internal fun nsdFailed(generation: Int, message: String) = loop.onBrowserFailed(generation, message)
 
     internal fun nsdFound(generation: Int, rawName: String) = loop.onServiceFound(generation, rawName)

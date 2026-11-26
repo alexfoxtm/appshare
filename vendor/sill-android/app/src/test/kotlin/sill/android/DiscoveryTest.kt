@@ -26,8 +26,7 @@ class DiscoveryTest {
     private val discovery = Discovery(nsd, posts, { now }, { published.add(it.toList()) }, executor)
 
     @After fun stopTheExecutor() {
-        discovery.stop()
-        executor.shutdownNow()
+        discovery.close()
     }
 
     @Test fun longSessionResumesAtTheInitialRetryDelay() {
@@ -186,6 +185,28 @@ class DiscoveryTest {
         assertEquals(1, fresh.size)
         posts.runAll()
         assertTrue(published.last().isEmpty())
+    }
+
+    @Test fun closeIgnoresLaterNsdCallbacksAndStopsTheExecutor() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolved(generation, "Mac", mac)
+        val emissions = published.size
+
+        discovery.close()
+        assertTrue(executor.isShutdown)
+        assertEquals(listOf(generation), nsd.retired)
+        assertFalse(discovery.nsdFound(generation, "Ghost"))
+        discovery.nsdResolved(generation, "Ghost", ghost)
+        discovery.nsdLost(generation, "Mac")
+        discovery.nsdFailed(generation, "Couldn't look for Macs.")
+        discovery.nsdInfoLost("Mac")
+        discovery.start()
+        discovery.setSessionActive(false)
+        posts.runAll()
+        assertEquals(emissions, published.size)
+        assertEquals(1, nsd.browsed.size)
     }
 
     private class FakeNsd : DiscoveryTransport {

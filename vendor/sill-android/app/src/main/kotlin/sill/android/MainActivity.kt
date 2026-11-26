@@ -567,6 +567,7 @@ class MainActivity : Activity() {
             decoder.shutdown()
             work.shutdownNow()
         }
+        if (::discovery.isInitialized) discovery.close()
         hub.detach(this)
         super.onDestroy()
     }
