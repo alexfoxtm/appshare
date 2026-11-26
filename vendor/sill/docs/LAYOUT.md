@@ -468,6 +468,25 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   door's TLS with pairing required, a throwaway identity, the code and link
   on its own stdout), `--print-cable`, `--no-clipboard` and `--lock-after-session[=away][,nosleep]`
   (with `--synthetic` only: a dry run).
+- `Sources/IPadRefresh/` — AppShare only: keeping AppShare on a chosen iPhone or iPad from this Mac with
+  the developer certificate (branch `ipad-profile-refresh`; Foundation, CryptoKit and Security; every
+  command through a `CommandRunner`, so `Tests/checks/ipad-refresh` fakes them all). `Pins` (the team,
+  certificate ID and identity of `scripts/mac-signing.sh`, the bundle ID, the requirement and the three
+  entitlements; `IPadRefreshRules`: renew 3 days before, retry 6 h after), `Commands` (`ProcessRunner`,
+  `Cancellation`), `Profiles` (`ProfileFacts` from `security cms`, `ProfileSelection`: AppShare's exact
+  app ID, never a wildcard or another app's, the device, the pinned certificate; `Certificates`),
+  `Xcode` (`XcodeProbe`: installed, an account for the team), `StubProject` (the one-target project
+  xcodebuild provisions with), `Renewal` (`ProfileRenewer`: the guarded `-allowProvisioningUpdates`
+  run, AppShare's profiles moved aside under a manifest and restored on any failure, its lock;
+  `XcodebuildOutput`), `StoredApp` (`Stamp`, `IPAInventory`: the stored unsigned IPA), `Signing`
+  (`AppSigner`: codesign with the pinned identity and entitlements, verified against the requirement),
+  `Devices` (`DeviceList`, `DeviceControl`: devicectl list, apps, install with one retry), `State`
+  (the ios-developer folder: settings, schedule, receipts, the run lock), `Scheduler`
+  (`RefreshScheduler`: arming from the receipt or the cached profiles, the floor, the retry, the armed
+  line), `Page` (`PageModel`, the page's facts and its `[ipad-refresh] page:` line) and `Engine`
+  (`RefreshEngine`: the page, configure, Refresh now, the automatic run, `signCopy`).
+- `Sources/IPadRefreshCLI/main.swift` — `appshare-ipad-refresh`, the engine's CLI (status, configure,
+  refresh-now, verify, sign-copy, stub-project), built from the repository and never bundled.
 - `Sources/SillMenuBar/` — the app: `main.swift` (AppKit lifecycle, accessory
   policy), `AppDelegate` (launch order, Quit, the modal-loop rule), `AppModel`
   (owns the coordinator, presentation, App Nap guard, onboarding), `AppIdentity`
@@ -485,7 +504,10 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   (Settings › Devices: Require pairing, Show the pairing window to screen
   sharing, Lock this Mac when the last device leaves with its two switches, the
   paired devices, Remove and rename), `RemoteAccessPane`
-  (Settings › Remote Access), `PairDeviceWindow` (the QR code and the typed
+  (Settings › Remote Access), `IPadRefreshPane` (Settings › iPhone & iPad, AppShare only; its samples
+  for `-SillRenderPreviews`) and `IPadRefreshController` (its live side: the scan, the controls, the
+  automatic refresh's one-shot timer, re-evaluated at launch, on wake and on the ios-developer folder's
+  changes), `PairDeviceWindow` (the QR code and the typed
   code; the window a device's ask opens, and the cable notice),
   `PairingWindowSharing` (whether screen sharing shows that window: hidden
   unless Settings › Devices' switch is on, whoever opened it, and the

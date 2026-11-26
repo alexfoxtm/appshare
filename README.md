@@ -63,6 +63,8 @@ Keep the certificate's common name when renewing to preserve the app's designate
 Use `./scripts/deploy-mac-app.sh` to build, verify, install to `/Applications/AppShare.app`, and
 reopen AppShare. Pass the path to a staged app to verify and install that build.
 
+The deploy also stores the unsigned iPad app outside AppShare.app, in `~/Library/Application Support/AppShare/ios-developer`, with `./scripts/stage-ipad-app.sh` (it rebuilds only when the iOS sources change). **AppShare Settings → iPhone & iPad** signs that build with the developer certificate, installs it on the device you choose, and refreshes its profile automatically when less than 3 days remain (retrying 6 hours after a failed attempt). It needs Xcode signed in to the team. `vendor/sill/docs/BUILD-AND-RUN.md` lists its CLI, `appshare-ipad-refresh`.
+
 Use `./scripts/build-ipad.sh device` for an unsigned hardware build. The network library requires Go 1.27.4. Apple builds require Xcode. The Android build requires JDK 17, SDK platform 36 and NDK 29.0.14206865.
 
 Renew the signed iPad build once a week. The free Personal Team profile for `dev.appshare.ipad` expires after 7 days.
