@@ -34,6 +34,8 @@ M = [
     (S("Engine.swift"), "post-install inventory ignored", "guard apps.exact == 1, apps.suffixed.isEmpty else {", "guard true else {"),
     (S("Engine.swift"), "no retry hold before the run", "            d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)\n", ""),
     (S("Engine.swift"), "no receipt saved", "        try store.save(receipt)\n", ""),
+    (S("Engine.swift"), "the device checked only after renewing", "do { listed = try control.target(udid, type: type) } catch { throw Stop(message: \"\\(error)\") }",
+     "listed = PairedDevice(udid: udid, identifier: \"\", name: \"\", type: type, developerMode: true)"),
     (S("Scheduler.swift"), "receipt due is the expiry", "due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)", "due: receipt.profileExpiry), nil)"),
 ]
 caught = 0

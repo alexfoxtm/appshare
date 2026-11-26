@@ -702,6 +702,31 @@ do {  // (e) The post-install inventory lists a suffixed bundle ID: failed.
     let r = e.refreshNow()
     check(!r.ok && r.message.hasPrefix("Installed, but") && r.message.contains("1 suffixed"), "(e) a suffixed ID fails the attempt: \(r.message)")
     check(w.fake.count("install") == 1, "(e) installed once")
+    check(StateStore(dir: w.state).receipt(udid)?.profileUUID == "fresh-e", "(e) the receipt is written once the device confirms the install")
+}
+do {  // The inventory after a confirmed install cannot be read: the receipt still re-arms, no reinstall every 6 h.
+    let (w, e, d) = attemptWorld("inventoryfails")
+    let start = clock
+    w.fake.xcodebuild = issues(w, profile("fresh-l4", days: 7))
+    d.apps = "{}"
+    let r = e.refreshNow()
+    check(!r.ok && r.message.hasPrefix("Installed, but"), "the unread inventory fails the attempt: \(r.message)")
+    check(StateStore(dir: w.state).receipt(udid)?.profileUUID == "fresh-l4", "the receipt names the installed profile")
+    clock = start.addingTimeInterval(6 * 3600 + 1)
+    check(e.automaticIfDue() == nil && w.fake.count("install") == 1, "no automatic reinstall 6 h later: the receipt is not due")
+    clock = start
+}
+for (name, listing) in [("absent", #"{"result":{"devices":[]}}"#),
+                        ("devmodeoff", deviceJSON.replacingOccurrences(of: #""developerModeStatus":"enabled""#, with: #""developerModeStatus":"disabled""#))] {
+    // Refresh now with the iPad not listed, or Developer Mode off: the device is checked before anything renews.
+    let (w, e, d) = attemptWorld("nodevice-\(name)")
+    let cached = put(profile("cached7", days: 7), w.xcodeProfiles, "cached7")
+    w.fake.xcodebuild = issues(w, profile("fresh-l1", days: 7))
+    d.listing = listing
+    let r = e.refreshNow()
+    check(!r.ok && r.renewal == nil && w.fake.count("xcodebuild") == 0, "\(name) → no renewal: \(r.message)")
+    check(r.message == (name == "absent" ? "Connect the iPad: it is not listed as paired" : "Turn on Developer Mode on the iPad"), "\(name) → \(r.message)")
+    check(fm.fileExists(atPath: cached.path), "\(name) → the cached profile stays")
 }
 
 // MARK: The stored build: stamp and inventory

@@ -306,15 +306,17 @@ public final class RefreshEngine: @unchecked Sendable {
             throw Stop(message: Self.noIPA)
         }
         let control = devices()
-        // An automatic run needs the device listed and AppShare already on it: it never adds the app
-        // where the user removed it.
+        // The configured device listed, exactly, with Developer Mode on, before anything renews: an
+        // absent iPad never costs a renewal (which makes a new profile and deletes the old ones).
+        let listed: PairedDevice
+        do { listed = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
+        // An automatic run also needs AppShare already on it: it never adds the app where the user
+        // removed it.
         if automatic {
-            let device: PairedDevice
-            do { device = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
             let apps: (exact: Int, suffixed: [String], url: String?)
-            do { apps = try control.apps(device, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
+            do { apps = try control.apps(listed, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
             guard apps.exact >= 1 else {
-                throw Stop(message: "AppShare is not on the \(device.type); an automatic refresh never adds it. Use Refresh now")
+                throw Stop(message: "AppShare is not on the \(listed.type); an automatic refresh never adds it. Use Refresh now")
             }
         }
         let work = try scratchDir("appshare-ipad-sign-")
@@ -348,24 +350,26 @@ public final class RefreshEngine: @unchecked Sendable {
         do { try AppSigner(runner: env.runner, pins: pins).sign(app: found.app, profile: profile, work: work) } catch { throw Stop(message: "\(error)") }
         try env.cancellation?.check()
 
-        // Right before installing: the configured paired device, exactly, with Developer Mode on.
+        // Again right before installing: the renewal and the signing take a while.
         let device: PairedDevice
         do { device = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
         let url: String?
         do { url = try control.install(found.app, on: device, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
+        // The receipt as soon as the device confirms the install, before the inventory: an inventory
+        // that fails or times out must not leave the same profile reinstalled every 6 h.
+        let receipt = InstallReceipt(udid: udid, bundleID: pins.bundleID, profileUUID: profile.uuid, profileExpiry: profile.expiration,
+                                     installed: env.now(), identity: pins.identity, team: pins.team, ipaSHA256: stored.stamp.sha256,
+                                     installURL: url, version: found.version, build: found.build)
+        try store.save(receipt)
+        out.profileUUID = profile.uuid
+        out.profileExpiry = profile.expiration
         let apps: (exact: Int, suffixed: [String], url: String?)
         do { apps = try control.apps(device, bundleID: pins.bundleID) } catch { throw Stop(message: "Installed, but \(error)") }
         guard apps.exact == 1, apps.suffixed.isEmpty else {
             throw Stop(message: "Installed, but the \(device.type) lists \(apps.exact) \(pins.bundleID) and \(apps.suffixed.count) suffixed bundle ID(s)")
         }
         let installURL = apps.url ?? url
-        let receipt = InstallReceipt(udid: udid, bundleID: pins.bundleID, profileUUID: profile.uuid, profileExpiry: profile.expiration,
-                                     installed: env.now(), identity: pins.identity, team: pins.team, ipaSHA256: stored.stamp.sha256,
-                                     installURL: installURL, version: found.version, build: found.build)
-        try store.save(receipt)
         out.ok = true
-        out.profileUUID = profile.uuid
-        out.profileExpiry = profile.expiration
         out.installURL = installURL
         let renewed = out.renewal == RenewalOutcome.State.renewed.rawValue
         out.message = "Installed AppShare \(found.version) (\(found.build)) with profile \(profile.uuid) until "
