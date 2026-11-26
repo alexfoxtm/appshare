@@ -208,6 +208,10 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// which is UIKit's doing, so there is deliberately no device check here.
     private let clickHaptic = UIImpactFeedbackGenerator(style: .rigid)
 
+    private weak var tap: UITapGestureRecognizer?
+    private weak var twoFingerTap: UITapGestureRecognizer?
+    private weak var longPress: UILongPressGestureRecognizer?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -238,12 +242,14 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         tap.numberOfTouchesRequired = 1
         tap.delegate = self
         addGestureRecognizer(tap)
+        self.tap = tap
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
+        self.twoFingerTap = twoFingerTap
 
         // Press and hold, then drag: the left button goes down and stays down, so a window or a
         // selection can be dragged from the pad. It has to run alongside the tracker, which is what
@@ -253,6 +259,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         longPress.numberOfTouchesRequired = 1
         longPress.delegate = self
         addGestureRecognizer(longPress)
+        self.longPress = longPress
 
         // Only counts: it never recognizes, takes no touch from anyone and delays nothing.
         fingerCounter.onCount = { [weak self] n in self?.onFingers(n) }
@@ -273,11 +280,12 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         // The two click recognizers were exclusive before they gained a delegate for the refit gate.
-        !(gestureRecognizer is UITapGestureRecognizer && other is UITapGestureRecognizer)
+        !((gestureRecognizer === tap && other === twoFingerTap)
+            || (gestureRecognizer === twoFingerTap && other === tap))
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer is UITapGestureRecognizer || (gestureRecognizer is UILongPressGestureRecognizer && gestureRecognizer !== tracker) {
+        if gestureRecognizer === tap || gestureRecognizer === twoFingerTap || gestureRecognizer === longPress {
             return acceptsNewPointer()
         }
         return true

@@ -143,7 +143,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var hold = TouchHold()
     /// The finger pan, for where a scroll that a stroke's silence closes ends.
     private weak var scrollPan: UIPanGestureRecognizer?
+    private weak var tap: UITapGestureRecognizer?
     private weak var twoFingerTap: UITapGestureRecognizer?
+    private weak var longPress: UILongPressGestureRecognizer?
     private lazy var dividerPan = ScopedDividerPan(target: self, action: #selector(handleDividerPan))
     /// The iPad's trackpad (two fingers) or a Magic Mouse, and a mouse's wheel: scroll events over the
     /// picture, which carry no touch (`handleTrackpadScroll`, `handleWheel`).
@@ -190,6 +192,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         tap.allowedTouchTypes = directOnly
         tap.delegate = self
         addGestureRecognizer(tap)
+        self.tap = tap
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTouchesRequired = 2
@@ -205,6 +208,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         longPress.allowedTouchTypes = directOnly
         longPress.delegate = self
         addGestureRecognizer(longPress)
+        self.longPress = longPress
 
         // One or two fingers scroll; the Mac gets the content delta, not a drag.
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
@@ -663,7 +667,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The pointer's scrolls take scroll events only: no touch at all (UIKit asks this for touches, not
     /// for scroll events).
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer {
+        if gestureRecognizer === tap || gestureRecognizer === twoFingerTap || gestureRecognizer === longPress {
             return acceptsNewPointer()
         }
         return !(gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll)
@@ -882,7 +886,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if touch.type == .pencil { setOwnPointer(at, .pencil) } else { setOwnPointer(nil, .none) }
     }
     /// Which button the current pointer press holds down, so the up matches the down.
-    private var pointerPress: (touch: UITouch, secondary: Bool, last: CGPoint)?
+    private var pointerPress: (touch: ObjectIdentifier, secondary: Bool, last: CGPoint)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // Any new touch stops a coasting flick, the way touching a moving list does on iOS (and
@@ -899,39 +903,48 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         forgetTyped()
         // A trackpad's secondary click (two fingers, or right button) is a right click on the Mac.
         let secondary = touch.type == .indirectPointer && (event?.buttonMask.contains(.secondary) ?? false)
-        pointerPress = (touch, secondary, at)
+        pointerPress = (ObjectIdentifier(touch), secondary, at)
         send(.pointer(secondary ? .rightDown : .leftDown, x: Double(at.x), y: Double(at.y)))
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesMoved(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesMoved(touches, with: event)
+            return
         }
         // A move while the button is down is a drag on the host's side.
-        guard pointerPress?.touch === touch else { return }
-        if let at = sendPointer(.move, at: touch.location(in: self), clamped: true) {
-            pointerPress?.last = at
-            ownPointer(at, for: touch)
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            guard pointerPress?.touch == ObjectIdentifier(touch) else { continue }
+            if let at = sendPointer(.move, at: touch.location(in: self), clamped: true) {
+                pointerPress?.last = at
+                ownPointer(at, for: touch)
+            }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesEnded(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesEnded(touches, with: event)
+            return
         }
-        endPointerPress(touch)
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            endPointerPress(touch)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesCancelled(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesCancelled(touches, with: event)
+            return
         }
-        endPointerPress(touch)
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            endPointerPress(touch)
+        }
     }
 
     private func endPointerPress(_ touch: UITouch) {
         if touch.type == .pencil { pencilTouching = false }
-        guard let press = pointerPress, press.touch === touch else { return }
+        guard let press = pointerPress, press.touch == ObjectIdentifier(touch) else { return }
         pointerPress = nil
         let point = normalized(touch.location(in: self), clamped: true)
         let at = point.map { CGPoint(x: $0.x, y: $0.y) } ?? press.last
@@ -1595,7 +1608,7 @@ extension InputOverlayView {
 
     /// The top middle of the picture, where the composition shows.
     private var compositionAnchor: CGRect {
-        let rect = HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize)
+        let rect = videoRect
         let area = rect.width > 0 ? rect : bounds
         return CGRect(x: area.midX, y: area.minY + 16, width: 0, height: 0)
     }
