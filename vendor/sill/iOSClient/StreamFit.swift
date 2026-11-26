@@ -56,6 +56,8 @@ enum StreamFit {
         let inset: CGFloat
 
         var visibleBounds: CGRect { CGRect(origin: .zero, size: StreamFit.visible(pane: size, inset: inset)) }
+        // The zoom and its inverse use the visible pane even when the frame draws past it.
+        var zoomSize: CGSize { visibleBounds.size }
         var requestedFit: CGSize { StreamFit.fitSize(pane: size, inset: inset) }
     }
 
@@ -66,6 +68,7 @@ enum StreamFit {
         private(set) var pane: Pane?
         private(set) var deadline: Double?
         private var frameAtChange: CGSize?
+        private var unanswered: CGSize?
 
         var acceptsNewPointer: Bool { deadline == nil }
 
@@ -73,13 +76,14 @@ enum StreamFit {
         /// after a timeout. A zero size (no picture) never acknowledges a resize.
         @discardableResult
         mutating func update(pane: Pane, frame: CGSize, now: Double) -> Bool {
+            if frame != unanswered { unanswered = nil }
             if self.pane != pane {
                 let previous = self.pane
                 self.pane = pane
                 deadline = nil
                 frameAtChange = nil
                 guard let previous, previous.inset > 0 || pane.inset > 0 else { return false }
-                if frame.width > 0, frame.height > 0, !Self.matchesFit(frame, pane.requestedFit) {
+                if frame.width > 0, frame.height > 0, !Self.matchesFit(frame, pane.requestedFit) && frame != unanswered {
                     frameAtChange = frame
                     deadline = now + Self.timeout
                 }
@@ -89,6 +93,8 @@ enum StreamFit {
             let newFrame = frameAtChange.map { frame.width > 0 && frame.height > 0 && frame != $0 } ?? false
             if newFrame { frameAtChange = nil }
             if newFrame || deadline.map({ now >= $0 }) == true {
+                // A window that keeps the same size should keep accepting clicks on later toggles.
+                if !newFrame { unanswered = frameAtChange }
                 self.deadline = nil
             }
             return wasAwaiting || newFrame

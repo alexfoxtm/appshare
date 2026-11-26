@@ -118,7 +118,7 @@ private struct Timeline {
 
     func tap(_ point: CGPoint, zoom: StreamZoom, pane: StreamFit.Pane, rect: CGRect) -> CGPoint? {
         guard transition.acceptsNewPointer else { return nil }
-        let unzoomed = zoom.unzoomedPoint(point, in: pane.size)
+        let unzoomed = zoom.unzoomedPoint(point, in: pane.zoomSize)
         return StreamFit.fraction(of: unzoomed, inVideoRect: rect, clamped: false)
     }
 }
@@ -138,19 +138,20 @@ private func pixelSize(_ points: CGSize) -> CGSize { dims(points.width * 2, poin
 private func checkTaps(_ t: Timeline, pane: StreamFit.Pane, rect: CGRect, host: CGSize) {
     for scale in [CGFloat(1), 2] {
         var zoom = StreamZoom()
-        let center = CGPoint(x: pane.size.width / 2, y: pane.size.height / 2)
-        zoom.pinch(factor: scale, from: center, to: center, in: pane.size)
+        let size = pane.zoomSize
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        zoom.pinch(factor: scale, from: center, to: center, in: size)
         let fractions = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1),
                          CGPoint(x: 1, y: 1), CGPoint(x: 0.5, y: 0.5),
                          CGPoint(x: 0.5, y: 1 - 10 / rect.height)]
         for f in fractions {
             let framePoint = CGPoint(x: rect.minX + f.x * rect.width, y: rect.minY + f.y * rect.height)
-            let touch = zoom.zoomedPoint(framePoint, in: pane.size)
+            let touch = zoom.zoomedPoint(framePoint, in: size)
             let at = t.tap(touch, zoom: zoom, pane: pane, rect: rect)
             check(at.map { near($0.x * host.width, f.x * host.width) && near($0.y * host.height, f.y * host.height) } == true,
                   "\(t.name) \(scale)× tap at \(f) reaches the matching host point")
         }
-        let outside = zoom.zoomedPoint(CGPoint(x: rect.minX - 1, y: rect.midY), in: pane.size)
+        let outside = zoom.zoomedPoint(CGPoint(x: rect.minX - 1, y: rect.midY), in: size)
         check(t.tap(outside, zoom: zoom, pane: pane, rect: rect) == nil, "\(t.name) \(scale)× outside the frame")
     }
 }
@@ -196,6 +197,30 @@ let open = withKeyboard(landscape, nil)
 let docked = withKeyboard(landscape, keyboard(landscape, height: 464))
 let full = pixelSize(open.requestedFit)
 let short = pixelSize(docked.requestedFit)
+
+// An exact-fit capture fills the visible pane even at the edges of the allowed pan.
+var zoomTransition = StreamFit.Transition()
+zoomTransition.update(pane: docked, frame: short, now: 0)
+let settled = zoomTransition.rect(frame: short)
+let visible = docked.visibleBounds
+let corners = [CGPoint(x: visible.minX, y: visible.minY), CGPoint(x: visible.maxX, y: visible.minY),
+               CGPoint(x: visible.minX, y: visible.maxY), CGPoint(x: visible.maxX, y: visible.maxY)]
+for scale: CGFloat in [2, 5] {
+    for extreme in corners {
+        var zoom = StreamZoom()
+        let openSize = open.zoomSize
+        let center = CGPoint(x: openSize.width / 2, y: openSize.height / 2)
+        zoom.pinch(factor: scale, from: center, to: center, in: openSize)
+        zoom.resized(to: docked.zoomSize)
+        let far = CGPoint(x: (extreme.x - visible.midX) * 20, y: (extreme.y - visible.midY) * 20)
+        zoom.pinch(factor: 1, from: .zero, to: far, in: docked.zoomSize)
+        for corner in corners {
+            let point = zoom.unzoomedPoint(corner, in: docked.zoomSize)
+            check(StreamFit.fraction(of: point, inVideoRect: settled, clamped: false) != nil,
+                  "\(scale)× pan toward \(extreme) covers visible corner \(corner)")
+        }
+    }
+}
 
 private var reverseShow = Timeline("Show → hide before refit")
 reverseShow.event("Full", open, full, at: 0, awaiting: false, animated: false)
@@ -259,6 +284,17 @@ minimum.event("Show", docked, full, at: 0.1, awaiting: true, animated: false, se
 let minimumRect = minimum.event("Taller frame", docked, refused, at: 0.47, awaiting: false, animated: true, settledFrame: refused)
 checkTaps(minimum, pane: docked, rect: minimumRect, host: dims(1376, 650))
 minimum.metrics()
+
+private var fixedWindow = Timeline("Unanswered refit and later toggles")
+fixedWindow.event("Fixed window", open, refused, at: 0, awaiting: false, animated: false, settledFrame: refused)
+fixedWindow.event("First show", docked, refused, at: 0.1, awaiting: true, animated: true, settledFrame: refused)
+fixedWindow.event("Deadline, same frame", docked, refused, at: 1.1, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Hide without another wait", open, refused, at: 1.4, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Show without another wait", docked, refused, at: 1.8, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Changed frame", docked, short, at: 2.1, awaiting: false, animated: false)
+fixedWindow.event("Hide waits again", open, short, at: 2.5, awaiting: true, animated: false)
+fixedWindow.event("Full frame", open, full, at: 2.9, awaiting: false, animated: false)
+fixedWindow.metrics()
 
 var narrow = StreamFit.Transition()
 let tall = dims(500, 900)

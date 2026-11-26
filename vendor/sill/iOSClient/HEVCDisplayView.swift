@@ -680,10 +680,20 @@ struct ZoomedStreamView: View {
     var scopedPane: StreamFit.Pane? = nil
     var keyboardMotion = KeyboardFrameMonitor.Motion()
 
+    private var zoomAnchor: UnitPoint {
+        guard let scopedPane, scopedPane.size.height > 0 else { return .center }
+        return UnitPoint(x: 0.5, y: scopedPane.zoomSize.height / (2 * scopedPane.size.height))
+    }
+
     var body: some View {
         StreamView(client: client, zoom: zoom.zoom, scopedPane: scopedPane, keyboardMotion: keyboardMotion)
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { zoom.paneResized(to: $0) }
-            .scaleEffect(zoom.zoom.scale)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                zoom.paneResized(to: scopedPane?.zoomSize ?? size)
+            }
+            .onChange(of: scopedPane) { _, pane in
+                if let pane { zoom.paneResized(to: pane.zoomSize) }
+            }
+            .scaleEffect(zoom.zoom.scale, anchor: zoomAnchor)
             .offset(zoom.zoom.offset)
             // Drawn past the pane when zoomed, and a clip does not clip hit testing: never a touch's target
             // (sideways the bar comes before the picture, and its buttons' touches must stay theirs).

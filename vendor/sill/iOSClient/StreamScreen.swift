@@ -2119,8 +2119,7 @@ struct StreamScreen: View {
             // Scaled and moved by the picture's zoom, inside the clip below.
             ZoomedStreamView(client: client, zoom: zoom, scopedPane: scopedPane,
                              keyboardMotion: inlineKeyboardFrame.motion)
-            // Same frame as the video, so a touch maps straight onto the streamed frame (through the
-            // zoom, StreamZoom.unzoomedPoint).
+            // Match the video's origin and the zoom's visible pane so touch mapping can undo the zoom.
             if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
@@ -2141,6 +2140,7 @@ struct StreamScreen: View {
                              writeZoom: { [zoom] in zoom.set($0) },
                              readVideoRect: scopedPane.map { _ in { client.displayView.displayedVideoRect } },
                              acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer })
+                    .padding(.bottom, scopedPane?.inset ?? 0)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
         }
@@ -2176,16 +2176,15 @@ struct StreamScreen: View {
         guard scopedFieldKeyboard, inset > 0, let frame = client.scopedFieldFocus?.frame,
               zoom.zoom.isZoomed else { return }
         let visible = StreamFit.visible(pane: size, inset: inset)
-        let pane = scopedPane?.size ?? visible
         let picture = scopedPane.map { client.displayView.targetVideoRect(in: $0) }
             ?? HEVCDisplayView.videoRect(in: CGRect(origin: .zero, size: visible), videoSize: client.videoSize)
         guard !picture.isEmpty else { return }
         var adjusted = zoom.zoom
-        adjusted.resized(to: pane)
+        adjusted.resized(to: visible)
         let top = adjusted.zoomedPoint(CGPoint(x: picture.minX + frame.x * picture.width,
-                                              y: picture.minY + frame.y * picture.height), in: pane)
+                                              y: picture.minY + frame.y * picture.height), in: visible)
         let bottom = adjusted.zoomedPoint(CGPoint(x: picture.minX + (frame.x + frame.width) * picture.width,
-                                                 y: picture.minY + (frame.y + frame.height) * picture.height), in: pane)
+                                                 y: picture.minY + (frame.y + frame.height) * picture.height), in: visible)
         func shift(_ start: CGFloat, _ end: CGFloat, limit: CGFloat) -> CGFloat {
             if end - start > limit { return (limit - start - end) / 2 }
             if start < 0 { return -start }
@@ -2193,7 +2192,7 @@ struct StreamScreen: View {
         }
         let offset = CGPoint(x: shift(top.x, bottom.x, limit: visible.width), y: shift(top.y, bottom.y, limit: visible.height))
         if offset != .zero {
-            adjusted.pinch(factor: 1, from: .zero, to: offset, in: pane)
+            adjusted.pinch(factor: 1, from: .zero, to: offset, in: visible)
             zoom.set(adjusted)
         }
     }
@@ -2257,6 +2256,7 @@ struct StreamScreen: View {
                     let pane = StreamFit.Pane(size: picture.size, inset: kbInset)
                     let iPadPane = UIDevice.current.userInterfaceIdiom == .pad ? pane : nil
                     streamSurface(scopedPane: iPadPane)
+                        .clipped()
                         .padding(.bottom, iPadPane == nil ? kbInset : 0)
                         .background(Color.black)
                         .overlay {
@@ -2337,8 +2337,7 @@ struct StreamScreen: View {
         guard panelSize.width > 0, panelSize.height > 0 else { return }
         let center = CGPoint(x: panelSize.width / 2, y: panelSize.height / 2)
         var state = zoom.zoom
-        let pane = UIDevice.current.userInterfaceIdiom == .pad ? client.displayView.bounds.size : panelSize
-        state.pinch(factor: factor, from: center, to: center, in: pane)
+        state.pinch(factor: factor, from: center, to: center, in: panelSize)
         zoom.set(state)
     }
 
