@@ -25,6 +25,16 @@ M = [
     (S("Pins.swift"), "four entitlements", "\"get-task-allow\": true]", "\"get-task-allow\": true, \"aps-environment\": \"development\"]"),
     (S("Pins.swift"), "no OU in the requirement", " and certificate leaf[subject.OU] = \\\"\\(team)\\\"\"", "\""),
     (S("Signing.swift"), "ad hoc accepted", "if lines.contains(\"Signature=adhoc\") ||", "if false &&"),
+    # The attempt path (Fable gate 1, M1): each guard of Refresh now and the automatic run.
+    (S("Engine.swift"), "Refresh now never renews", "let renew = !automatic || chosen.map { $0.expiration.timeIntervalSince(env.now()) < IPadRefreshRules.renewBefore } ?? true", "let renew = false"),
+    (S("Engine.swift"), "automatic installs a profile no newer than armed", "guard RefreshScheduler.newer(profile.expiration, than: basis) else {", "guard true else {"),
+    (S("Signing.swift"), "pinned requirement not verified", "guard verified.status == 0 else {", "guard true else {"),
+    (S("Signing.swift"), "display not judged in the flow", "        try Self.judgeDisplay(shown.text, pins: pins)\n", ""),
+    (S("Signing.swift"), "signed entitlements unchecked", "guard ents.status == 0, Self.exactlyPinned(ents.stdout, pins: pins) else {", "guard true else {"),
+    (S("Engine.swift"), "post-install inventory ignored", "guard apps.exact == 1, apps.suffixed.isEmpty else {", "guard true else {"),
+    (S("Engine.swift"), "no retry hold before the run", "            d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)\n", ""),
+    (S("Engine.swift"), "no receipt saved", "        try store.save(receipt)\n", ""),
+    (S("Scheduler.swift"), "receipt due is the expiry", "due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)", "due: receipt.profileExpiry), nil)"),
 ]
 caught = 0
 for f, name, old, new in M:

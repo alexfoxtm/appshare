@@ -277,9 +277,10 @@ public final class RefreshEngine: @unchecked Sendable {
             d.lastAttemptStart = started
             d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)
         }
+        // run() fills the result as it goes, so a failure still reports the renewal that ran.
         var outcome = result(false, "")
         do {
-            outcome = try run(udid: udid, automatic: automatic, armedExpiry: armedExpiry, settings: s, base: outcome)
+            try run(udid: udid, automatic: automatic, armedExpiry: armedExpiry, settings: s, out: &outcome)
         } catch let stop as Stop {
             outcome.message = stop.message
         } catch {
@@ -298,8 +299,7 @@ public final class RefreshEngine: @unchecked Sendable {
         return outcome
     }
 
-    func run(udid: String, automatic: Bool, armedExpiry: Date?, settings s: RefreshSettings, base: AttemptResult) throws -> AttemptResult {
-        var out = base
+    func run(udid: String, automatic: Bool, armedExpiry: Date?, settings s: RefreshSettings, out: inout AttemptResult) throws {
         let type = s.deviceType ?? "iPad"
         guard case .success(let stored) = IPAInventory.stored(in: store.dir) else {
             if case .failure(let why) = IPAInventory.stored(in: store.dir) { throw Stop(message: why.description) }
@@ -371,6 +371,5 @@ public final class RefreshEngine: @unchecked Sendable {
         out.message = "Installed AppShare \(found.version) (\(found.build)) with profile \(profile.uuid) until "
             + "\(IPadRefreshTime.iso(profile.expiration, timeZone: env.timeZone))\(renewed || out.renewal == nil ? "" : " (cached profile; not renewed)")"
             + "; install URL \(installURL ?? "unknown")"
-        return out
     }
 }
