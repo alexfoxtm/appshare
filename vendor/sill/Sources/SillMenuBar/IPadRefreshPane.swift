@@ -11,7 +11,7 @@ struct LiveIPadRefreshPane: View {
 
     var body: some View {
         IPadRefreshPane(page: controller.page, scanning: controller.scanning, scanProblem: controller.scanProblem,
-                        running: controller.running, enabled: controller.enabled,
+                        running: controller.running, enabled: controller.enabled, notice: controller.notice,
                         actions: IPadRefreshPane.Actions(scan: controller.scan, choose: controller.choose, setOn: controller.setOn,
                                                          setAuto: controller.setAuto, refreshNow: controller.refreshNow,
                                                          openXcode: Self.openXcode))
@@ -45,6 +45,7 @@ struct IPadRefreshPane: View {
     var scanProblem: String?
     var running = false
     var enabled = true
+    var notice: String?
     var actions = Actions()
 
     var body: some View {
@@ -170,6 +171,7 @@ struct IPadRefreshPane: View {
 
     @ViewBuilder private func statusSection(_ page: PageModel) -> some View {
         Section {
+            if let notice { Warning(notice) }
             if let stored = page.stored {
                 detail("Stored app", "\(stored.version) (\(stored.build))" + (stored.stored.map { " · stored \($0.local)" } ?? ""))
             } else {
@@ -194,7 +196,10 @@ struct IPadRefreshPane: View {
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                if let renewal = last.renewalMessage, !renewal.isEmpty, !last.message.contains(renewal) {
+                if last.renewal == RenewalOutcome.State.newIdentity.rawValue {
+                    // Xcode made a signing certificate: never used or revoked, but the user should look.
+                    Warning(last.renewalMessage ?? RenewalOutcome.newIdentityMessage)
+                } else if let renewal = last.renewalMessage, !renewal.isEmpty, !last.message.contains(renewal) {
                     Text("Renewal: \(renewal)")
                         .font(.callout)
                         .foregroundStyle(AppShareAppearance.secondary)
@@ -283,7 +288,14 @@ extension IPadRefreshPane {
         var refreshing = base
         refreshing.refreshing = true
 
+        var newIdentity = base
+        newIdentity.last = .init(ok: true, automatic: false, started: at(-2), finished: at(-1.97),
+                                 message: "Installed AppShare 0.0.1 (18) with profile 00000000-0000-4000-8000-000000000001 until "
+                                     + "\(at(24 * 6).iso) (cached profile; not renewed)",
+                                 renewal: RenewalOutcome.State.newIdentity.rawValue, renewalMessage: RenewalOutcome.newIdentityMessage)
+
         return [Sample(name: "signedout", page: signedOut), Sample(name: "failed", page: failed),
-                Sample(name: "nostored", page: noStored), Sample(name: "refreshing", page: refreshing, running: true)]
+                Sample(name: "nostored", page: noStored), Sample(name: "refreshing", page: refreshing, running: true),
+                Sample(name: "newidentity", page: newIdentity)]
     }
 }

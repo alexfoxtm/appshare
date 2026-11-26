@@ -98,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminating { return .terminateLater }
         terminating = true
+        // An iPad refresh under way stops its command and unwinds through the renewal's restore.
+        model.ipadRefresh.stop()
         let networkStop = model.tailscale.stop()
         // Lock this Mac when the last device leaves: nothing locks it from here on, though an update's install step
         // or a full-screen window below makes the quit wait (a quit is this Mac's own user).

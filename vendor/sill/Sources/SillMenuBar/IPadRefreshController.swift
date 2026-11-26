@@ -19,9 +19,13 @@ final class IPadRefreshController {
     private(set) var scanProblem: String?
     /// A Refresh now or automatic attempt of this process is running.
     private(set) var running = false
-    private(set) var lastResult: AttemptResult?
+    /// What the page says beside the schedule's last result: a setting that could not be saved, or a
+    /// Refresh now that another run (the CLI's) turned away, which never reaches the schedule.
+    private(set) var notice: String?
 
     @ObservationIgnored private let engine: RefreshEngine
+    /// Quit stops the running command and unwinds the attempt through the renewal's restore.
+    @ObservationIgnored private let cancellation = Cancellation()
     /// Attempts and scans; reads (the page model, the schedule) go on their own queue so the page
     /// follows while an attempt runs.
     @ObservationIgnored private let work = DispatchQueue(label: "dev.appshare.ipad-refresh.work", qos: .utility)
@@ -42,7 +46,14 @@ final class IPadRefreshController {
 
     init(enabled: Bool) {
         self.enabled = enabled
-        engine = RefreshEngine(.live(log: { line in DispatchQueue.main.async { print(line) } }))
+        engine = RefreshEngine(.live(cancellation: cancellation, log: { line in DispatchQueue.main.async { print(line) } }))
+    }
+
+    /// Quit: the running command (xcodebuild, codesign, devicectl) is terminated and the attempt
+    /// unwinds; profiles a renewal moved aside go back then, or at the next launch.
+    func stop() {
+        guard enabled else { return }
+        cancellation.cancel()
     }
 
     func start() {
@@ -62,7 +73,7 @@ final class IPadRefreshController {
         guard enabled, !scanning else { return }
         scanning = true
         work.async { [engine] in
-            let result = Result { try DeviceControl(runner: ProcessRunner(), scratch: engine.env.scratch, log: engine.env.log).list() }
+            let result = Result { try DeviceControl(runner: engine.env.runner, scratch: engine.env.scratch, log: engine.env.log).list() }
             DispatchQueue.main.async {
                 self.scanning = false
                 switch result {
@@ -81,8 +92,14 @@ final class IPadRefreshController {
     private func configure(device: String?, name: String?, type: String?, on: Bool?, auto: Bool?) {
         guard enabled else { return }
         reads.async { [engine] in
-            _ = try? engine.configure(device: device, name: name, type: type, on: on, auto: auto)
-            DispatchQueue.main.async { self.evaluate() }
+            var problem: String?
+            do { try engine.configure(device: device, name: name, type: type, on: on, auto: auto) } catch {
+                problem = "Could not save the setting: \(error)"
+            }
+            DispatchQueue.main.async {
+                self.notice = problem
+                self.evaluate()
+            }
         }
     }
 
@@ -95,7 +112,7 @@ final class IPadRefreshController {
             let result = engine.refreshNow()
             DispatchQueue.main.async {
                 self.running = false
-                self.lastResult = result
+                self.notice = result.message == RefreshEngine.busyMessage ? "\(result.message); try again when it finishes." : nil
                 self.evaluate()
             }
         }
@@ -120,7 +137,7 @@ final class IPadRefreshController {
     private func apply(_ page: PageModel, _ arming: RefreshScheduler.Arming?) {
         evaluating = false
         self.page = page
-        if let arming, let line = armedLog.line(for: arming) { print(line) }
+        if let arming, page.configured?.auto == true, let line = armedLog.line(for: arming) { print(line) }
         let line = page.logLine
         if line != lastPageLine { lastPageLine = line; print(line) }
         if evaluateAgain { evaluateAgain = false; evaluate(); return }
@@ -153,7 +170,6 @@ final class IPadRefreshController {
             DispatchQueue.main.async {
                 self.running = false
                 if let result {
-                    self.lastResult = result
                     if result.message == RefreshEngine.busyMessage {
                         // The CLI's run: its writes wake the watcher; until then, wait.
                         self.lastAutomaticStart = nil
