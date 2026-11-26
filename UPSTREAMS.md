@@ -15,6 +15,7 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-26 — [Saffsanity/sill#439](https://github.com/Saffsanity/sill/pull/439), head `a3effe57`. Ported TypedText.step(for:) so CR, LF and CRLF type Return; InputInjector classifies one Character at a time.
 - 2026-11-25 — [Saffsanity/sill#432](https://github.com/Saffsanity/sill/pull/432), head `28c16f17`. Ported the frame queue age rule, keyframe recovery spacing, and per-viewer queue limits with AppShare's route and background handling. Adapted the pure checks.
 - 2026-11-25 — [Saffsanity/sill#427](https://github.com/Saffsanity/sill/issues/427). Moved the initial away catalog icons and app list behind the first keyframe. Added Compact startup and live bitrate adaptation for paired AppShare viewers that opt in.
 - 2026-11-25 — [Saffsanity/sill#405](https://github.com/Saffsanity/sill/pull/405) and [#370](https://github.com/Saffsanity/sill/issues/370). Added eligible external volumes to the whole-host app catalog and launch fallback.
