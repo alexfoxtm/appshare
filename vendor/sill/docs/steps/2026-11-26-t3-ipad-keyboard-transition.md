@@ -22,6 +22,6 @@ The viewer drops finger taps and clicks from Pencil, a hardware pointer or the o
 | Largest top-edge step on hide | 232 pt | 0 pt |
 | Show events with a picture narrower than the settled window | 2 | 0 |
 
-The pure keyboard-transition check passed 865 assertions across 32 timelines and caught all 20 mutants. It includes a timeout and late frame, Mac minimum height, rotations, floating and split keyboards, rapid reversals, and normalized tap checks at 1× and 2×. The timeline log records each rect. Animated step sizes are sampled approximations using a 60 Hz, 250 ms illustration.
+The pure keyboard-transition check passed 866 assertions across 32 timelines and caught all 21 mutants. It includes a timeout and late frame, Mac minimum height, rotations, floating and split keyboards, rapid reversals, and normalized tap checks at 1× and 2×. The timeline log records each rect. Animated step sizes are sampled approximations using a 60 Hz, 250 ms illustration.
 
 The unsigned arm64 iPad Release device build succeeded with Go from `/opt/homebrew/bin` and `CODE_SIGNING_ALLOWED=NO`. The tests used synthetic frames and touches. Physical keyboard animation, decode handoff, and focus behavior still need device acceptance.

@@ -279,5 +279,16 @@ transition.update(pane: docked, frame: full, now: 0.6)
 transition.update(pane: docked, frame: dims(full.width - 2, full.height), now: 0.7)
 check(transition.acceptsNewPointer, "a changed capture size acknowledges the refit")
 
+// The host's downsampled path rounds 1024 × 422 pt at 0.25× down to even 256 × 104 px.
+let compactSize = dims(1024, 768)
+let compactOpen = withKeyboard(compactSize, nil)
+let compactDocked = withKeyboard(compactSize, keyboard(compactSize, height: 346))
+let compactFrame = dims(256, 104)
+var compact = StreamFit.Transition()
+compact.update(pane: compactDocked, frame: compactFrame, now: 0)
+compact.update(pane: compactOpen, frame: compactFrame, now: 0.1)
+compact.update(pane: compactDocked, frame: compactFrame, now: 0.2)
+check(compact.acceptsNewPointer, "a downsampled even-size frame settles immediately when the docked keyboard returns")
+
 print("\nkeyboard-transition: \(checks - failures)/\(checks) checks passed")
 if failures != 0 { exit(1) }

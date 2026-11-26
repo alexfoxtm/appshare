@@ -103,12 +103,12 @@ enum StreamFit {
             return StreamFit.videoRect(in: pane.visibleBounds, videoSize: frame)
         }
 
-        /// The frames are in pixels, the request is in points. Compare their shape with one pixel of
-        /// rounding per axis (the encoder uses even dimensions).
+        /// The frames are in pixels, the request is in points. The encoder rounds both dimensions
+        /// the same way to even pixels, so either axis can account for a difference of up to two.
         private static func matchesFit(_ frame: CGSize, _ fit: CGSize) -> Bool {
             guard fit.width > 0, fit.height > 0 else { return false }
-            let expectedHeight = frame.width * fit.height / fit.width
-            return abs(frame.height - expectedHeight) <= 1 + fit.height / fit.width
+            let ratio = fit.height / fit.width
+            return abs(frame.height - frame.width * ratio) <= 2 * max(1, ratio)
         }
     }
 
