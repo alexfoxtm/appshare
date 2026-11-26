@@ -17,7 +17,13 @@ PROFILES = {
     "5G-ok": (20, 80, 20, 0.01),
     "bad": (2, 300, 100, 0.05),
     "80ms/2M": (2, 80, 0, 0),
+    # The 130–200 ms ramp and the top of it. Delay is the shaped round trip.
+    "150ms/2M": (2, 150, 0, 0),
+    "200ms/2M": (2, 200, 0, 0),
+    "lan": ("none", 0, 0, 0),
 }
+# Legacy viewers learn the grace from a reported RTT. Without one they stay at 4.5 s.
+RTT_PROFILES = {"80ms/2M", "150ms/2M", "200ms/2M", "lan"}
 
 
 def message(kind, payload=b""):
@@ -120,13 +126,20 @@ async def catalog_session(port, *, confirmed_away=False, pick_without_picture=Fa
             elapsed = time.monotonic() - picked_at
             assert 2.8 <= elapsed <= 3.7, f"released bulk finished {elapsed:.3f} s after the pick"
             print(f"{'credit' if credit else 'legacy'} idle bulk then pick without a picture: complete at +{elapsed:.3f} s")
+            return elapsed
         elif pick_without_picture:
-            print(f"{'credit' if credit else 'legacy'} pick without a picture: all three kinds at {time.monotonic() - picked_at:.3f} s")
+            elapsed = time.monotonic() - picked_at
+            print(f"{'credit' if credit else 'legacy'} pick without a picture: all three kinds at {elapsed:.3f} s")
+            return elapsed
         elif icons > 1:
+            elapsed = time.monotonic() - opened
             print(f"{'credit' if credit else 'legacy'} RTT-scaled idle catalog: {icons} icons and all kinds "
-                  f"at {time.monotonic() - opened:.3f} s")
+                  f"at {elapsed:.3f} s")
+            return elapsed
         elif confirmed_away:
-            print(f"confirmed away stopped catalog: all three kinds at {(time.monotonic() - opened) * 1000:.1f} ms")
+            elapsed = time.monotonic() - opened
+            print(f"confirmed away stopped catalog: all three kinds at {elapsed * 1000:.1f} ms")
+            return elapsed
     finally:
         writer.close()
         await writer.wait_closed()
@@ -232,7 +245,7 @@ async def listening_port(process, pattern):
 
 async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volume_catalog=False,
                      credit=True, pick_delay=0, profile=None, missing_picture=False, overflow=False, scaled_idle=False,
-                     idle_bulk_fallback=False, legacy_batch=False):
+                     idle_bulk_fallback=False, legacy_batch=False, skip_timing=False):
     env = {**os.environ, "SILL_TEST_LOOPBACK": "1", "SILL_TEST_SOFTWARE_ENCODER": "1",
            "SILL_TEST_NO_ROUTER": "1", "SILL_TEST_NO_SCREEN": "1"}
     route = [] if confirmed_away else ["--home-paired"]
@@ -242,7 +255,7 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
     icons = (28 if credit else 10) if idle_bulk_fallback else 28 if legacy_batch else (
         91 if profile else 1 if catalog_fixture or volume_catalog else 0)
     host = await asyncio.create_subprocess_exec(
-        str(binary.resolve()), "--synthetic", "--seconds", "15", "--plain", *route,
+        str(binary.resolve()), "--synthetic", "--seconds", "20" if pick_delay >= 2 else "15", "--plain", *route,
         "--credit-check", "--kf", str(key_bytes), "--delta", "1000" if profile else "300000", "--fps", "12",
         "--icons", str(icons), "--icon-bytes", str(icon_bytes),
         "--thumbs", "9" if overflow else "1" if confirmed_away else "0",
@@ -272,9 +285,11 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             port = await listening_port(relay, rb"listening on 127\.0\.0\.1:(\d+)")
         if scaled_idle:
-            await asyncio.wait_for(catalog_session(port, confirmed_away=True, credit=credit, icons=91, report_rtt=not credit),
-                                   2.3 if credit else 4.5)
-            return
+            # Credit on the shaped 5G-ok path finishes near 2 s. LAN, with a 350 ms grace,
+            # finishes sooner. The wait is only a harness bound: a 4.5 s hold does not fit.
+            return await asyncio.wait_for(
+                catalog_session(port, confirmed_away=True, credit=credit, icons=91, report_rtt=not credit),
+                2.3 if credit else 4.5)
         if catalog_fixture == "--idle-connect" or volume_catalog:
             idle_pick = catalog_fixture == "--idle-connect"
             label = f"{'credit' if credit else 'legacy'} away idle pick"
@@ -292,7 +307,9 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
                 # in this check never report RTT and remain inside their default grace.
                 catalog_limit = icons * (icon_bytes + HEADER.size) + 20_000 + 8_000 + 2 * HEADER.size
             pick_budget = None
-            if fast_catalog or profile == "80ms/2M":
+            # Byte order is the gate for a pick inside the grace. A single shaped run's
+            # pick-to-key time moves around, so the ramp rows do not add a time limit.
+            if not skip_timing and (fast_catalog or profile == "80ms/2M"):
                 mbps, rtt_ms, _, _ = PROFILES[profile]
                 # The suite allows several RTTs for repair and scheduling, plus the
                 # key's serialization time. The paired replays check the +50 ms gate.
@@ -301,7 +318,7 @@ async def check_host(binary, *, catalog_fixture=None, confirmed_away=False, volu
                                                      credit=credit, pick_delay=pick_delay,
                                                      fast_catalog=fast_catalog, catalog_limit=catalog_limit,
                                                      pick_budget=pick_budget, legacy_batch=legacy_batch,
-                                                     report_rtt=profile == "80ms/2M" and not credit),
+                                                     report_rtt=not credit and profile in RTT_PROFILES),
                                    12 if profile else 9 if legacy_batch else 2)
             return
         if catalog_fixture:
@@ -333,8 +350,16 @@ async def check_catalog_fallback(binary):
 
 async def check_scaled_idle_catalog(binary):
     options = {"catalog_fixture": "--idle-connect", "confirmed_away": True, "profile": "5G-ok", "scaled_idle": True}
-    await check_host(binary, **options)
+    shaped = await check_host(binary, **options)
     await check_host(binary, **options, credit=False)
+    # No pick on a LAN path. The catalog is the short grace, so it finishes before the
+    # shaped idle run above. The comparison is the check; the print shows where it landed.
+    lan_options = {**options, "profile": "lan"}
+    lan = await check_host(binary, **lan_options)
+    await check_host(binary, **lan_options, credit=False)
+    assert lan < shaped, (
+        f"LAN no-pick catalog finished at {lan:.3f} s, after the shaped idle catalog at {shaped:.3f} s")
+    print(f"LAN no-pick catalog complete at {lan:.3f} s, before the shaped idle catalog at {shaped:.3f} s")
 
 
 async def check_idle_bulk_fallback(binary):
@@ -343,10 +368,28 @@ async def check_idle_bulk_fallback(binary):
 
 
 async def check_picker_grace(binary):
-    options = {"catalog_fixture": "--idle-connect", "confirmed_away": True, "profile": "80ms/2M"}
-    results = await asyncio.gather(*(check_host(binary, **options, credit=credit, pick_delay=delay)
-                                     for credit in (True, False) for delay in (1, 1.2)), return_exceptions=True)
-    failures = [str(result) for result in results if isinstance(result, BaseException)]
+    """Picks while the grace is open send no catalog ahead of the first key.
+
+    The open grace is 1.5 s from just above LAN RTT through about 134 ms, then the
+    ramp (about 2.2 s at 150 ms), and 4.5 s from 200 ms. A pick at +3 s on 150 ms
+    is after that grace closes, so it is not a zero-byte row. Byte order is the
+    assertion. The 80 ms rows at +1.0 and +1.2 s also keep their existing
+    pick-to-key budget.
+    """
+    async def rows(profile, delays, skip_timing=False):
+        options = {"catalog_fixture": "--idle-connect", "confirmed_away": True, "profile": profile,
+                   "skip_timing": skip_timing}
+        return await asyncio.gather(*(check_host(binary, **options, credit=credit, pick_delay=delay)
+                                      for credit in (True, False) for delay in delays),
+                                    return_exceptions=True)
+
+    batches = [
+        await rows("80ms/2M", (1, 1.2)),
+        await rows("80ms/2M", (1.4,), skip_timing=True),
+        await rows("150ms/2M", (1, 2), skip_timing=True),
+        await rows("200ms/2M", (1, 2, 3), skip_timing=True),
+    ]
+    failures = [str(result) for batch in batches for result in batch if isinstance(result, BaseException)]
     assert not failures, "\n".join(failures)
 
 
@@ -371,7 +414,7 @@ async def main(binary):
     await check_idle_bulk_fallback(binary)
     await check_host(binary, catalog_fixture="--idle-connect", confirmed_away=True, credit=False, legacy_batch=True)
     await check_picker_grace(binary)
-    print("29 passed, including short-RTT slow-link picks, catalog fallback and RTT-scaled idle delivery")
+    print("credit-check passed, including the 1.5 s grace floor, the 130–200 ms ramp and LAN no-pick delivery")
 
 
 if __name__ == "__main__":

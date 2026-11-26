@@ -72,7 +72,8 @@ GROUPS = {
 
 def replay(case, seed, side, output):
     name = f"{case.name}-{seed}-{side}"
-    print("start", name, flush=True)
+    if not os.environ.get("PACING_QUIET"):
+        print("start", name, flush=True)
     env = {**os.environ, "PACING_RUNS": str(output),
            "DOOR": "Home" if "--home-paired" in case.host else "Remote"}
     with (output / f"{name}.run.txt").open("w") as log:
@@ -83,7 +84,8 @@ def replay(case, seed, side, output):
     viewer = (output / f"{name}.device.txt").read_text()
     if "closed (done)" not in viewer or (case.name.startswith("switch") and "connected 2" not in viewer):
         raise RuntimeError(f"incomplete viewer: {name}")
-    print("done ", name, flush=True)
+    if not os.environ.get("PACING_QUIET"):
+        print("done ", name, flush=True)
 
 
 def main():
