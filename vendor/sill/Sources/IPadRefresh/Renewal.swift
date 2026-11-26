@@ -193,6 +193,15 @@ public final class ProfileRenewer {
 
     public func renew(udid: String) -> RenewalOutcome {
         let udid = udid.uppercased()
+        // An interrupted run's backup goes back first, whatever this run then finds (signed out, no
+        // Xcode, no identity).
+        do { try lock.acquire() } catch {
+            log("[ipad-refresh] another renewal is running")
+            return RenewalOutcome(.busy, RenewalOutcome.busyMessage)
+        }
+        defer { lock.release() }
+        guard recover() else { return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": an earlier backup could not be restored") }
+
         let probe = XcodeProbe(runner: runner, preferences: paths.xcodePreferences)
         guard probe.installed() else { return RenewalOutcome(.noXcode, RenewalOutcome.noXcodeMessage) }
         guard probe.hasAccount(team: pins.team) else {
@@ -205,13 +214,6 @@ public final class ProfileRenewer {
             return RenewalOutcome(.noIdentity, RenewalOutcome.noIdentityMessage)
         }
         let identitiesBefore = Certificates.sha1Set(before.out)
-
-        do { try lock.acquire() } catch {
-            log("[ipad-refresh] another renewal is running")
-            return RenewalOutcome(.busy, RenewalOutcome.busyMessage)
-        }
-        defer { lock.release() }
-        guard recover() else { return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": an earlier backup could not be restored") }
 
         let fm = FileManager.default
         var work: URL?

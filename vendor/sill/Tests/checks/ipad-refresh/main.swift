@@ -398,6 +398,27 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
     let r3 = w3.renewer().renew(udid: udid)
     check(r3.state == .renewed && sawRestored && w3.backups().isEmpty, "a renewal restores an interrupted backup first, then moves it aside itself")
 }
+do {  // A renewal that stops early (signed out) still restores an interrupted run's backup first.
+    let w = World("recoversignedout", account: false)
+    let orig = w.xcodeProfiles.appendingPathComponent("parked.mobileprovision")
+    let data = profileData(uuid: "parked", expires: week)
+    let backup = w.userData.appendingPathComponent(ProfileRenewer.backupPrefix + "DDDDDD")
+    try! fm.createDirectory(at: backup, withIntermediateDirectories: true)
+    try! data.write(to: backup.appendingPathComponent("000-parked.mobileprovision"))
+    try! Data("\(orig.path)\t\(backup.path)/000-parked.mobileprovision\n".utf8).write(to: backup.appendingPathComponent(ProfileRenewer.manifestName))
+    let r = w.renewer().renew(udid: udid)
+    check(r.state == .signedOut && (try? Data(contentsOf: orig)) == data && w.backups().isEmpty,
+          "signed out → the interrupted backup is restored anyway: \(r.state)")
+}
+do {  // A lock directory without its pid: young, its owner may be between mkdir and the write; old, taken over.
+    let w = World("pidlock")
+    let url = w.userData.appendingPathComponent("young.lock")
+    try! fm.createDirectory(at: url, withIntermediateDirectories: true)
+    check((try? PidLock(url).acquire()) == nil, "a lock made under 5 s ago without its pid is not taken over")
+    try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-10)], ofItemAtPath: url.path)
+    check((try? PidLock(url).acquire()) != nil, "an older lock without a pid is taken over")
+    PidLock(url).release()
+}
 do {  // One renewal at a time: a live owner blocks; a dead one is taken over.
     let w = World("lock")
     let lockURL = w.userData.appendingPathComponent(ProfileRenewer.lockName)

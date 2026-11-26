@@ -114,6 +114,12 @@ public struct PidLock {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
             if owner > 0, owner != pid, Self.alive(owner) { throw Failure.busy(pid: owner) }
             if owner == pid { throw Failure.busy(pid: owner) }
+            // No pid yet: a lock made in the last 5 s may be between its owner's mkdir and its pid
+            // write, so it is not taken over.
+            if owner <= 0, let made = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+               Date().timeIntervalSince(made) < 5 {
+                throw Failure.busy(pid: 0)
+            }
             // The owner is gone (or never wrote its pid): taken over.
             try? fm.removeItem(at: url)
         }
