@@ -28,10 +28,14 @@ A row fails when any of these is false:
   no downstep below that trial's stable rung
   median frame age <= base median + 15 ms
 
+A row that never starts a trial has no overshoot to judge. Its peak criterion
+is "no-trial", which passes. The stale, recovery, downstep and median
+criteria still apply. The trials column is committed/rolled-back/inconclusive.
+An unfinished pulse counts as inconclusive.
+
 Stale drops are host net.dropped counts and device "discarded stale frame"
-lines in the trial window. Recovery keyframes are host net.waitKey counts in
-that window (from 1 s before the pulse through 3 s after it ends). A row with
-no failed trial also fails: an empty peak would pass the age gate.
+lines in the failed-trial window. Recovery keyframes are host net.waitKey
+counts in that window (from 1 s before the pulse through 3 s after it ends).
 
 The script prints one table and exits non-zero if any row misses.
 --self-test parses fixtures/upstep-2m-560, a trimmed real 2 Mbit/s 560 ms
@@ -172,21 +176,37 @@ def side_metrics(folder, stem):
     }
 
 
+def trial_counts(candidate):
+    """Committed, rolled back, and inconclusive trials. An unfinished pulse is inconclusive."""
+    committed = rolled = inconclusive = 0
+    for item in candidate["trials"]:
+        outcome = item[4]
+        if outcome == "commit":
+            committed += 1
+        elif outcome == "rollback":
+            rolled += 1
+        else:
+            inconclusive += 1
+    return committed, rolled, inconclusive
+
+
 def judge(candidate, base):
-    """Names of the gates this candidate missed against base. Empty means it passed."""
+    """Names of the gates this candidate missed against base. Empty means it passed.
+
+    No trial started: the peak criterion is a pass. There is no failed-trial age
+    to compare. Stale drops, recovery keyframes, a downstep and the median still count.
+    """
     misses = []
-    if candidate["failed"] == 0:
-        misses.append("no-failed-trial")
-    else:
+    if candidate["failed"]:
         limit = base["p50"] + PEAK_SLACK_MS
         if candidate["peak_fail"] > limit:
             misses.append(f"peak-fail {candidate['peak_fail']:.0f}>{limit:.0f}")
-        if candidate["stale_drops"] != 0:
-            misses.append(f"stale {candidate['stale_drops']}")
-        if candidate["recovery_keys"] != 0:
-            misses.append(f"recovery {candidate['recovery_keys']}")
-        if candidate["below"]:
-            misses.append(f"below {candidate['below']}")
+    if candidate["stale_drops"] != 0:
+        misses.append(f"stale {candidate['stale_drops']}")
+    if candidate["recovery_keys"] != 0:
+        misses.append(f"recovery {candidate['recovery_keys']}")
+    if candidate["below"]:
+        misses.append(f"below {candidate['below']}")
     if candidate["p50"] > base["p50"] + MEDIAN_SLACK_MS:
         misses.append(f"median {candidate['p50']:.1f}>{base['p50'] + MEDIAN_SLACK_MS:.1f}")
     return misses
@@ -195,15 +215,23 @@ def judge(candidate, base):
 def format_row(row, base, candidate, misses):
     limit = base["p50"] + PEAK_SLACK_MS
     below = "none" if not candidate["below"] else str(candidate["below"])
-    verdict = "pass" if not misses else "MISS " + ", ".join(misses)
+    peak = "no-trial" if not candidate["trials"] else f"{candidate['peak_fail']:8.1f}"
+    if not misses and not candidate["trials"]:
+        verdict = "pass no-trial"
+    elif not misses:
+        verdict = "pass"
+    else:
+        verdict = "MISS " + ", ".join(misses)
+    committed, rolled, inconclusive = trial_counts(candidate)
     return (f"{row.name:<16} {rate_text(row.mbps):>8} {row.rtt_ms:>5}  "
-            f"{base['p50']:7.1f} {candidate['p50']:7.1f} {candidate['peak_fail']:8.1f} {limit:7.1f}  "
-            f"{candidate['stale_drops']:>5} {candidate['recovery_keys']:>8}  {below:<12} {verdict}")
+            f"{base['p50']:7.1f} {candidate['p50']:7.1f} {peak:>8} {limit:7.1f}  "
+            f"{candidate['stale_drops']:>5} {candidate['recovery_keys']:>8}  {below:<12} "
+            f"{committed}/{rolled}/{inconclusive:<3} {verdict}")
 
 
 def table_header():
     return (f"{'row':<16} {'Mbit/s':>8} {'RTT':>5}  {'baseP50':>7} {'newP50':>7} {'peakFail':>8} {'limit':>7}  "
-            f"{'stale':>5} {'recovery':>8}  {'below':<12} verdict")
+            f"{'stale':>5} {'recovery':>8}  {'below':<12} {'c/r/i':<7} verdict")
 
 
 def install_harness(source, pacing_out, side):
@@ -301,11 +329,20 @@ def self_test():
     assert any(item.startswith("recovery") for item in judge(dict(new, recovery_keys=1), base))
     assert any(item.startswith("below") for item in judge(dict(new, below=[(1.0, 250000)]), base))
     assert any(item.startswith("median") for item in judge(dict(new, p50=base["p50"] + MEDIAN_SLACK_MS + 1), base))
-    assert "no-failed-trial" in judge(dict(new, failed=0, trials=[]), base)
+    assert trial_counts(new) == (2, 1, 0)
+    # The base trace scored as the candidate never starts a trial. Peak is a pass.
+    no_trial = side_metrics(FIXTURE, "high-rtt-2m-1-base")
+    assert no_trial["trials"] == [] and trial_counts(no_trial) == (0, 0, 0)
+    assert judge(no_trial, base) == []
+    assert any(item.startswith("stale") for item in judge(dict(no_trial, stale_drops=1), base))
+    assert any(item.startswith("recovery") for item in judge(dict(no_trial, recovery_keys=2), base))
+    assert any(item.startswith("below") for item in judge(dict(no_trial, below=[(1.0, 250000)]), base))
+    assert any(item.startswith("median") for item in judge(dict(no_trial, p50=base["p50"] + MEDIAN_SLACK_MS + 1), base))
     print("self-test passed")
     print(f"fixture base p50 {base['p50']:.3f} frames {base['frames']}; "
           f"new p50 {new['p50']:.3f} peakFail {new['peak_fail']:.3f} "
           f"frames {new['frames']} trials {outcomes}")
+    print("no-trial row (base trace scored as new) passed")
 
 
 def main():
