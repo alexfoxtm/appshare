@@ -1703,11 +1703,13 @@ class MainActivity : Activity() {
     }
 
     /**
-     * After a LAN dial fails, a pending network mac owns the next step when it routes, retries,
-     * or is still inside its deadline. A dial with nothing pending keeps the caller's fallback.
+     * After a LAN dial fails, a pending network mac owns the next step only when it is this
+     * dial's Mac and it routes, retries, or is still inside its deadline. A different Mac,
+     * or a dial with nothing pending, keeps the caller's fallback.
      */
-    private fun pendingNetworkOwnsDialFailure(): Boolean {
-        if (pendingNetworkMac == null) return false
+    private fun pendingNetworkOwnsDialFailure(failedMacID: String?): Boolean {
+        val pending = pendingNetworkMac ?: return false
+        if (!DiscoveryRetry.pendingOwnsFailedDial(pending.mac.macID, failedMacID)) return false
         val handled = consumePendingNetwork()
         return handled || pendingNetworkMac != null
     }
@@ -2007,7 +2009,7 @@ class MainActivity : Activity() {
                             continueSwitch()
                             return@post
                         }
-                        if (pendingNetworkOwnsDialFailure()) return@post
+                        if (pendingNetworkOwnsDialFailure(c.mac?.macID)) return@post
                         val saved = c.mac?.let(::savedMac)
                         if (!canFallBack || saved == null || !routeSaved(saved, reportUnavailable = true, retry = retry)) {
                             if (retry) scheduleReconnect() else setStatus("No path to ${c.name}.")
@@ -2056,7 +2058,7 @@ class MainActivity : Activity() {
                         setStatus(networkWords(e, c.name))
                         return@post
                     }
-                    if (pendingNetworkOwnsDialFailure()) return@post
+                    if (pendingNetworkOwnsDialFailure(c.mac?.macID)) return@post
                     if (networkFallback && e is IOException) {
                         val saved = c.mac?.let(::savedMac)
                         if (saved != null) {

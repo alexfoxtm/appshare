@@ -80,7 +80,8 @@ internal object DiscoveryRetry {
     /**
      * A running snapshot is routed as soon as the LAN dial is no longer busy. Terminal account
      * failures use [retryLanAfterNetworkFailure]. Any other state, including "starting", waits
-     * until [PENDING_NETWORK_DEADLINE_MS] and then uses the LAN backoff.
+     * until [PENDING_NETWORK_DEADLINE_MS] and then uses the LAN backoff. A first tap has no
+     * backoff, so that same deadline drops the pending entry instead of leaving it.
      */
     fun pendingNetworkDial(
         state: String,
@@ -95,6 +96,14 @@ internal object DiscoveryRetry {
         }
         if (retryLanAfterNetworkFailure(attempt, wanted, state)) return PendingNetworkDial.LAN_RETRY
         if (wanted && attempt > 0 && waitedMillis >= deadlineMillis) return PendingNetworkDial.LAN_RETRY
+        if (!retry && waitedMillis >= deadlineMillis) return PendingNetworkDial.DROP
         return PendingNetworkDial.WAIT
     }
+
+    /**
+     * A pending network dial owns a failed dial only when it is that same Mac.
+     * A different Mac keeps its status and fallback, and the pending entry stays put.
+     */
+    fun pendingOwnsFailedDial(pendingMacID: String?, failedMacID: String?): Boolean =
+        pendingMacID != null && pendingMacID == failedMacID
 }

@@ -94,6 +94,25 @@ class DiscoveryRetryTest {
         )
     }
 
+    @Test fun firstTapPendingExpiresAtTheDialTimeoutInsteadOfWaitingForever() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = false, wanted = false, attempt = 0, waitedMillis = deadline - 1),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.DROP,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = false, wanted = false, attempt = 0, waitedMillis = deadline),
+        )
+    }
+
+    @Test fun pendingNetworkOwnsOnlyTheMacThatIsWaiting() {
+        assertTrue(DiscoveryRetry.pendingOwnsFailedDial("mac-a", "mac-a"))
+        assertFalse(DiscoveryRetry.pendingOwnsFailedDial("mac-a", "mac-b"))
+        assertFalse(DiscoveryRetry.pendingOwnsFailedDial(null, "mac-b"))
+        assertFalse(DiscoveryRetry.pendingOwnsFailedDial("mac-a", null))
+    }
+
     @Test fun heldAutoConnectDoesNotResumeLan() {
         assertNull(DiscoveryRetry.planLanResume(autoHold = true, userEnded = false, goodbyeReason = null, fresh = fresh, attempt = 1))
         val proceed = DiscoveryRetry.planLanResume(
