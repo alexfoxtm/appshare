@@ -18,6 +18,9 @@ let package = Package(
         // AppShare's on-demand sign-in verifier daemon (SMAppService.daemon), embedded by scripts/build-mac-app.sh at
         // Contents/Library/HelperTools. Sources/SignInVerifierCore says what it may do.
         .executable(name: "SignInVerifierHelper", targets: ["SignInVerifierHelper"]),
+        // The iPad refresh's CLI (Settings › iPhone & iPad's evidence hook): built from the repository,
+        // never bundled into AppShare.app. scripts/stage-ipad-app.sh runs its `verify`.
+        .executable(name: "appshare-ipad-refresh", targets: ["IPadRefreshCLI"]),
         // No product for SillHostCore: the iOS project links this package and must never see it.
     ],
     targets: [
@@ -46,8 +49,13 @@ let package = Package(
         .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge"], path: "Sources/SillHost"),
         // The command-line host: flags, the run loop, the Terminal permission hint.
         .executableTarget(name: "SillHostCLI", dependencies: ["SillHostCore", "StreamProtocol"]),
+        // Installing and refreshing AppShare for iPad from this Mac with the developer certificate
+        // (Foundation, CryptoKit and Security only): the stored build, the profile renewal, signing,
+        // the install and the scheduler, shared by Settings › iPhone & iPad and its CLI.
+        .target(name: "IPadRefresh"),
+        .executableTarget(name: "IPadRefreshCLI", dependencies: ["IPadRefresh"]),
         // The menu bar app: status item, Settings and Log windows (AppKit lifecycle, SwiftUI panes).
-        .executableTarget(name: "SillMenuBar", dependencies: ["SillHostCore", "StreamProtocol", "AppShareNetwork"]),
+        .executableTarget(name: "SillMenuBar", dependencies: ["SillHostCore", "StreamProtocol", "AppShareNetwork", "IPadRefresh"]),
         // Milestone 3 spike: virtual display + window move + capture. Its VirtualDisplay.swift
         // is a symlink to the host's copy. Not shipped.
         .executableTarget(name: "CaptureProbe"),
