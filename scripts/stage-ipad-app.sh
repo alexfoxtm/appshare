@@ -6,7 +6,7 @@
 #
 # It rebuilds only when the iOS inputs change: the stamp holds a hash over the input trees at HEAD
 # (the `inputs` list below: everything Sill.xcodeproj builds from, and this script), the IPA's sha256,
-# its version and build, and the Xcode that built it. The build is made from `git archive HEAD`, so the
+# its version and build, and the Xcode and Go that built it. The build is made from `git archive HEAD`, so the
 # stamp describes exactly the bytes built; uncommitted changes are left out, and said so. The IPA is
 # replaced first and the stamp second, each by a rename, under a lock; a failed build keeps the stored
 # one.
@@ -17,7 +17,7 @@
 # Test hooks (Tests/checks/ipad-stage): APPSHARE_STAGE_BUILD=<exe>, run as `<exe> <source> <products>`,
 # stands in for network/build.sh and xcodebuild and must leave <products>/AppShare.app;
 # APPSHARE_STAGE_VERIFY=<exe>, run as `<exe> verify <ipa>`, stands in for the CLI built from the export;
-# APPSHARE_STAGE_TOOLCHAIN replaces `xcodebuild -version` in the stamp.
+# APPSHARE_STAGE_TOOLCHAIN replaces `xcodebuild -version` and APPSHARE_STAGE_GO the Go version in the stamp.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -87,6 +87,28 @@ fi
 toolchain="${APPSHARE_STAGE_TOOLCHAIN:-$(xcodebuild -version 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')}"
 [[ -n "$toolchain" ]] || die "Xcode is not installed (xcodebuild -version failed)"
 
+# network/build.sh takes the first runnable go on PATH; put a native arm64 one first, since an x86_64
+# go (/usr/local/go/bin/go here) runs under Rosetta and builds the wrong host tools.
+arm64_go() {
+    local candidate
+    while IFS= read -r candidate; do
+        [[ -x "$candidate" ]] || continue
+        if [[ "$("$candidate" env GOHOSTARCH 2>/dev/null)" == arm64 ]]; then
+            dirname "$candidate"
+            return 0
+        fi
+    done < <({ type -aP go || true; echo /opt/homebrew/bin/go; })
+    return 1
+}
+
+# The Go that builds the network framework is in the stamp beside Xcode: another Go rebuilds.
+if [[ -n "${APPSHARE_STAGE_GO:-}" ]]; then
+    go_version="$APPSHARE_STAGE_GO"
+else
+    go_dir="$(arm64_go)" || die "no arm64 Go toolchain (brew install go)"
+    go_version="$("$go_dir/go" env GOVERSION) $("$go_dir/go" env GOHOSTOS)/$("$go_dir/go" env GOHOSTARCH) ($go_dir/go)"
+fi
+
 stamp_value() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 
 mkdir -p "$out"
@@ -127,7 +149,7 @@ take_lock
 
 # Up to date: the same inputs and Xcode, and the IPA's bytes still the stamp's.
 if [[ "$force" == 0 && -f "$ipa" && -f "$stamp" ]]; then
-    if [[ "$(stamp_value inputs "$stamp")" == "$input_hash" && "$(stamp_value toolchain "$stamp")" == "$toolchain" \
+    if [[ "$(stamp_value inputs "$stamp")" == "$input_hash" && "$(stamp_value toolchain "$stamp")" == "$toolchain" && "$(stamp_value go "$stamp")" == "$go_version" \
           && "$(shasum -a 256 "$ipa" | awk '{print $1}')" == "$(stamp_value sha256 "$stamp")" ]]; then
         say "up to date: $(stamp_value version "$stamp") ($(stamp_value build "$stamp")) sha256 $(stamp_value sha256 "$stamp") inputs $input_hash"
         exit 0
@@ -147,24 +169,10 @@ products="$work/products"
 mkdir -p "$src" "$products"
 git -C "$root" archive --format=tar HEAD | tar -x -C "$src"
 
-# network/build.sh takes the first runnable go on PATH; put a native arm64 one first, since an x86_64
-# go (/usr/local/go/bin/go here) runs under Rosetta and builds the wrong host tools.
-arm64_go() {
-    local candidate
-    while IFS= read -r candidate; do
-        [[ -x "$candidate" ]] || continue
-        if [[ "$("$candidate" env GOHOSTARCH 2>/dev/null)" == arm64 ]]; then
-            dirname "$candidate"
-            return 0
-        fi
-    done < <({ type -aP go || true; echo /opt/homebrew/bin/go; })
-    return 1
-}
-
 if [[ -n "${APPSHARE_STAGE_BUILD:-}" ]]; then
     "$APPSHARE_STAGE_BUILD" "$src" "$products" >&2 || die "the build failed; the stored iPad app is kept"
 else
-    go_dir="$(arm64_go)" || die "no arm64 Go toolchain (brew install go)"
+    [[ -n "${go_dir:-}" ]] || go_dir="$(arm64_go)" || die "no arm64 Go toolchain (brew install go)"
     version="$(cat "$src/VERSION")"
     (
         export PATH="$go_dir:$PATH"
@@ -208,6 +216,7 @@ mv -f "$out/.$ipa_name.new.$$" "$ipa"
     printf 'version=%s\n' "$version"
     printf 'build=%s\n' "$build"
     printf 'toolchain=%s\n' "$toolchain"
+    printf 'go=%s\n' "$go_version"
     printf 'stored=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 } > "$out/.$stamp_name.new.$$"
 mv -f "$out/.$stamp_name.new.$$" "$stamp"

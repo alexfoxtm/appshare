@@ -1,7 +1,7 @@
 #!/bin/bash
 # scripts/stage-ipad-app.sh, run in a throwaway git repository with its test hooks (a fake build, a
 # fake verifier and a fixed toolchain line), never xcodebuild or the real ios-developer folder: the
-# first run builds; the next skips; an input commit, another toolchain or a changed IPA rebuild, and a
+# first run builds; the next skips; an input commit, another Xcode or Go or a changed IPA rebuild, and a
 # commit elsewhere does not; a failed build or verify keeps the stored IPA and stamp; the stamp's
 # sha256 is the IPA's; no temporary file or lock is left; a dead owner's lock is taken over; a missing
 # input fails. Then coverage.py: the real input list covers everything the iPad app is built from,
@@ -59,7 +59,7 @@ cat > "$t/verify" <<'V'
 printf '{"bundleId":"dev.appshare.ipad","version":"0.0.1","build":"%s","sha256":"x"}\n' "$(cat "$COUNT")"
 V
 chmod +x "$t/build" "$t/verify"
-export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check"
+export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check" APPSHARE_STAGE_GO="go check"
 stage() { "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"; }
 runs() { [ "$(cat "$COUNT" 2>/dev/null || echo 0)" = "$1" ]; }
 value() { sed -n "s/^$1=//p" "$store/AppShare.ipa.stamp"; }
@@ -73,7 +73,7 @@ check "  once" runs 1
 check "  the IPA holds Payload/AppShare.app" ipa_unzips
 check "  the stamp's sha256 is the IPA's" sha_ok
 check "  the stamp's inputs are --inputs-hash" [ "$(value inputs)" = "$("$repo/scripts/stage-ipad-app.sh" --inputs-hash)" ]
-check "  the stamp's head, version, build, toolchain" [ "$(value head)" = "$(git -C "$repo" rev-parse HEAD)" -a "$(value version)" = 0.0.1 -a "$(value build)" = 1 -a "$(value toolchain)" = "Xcode check" ]
+check "  the stamp's head, version, build, toolchain, go" [ "$(value head)" = "$(git -C "$repo" rev-parse HEAD)" -a "$(value version)" = 0.0.1 -a "$(value build)" = 1 -a "$(value toolchain)" = "Xcode check" -a "$(value go)" = "go check" ]
 check "  no temporary file or lock left" clean
 first_ipa="$(shasum -a 256 < "$store/AppShare.ipa")"
 
@@ -122,6 +122,13 @@ check "a dead owner's lock is taken over" stage
 check "  and said so" logged "taking over the lock of exited process 999999"
 check "  and released" clean
 check "  the build ran" [ "$first_ipa" != "$(shasum -a 256 < "$store/AppShare.ipa")" ]
+
+built="$(cat "$COUNT")"
+check "the same Xcode and Go skip" stage
+check "  without building" runs "$built"
+check "another Go rebuilds" env APPSHARE_STAGE_GO="go other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  once more" runs $((built + 1))
+check "  naming it in the stamp" [ "$(value go)" = "go other" ]
 
 git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
 check "a missing input fails" fails stage
