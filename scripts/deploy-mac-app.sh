@@ -43,6 +43,11 @@ if [[ -z "$app" ]]; then
 fi
 "$here/check-mac-signature.sh" "$app"
 
+# The unsigned iPad app Settings › iPhone & iPad installs, stored outside AppShare.app before the
+# installed app is replaced (a no-op when the iOS inputs did not change). A failure stops the deploy.
+"$here/stage-ipad-app.sh" ||
+    fail "Staging the iPad app failed (scripts/stage-ipad-app.sh); the installed AppShare.app was not replaced."
+
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd -P)"
 installed="$dest/AppShare.app"
