@@ -4,7 +4,11 @@ import SillHostCore
 
 /// The Settings window's tabs, in the toolbar's order.
 enum SettingsTab: String, CaseIterable {
-    case general, devices, streaming, virtualDisplay, permissions, remoteAccess
+    case general, devices, streaming, virtualDisplay, permissions, remoteAccess, iosDevices
+
+    /// The tabs this app shows: iPhone & iPad (installing AppShare for iPad with this Mac's
+    /// developer certificate) only in AppShare.
+    static var shown: [SettingsTab] { allCases.filter { $0 != .iosDevices || AppModel.isAppShare } }
 
     var title: String {
         switch self {
@@ -14,6 +18,7 @@ enum SettingsTab: String, CaseIterable {
         case .virtualDisplay: "Virtual Display"
         case .permissions: "Permissions"
         case .remoteAccess: AppModel.isAppShare ? "AppShare Network" : "Remote Access"
+        case .iosDevices: "iPhone & iPad"
         }
     }
 
@@ -25,6 +30,7 @@ enum SettingsTab: String, CaseIterable {
         case .virtualDisplay: "display"
         case .permissions: "lock.shield"
         case .remoteAccess: "globe"
+        case .iosDevices: "apps.ipad"
         }
     }
 }
@@ -249,7 +255,7 @@ final class SettingsTabController: NSTabViewController {
         self.model = model
         super.init(nibName: nil, bundle: nil)
         tabStyle = .toolbar
-        for tab in SettingsTab.allCases {
+        for tab in SettingsTab.shown {
             let host = NSHostingController(rootView: SettingsPane(tab: tab, model: model))
             host.sizingOptions = [.preferredContentSize]
             host.title = tab.title

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import IPadRefresh
 import SillHostCore
 import StreamProtocol
 
@@ -333,7 +334,7 @@ enum DebugHooks {
                 }
                 return (parts[0], delay, .height(CGFloat(h)))
             }
-            let matches = SettingsTab.allCases.filter {
+            let matches = SettingsTab.shown.filter {
                 $0.rawValue.lowercased().hasPrefix(word) || $0.title.lowercased().replacingOccurrences(of: " ", with: "").hasPrefix(word)
             }
             guard matches.count == 1, let tab = matches.first else {
@@ -409,7 +410,7 @@ enum DebugHooks {
         // The AppShare General pane does not offer upstream updates. In upstream builds, fix the
         // preview to "Not checked yet." and draw the other states separately below.
         let previewUpdates = AppModel.isAppShare ? nil : updatePaneSamples()[0].pane
-        for tab in SettingsTab.allCases where tab != .remoteAccess && tab != .devices {
+        for tab in SettingsTab.allCases where tab != .remoteAccess && tab != .devices && tab != .iosDevices {
             for (name, appearance) in appearances {
                 render(SettingsPane(tab: tab, model: model, previewUpdates: previewUpdates, previewClipboardAccess: .allowed,
                                     previewPermissions: PermissionChecklist(screenRecording: true, accessibility: true,
@@ -445,6 +446,7 @@ enum DebugHooks {
                 render(pane, appearance: appearance, to: out.appendingPathComponent("pane-devices-\(sample.name)-\(name).png"))
             }
         }
+        renderIPadRefreshPanes(appearances: appearances, to: out)
         // General while the macOS firewall blocks Sill's executable (the report's Mac), and the line alone
         // in each verdict that shows one (FirewallRule).
         for (name, appearance) in appearances {
@@ -638,6 +640,28 @@ enum DebugHooks {
         }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    /// Settings › iPhone & iPad: the live page from this Mac's read-only state (no device scan, no
+    /// action: the stored build, the profiles, Xcode's account, the identity, the schedule), and the
+    /// samples (signed out, failed with a retry time, no stored app, refreshing).
+    private static func renderIPadRefreshPanes(appearances: [(String, NSAppearance.Name)], to out: URL) {
+        let live = RefreshEngine(.live(log: { _ in })).page(devices: nil)
+        var states: [(String, PageModel, Bool)] = [("live", live, false)]
+        states += IPadRefreshPane.samples(now: previewNow).map { ($0.name, $0.page, $0.running) }
+        for (state, page, running) in states {
+            let pane = IPadRefreshPane(page: page, running: running)
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .frame(width: 520)
+                .controlSize(.large)
+                .tint(AppShareAppearance.control)
+                .background(AppShareAppearance.canvas)
+                .environment(\.colorScheme, .dark)
+            for (name, appearance) in appearances {
+                render(pane, appearance: appearance, to: out.appendingPathComponent("pane-iosDevices-\(state)-\(name).png"))
+            }
+        }
     }
 
     private static func renderAppShareStatusPanels(appearances: [(String, NSAppearance.Name)], to out: URL) {

@@ -24,6 +24,9 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var name: String
         public var type: String
         public var developerMode: Bool?
+        public init(udid: String, name: String, type: String, developerMode: Bool?) {
+            self.udid = udid; self.name = name; self.type = type; self.developerMode = developerMode
+        }
     }
 
     public struct Configured: Codable, Equatable, Sendable {
@@ -32,6 +35,9 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var type: String
         public var on: Bool
         public var auto: Bool
+        public init(udid: String, name: String, type: String, on: Bool, auto: Bool) {
+            self.udid = udid; self.name = name; self.type = type; self.on = on; self.auto = auto
+        }
     }
 
     public struct Stored: Codable, Equatable, Sendable {
@@ -42,6 +48,10 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var stored: Moment?
         public var inputs: String
         public var head: String
+        public init(version: String, build: String, sha256: String, stored: Moment?, inputs: String = "", head: String = "") {
+            self.version = version; self.build = build; self.sha256 = sha256; shortSHA = String(sha256.prefix(8))
+            self.stored = stored; self.inputs = inputs; self.head = head
+        }
     }
 
     public struct Profile: Codable, Equatable, Sendable {
@@ -49,6 +59,9 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var expiry: Moment
         /// "install receipt" or "cached Xcode profile".
         public var source: String
+        public init(uuid: String, expiry: Moment, source: String) {
+            self.uuid = uuid; self.expiry = expiry; self.source = source
+        }
     }
 
     /// One of AppShare's cached profiles (exact app ID), judged for the configured device, or for
@@ -66,17 +79,22 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var source: String
         public var profilesUntil: Moment
         public var due: Moment
+        public init(source: String, profilesUntil: Moment, due: Moment) {
+            self.source = source; self.profilesUntil = profilesUntil; self.due = due
+        }
     }
 
     public struct Identity: Codable, Equatable, Sendable {
         public var sha1: String
         public var team: String
         public var valid: Bool
+        public init(sha1: String, team: String, valid: Bool) { self.sha1 = sha1; self.team = team; self.valid = valid }
     }
 
     public struct Rules: Codable, Equatable, Sendable {
         public var renewWhenLessThanDays = IPadRefreshRules.renewBeforeDays
         public var retryAfterFailureHours = IPadRefreshRules.retryAfterHours
+        public init() {}
     }
 
     public struct Last: Codable, Equatable, Sendable {
@@ -88,6 +106,11 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var renewal: String?
         public var renewalMessage: String?
         public var installURL: String?
+        public init(ok: Bool, automatic: Bool, started: Moment, finished: Moment, message: String,
+                    renewal: String? = nil, renewalMessage: String? = nil, installURL: String? = nil) {
+            self.ok = ok; self.automatic = automatic; self.started = started; self.finished = finished; self.message = message
+            self.renewal = renewal; self.renewalMessage = renewalMessage; self.installURL = installURL
+        }
     }
 
     public var xcode: XcodeState
@@ -108,6 +131,16 @@ public struct PageModel: Codable, Equatable, Sendable {
     public var rules = Rules()
     /// Profiles an interrupted renewal moved aside, not yet restored.
     public var backupPending: Bool
+
+    public init(xcode: XcodeState, identity: Identity, devices: [Device]? = nil, configured: Configured? = nil,
+                stored: Stored? = nil, storedProblem: String? = nil, profile: Profile? = nil, armed: Armed? = nil,
+                retryNotBefore: Moment? = nil, nextAutomatic: Moment? = nil, last: Last? = nil, refreshing: Bool = false,
+                backupPending: Bool = false) {
+        self.xcode = xcode; self.identity = identity; self.devices = devices; self.configured = configured
+        self.stored = stored; self.storedProblem = storedProblem; self.profile = profile; self.armed = armed
+        self.retryNotBefore = retryNotBefore; self.nextAutomatic = nextAutomatic; self.last = last
+        self.refreshing = refreshing; self.backupPending = backupPending
+    }
 
     /// The log's line, logged whenever it changes.
     public var logLine: String {

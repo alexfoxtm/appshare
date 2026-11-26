@@ -28,6 +28,7 @@ struct SettingsPane: View {
             case .virtualDisplay: VirtualDisplayPane(model: model, settings: model.settings)
             case .permissions: PermissionsPane(model: model, preview: previewPermissions)
             case .remoteAccess: LiveRemoteAccessPane(model: model, settings: model.settings)
+            case .iosDevices: LiveIPadRefreshPane(model: model)
             }
         }
         .formStyle(.grouped)
@@ -40,11 +41,13 @@ struct SettingsPane: View {
         // Permissions and the login item change behind Sill's back, in System Settings. Re-read
         // them once a second, only while this tab is on screen, and when Sill becomes active; an
         // idle Sill with Settings closed wakes for nothing. The Devices and Remote Access panes
-        // follow the host's status, which is pushed, so they poll nothing.
+        // follow the host's status, which is pushed, so they poll nothing; iPhone & iPad scans when it
+        // opens and on request only.
         .task(id: model.visibleSettingsTab == tab) {
             // General on screen: whether the macOS firewall blocks Sill, asked again (FirewallCheck).
             if model.visibleSettingsTab == tab, tab == .general { model.coordinator?.checkFirewall() }
-            guard model.visibleSettingsTab == tab, tab != .streaming, tab != .devices, tab != .remoteAccess else { return }
+            guard model.visibleSettingsTab == tab, tab != .streaming, tab != .devices, tab != .remoteAccess,
+                  tab != .iosDevices else { return }
             while !Task.isCancelled {
                 model.permissions.refresh()
                 if tab == .permissions, !model.synthetic { model.permissions.refreshAutomation() }

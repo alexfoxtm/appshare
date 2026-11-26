@@ -120,7 +120,7 @@ public final class RefreshEngine: @unchecked Sendable {
         switch IPAInventory.stored(in: store.dir) {
         case .success(let app):
             model.stored = .init(version: app.stamp.version, build: app.stamp.build, sha256: app.stamp.sha256,
-                                 shortSHA: String(app.stamp.sha256.prefix(8)), stored: app.stamp.stored.map { .init($0, timeZone: tz) },
+                                 stored: app.stamp.stored.map { .init($0, timeZone: tz) },
                                  inputs: app.stamp.inputs, head: app.stamp.head)
         case .failure(let why):
             model.storedProblem = why.description
@@ -206,6 +206,10 @@ public final class RefreshEngine: @unchecked Sendable {
     // MARK: Attempts
 
     public static let noIPA = StoredAppError.missing.description
+    public static let busyMessage = "A refresh is already running"
+
+    /// At launch: puts back profiles an interrupted renewal moved aside (unless one is running).
+    public func recoverInterruptedRenewal() { _ = renewer().recoverIfIdle() }
 
     /// Refresh now: always renews first, then signs and installs. Exactly one attempt.
     public func refreshNow(device: String? = nil) -> AttemptResult {
@@ -236,11 +240,11 @@ public final class RefreshEngine: @unchecked Sendable {
             return result(false, "Choose this device and switch on Install and refresh AppShare from this Mac first")
         }
         lock.lock()
-        if running { lock.unlock(); return result(false, "A refresh is already running") }
+        if running { lock.unlock(); return result(false, Self.busyMessage) }
         running = true
         lock.unlock()
         defer { lock.lock(); running = false; lock.unlock() }
-        do { try store.runLock.acquire() } catch { return result(false, "A refresh is already running") }
+        do { try store.runLock.acquire() } catch { return result(false, Self.busyMessage) }
         defer { store.runLock.release() }
 
         let kind = automatic ? "automatic" : "Refresh now"

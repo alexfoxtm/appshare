@@ -15,6 +15,10 @@ final class AppModel {
     /// The screen sign-in verifier daemon: set up and disabled from Settings › General (SignInVerifierItem.swift).
     let signInVerifier = SignInVerifierItem()
     let tailscale = TailscaleHost()
+    /// Settings › iPhone & iPad and the automatic refresh (IPadRefreshController.swift): AppShare.app
+    /// itself only, never a bare or --synthetic binary.
+    let ipadRefresh = IPadRefreshController(enabled: AppModel.bundled && AppModel.isAppShare
+                                            && !CommandLine.arguments.contains("--synthetic"))
     /// The update check (GitHub's releases feed): the menu's "Sill 0.4 Is Available…" and Settings ›
     /// General's section. Started once the host has started, or could not.
     let updates: UpdateChecker
@@ -144,6 +148,7 @@ final class AppModel {
         // one line on why it takes no test hook. Nothing for Sill.app where it belongs, or the bare binary.
         if let note = AppIdentity.note(Self.launchIdentity) { print(note) }
         observePresentation()
+        ipadRefresh.start()
         // The lock notifications: the ask rule's second witness that this Mac is locked
         // (SessionLock), beside the session dictionary the CLI has alone.
         SessionLock.shared.watchNotifications()
