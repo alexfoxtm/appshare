@@ -32,7 +32,12 @@ public enum RefreshScheduler {
             return (Arming(udid: udid, source: .receipt, expiry: receipt.profileExpiry,
                            due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)
         }
-        guard let cachedExpiry else { return (nil, floor) }
+        // No usable cached profile (an expired one, say): the floor keeps the device armed, so the
+        // automatic run still comes due and renews.
+        guard let cachedExpiry else {
+            guard let floor else { return (nil, nil) }
+            return (Arming(udid: udid, source: .cached, expiry: floor, due: floor.addingTimeInterval(-IPadRefreshRules.renewBefore)), floor)
+        }
         let expiry = min(floor ?? cachedExpiry, cachedExpiry)
         return (Arming(udid: udid, source: .cached, expiry: expiry, due: expiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), expiry)
     }

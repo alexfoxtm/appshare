@@ -490,6 +490,10 @@ let later = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: expir
 check(later.arming?.expiry == expiry && later.floor == expiry, "a renewed but not installed profile never moves the due time later")
 let earlier = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: expiry.addingTimeInterval(-day), floor: expiry)
 check(earlier.arming?.expiry == expiry.addingTimeInterval(-day), "an earlier cached expiry lowers the floor")
+let floorOnly = RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: nil, floor: expiry)
+check(floorOnly.arming?.source == .cached && floorOnly.arming?.expiry == expiry && floorOnly.arming?.due == expiry.addingTimeInterval(-3 * day)
+      && floorOnly.floor == expiry, "no usable cached profile (expired): the floor keeps the device armed")
+check(RefreshScheduler.arm(settings: on, receipt: nil, cachedExpiry: nil, floor: nil) == (nil, nil), "nothing cached and no floor: not armed")
 var off = on; off.on = false
 check(RefreshScheduler.arm(settings: off, receipt: nil, cachedExpiry: expiry, floor: expiry).arming == nil
       && RefreshScheduler.arm(settings: off, receipt: nil, cachedExpiry: expiry, floor: expiry).floor == nil, "switched off: nothing armed, floor dropped")

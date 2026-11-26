@@ -36,6 +36,7 @@ M = [
     (S("Engine.swift"), "no receipt saved", "        try store.save(receipt)\n", ""),
     (S("Engine.swift"), "the device checked only after renewing", "do { listed = try control.target(udid, type: type) } catch { throw Stop(message: \"\\(error)\") }",
      "listed = PairedDevice(udid: udid, identifier: \"\", name: \"\", type: type, developerMode: true)"),
+    (S("Scheduler.swift"), "an expired cache disarms", "guard let floor else { return (nil, nil) }", "guard let floor, false else { return (nil, nil) }"),
     (S("Scheduler.swift"), "receipt due is the expiry", "due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)", "due: receipt.profileExpiry), nil)"),
 ]
 caught = 0
