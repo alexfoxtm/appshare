@@ -202,8 +202,9 @@ struct ViewerCredit {
         indivisibleKeyframe.map { now - $0.progressAt <= Self.staleAfter } ?? false
     }
 
-    func staleVideo(now: TimeInterval) -> Bool {
-        guard let oldest = video.oldest, now - oldest > Self.staleAfter else { return false }
+    /// `allowance`: extra age an upward trial's own bounded queue may add (`AwayVideoQuality.trialDrainAllowance`).
+    func staleVideo(now: TimeInterval, allowance: TimeInterval = 0) -> Bool {
+        guard let oldest = video.oldest, now - oldest > Self.staleAfter + allowance else { return false }
         return !advancingKeyframe(now: now)
     }
 

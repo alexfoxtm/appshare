@@ -171,7 +171,8 @@ final class HEVCEncoder {
         // Keyframes are requested on demand (new client, dropped delta, source switch); this is
         // only a safety interval. Longer intervals cut the periodic IDR hitch; 4 s is the value
         // every working stream so far has used.
-        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, (fps * 4) as CFNumber)
+        // The away ladder's trials time their pulses around this cadence (AwayVideoQuality.keyframeInterval).
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, AwayVideoQuality.keyframeIntervalFrames(fps: fps) as CFNumber)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate / 8, 1] as CFArray)
