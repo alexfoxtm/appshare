@@ -56,7 +56,7 @@ MUTANTS = [
     ("LJ45 A1 the keyframes' rate taken whole", "Int(Double($0) * Self.estimateShare)", "$0"),
     ("LJ46 A1 the latest keyframe, not the slower", ".map(\\.rate).min()", ".map(\\.rate).last"),
     ("LJ47 A1 no stale allowance for a trial's drain", "probe != nil || uptime < cooldownUntil ? Self.excessBudget : 0", "probe != nil ? Self.excessBudget : 0"),
-    ("LJ48 A3 accepted at the next rung itself", "if carried >= Self.acceptMargin * Double(trial.next.bitrate) {", "if carried >= Double(trial.next.bitrate) {"),
+    ("LJ48 A3 accepted at the next rung itself", "if least >= Self.acceptMargin * Double(trial.next.bitrate) {", "if least >= Double(trial.next.bitrate) {"),
     ("LJ49 A3 no congestion from the carried rate", "} else if carried < Self.keptUp * offer {", "} else if carried < 0.5 * offer {"),
     ("LJ50 a raised trial not re-armed", "            target = trial.stable\n            armedFloor = trial.floor\n            clean = upwardWait\n        case .inconclusive:", "            target = trial.stable\n        case .inconclusive:"),
     ("LJ51 A4 a collapse waits for the verdict", "                  carried < trial.stable.bitrate / 3 else { return nil }", "                  carried < 0 else { return nil }"),
