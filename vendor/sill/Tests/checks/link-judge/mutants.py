@@ -67,6 +67,13 @@ MUTANTS = [
     ("LJ56 A1 the budget checked after the frame that passes it", "if excess + Double(bytes) * 8 > Double(trial.known) * Self.excessBudget {", "if excess > Double(trial.known) * Self.excessBudget {"),
     ("LJ57 a trial past the 575 ms floor", "guard rttFloor <= Self.longestTrialFloor else { return nil }", "guard rttFloor <= 1 else { return nil }"),
     ("LJ58 the clean seconds restarted past the 575 ms floor", "guard rttFloor <= Self.longestTrialFloor else { return nil }", "guard rttFloor <= Self.longestTrialFloor else { clean = 0; return nil }"),
+    # Jitter's false promotion (high-rtt-5m-jit60, seed 1): a promotion reads the growth with the spread.
+    ("LJ59 a promotion on the reading without the spread", "let least = offer * before / (before + max(0, growth.delay) + trial.spread)", "let least = offer * before / (before + max(0, growth.delay))"),
+    ("LJ60 the spread at half", "let least = offer * before / (before + max(0, growth.delay) + trial.spread)", "let least = offer * before / (before + max(0, growth.delay) + trial.spread / 2)"),
+    ("LJ61 the spread from the least delay", "return (baseline, max(0, all[(all.count - 1) / 2] - baseline))", "return (baseline, max(0, all[0] - baseline))"),
+    ("LJ62 an open verdict judged as before", "} else if carried >= Self.acceptMargin * Double(trial.next.bitrate) {\n            // Only the reading", "} else if carried < 0 {\n            // Only the reading"),
+    ("LJ63 an open trial not repeated", "let again = !reopened", "let again = false"),
+    ("LJ64 an open trial repeated every time", "let again = !reopened", "let again = true"),
 ]
 caught = 0
 for name, old, new in MUTANTS:

@@ -729,6 +729,48 @@ eq(jitterClimbs, 60, "under ±60 ms jitter a 20 Mbit/s link reaches the ceiling 
 eq(falseFails, 0, "under ±60 ms jitter a link that carries the pulse is promoted by 12 s (200 seeds)")
 eq(falsePasses, 0, "under ±60 ms jitter a link at the next rung is never promoted (200 seeds)")
 
+// Jitter moves the one delay the verdict reads by about the spread before the pulse (high-rtt-5m-jit60,
+// seed 1, 2026-11-25: after a raised trial a 7 Mbit/s pulse on a 5 Mbit/s link read 5.25 and committed the
+// 5 Mbit/s rung, whose queue stood for 82 s). A promotion needs the reading with the spread added, so a
+// link at the next rung is never promoted to it, from any rung. Before, 17, 10 and 5 of these 1,000 seeds
+// were, and these five were at 5 Mbit/s.
+for seed in [34, 159, 205, 211, 234] as [UInt64] {
+    var atNext = LongPath(link: 5_000_000, jitter: 0.06, seed: seed)
+    atNext.run(until: 125)
+    eq(atNext.stableRungs.last, 2_500_000, "±60 ms jitter, seed \(seed): a 5 Mbit/s link keeps the 2.5 Mbit/s rung")
+}
+for link in [1_250_000.0, 2_500_000, 5_000_000] {
+    var promoted = 0
+    for seed in 1...1000 as ClosedRange<UInt64> {
+        var atNext = LongPath(link: link, jitter: 0.06, seed: seed)
+        atNext.run(until: 125)
+        if atNext.stableRungs.contains(where: { Double($0) >= link }) { promoted += 1 }
+    }
+    eq(promoted, 0, "under ±60 ms jitter a \(link / 1e6) Mbit/s link is never promoted to a rung at its rate (1,000 seeds)")
+}
+// A verdict only the reading without the spread passes is open: its trial is repeated at once, never twice
+// in a row (10 Mbit/s, the 9 Mbit/s rung within its reach).
+var reopenedAtOnce = 0, twiceInARow = 0
+for seed in 1...300 as ClosedRange<UInt64> {
+    var near = LongPath(link: 10_000_000, jitter: 0.06, seed: seed)
+    near.run(until: 125)
+    let verdicts = near.steps.filter { $0.step.result != nil }
+    for (i, v) in verdicts.enumerated() where v.step.result == .inconclusive {
+        guard let again = near.trialStarts.first(where: { $0 > v.t }), again - v.t < 1.5 else { continue }
+        reopenedAtOnce += 1
+        guard i + 1 < verdicts.count, verdicts[i + 1].step.result == .inconclusive,
+              let third = near.trialStarts.first(where: { $0 > verdicts[i + 1].t }) else { continue }
+        if third - verdicts[i + 1].t < 1.5 { twiceInARow += 1 }
+    }
+}
+check(reopenedAtOnce > 50, "an open verdict's trial is repeated at once: \(reopenedAtOnce) times in 300 seeds")
+eq(twiceInARow, 0, "but never twice in a row")
+// Without jitter the spread is nothing: the verdict reads as before.
+var steady = LongPath(link: 5_000_000)
+steady.run(until: 125)
+eq(steady.stableRungs, [250_000, 650_000, 1_250_000, 2_500_000], "a steady 5 Mbit/s link climbs to 2.5 Mbit/s and holds it")
+check(!steady.results.contains(.inconclusive), "and no trial on it is left open: \(steady.results)")
+
 // Past a 575 ms floor (ViewerCredit's 0.6 s feedback cap) there is no trial and no increase: the base rule.
 for oneWay in [0.35, 0.4] {
     var far = LongPath(link: 20_000_000, oneWay: oneWay)
