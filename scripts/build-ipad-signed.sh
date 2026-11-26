@@ -1,7 +1,8 @@
 #!/bin/bash
 # Signed Release build of the iPad app (dev.appshare.ipad).
 # A free Personal Team profile lasts 7 days. --fresh-profile parks the cached
-# profiles for this app so Xcode issues a new one. This script never installs.
+# profiles for this app so Xcode issues a new one. A successful build deletes
+# those parked profiles. A failed build restores them. This script never installs.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,6 +29,9 @@ restore_needed=0
 match_paths=()
 match_uuids=()
 match_expires=()
+# manifest.tsv lines are "<original path>\t<parked path>". A kill -9 skips the trap.
+# shellcheck disable=SC2016 # copied later by a person; this shell must not expand it
+restore_command='while IFS=$'"'"'\t'"'"' read -r src dest; do mkdir -p "$(dirname "$src")" && mv -f "$dest" "$src"; done < <backup>/manifest.tsv'
 
 usage() {
     printf 'Usage: %s [--fresh-profile] [--dry-run]\n' "$0" >&2
@@ -35,7 +39,18 @@ usage() {
     printf 'DEVELOPMENT_TEAM defaults to %s (APPSHARE_IOS_TEAM overrides it).\n' "$mac_team" >&2
     printf 'APPSHARE_IPAD_UDID, when set, must be listed in ProvisionedDevices.\n' >&2
     printf -- '--fresh-profile parks profiles whose application-identifier is exactly %s.\n' "$expected_id" >&2
+    printf 'A successful fresh-profile build deletes those parked profiles. On failure it restores them.\n' >&2
+    printf 'If the process is killed, restore them with: %s\n' "$restore_command" >&2
     printf -- '--dry-run lists those profiles and the xcodebuild command, then exits.\n' >&2
+}
+
+# Printed once profiles are parked. stderr stays unbuffered if the process is killed.
+announce_backup() {
+    local manifest="$1" quoted
+    printf -v quoted '%q' "$manifest"
+    printf 'backup-directory: %s\n' "$(dirname "$manifest")" >&2
+    # shellcheck disable=SC2016 # copied later by a person; this shell must not expand it
+    printf 'restore-command: while IFS=$'"'"'\t'"'"' read -r src dest; do mkdir -p "$(dirname "$src")" && mv -f "$dest" "$src"; done < %s\n' "$quoted" >&2
 }
 
 die() {
@@ -234,6 +249,7 @@ if [[ "$dry" == 1 ]]; then
                 printf 'would-move: UUID=%s application-identifier=%s ExpirationDate=%s\n' \
                     "${match_uuids[$i]}" "$expected_id" "${match_expires[$i]}"
             done
+            printf 'backup: %s\n' "$restore_command"
         fi
     else
         printf 'would-move: none\n'
@@ -261,6 +277,7 @@ if [[ "$fresh" == 1 && ${#match_paths[@]} -gt 0 ]]; then
         restore_needed=1
         mv "$src" "$dest"
     done
+    announce_backup "$backup/manifest.tsv"
 fi
 
 if ! "${xcode_cmd[@]}" >"$xcode_log" 2>&1; then

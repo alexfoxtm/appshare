@@ -71,7 +71,15 @@ Renew the signed iPad build once a week. The free Personal Team profile for `dev
 APPSHARE_IPAD_UDID=<UDID> ./scripts/build-ipad-signed.sh --fresh-profile
 ```
 
-The script runs `network/build.sh apple`, parks only the cached profiles for this app, and builds Release for `generic/platform=iOS` with automatic signing. `APPSHARE_IOS_TEAM` overrides the team (the default is `5H4D7574Z4`). Install is a separate step. If the first attempt reports CoreDeviceError 4000, run the same install command once more:
+The script runs `network/build.sh apple`, parks only the cached profiles for this app, and builds Release for `generic/platform=iOS` with automatic signing. After a successful fresh-profile build, the parked old profile is deleted. On failure it is restored. `APPSHARE_IOS_TEAM` overrides the team (the default is `5H4D7574Z4`).
+
+A kill -9 leaves the parked profiles in the backup directory the script prints. `manifest.tsv` there has the original path, a tab, and the parked path. Put them back with:
+
+```sh
+while IFS=$'\t' read -r src dest; do mkdir -p "$(dirname "$src")" && mv -f "$dest" "$src"; done < <backup>/manifest.tsv
+```
+
+Install is a separate step. If the first attempt reports CoreDeviceError 4000, run the same install command once more:
 
 ```sh
 xcrun devicectl device install app --device <UDID> <app>
