@@ -1,4 +1,4 @@
-# iPad keyboard transition
+# `keyboard-transition`
 
 **Compiles:** the iPad client's `StreamFit.swift` and `StreamZoom.swift` with the timeline in `main.swift`.
 
