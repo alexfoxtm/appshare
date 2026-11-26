@@ -51,6 +51,74 @@ enum StreamFit {
         return CGSize(width: shown.width.rounded(.down), height: height.rounded(.down))
     }
 
+    struct Pane: Equatable {
+        let size: CGSize
+        let inset: CGFloat
+
+        var visibleBounds: CGRect { CGRect(origin: .zero, size: StreamFit.visible(pane: size, inset: inset)) }
+        var requestedFit: CGSize { StreamFit.fitSize(pane: size, inset: inset) }
+    }
+
+    /// The old capture spans the full pane while the Mac fits its window to a docked keyboard change.
+    /// The deadline belongs to the geometry change, so repeated old frames cannot extend it.
+    struct Transition {
+        static let timeout: Double = 1
+        private(set) var pane: Pane?
+        private(set) var deadline: Double?
+        private var frameAtChange: CGSize?
+
+        var acceptsNewPointer: Bool { deadline == nil }
+
+        /// True when a rect change should follow the keyboard timing, including the first late frame
+        /// after a timeout. A zero size (no picture) never acknowledges a resize.
+        @discardableResult
+        mutating func update(pane: Pane, frame: CGSize, now: Double) -> Bool {
+            if self.pane != pane {
+                let previous = self.pane
+                self.pane = pane
+                deadline = nil
+                frameAtChange = nil
+                guard let previous, previous.inset > 0 || pane.inset > 0 else { return false }
+                if frame.width > 0, frame.height > 0, !Self.matchesFit(frame, pane.requestedFit) {
+                    frameAtChange = frame
+                    deadline = now + Self.timeout
+                }
+                return true
+            }
+            let wasAwaiting = deadline != nil
+            let newFrame = frameAtChange.map { frame.width > 0 && frame.height > 0 && frame != $0 } ?? false
+            if newFrame { frameAtChange = nil }
+            if newFrame || deadline.map({ now >= $0 }) == true {
+                self.deadline = nil
+            }
+            return wasAwaiting || newFrame
+        }
+
+        func rect(frame: CGSize) -> CGRect {
+            guard let pane else { return .zero }
+            if deadline != nil {
+                let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
+                return CGRect(x: full.minX, y: 0, width: full.width, height: full.height)
+            }
+            return StreamFit.videoRect(in: pane.visibleBounds, videoSize: frame)
+        }
+
+        /// The frames are in pixels, the request is in points. Compare their shape with one pixel of
+        /// rounding per axis (the encoder uses even dimensions).
+        private static func matchesFit(_ frame: CGSize, _ fit: CGSize) -> Bool {
+            guard fit.width > 0, fit.height > 0 else { return false }
+            let expectedHeight = frame.width * fit.height / fit.width
+            return abs(frame.height - expectedHeight) <= 1 + fit.height / fit.width
+        }
+    }
+
+    /// When the frame changes shape, animate its new aspect ratio from the old displayed width and
+    /// top centre. Height can change with the new frame without stretching or moving its top edge.
+    static func animationStart(from previous: CGRect, to next: CGRect) -> CGRect {
+        CGRect(x: previous.minX, y: previous.minY, width: previous.width,
+               height: previous.width * next.height / next.width)
+    }
+
     /// Where `resizeAspect` draws a `videoSize` frame inside `bounds`: the whole frame, as large as fits,
     /// centred. `.zero` while the video size is unknown, so callers can tell "no video" from "top left".
     static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
@@ -67,7 +135,10 @@ enum StreamFit {
     /// to its edge when `clamped` (a drag goes on past the edge), else nil (a tap there is no click).
     /// nil with no video.
     static func fraction(of point: CGPoint, in bounds: CGRect, videoSize: CGSize, clamped: Bool) -> CGPoint? {
-        let rect = videoRect(in: bounds, videoSize: videoSize)
+        fraction(of: point, inVideoRect: videoRect(in: bounds, videoSize: videoSize), clamped: clamped)
+    }
+
+    static func fraction(of point: CGPoint, inVideoRect rect: CGRect, clamped: Bool) -> CGPoint? {
         guard rect.width > 0, rect.height > 0 else { return nil }
         let x = (point.x - rect.minX) / rect.width
         let y = (point.y - rect.minY) / rect.height
