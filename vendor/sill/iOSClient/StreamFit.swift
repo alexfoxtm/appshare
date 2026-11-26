@@ -7,7 +7,7 @@ import CoreGraphics
 /// fraction of the frame. HEVCDisplayView draws and places the pointer sprite with `videoRect`, the input
 /// view maps every touch with `fraction`, and StreamScreen measures the pane with `keyboardInset` and
 /// sends `fitSize`, so drawing, mapping and the Mac's fit cannot disagree. Pure: CoreGraphics only, checked
-/// by Tests/checks/keyboard-fit.
+/// by Tests/checks/keyboard-fit and keyboard-transition.
 enum StreamFit {
     /// The bar of terminal keys (ScopedTerminalKeyBar) that sits on the keyboard while iTerm2 takes keys.
     static let terminalKeyBar: CGFloat = 46
@@ -37,7 +37,7 @@ enum StreamFit {
         return max(0, min(pane.height - 1, pane.maxY - keyboard.minY + bar))
     }
 
-    /// The pane left above the keyboard: where the picture is drawn.
+    /// The pane left above the keyboard: where the settled picture is drawn.
     static func visible(pane: CGSize, inset: CGFloat) -> CGSize {
         CGSize(width: pane.width, height: max(0, pane.height - max(0, inset)))
     }

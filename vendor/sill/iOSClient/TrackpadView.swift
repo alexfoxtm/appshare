@@ -271,7 +271,10 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // The two click recognizers were exclusive before they gained a delegate for the refit gate.
+        !(gestureRecognizer is UITapGestureRecognizer && other is UITapGestureRecognizer)
+    }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer is UITapGestureRecognizer || (gestureRecognizer is UILongPressGestureRecognizer && gestureRecognizer !== tracker) {
