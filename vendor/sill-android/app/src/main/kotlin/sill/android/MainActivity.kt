@@ -1178,6 +1178,7 @@ class MainActivity : Activity() {
         tryRedeem()
         if (inForeground && !stopped) {
             // A dial still in flight keeps the pending network mac until it fails or this deadline.
+            refreshPendingSignIn()
             if (session == null && !busy) consumePendingNetwork()
             resumeEmbeddedIfReady()
             considerAuto()
@@ -1575,7 +1576,7 @@ class MainActivity : Activity() {
         if (!inForeground || stopped || busy || session != null) return
         val saved = savedMac(mac) ?: return
         clearOffer()
-        clearPendingNetwork()
+        if (DiscoveryRetry.pairedTapSupersedesPending()) clearPendingNetwork()
         cancelReconnect()
         reconnectAttempt = 0
         waitingFor = null
@@ -1653,12 +1654,56 @@ class MainActivity : Activity() {
         cancelPendingNetworkDeadline()
         pendingNetworkMac = PendingNetworkMac(mac, retry, SystemClock.uptimeMillis())
         setStatus("Starting AppShare Network…")
+        schedulePendingDeadline()
+    }
+
+    private fun schedulePendingDeadline() {
+        cancelPendingNetworkDeadline()
         val deadline = Runnable {
             pendingNetworkDeadline = null
             consumePendingNetwork(deadlineReached = true)
+            // Sign-in leaves the entry in place and this tick has spent the timer. Restart it
+            // here as well as on the next snapshot, so "starting" is not already expired.
+            if (pendingNetworkMac != null) refreshPendingSignIn()
         }
         pendingNetworkDeadline = deadline
         main.postDelayed(deadline, DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS)
+    }
+
+    private fun restartPendingClock() {
+        val pending = pendingNetworkMac ?: return
+        pendingNetworkMac = pending.copy(sinceUptime = SystemClock.uptimeMillis())
+        schedulePendingDeadline()
+    }
+
+    /**
+     * A sign-in snapshot restarts the pending dial's clock and shows [AccountSnapshot.banner].
+     * login-unfinished drops the dial. The banner is the one the account snapshot already uses.
+     */
+    private fun refreshPendingSignIn() {
+        if (pendingNetworkMac == null) return
+        when (DiscoveryRetry.pendingSignIn(netSnap.state, netSnap.failure, loginCancelled)) {
+            DiscoveryRetry.PendingSignIn.ABANDON -> {
+                clearPendingNetwork()
+                if (session == null && !busy) setStatus(netSnap.banner(loginCancelled))
+            }
+            DiscoveryRetry.PendingSignIn.HOLD -> {
+                if (session != null || busy) return
+                val pending = pendingNetworkMac ?: return
+                val wanted = pending.retry && wantsLanFallbackRetry(pending.mac)
+                val decision = DiscoveryRetry.pendingNetworkDial(
+                    netSnap.state, pending.retry, wanted, reconnectAttempt, waitedMillis = 0,
+                )
+                if (decision != DiscoveryRetry.PendingNetworkDial.WAIT) return
+                restartPendingClock()
+                setStatus(netSnap.banner(loginCancelled))
+            }
+            DiscoveryRetry.PendingSignIn.NONE -> {
+                if (session == null && !busy && pendingNetworkMac != null && netSnap.state == "starting") {
+                    setStatus(netSnap.banner(loginCancelled))
+                }
+            }
+        }
     }
 
     private fun cancelPendingNetworkDeadline() {

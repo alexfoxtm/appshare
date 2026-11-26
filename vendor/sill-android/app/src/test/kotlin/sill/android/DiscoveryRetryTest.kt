@@ -85,7 +85,7 @@ class DiscoveryRetryTest {
             DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 2, waitedMillis = deadline),
         )
         assertEquals(
-            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
             DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = false, attempt = 2, waitedMillis = deadline),
         )
         assertEquals(
@@ -121,6 +121,93 @@ class DiscoveryRetryTest {
             DiscoveryRetry.pendingNetworkDial(
                 "running", retry = false, wanted = false, attempt = 0, waitedMillis = deadline + 60_000,
             ),
+        )
+    }
+
+    @Test fun needsLoginThenStartingThenRunningRoutes() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        val held = listOf(
+            DiscoveryRetry.AccountBeat("needsLogin", deadline),
+            DiscoveryRetry.AccountBeat("starting", deadline + 1_000),
+            DiscoveryRetry.AccountBeat("running", deadline + 2_000),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.ROUTE,
+            DiscoveryRetry.pendingDialAfter(held, retry = false, wanted = false, attempt = 0),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.ROUTE,
+            DiscoveryRetry.pendingDialAfter(
+                listOf(
+                    DiscoveryRetry.AccountBeat("needsApproval", deadline),
+                    DiscoveryRetry.AccountBeat("starting", deadline + 1_000),
+                    DiscoveryRetry.AccountBeat("running", deadline + 2_000),
+                ),
+                retry = false, wanted = false, attempt = 0,
+            ),
+        )
+        // The restarted window still gives up when starting never reaches running.
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingDialAfter(
+                listOf(
+                    DiscoveryRetry.AccountBeat("needsLogin", deadline),
+                    DiscoveryRetry.AccountBeat("starting", deadline + 1_000),
+                    DiscoveryRetry.AccountBeat("starting", deadline + 1_000 + deadline),
+                ),
+                retry = false, wanted = false, attempt = 0,
+            ),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingDialAfter(
+                listOf(DiscoveryRetry.AccountBeat("starting", deadline)),
+                retry = false, wanted = false, attempt = 0,
+            ),
+        )
+    }
+
+    @Test fun signInHoldUsesTheAccountBannerAndAnUnfinishedSignInDrops() {
+        val signingIn = AccountSnapshot("needsLogin", null, null, null, emptyList(), null, false)
+        val banner = signingIn.banner(loginCancelled = false)
+        assertEquals("Sign in to AppShare Network.", banner)
+        assertEquals(DiscoveryRetry.PendingSignIn.HOLD, DiscoveryRetry.pendingSignIn("needsLogin", null, false))
+        assertEquals(DiscoveryRetry.PendingSignIn.HOLD, DiscoveryRetry.pendingSignIn("needsApproval", null, false))
+        val approval = AccountSnapshot("needsApproval", null, null, null, emptyList(), null, false)
+        assertEquals("Approve this phone in Tailscale, then return here.", approval.banner())
+        val abandoned = AccountSnapshot("needsLogin", null, null, null, emptyList(), "login-unfinished", false)
+        assertEquals("Sign-in wasn't finished. Try again.", abandoned.banner(loginCancelled = true))
+        assertEquals(
+            DiscoveryRetry.PendingSignIn.ABANDON,
+            DiscoveryRetry.pendingSignIn("needsLogin", "login-unfinished", false),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingSignIn.ABANDON,
+            DiscoveryRetry.pendingSignIn("stopped", "login-unfinished", true),
+        )
+        assertEquals(DiscoveryRetry.PendingSignIn.NONE, DiscoveryRetry.pendingSignIn("starting", null, false))
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.DROP,
+            DiscoveryRetry.pendingDialAfter(
+                listOf(DiscoveryRetry.AccountBeat("needsLogin", 1_000, failure = "login-unfinished")),
+                retry = false, wanted = false, attempt = 0,
+            ),
+        )
+    }
+
+    @Test fun unwantedRetryPastTheDeadlineExpiresUnlessSignInIsStillOpen() {
+        val deadline = DiscoveryRetry.PENDING_NETWORK_DEADLINE_MS
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.EXPIRED,
+            DiscoveryRetry.pendingNetworkDial("error", retry = true, wanted = false, attempt = 2, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.WAIT,
+            DiscoveryRetry.pendingNetworkDial("needsLogin", retry = true, wanted = false, attempt = 2, waitedMillis = deadline),
+        )
+        assertEquals(
+            DiscoveryRetry.PendingNetworkDial.LAN_RETRY,
+            DiscoveryRetry.pendingNetworkDial("starting", retry = true, wanted = true, attempt = 2, waitedMillis = deadline),
         )
     }
 
@@ -169,6 +256,7 @@ class DiscoveryRetryTest {
     @Test fun userTapSupersedesAPendingEntryAndARetryKeepsIt() {
         assertTrue(DiscoveryRetry.explicitSessionSupersedesPending(retry = false))
         assertFalse(DiscoveryRetry.explicitSessionSupersedesPending(retry = true))
+        assertTrue(DiscoveryRetry.pairedTapSupersedesPending())
     }
 
     @Test fun pendingNetworkOwnsOnlyTheMacThatIsWaiting() {

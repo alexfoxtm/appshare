@@ -84,9 +84,10 @@ internal object DiscoveryRetry {
      * A running snapshot is routed as soon as the LAN dial is no longer busy. Terminal account
      * failures use [retryLanAfterNetworkFailure]. Any other state waits until
      * [PENDING_NETWORK_DEADLINE_MS]. A wanted retry with an attempt then uses the LAN backoff.
-     * A first tap, or a retry whose attempt was cleared, expires instead, unless the account
-     * state is a sign-in the user is still completing. [deadlineReached] covers a timer tick
-     * whose measured wait is a millisecond short of the deadline.
+     * Every other entry past that deadline expires, unless the account state is a sign-in the
+     * user is still completing. A sign-in snapshot restarts the clock, so the following
+     * "starting" gets its own window. [deadlineReached] covers a timer tick whose measured
+     * wait is a millisecond short of the deadline.
      */
     fun pendingNetworkDial(
         state: String,
@@ -103,17 +104,65 @@ internal object DiscoveryRetry {
         }
         if (retryLanAfterNetworkFailure(attempt, wanted, state)) return PendingNetworkDial.LAN_RETRY
         if (wanted && attempt > 0 && waited >= deadlineMillis) return PendingNetworkDial.LAN_RETRY
-        if (waited >= deadlineMillis && !signInInProgress(state) && (!retry || attempt == 0)) {
-            return PendingNetworkDial.EXPIRED
-        }
+        if (waited >= deadlineMillis && !signInInProgress(state)) return PendingNetworkDial.EXPIRED
         return PendingNetworkDial.WAIT
     }
 
+    enum class PendingSignIn { HOLD, ABANDON, NONE }
+
+    /**
+     * needsLogin and needsApproval hold the pending dial and restart its clock. The status for
+     * that hold is the account banner. login-unfinished drops the dial instead.
+     */
+    fun pendingSignIn(state: String, failure: String?, loginCancelled: Boolean): PendingSignIn = when {
+        loginCancelled || failure == "login-unfinished" -> PendingSignIn.ABANDON
+        state == "needsLogin" || state == "needsApproval" -> PendingSignIn.HOLD
+        else -> PendingSignIn.NONE
+    }
+
     /** needsLogin and needsApproval still route when the network later reaches "running". */
-    private fun signInInProgress(state: String) = state == "needsLogin" || state == "needsApproval"
+    private fun signInInProgress(state: String) =
+        pendingSignIn(state, failure = null, loginCancelled = false) == PendingSignIn.HOLD
+
+    /**
+     * One account poll while a dial is pending. [atMillis] is the time since the tap.
+     * A sign-in beat restarts the clock at [atMillis].
+     */
+    data class AccountBeat(val state: String, val atMillis: Long, val failure: String? = null)
+
+    /**
+     * Walks account snapshots from the tap. A sign-in beat restarts the clock, so a later
+     * "starting" is timed from that beat. An unfinished sign-in drops the dial.
+     */
+    fun pendingDialAfter(
+        beats: List<AccountBeat>,
+        retry: Boolean,
+        wanted: Boolean,
+        attempt: Int,
+        deadlineMillis: Long = PENDING_NETWORK_DEADLINE_MS,
+    ): PendingNetworkDial {
+        var since = 0L
+        var decision = PendingNetworkDial.WAIT
+        for (beat in beats) {
+            if (pendingSignIn(beat.state, beat.failure, loginCancelled = false) == PendingSignIn.ABANDON) {
+                return PendingNetworkDial.DROP
+            }
+            if (signInInProgress(beat.state)) since = beat.atMillis
+            decision = pendingNetworkDial(
+                beat.state, retry, wanted, attempt,
+                waitedMillis = beat.atMillis - since,
+                deadlineMillis = deadlineMillis,
+            )
+            if (decision != PendingNetworkDial.WAIT) return decision
+        }
+        return decision
+    }
 
     /** An explicit session replaces any pending network dial. A retry keeps the one it armed. */
     fun explicitSessionSupersedesPending(retry: Boolean) = !retry
+
+    /** Tapping a paired Mac replaces any pending network dial before the attempt is cleared. */
+    fun pairedTapSupersedesPending() = true
 
     /**
      * A pending network dial owns a failed dial only when it is that same Mac.
