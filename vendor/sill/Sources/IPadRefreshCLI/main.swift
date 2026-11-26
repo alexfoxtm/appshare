@@ -129,7 +129,7 @@ case "configure":
     } catch {
         fail("\(error)", code: 1)
     }
-    if let armed = engine.arming().arming { log(RefreshScheduler.armedLine(armed)) }
+    if engine.env.store.settings().auto, let armed = engine.arming().arming { log(RefreshScheduler.armedLine(armed)) }
     print(engine.page().json())
 
 case "refresh-now":
