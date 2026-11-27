@@ -252,6 +252,20 @@ class MicProtocolTest {
         assertEquals(MicCaptureMode.OFF, pause.capture)
         assertEquals(MicFormat.PAUSE_BUSY, (MicMessage.parse(pause.messages.single().payload) as MicMessage.Format).format.pause)
         assertTrue(busy.pushPcm(listOf(pcm()), now, true).isEmpty())
+
+        busy.setMicrophoneBusy(false)
+        val resumed = busy.evaluate(now)
+        assertEquals(MicCaptureMode.PCM, resumed.capture)
+        assertEquals(MicCodec.PCM_S16LE, (MicMessage.parse(resumed.messages.single().payload) as MicMessage.Format).format.codec)
+
+        busy.setMicrophoneBusy(true)
+        assertEquals(MicFormat.PAUSE_BUSY, (MicMessage.parse(busy.evaluate(now).messages.single().payload) as MicMessage.Format).format.pause)
+        busy.setConsent(false)
+        assertEquals(listOf(3), types(busy.evaluate(now)))
+        busy.setMicrophoneBusy(false)
+        val afterRevoke = busy.evaluate(now)
+        assertEquals(MicCaptureMode.OFF, afterRevoke.capture)
+        assertTrue(afterRevoke.messages.isEmpty())
     }
 
     @Test fun backgroundPauseAndNewEpochOnReturn() {

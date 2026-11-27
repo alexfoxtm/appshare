@@ -1,6 +1,8 @@
 package sill.android
 
 import sill.protocol.AudioPlaybackWire
+import sill.protocol.MicCodec
+import sill.protocol.MicSnapshot
 import sill.protocol.Source
 import sill.protocol.WindowList
 
@@ -95,4 +97,54 @@ internal data class VoiceUi(val grant: String?, val listening: Boolean, val voic
         const val MUTE = "Mute App Audio"
         const val UNMUTE = "Unmute App Audio"
     }
+}
+
+/**
+ * Guards Android's recorder-scoped AudioRecordingCallback against stale callbacks from a prior or
+ * stopped AudioRecord and filters configurations to this recorder's audioSessionId.
+ */
+internal class RecorderSilenceGuard {
+    private var activeGeneration = 0L
+    private var activeSessionId: Int? = null
+    private var silenced = false
+
+    val isSilenced: Boolean get() = silenced
+
+    fun bind(audioSessionId: Int): Long {
+        activeGeneration++
+        activeSessionId = audioSessionId
+        silenced = false
+        return activeGeneration
+    }
+
+    fun unbind(): Boolean {
+        activeGeneration++
+        activeSessionId = null
+        val was = silenced
+        silenced = false
+        return was
+    }
+
+    /** Returns the updated silenced state only when [generation] and [activeSessionId] match and state changed. */
+    fun onRecordingConfigs(generation: Long, configs: List<Pair<Int, Boolean>>): Boolean? {
+        val sessionId = activeSessionId ?: return null
+        if (generation != activeGeneration) return null
+        val match = configs.firstOrNull { it.first == sessionId } ?: return null
+        if (match.second == silenced) return null
+        silenced = match.second
+        return silenced
+    }
+}
+
+/**
+ * Keeps a silenced AudioRecord attached only while user consent, foreground, active session,
+ * permission, and host demand all still hold, so Android's AudioRecordingCallback can report
+ * un-silence without sending PCM while silenced and without hidden re-arm after revocation or stop.
+ */
+internal object MicBusyPolicy {
+    fun keepSilencedRecorder(snapshot: MicSnapshot, externalBusy: Boolean, recorderSilenced: Boolean): Boolean =
+        recorderSilenced && !externalBusy &&
+            snapshot.consent && snapshot.sessionActive && snapshot.permissionGranted &&
+            snapshot.foreground && snapshot.microphoneGeneration == MicCodec.GENERATION &&
+            snapshot.host?.wanted == true
 }

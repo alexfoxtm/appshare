@@ -60,6 +60,8 @@ class MicUplink(
     makesAacEld: Boolean = MicAacEld.encoderName() != null,
     /** Main thread: consent is on but the platform or the recorder refused the microphone. */
     private val onPermissionLost: () -> Unit = {},
+    /** Main thread: local capture state (e.g. Android audio-input silencing) changed. */
+    private val onStateChanged: () -> Unit = {},
 ) {
     private val app = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
@@ -68,6 +70,8 @@ class MicUplink(
     private val closed = AtomicBoolean(false)
     /** Cleared when the recorder rejects a grant the platform still reports, until the activity sets it again. */
     @Volatile private var trustOsGrant = true
+    private var externalBusy = false
+    private var recorderSilenced = false
     private data class Queued(val message: MicDatagram, val generation: Long)
     @Volatile private var generation = 0L
     private val out = ArrayDeque<Queued>()
@@ -92,6 +96,21 @@ class MicUplink(
             synchronized(gate) { if (captureAllowed()) emit(logic.pushAac(packets, first, segment)) }
         },
         recordingAllowed = { permissionGranted() },
+        onSilencedChanged = { isSilenced ->
+            var changed = false
+            update {
+                if (recorderSilenced == isSilenced) return@update
+                // Ignore a late un-silence after consent/session/foreground already ended.
+                if (isSilenced && !captureAllowed()) return@update
+                val entering = isSilenced && !logic.snapshot().microphoneBusy
+                if (entering) generation++
+                recorderSilenced = isSilenced
+                logic.setMicrophoneBusy(externalBusy || recorderSilenced)
+                if (entering) emit(logic.evaluate(System.currentTimeMillis()).messages)
+                changed = true
+            }
+            if (changed) handler.post { if (!closed.get()) onStateChanged() }
+        },
         onFailure = { codec, why ->
             handler.post {
                 if (closed.get()) return@post
@@ -133,23 +152,50 @@ class MicUplink(
     fun setConsent(on: Boolean) = update {
         val revoking = !on && logic.snapshot().consent
         if (revoking) generation++
+        if (!on) {
+            recorderSilenced = false
+            logic.setMicrophoneBusy(externalBusy)
+        }
         logic.setConsent(on)
         if (revoking) emit(logic.evaluate(System.currentTimeMillis()).messages)
     }
-    fun setSessionActive(on: Boolean) = update { logic.setSessionActive(on) }
+    fun setSessionActive(on: Boolean) = update {
+        if (!on) {
+            recorderSilenced = false
+            logic.setMicrophoneBusy(externalBusy)
+        }
+        logic.setSessionActive(on)
+    }
     fun setPermissionGranted(on: Boolean) = update {
         trustOsGrant = true
+        if (!on) {
+            recorderSilenced = false
+            logic.setMicrophoneBusy(externalBusy)
+        }
         logic.setPermissionGranted(on)
     }
     fun setInForeground(on: Boolean) = update {
         val leaving = !on && logic.snapshot().let { it.foreground && it.consent }
         if (leaving) generation++
+        if (!on) {
+            recorderSilenced = false
+            logic.setMicrophoneBusy(externalBusy)
+        }
         logic.setInForeground(on)
         if (leaving) emit(logic.evaluate(System.currentTimeMillis()).messages)
     }
 
     /** A phone call or another app holds the microphone. Sends pause=busy and stops the recorder. */
-    fun setMicrophoneBusy(on: Boolean) = update { logic.setMicrophoneBusy(on) }
+    fun setMicrophoneBusy(on: Boolean) {
+        update {
+            val entering = on && !logic.snapshot().microphoneBusy
+            if (entering) generation++
+            externalBusy = on
+            logic.setMicrophoneBusy(externalBusy || recorderSilenced)
+            if (entering) emit(logic.evaluate(System.currentTimeMillis()).messages)
+        }
+        handler.post { if (!closed.get()) onStateChanged() }
+    }
 
     fun onWindowList(list: WindowList) = update { logic.setMicrophoneGeneration(list.microphone) }
 
@@ -163,6 +209,9 @@ class MicUplink(
         capture.stop()
         synchronized(gate) {
             if (logic.snapshot().consent) generation++
+            recorderSilenced = false
+            externalBusy = false
+            logic.setMicrophoneBusy(false)
             logic.setConsent(false)
             logic.setSessionActive(false)
             emit(logic.evaluate(System.currentTimeMillis()).messages)
@@ -193,12 +242,25 @@ class MicUplink(
             if (closed.get()) return
         }
         val decision = synchronized(gate) { logic.evaluate(System.currentTimeMillis()).also { emit(it.messages) } }
+        val keepSilenced = synchronized(gate) {
+            MicBusyPolicy.keepSilencedRecorder(logic.snapshot(), externalBusy, recorderSilenced)
+        }
         val want = when (decision.capture) {
             MicCaptureMode.OFF -> MicCapture.Mode.OFF
             MicCaptureMode.PCM -> MicCapture.Mode.PCM
             MicCaptureMode.AAC -> MicCapture.Mode.AAC
         }
-        if (want == MicCapture.Mode.OFF || !permissionGranted()) capture.stop()
+        if ((want == MicCapture.Mode.OFF && !keepSilenced) || !permissionGranted()) {
+            capture.stop()
+            val cleared = synchronized(gate) {
+                if (recorderSilenced) {
+                    recorderSilenced = false
+                    logic.setMicrophoneBusy(externalBusy)
+                    true
+                } else false
+            }
+            if (cleared) onStateChanged()
+        }
         if (want != MicCapture.Mode.OFF && permissionGranted()) capture.ensure(want)
     }
 
@@ -206,7 +268,7 @@ class MicUplink(
         app.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
 
     private fun captureAllowed(): Boolean = logic.snapshot().let {
-        it.consent && it.foreground && it.sessionActive && it.permissionGranted &&
+        it.consent && it.foreground && it.sessionActive && it.permissionGranted && !it.microphoneBusy &&
             it.microphoneGeneration == MicCodec.GENERATION && it.host?.wanted == true
     }
 

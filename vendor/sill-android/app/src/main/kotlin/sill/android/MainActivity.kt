@@ -3162,6 +3162,8 @@ class MainActivity : Activity() {
             }
         }, onPermissionLost = {
             revokeMicConsent()
+        }, onStateChanged = {
+            renderMic()
         })
         mic?.setPermissionGranted(checkSelfPermission(MicUplink.PERMISSION) == PackageManager.PERMISSION_GRANTED)
         mic?.setInForeground(audioForeground)

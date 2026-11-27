@@ -2,7 +2,9 @@ package sill.android
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -14,6 +16,7 @@ import android.util.Log
 import sill.protocol.MicAsc
 import sill.protocol.MicCodec
 import java.nio.ByteBuffer
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -28,15 +31,20 @@ class MicCapture(
     private val onAac: (packets: List<ByteArray>, firstSampleMs: Long, segmentStart: Boolean) -> Unit,
     private val onFailure: (codec: String, why: String) -> Unit,
     private val recordingAllowed: () -> Boolean = { true },
+    private val onSilencedChanged: (Boolean) -> Unit = {},
 ) {
     @Volatile private var running = false
     @Volatile private var stopRequested = false
+    @Volatile private var silenced = false
     @Volatile var mode: Mode = Mode.OFF
         private set
     private var thread: Thread? = null
     private val failureSent = AtomicBoolean(false)
     private val recordLock = Any()
     private var active: AudioRecord? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+    private val silenceGuard = RecorderSilenceGuard()
+    private val callbackExecutor = Executor { it.run() }
 
     enum class Mode { OFF, PCM, AAC }
 
@@ -53,8 +61,16 @@ class MicCapture(
     fun stop() {
         stopRequested = true
         running = false
+        silenced = false
         synchronized(recordLock) {
-            try { active?.stop() } catch (_: Exception) {}
+            silenceGuard.unbind()
+            val record = active
+            val callback = recordingCallback
+            recordingCallback = null
+            if (record != null && callback != null) {
+                try { record.unregisterAudioRecordingCallback(callback) } catch (_: Exception) {}
+            }
+            try { record?.stop() } catch (_: Exception) {}
         }
         val t = thread
         thread = null
@@ -97,11 +113,13 @@ class MicCapture(
                 return
             }
             canceller = attachEchoCanceller(record)
+            val generation = attachSilenceCallback(record) ?: return
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 fail(MicCodec.PCM_S16LE, "not recording")
                 return
             }
+            checkInitialSilence(record, generation)
             readLoop(record, MicCodec.PCM_S16LE) { frames, first, segment -> onPcm(frames, first, segment) }
         } finally {
             releaseEchoCanceller(canceller)
@@ -178,11 +196,13 @@ class MicCapture(
                 return
             }
             canceller = attachEchoCanceller(record)
+            val generation = attachSilenceCallback(record) ?: return
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 fail(MicCodec.AAC_ELD, "not recording")
                 return
             }
+            checkInitialSilence(record, generation)
             encodeLoop(record, codec)
         } catch (e: Exception) {
             if (!stopRequested) fail(MicCodec.AAC_ELD, "configure")
@@ -204,15 +224,30 @@ class MicCapture(
         var nextMs: Long? = null
         val one = ByteArray(MicCodec.PCM_PACKET_BYTES)
         var filled = 0
+        var wasSilenced = false
         while (running && !stopRequested) {
             val n = record.read(one, filled, one.size - filled)
             if (n < 0) {
                 if (!stopRequested) fail(MicCodec.AAC_ELD, "read $n")
                 return
             }
+            if (silenced) {
+                filled = 0
+                pending.clear()
+                nextMs = null
+                wasSilenced = true
+                continue
+            }
+            if (wasSilenced) {
+                wasSilenced = false
+                announced = false
+                pending.clear()
+                nextMs = null
+            }
             filled += n
             if (filled < one.size) continue
             filled = 0
+            if (silenced) continue
             val now = System.currentTimeMillis()
             val predicted = nextMs
             val gap = predicted == null || (now - MicTimeStep) - predicted > GAP_MS
@@ -268,10 +303,17 @@ class MicCapture(
                 if (!stopRequested) fail(codecName, "read $n")
                 return
             }
+            if (silenced) {
+                filled = 0
+                pending.clear()
+                nextMs = null
+                continue
+            }
             filled += n
             if (filled < one.size) continue
             val frame = one.copyOf()
             filled = 0
+            if (silenced) continue
             val now = System.currentTimeMillis()
             val predicted = nextMs
             val gap = predicted == null || (now - MicTimeStep) - predicted > GAP_MS
@@ -291,7 +333,53 @@ class MicCapture(
                 pending.clear()
             }
         }
-        if (pending.isNotEmpty() && !stopRequested) emit(pending.toList(), batchStart, batchSegment)
+        if (pending.isNotEmpty() && !stopRequested && !silenced) emit(pending.toList(), batchStart, batchSegment)
+    }
+
+    /**
+     * Registers a recorder-scoped AudioRecordingCallback before startRecording so Android's
+     * sharing-audio-input silencing transitions update busy state only for this exact recorder.
+     */
+    private fun attachSilenceCallback(record: AudioRecord): Long? {
+        val pair = synchronized(recordLock) {
+            if (stopRequested || active !== record) return null
+            val generation = silenceGuard.bind(record.audioSessionId)
+            silenced = false
+            val callback = object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                    val pairs = configs.map { it.clientAudioSessionId to it.isClientSilenced }
+                    applySilenceConfigs(record, generation, pairs)
+                }
+            }
+            recordingCallback = callback
+            generation to callback
+        }
+        return try {
+            record.registerAudioRecordingCallback(callbackExecutor, pair.second)
+            pair.first
+        } catch (_: RuntimeException) {
+            synchronized(recordLock) {
+                if (active === record && recordingCallback === pair.second) {
+                    recordingCallback = null
+                    silenceGuard.unbind()
+                    silenced = false
+                }
+            }
+            pair.first
+        }
+    }
+
+    private fun checkInitialSilence(record: AudioRecord, generation: Long) {
+        val config = try { record.activeRecordingConfiguration } catch (_: RuntimeException) { null } ?: return
+        applySilenceConfigs(record, generation, listOf(config.clientAudioSessionId to config.isClientSilenced))
+    }
+
+    private fun applySilenceConfigs(record: AudioRecord, generation: Long, configs: List<Pair<Int, Boolean>>) {
+        val updated = synchronized(recordLock) {
+            if (stopRequested || active !== record) return
+            silenceGuard.onRecordingConfigs(generation, configs)?.also { silenced = it }
+        } ?: return
+        onSilencedChanged(updated)
     }
 
     private fun feed(codec: MediaCodec, pcm: ByteArray, startMs: Long): Boolean {
@@ -375,7 +463,17 @@ class MicCapture(
     }
 
     private fun release(record: AudioRecord) {
-        synchronized(recordLock) { if (active === record) active = null }
+        val callback = synchronized(recordLock) {
+            if (active === record) {
+                active = null
+                silenceGuard.unbind()
+                silenced = false
+                recordingCallback.also { recordingCallback = null }
+            } else null
+        }
+        if (callback != null) {
+            try { record.unregisterAudioRecordingCallback(callback) } catch (_: Exception) {}
+        }
         try { record.stop() } catch (_: Exception) {}
         record.release()
     }

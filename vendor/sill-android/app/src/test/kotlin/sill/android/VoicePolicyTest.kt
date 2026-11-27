@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.MicCodec
+import sill.protocol.MicSnapshot
+import sill.protocol.MicState
 import sill.protocol.Source
 import sill.protocol.WindowList
 
@@ -91,6 +94,41 @@ class VoicePolicyTest {
         assertEquals("no mic grant: hear-only baseline", listOf(VoiceUi.HEAR), VoiceUi(sound, false, false, false).labels(false))
         assertEquals(listOf(VoiceUi.STOP_VOICE, VoiceUi.MUTE), VoiceUi(sound, true, true, false).labels(true))
         assertEquals(listOf(VoiceUi.STOP_VOICE, VoiceUi.UNMUTE), VoiceUi(sound, true, true, true).labels(true))
+    }
+
+    @Test fun recorderSilenceGuardMatchesExactRecorderAndGeneration() {
+        val guard = RecorderSilenceGuard()
+        val gen1 = guard.bind(audioSessionId = 42)
+        assertEquals(true, guard.onRecordingConfigs(gen1, listOf(99 to false, 42 to true)))
+        assertTrue(guard.isSilenced)
+        assertNull("duplicate silenced state is ignored", guard.onRecordingConfigs(gen1, listOf(42 to true)))
+        assertEquals(false, guard.onRecordingConfigs(gen1, listOf(42 to false)))
+        assertFalse(guard.isSilenced)
+    }
+
+    @Test fun recorderSilenceGuardDropsStaleRecordersAndPreventsHiddenRearm() {
+        val guard = RecorderSilenceGuard()
+        val gen1 = guard.bind(audioSessionId = 42)
+        assertNull("unrelated recorder session ignored", guard.onRecordingConfigs(gen1, listOf(77 to true)))
+        assertEquals(true, guard.onRecordingConfigs(gen1, listOf(42 to true)))
+        assertTrue("unbind clears silenced", guard.unbind())
+        assertFalse(guard.isSilenced)
+        assertNull("callback after stop/unbind ignored", guard.onRecordingConfigs(gen1, listOf(42 to false)))
+        val gen2 = guard.bind(audioSessionId = 55)
+        assertNull("old generation ignored after rebind", guard.onRecordingConfigs(gen1, listOf(55 to true)))
+        assertEquals(true, guard.onRecordingConfigs(gen2, listOf(55 to true)))
+
+        val live = MicSnapshot(
+            consent = true, sessionActive = true, permissionGranted = true, foreground = true,
+            microphoneBusy = true, microphoneGeneration = MicCodec.GENERATION,
+            host = MicState(MicState.IN_USE, listOf(MicCodec.PCM_S16LE), null),
+        )
+        assertTrue(MicBusyPolicy.keepSilencedRecorder(live, externalBusy = false, recorderSilenced = true))
+        assertFalse(MicBusyPolicy.keepSilencedRecorder(live, externalBusy = true, recorderSilenced = true))
+        assertFalse(MicBusyPolicy.keepSilencedRecorder(live.copy(consent = false), externalBusy = false, recorderSilenced = true))
+        assertFalse(MicBusyPolicy.keepSilencedRecorder(live.copy(foreground = false), externalBusy = false, recorderSilenced = true))
+        assertFalse(MicBusyPolicy.keepSilencedRecorder(live.copy(sessionActive = false), externalBusy = false, recorderSilenced = true))
+        assertFalse(MicBusyPolicy.keepSilencedRecorder(live.copy(host = MicState(MicState.IDLE, listOf(MicCodec.PCM_S16LE), null)), externalBusy = false, recorderSilenced = true))
     }
 
     private fun <T> assertNotNull(value: T?): T {
