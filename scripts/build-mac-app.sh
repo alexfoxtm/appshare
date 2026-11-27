@@ -5,6 +5,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="$root/vendor/sill"
 source "$root/scripts/mac-signing.sh"
 mac_resolve_identity
+version="$(cat "$root/VERSION")"
+build_number="$(python3 "$root/scripts/next-build-number.py" mac)"
+printf 'Building AppShare Mac %s (%s)\n' "$version" "$build_number" >&2
 
 scratch_root="$HOME/orca/tmp"
 mkdir -p "$scratch_root"
@@ -31,8 +34,8 @@ for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do
     plutil -replace "$key" -string AppShare "$plist"
 done
 plutil -replace CFBundleIdentifier -string "$mac_bundle_id" "$plist"
-plutil -replace CFBundleShortVersionString -string "$(cat "$root/VERSION")" "$plist"
-plutil -replace CFBundleVersion -string 42 "$plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+plutil -replace CFBundleVersion -string "$build_number" "$plist"
 plutil -replace NSHumanReadableCopyright -string "AppShare is free and open source." "$plist"
 plutil -replace CFBundleIconFile -string AppIcon.icns "$plist"
 plutil -remove CFBundleIconName "$plist"

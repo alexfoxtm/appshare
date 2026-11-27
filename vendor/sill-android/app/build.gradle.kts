@@ -1,10 +1,82 @@
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id("com.android.application")
 }
 
-val appVersion = (findProperty("versionName") as String?) ?: rootProject.file("../../VERSION").readText().trim()
-// Increase the install sequence independently of the marketing version.
-val appVersionCode = (findProperty("versionCode") as String?)?.toInt() ?: 139
+val appVersion = rootProject.file("../../VERSION").readText().trim()
+require(providers.gradleProperty("versionName").orNull.let { it == null || it == appVersion }) {
+    "AppShare versionName must match VERSION ($appVersion). Update VERSION before building another release."
+}
+require(!providers.gradleProperty("versionCode").isPresent) {
+    "AppShare allocates a new Android build number for every package. Remove -PversionCode."
+}
+
+abstract class AppShareBuildNumber : DefaultTask() {
+    @get:InputFile
+    abstract val allocator: RegularFileProperty
+
+    @get:Input
+    abstract val packagingTaskPaths: ListProperty<String>
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+    private val buildGraph = project.gradle.taskGraph
+
+    init {
+        outputs.upToDateWhen { false }
+        notCompatibleWithConfigurationCache("AppShare reserves a fresh build number for each packaging task graph.")
+    }
+
+    @TaskAction
+    fun allocate() {
+        val packagesApp = buildGraph.allTasks.any { it.path in packagingTaskPaths.get() }
+        val output = ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(buildList {
+                add("python3")
+                add(allocator.get().asFile.absolutePath)
+                add("android")
+                if (!packagesApp) add("--peek")
+            })
+            standardOutput = output
+        }
+        val number = output.toString(Charsets.UTF_8).trim()
+        require(number.toIntOrNull()?.let { it in 1..2_100_000_000 } == true) {
+            "AppShare Android allocator returned an invalid versionCode."
+        }
+        outputFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(number + "\n")
+        }
+        if (packagesApp) logger.lifecycle("AppShare Android build {}", number)
+    }
+}
+
+val reserveBuildNumber = tasks.register<AppShareBuildNumber>("reserveAppShareBuildNumber") {
+    allocator.set(rootProject.layout.projectDirectory.file("../../scripts/next-build-number.py"))
+    packagingTaskPaths.convention(emptyList())
+    outputFile.set(layout.buildDirectory.file("generated/appshareVersion/version-code.txt"))
+}
+
+androidComponents.onVariants { variant ->
+    val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val taskPrefix = project.path
+    reserveBuildNumber.configure {
+        packagingTaskPaths.addAll(
+            "$taskPrefix:package$variantName", "$taskPrefix:bundle$variantName",
+            "$taskPrefix:assemble$variantName", "$taskPrefix:install$variantName",
+            "$taskPrefix:package${variantName}Bundle", "$taskPrefix:sign${variantName}Bundle"
+        )
+    }
+    val buildNumber = reserveBuildNumber.map { it.outputFile.get().asFile.readText().trim().toInt() }
+    variant.outputs.forEach { it.versionCode.set(buildNumber) }
+}
 
 // Release signing from the environment (scripts/release.sh reads the password from the macOS
 // keychain). Without it a release build is unsigned, as on CI.
@@ -37,7 +109,6 @@ android {
         applicationId = "dev.appshare.android"
         minSdk = 30          // TLS 1.3 and ALPN on SSLSocket; WindowInsets.Type and insetsController
         targetSdk = 36
-        versionCode = appVersionCode
         versionName = appVersion
         ndk {
             abiFilters += setOf("arm64-v8a", "x86_64")
@@ -80,6 +151,7 @@ android {
 
 val embeddedSdk = androidComponents.sdkComponents.sdkDirectory
 val buildEmbeddedNetwork = tasks.register<Exec>("buildEmbeddedNetwork") {
+    notCompatibleWithConfigurationCache("The embedded network builder uses the current installed toolchains.")
     inputs.dir(embeddedNetwork)
     inputs.files(upstreamNotices)
     outputs.dir(generatedNetwork)

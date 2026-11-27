@@ -35,7 +35,8 @@ cp "$repo_root/scripts/stage-ipad-app.sh" "$repo/scripts/"
 while IFS= read -r input; do
     case "$input" in
         scripts/stage-ipad-app.sh) ;;
-        VERSION) echo 0.0.1 > "$repo/VERSION" ;;
+        scripts/next-build-number.py) cp "$repo_root/$input" "$repo/$input" ;;
+        VERSION) echo 0.6.2 > "$repo/VERSION" ;;
         *.swift|*/LICENSE) mkdir -p "$repo/$(dirname "$input")"; echo "$input" > "$repo/$input" ;;
         *) mkdir -p "$repo/$input"; echo "$input" > "$repo/$input/file" ;;
     esac
@@ -51,15 +52,21 @@ cat > "$t/build" <<'B'
 n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
 [ "${FAKE_FAIL:-}" = build ] && exit 1
 mkdir -p "$2/AppShare.app"; echo "build $n $(cat "$1/VERSION")" > "$2/AppShare.app/AppShare"
+printf '%s\n' "$3" > "$2/AppShare.app/build"
+cat "$1/VERSION" > "$2/AppShare.app/version"
 B
 cat > "$t/verify" <<'V'
 #!/bin/bash
 [ "${FAKE_FAIL:-}" = verify ] && exit 1
 [ "$1" = verify ] && [ -f "$2" ] || exit 1
-printf '{"bundleId":"dev.appshare.ipad","version":"0.0.1","build":"%s","sha256":"x"}\n' "$(cat "$COUNT")"
+build="$(/usr/bin/unzip -p "$2" Payload/AppShare.app/build)"
+version="$(/usr/bin/unzip -p "$2" Payload/AppShare.app/version)"
+[ "${FAKE_FAIL:-}" = mismatch ] && build=$((build + 1))
+printf '{"bundleId":"dev.appshare.ipad","version":"%s","build":"%s","sha256":"x"}\n' "$version" "$build"
 V
 chmod +x "$t/build" "$t/verify"
 export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check" APPSHARE_STAGE_GO="go check"
+export APPSHARE_BUILD_STATE_DIR="$t/build-state"
 stage() { "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"; }
 runs() { [ "$(cat "$COUNT" 2>/dev/null || echo 0)" = "$1" ]; }
 value() { sed -n "s/^$1=//p" "$store/AppShare.ipa.stamp"; }
@@ -73,13 +80,15 @@ check "  once" runs 1
 check "  the IPA holds Payload/AppShare.app" ipa_unzips
 check "  the stamp's sha256 is the IPA's" sha_ok
 check "  the stamp's inputs are --inputs-hash" [ "$(value inputs)" = "$("$repo/scripts/stage-ipad-app.sh" --inputs-hash)" ]
-check "  the stamp's head, version, build, toolchain, go" [ "$(value head)" = "$(git -C "$repo" rev-parse HEAD)" -a "$(value version)" = 0.0.1 -a "$(value build)" = 1 -a "$(value toolchain)" = "Xcode check" -a "$(value go)" = "go check" ]
+first_build="$(value build)"
+check "  the stamp's head, version, reserved build, toolchain, go" [ "$(value head)" = "$(git -C "$repo" rev-parse HEAD)" -a "$(value version)" = 0.6.2 -a "$first_build" -gt 18 -a "$(value toolchain)" = "Xcode check" -a "$(value go)" = "go check" ]
 check "  no temporary file or lock left" clean
 first_ipa="$(shasum -a 256 < "$store/AppShare.ipa")"
 
 check "the second run skips" stage
 check "  without building" runs 1
-check "  and says up to date" logged "up to date: 0.0.1 (1)"
+check "  and says up to date" logged "up to date: 0.6.2 ($first_build)"
+check "  retaining its reserved build" [ "$(value build)" = "$first_build" ]
 
 echo more >> "$repo/docs/README"; commit "not an input"
 check "a commit outside the inputs skips" stage
@@ -98,8 +107,10 @@ check "  and the new IPA" sha_ok
 
 check "another Xcode rebuilds" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
 check "  once more" runs 3
+before_force="$(value build)"
 check "--force rebuilds" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" --force 2>"$log"
 check "  once more" runs 4
+check "  with a higher build number" [ "$(value build)" -gt "$before_force" ]
 
 echo tampered >> "$store/AppShare.ipa"
 check "an IPA that is not the stamp's is rebuilt" env APPSHARE_STAGE_TOOLCHAIN="Xcode other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
@@ -116,6 +127,10 @@ check "  leaving nothing behind" clean
 check "a failed inventory check fails the run" fails env FAKE_FAIL=verify "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
 check "  keeping the IPA and stamp" kept
 check "  leaving nothing behind" clean
+
+check "a build that differs from its reservation is refused" fails env FAKE_FAIL=mismatch "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
+check "  keeping the IPA and stamp" kept
+check "  and identifies the build mismatch" logged "expected"
 
 mkdir -m 700 "$store/.stage.lock"; echo 999999 > "$store/.stage.lock/pid"
 check "a dead owner's lock is taken over" stage

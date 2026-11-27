@@ -7,12 +7,14 @@ case "${1:-simulator}" in
     device) platform=iOS; sdk=iphoneos ;;
     *) echo "Usage: $0 [simulator|device]" >&2; exit 2 ;;
 esac
+build="$(python3 "$root/scripts/next-build-number.py" ipad)"
 "$root/network/build.sh" apple >&2
-out="$HOME/orca/tmp/appshare-ipad-build/$sdk"
+out="$HOME/orca/tmp/appshare-ipad-build/$sdk-$build"
 mkdir -p "$out"
 xcodebuild -project "$root/vendor/sill/iOSClient/Sill.xcodeproj" -scheme Sill -configuration Release \
     -destination "generic/platform=$platform" -derivedDataPath "$out" \
-    MARKETING_VERSION="$(cat "$root/VERSION")" CODE_SIGNING_ALLOWED=NO build >&2
+    MARKETING_VERSION="$(cat "$root/VERSION")" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO build >&2
 app="$out/Build/Products/Release-$sdk/AppShare.app"
 test -d "$app"
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
 printf '%s\n' "$app"

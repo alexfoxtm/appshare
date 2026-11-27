@@ -17,12 +17,14 @@ def require(condition, message):
     if not condition:
         raise SystemExit(message)
 
-def apple(path, expected):
+def apple(path, expected, expected_build):
     info = plistlib.loads((path / 'Contents/Info.plist' if (path / 'Contents').is_dir() else path / 'Info.plist').read_bytes())
     require(info.get('CFBundleIdentifier') == expected, f'Unexpected application ID in {path.name}')
     require(info.get('CFBundleDisplayName', info.get('CFBundleName')) == 'AppShare', 'Unexpected Apple display name')
     require(info.get('CFBundleShortVersionString') == RELEASE_VERSION, f'{expected} must report version {RELEASE_VERSION}')
-    require(info.get('CFBundleVersion') == ('23' if expected == 'dev.appshare.mac' else '14'), 'Unexpected Apple build number')
+    build = info.get('CFBundleVersion', '')
+    require(isinstance(build, str) and re.fullmatch(r'[1-9][0-9]{0,8}', build), 'Invalid Apple build number')
+    require(expected_build is None or build == expected_build, f'Apple build must be {expected_build}')
     public = [v for k, v in info.items() if k.endswith('UsageDescription') and isinstance(v, str)]
     require(all(not re.search(r'\bsill\b', v, re.I) for v in public), 'Legacy permission prompt')
     services = info.get('NSBonjourServices', [])
@@ -61,15 +63,16 @@ def apple(path, expected):
             require(resource.is_file() and resource.read_bytes() == (SIGN_IN_DIR / name).read_bytes(),
                     f'Incorrect or missing bundled sign-in resource: {name}')
     require(not any(path.rglob('*.appex')), 'Unexpected extension; review for system VPN dependence')
-    print(f'{expected}: AppShare {RELEASE_VERSION}, discovery configuration and embedded notices verified')
+    print(f'{expected}: AppShare {RELEASE_VERSION} ({build}), discovery configuration and embedded notices verified')
 
-def android(path, aapt):
+def android(path, aapt, expected_build):
     badging = subprocess.check_output([aapt, 'dump', 'badging', str(path)], text=True)
     require(re.search(r"package: name='dev\.appshare\.android(?:\.debug)?'", badging), 'Unexpected APK ID')
     require("application-label:'AppShare'" in badging, 'Unexpected APK display name')
     require(f"versionName='{RELEASE_VERSION}'" in badging, f'APK must report version {RELEASE_VERSION}')
     build = re.search(r"versionCode='([0-9]+)'", badging)
-    require(build and build[1] == '125', 'APK must report build 125')
+    require(build and 0 < int(build[1]) <= 2_100_000_000, 'Invalid Android build number')
+    require(expected_build is None or build[1] == expected_build, f'Android build must be {expected_build}')
     xml = subprocess.check_output([aapt, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', str(path)], text=True)
     require('android.permission.BIND_VPN_SERVICE' not in xml and 'android.net.VpnService' not in xml, 'Unexpected device VPN service')
     require('android:scheme' in xml and '"appshare"' in xml and '"sill"' not in xml, 'Unexpected APK link scheme')
@@ -84,11 +87,14 @@ def android(path, aapt):
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--mac', type=Path); p.add_argument('--ipad', type=Path); p.add_argument('--apk', type=Path)
+p.add_argument('--mac-build')
+p.add_argument('--ipad-build')
+p.add_argument('--android-build')
 p.add_argument('--aapt2', default=shutil.which('aapt2'))
 a = p.parse_args()
 if not any([a.mac, a.ipad, a.apk]): p.error('supply at least one built artifact')
-if a.mac: apple(a.mac, 'dev.appshare.mac')
-if a.ipad: apple(a.ipad, 'dev.appshare.ipad')
+if a.mac: apple(a.mac, 'dev.appshare.mac', a.mac_build)
+if a.ipad: apple(a.ipad, 'dev.appshare.ipad', a.ipad_build)
 if a.apk:
     if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
-    android(a.apk, a.aapt2)
+    android(a.apk, a.aapt2, a.android_build)

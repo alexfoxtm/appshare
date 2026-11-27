@@ -55,6 +55,10 @@ Build the Mac host, Galaxy APK, or iPad simulator app with the matching command.
 ./scripts/build-ipad.sh simulator
 ```
 
+AppShare displays the Sill release version from `VERSION` followed by the platform's build number, for example `0.6.2 (43)`. Look in Mac Settings → General or at the bottom of the phone or tablet’s Mac chooser. The package builders reserve a higher number for every new Mac, iPad, or Android build. An existing package keeps its number when reinstalled or re-signed.
+
+On the Mac build host, the counters are shared across worktrees in `~/Library/Application Support/AppShare/build-versions`. Keep that directory when moving the build host. Use `APPSHARE_BUILD_STATE_DIR` to point package tooling and CI at an explicitly managed counter directory. If you import a higher-numbered build from elsewhere, reserve above that floor with `scripts/next-build-number.py <platform> --after <build>` (run with `python3`). Skipped numbers are expected when a build fails after reserving one.
+
 Mac builds require the Apple Development identity ending in `(86RNYWFF97)` on team
 `5H4D7574Z4`. The default certificate fingerprint is `80F731EE19E02914C4634D57E8F7B1ADDDD63FD2`.
 To select a replacement certificate for the same signing identity, set

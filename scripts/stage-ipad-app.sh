@@ -14,7 +14,7 @@
 #   scripts/stage-ipad-app.sh [--out DIR] [--force]
 #   scripts/stage-ipad-app.sh --print-inputs | --inputs-hash
 #
-# Test hooks (Tests/checks/ipad-stage): APPSHARE_STAGE_BUILD=<exe>, run as `<exe> <source> <products>`,
+# Test hooks (Tests/checks/ipad-stage): APPSHARE_STAGE_BUILD=<exe>, run as `<exe> <source> <products> <build>`,
 # stands in for network/build.sh and xcodebuild and must leave <products>/AppShare.app;
 # APPSHARE_STAGE_VERIFY=<exe>, run as `<exe> verify <ipa>`, stands in for the CLI built from the export;
 # APPSHARE_STAGE_TOOLCHAIN replaces `xcodebuild -version` and APPSHARE_STAGE_GO the Go version in the stamp.
@@ -31,6 +31,7 @@ inputs=(
     VERSION
     network
     scripts/stage-ipad-app.sh
+    scripts/next-build-number.py
     vendor/sill/LICENSE
     vendor/sill/Package.swift
     vendor/sill/Sources/AppShareNetwork
@@ -168,9 +169,16 @@ src="$work/src"
 products="$work/products"
 mkdir -p "$src" "$products"
 git -C "$root" archive --format=tar HEAD | tar -x -C "$src"
+previous_build=0
+if [[ -f "$stamp" ]]; then
+    prior="$(stamp_value build "$stamp")"
+    if [[ "$prior" =~ ^[0-9]{1,10}$ ]]; then previous_build="$prior"; fi
+fi
+reserved_build="$(python3 "$src/scripts/next-build-number.py" ipad --after "$previous_build")" ||
+    die "could not reserve an iPad build number"
 
 if [[ -n "${APPSHARE_STAGE_BUILD:-}" ]]; then
-    "$APPSHARE_STAGE_BUILD" "$src" "$products" >&2 || die "the build failed; the stored iPad app is kept"
+    "$APPSHARE_STAGE_BUILD" "$src" "$products" "$reserved_build" >&2 || die "the build failed; the stored iPad app is kept"
 else
     [[ -n "${go_dir:-}" ]] || go_dir="$(arm64_go)" || die "no arm64 Go toolchain (brew install go)"
     version="$(cat "$src/VERSION")"
@@ -179,7 +187,7 @@ else
         "$src/network/build.sh" apple >&2
         xcodebuild -project "$src/vendor/sill/iOSClient/Sill.xcodeproj" -scheme Sill -configuration Release \
             -destination generic/platform=iOS -derivedDataPath "$work/dd" \
-            MARKETING_VERSION="$version" CODE_SIGNING_ALLOWED=NO build >&2
+            MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$reserved_build" CODE_SIGNING_ALLOWED=NO build >&2
     ) || die "the build failed; the stored iPad app is kept"
     ditto "$work/dd/Build/Products/Release-iphoneos/AppShare.app" "$products/AppShare.app"
 fi
@@ -204,6 +212,7 @@ json_value() { printf '%s' "$verified" | /usr/bin/plutil -extract "$1" raw -o - 
 version="$(json_value version)"
 build="$(json_value build)"
 [[ -n "$version" && -n "$build" ]] || die "the IPA has no version or build"
+[[ "$build" == "$reserved_build" ]] || die "the IPA build is $build, expected $reserved_build; the stored iPad app is kept"
 sha="$(shasum -a 256 "$work/$ipa_name" | awk '{print $1}')"
 
 # The IPA first, then its stamp, each by a rename on the same volume.

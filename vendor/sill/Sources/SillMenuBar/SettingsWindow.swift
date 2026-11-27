@@ -256,7 +256,10 @@ final class SettingsTabController: NSTabViewController {
         super.init(nibName: nil, bundle: nil)
         tabStyle = .toolbar
         for tab in SettingsTab.shown {
-            let host = NSHostingController(rootView: SettingsPane(tab: tab, model: model))
+            // AppShare's seventh tab and longer Network label need room in the native toolbar.
+            // Keep each Form's existing reading width inside the wider window.
+            let host = NSHostingController(rootView: SettingsPane(tab: tab, model: model)
+                .frame(width: AppModel.isAppShare ? 640 : 520))
             host.sizingOptions = [.preferredContentSize]
             host.title = tab.title
             let item = NSTabViewItem(viewController: host)

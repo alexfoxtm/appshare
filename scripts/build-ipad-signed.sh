@@ -16,7 +16,6 @@ team="${APPSHARE_IOS_TEAM:-$mac_team}"
 udid="${APPSHARE_IPAD_UDID:-}"
 expected_id="${team}.${bundle_id}"
 build_root="$HOME/orca/tmp/appshare-ipad-build"
-derived="$build_root/iphoneos-signed"
 profile_dirs=(
     "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
     "$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -76,20 +75,24 @@ fi
 version="$(tr -d '[:space:]' < "$root/VERSION")"
 [[ -n "$version" && "$version" != *[!A-Za-z0-9._+-]* ]] || die "VERSION is empty or unsafe to pass to xcodebuild."
 
-xcode_cmd=(
-    /usr/bin/nice -n 10
-    xcodebuild
-    -project "$root/vendor/sill/iOSClient/Sill.xcodeproj"
-    -scheme Sill
-    -configuration Release
-    -destination "generic/platform=iOS"
-    -derivedDataPath "$derived"
-    "DEVELOPMENT_TEAM=$team"
-    CODE_SIGN_STYLE=Automatic
-    -allowProvisioningUpdates
-    "MARKETING_VERSION=$version"
-    build
-)
+configure_xcode_command() {
+    derived="$build_root/iphoneos-signed-$build"
+    xcode_cmd=(
+        /usr/bin/nice -n 10
+        xcodebuild
+        -project "$root/vendor/sill/iOSClient/Sill.xcodeproj"
+        -scheme Sill
+        -configuration Release
+        -destination "generic/platform=iOS"
+        -derivedDataPath "$derived"
+        "DEVELOPMENT_TEAM=$team"
+        CODE_SIGN_STYLE=Automatic
+        -allowProvisioningUpdates
+        "MARKETING_VERSION=$version"
+        "CURRENT_PROJECT_VERSION=$build"
+        build
+    )
+}
 
 print_command() {
     local part
@@ -239,6 +242,8 @@ trap on_exit EXIT
 collect_matches
 
 if [[ "$dry" == 1 ]]; then
+    build="$(python3 "$root/scripts/next-build-number.py" ipad --peek)"
+    configure_xcode_command
     printf 'dry-run: changes nothing\n'
     if [[ "$fresh" == 1 ]]; then
         if ((${#match_paths[@]} == 0)); then
@@ -258,9 +263,11 @@ if [[ "$dry" == 1 ]]; then
     exit 0
 fi
 
+build="$(python3 "$root/scripts/next-build-number.py" ipad)"
+configure_xcode_command
 mkdir -p "$build_root"
-net_log="$build_root/iphoneos-signed-network.log"
-xcode_log="$build_root/iphoneos-signed-xcodebuild.log"
+net_log="$build_root/iphoneos-signed-$build-network.log"
+xcode_log="$build_root/iphoneos-signed-$build-xcodebuild.log"
 if ! /usr/bin/nice -n 10 "$root/network/build.sh" apple >"$net_log" 2>&1; then
     printf 'AppShare iPad signing: network/build.sh apple failed. Log: %s\n' "$net_log" >&2
     tail -n 80 "$net_log" >&2 || true
@@ -288,9 +295,11 @@ fi
 
 app="$derived/Build/Products/Release-iphoneos/AppShare.app"
 [[ -d "$app" ]] || die "build did not produce $app"
+[[ "$(field_raw "$app/Info.plist" CFBundleVersion)" == "$build" ]] ||
+    die "the built app does not have reserved build $build"
 
-if ! /usr/bin/codesign --verify --deep --strict "$app" 2>"$build_root/iphoneos-signed-codesign.log"; then
-    cat "$build_root/iphoneos-signed-codesign.log" >&2
+if ! /usr/bin/codesign --verify --deep --strict "$app" 2>"$build_root/iphoneos-signed-$build-codesign.log"; then
+    cat "$build_root/iphoneos-signed-$build-codesign.log" >&2
     die "codesign --verify --deep --strict failed"
 fi
 
@@ -344,6 +353,7 @@ remain=$((expires_epoch - now_epoch))
 days_left="$(awk -v r="$remain" 'BEGIN { printf "%.1f", r / 86400 }')"
 
 printf 'app: %s\n' "$app"
+printf 'version: %s (%s)\n' "$version" "$build"
 printf 'profile-uuid: %s\n' "$emb_uuid"
 printf 'profile-name: %s\n' "$emb_name"
 printf 'creation-date-utc: %s\n' "$created_utc"
