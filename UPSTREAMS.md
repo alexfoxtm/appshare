@@ -15,6 +15,7 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-26 — Adapted the unanswered keyframe request retry from [Saffsanity/sill#443](https://github.com/Saffsanity/sill/pull/443), head `2957a885`. The Mac retries after the existing queue checks allow it, with at least two seconds between requests for the same recovery. This covers viewers with and without receiver credit. AppShare retains its existing queue sizes, frame age limits, and healthy-peer protection.
 - 2026-11-26 — [Saffsanity/sill#439](https://github.com/Saffsanity/sill/pull/439), head `a3effe57`. Ported TypedText.step(for:) so CR, LF and CRLF type Return; InputInjector classifies one Character at a time.
 - 2026-11-25 — [Saffsanity/sill#432](https://github.com/Saffsanity/sill/pull/432), head `28c16f17`. Ported the frame queue age rule, keyframe recovery spacing, and per-viewer queue limits with AppShare's route and background handling. Adapted the pure checks.
 - 2026-11-25 — [Saffsanity/sill#427](https://github.com/Saffsanity/sill/issues/427). Moved the initial away catalog icons and app list behind the first keyframe. Added Compact startup and live bitrate adaptation for paired AppShare viewers that opt in.

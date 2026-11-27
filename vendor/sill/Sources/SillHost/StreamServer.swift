@@ -1473,7 +1473,8 @@ final class StreamServer {
             send(offer.serialized(), to: client)
             client.stampsCreditPongs = true
             client.credit = ViewerCredit(now: now, away: client.route.isAway)
-            client.pacing.wantsKeyframe = true
+            // A late hello can arrive after the first keyframe already went out.
+            client.pacing.wantsKeyframe = client.pacing.needsKeyframe
         }
         let name = SafeText.label(hello.device ?? "")
         if client.device == nil, !name.isEmpty { client.device = name }
@@ -2050,7 +2051,9 @@ final class StreamServer {
             if lockGate.withholds(message.kind, picture: picture) { withheld(message.kind, for: nil); return }
             if message.kind == .parameterSets { lastParameterSets = data }
             let now = Date().timeIntervalSince1970
-            if message.kind == .frame, message.isKeyframe { lastKeyframeAt = now }
+            if message.kind == .frame, message.isKeyframe {
+                lastKeyframeUptime = ProcessInfo.processInfo.systemUptime
+            }
             var wantKeyframe = false
             defer { if wantKeyframe { onKeyframeNeeded?() } }
             for client in clients.values where client.connection.state == .ready && !client.evicted {
@@ -2199,7 +2202,7 @@ final class StreamServer {
 
     private var lastRemoteKeyframeRequest: TimeInterval = 0
     private var lastHomeKeyframeRequest: TimeInterval = 0
-    private var lastKeyframeAt: TimeInterval = 0
+    private var lastKeyframeUptime: TimeInterval = 0
 
     private func backlog(of client: Client, now: TimeInterval) -> FramePacing.Backlog {
         FramePacing.Backlog(bytes: client.pendingBytes, messages: client.inflight,
@@ -2256,6 +2259,7 @@ final class StreamServer {
             // Give it the same accounting as a separate keyframe so its deltas can follow.
             let keyframeAllowance = separateKeyframe || (indivisible && packetBytes > credit.budget(bitrate: bitrate) / 2)
             send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt, indivisible: keyframeAllowance)
+            if frame.format != nil { client.pacing.admittedKeyframe() }
         }
     }
 
@@ -2330,11 +2334,13 @@ final class StreamServer {
     }
 
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard streaming, !client.evicted, !client.revoked, !client.backgroundPaused,
+              client.pacing.recoveryRequestDue(uptime: uptime) else { return false }
         let id = ObjectIdentifier(client.connection)
         if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
-            guard client.pacing.needsKeyframe, client.pacing.wantsKeyframe, credit.confirmed,
-                  credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
+            guard credit.confirmed, credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
             let lastRequest = max(lastRemoteKeyframeRequest, lastHomeKeyframeRequest)
             let anotherViewer = scopedPublication == nil && clients.values.contains {
                 $0 !== client && !$0.evicted && !$0.revoked && !$0.backgroundPaused && $0.firstPictureQueued
@@ -2343,11 +2349,10 @@ final class StreamServer {
                     && $0.credit?.staleVideo(now: now) != true && self.backlog(of: $0, now: now).oldestWait < 1
             }
             if anotherViewer {
-                guard FramePacing.requestDue(now: now, lastRequest: lastRequest, lastKeyframe: lastKeyframeAt,
+                guard FramePacing.requestDue(now: uptime, lastRequest: lastRequest, lastKeyframe: lastKeyframeUptime,
                                              besideHealthyHome: true) else { return false }
-            } else if now - lastRequest < 0.25 { return false }
-            if client.route.isRemote { lastRemoteKeyframeRequest = now } else { lastHomeKeyframeRequest = now }
-            client.pacing.wantsKeyframe = false
+            } else if uptime - lastRequest < 0.25 { return false }
+            noteRecoveryRequest(for: client, uptime: uptime)
             return true
         }
         guard FramePacing.readyToAsk(client.pacing, backlog: backlog) else { return false }
@@ -2357,11 +2362,15 @@ final class StreamServer {
                 && $0.connection.state == .ready && (remote || FramePacing.calm($0.pacing, now: now))
         }
         let last = remote ? lastRemoteKeyframeRequest : lastHomeKeyframeRequest
-        guard FramePacing.requestDue(now: now, lastRequest: last, lastKeyframe: lastKeyframeAt,
+        guard FramePacing.requestDue(now: uptime, lastRequest: last, lastKeyframe: lastKeyframeUptime,
                                      besideHealthyHome: beside) else { return false }
-        if remote { lastRemoteKeyframeRequest = now } else { lastHomeKeyframeRequest = now }
-        client.pacing.wantsKeyframe = false
+        noteRecoveryRequest(for: client, uptime: uptime)
         return true
+    }
+
+    private func noteRecoveryRequest(for client: Client, uptime: TimeInterval) {
+        if client.route.isRemote { lastRemoteKeyframeRequest = uptime } else { lastHomeKeyframeRequest = uptime }
+        client.pacing.requestedRecovery(uptime: uptime)
     }
 
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
@@ -2392,8 +2401,8 @@ final class StreamServer {
                 if sets != nil || !client.pacing.needsKeyframe {
                     client.waitingFrames.append(CreditFrame(bytes: data, format: sets, queuedAt: now, encodedAt: message.timestamp,
                                                             picture: picture, generation: generation))
-                    client.pacing.needsKeyframe = false
-                    client.pacing.wantsKeyframe = false
+                    // Dependents can queue now, but an expired keyframe must not reset the retry delay.
+                    if sets != nil { client.pacing.needsKeyframe = false }
                     drainCreditFrames(for: client, now: now)
                     return false
                 }
@@ -2419,7 +2428,7 @@ final class StreamServer {
         case .drop(let askNow):
             client.withheldThisSecond += 1
             Stats.shared.bump("net.dropped")
-            if askNow { lastHomeKeyframeRequest = now }
+            if askNow { noteRecoveryRequest(for: client, uptime: ProcessInfo.processInfo.systemUptime) }
             return askNow
         }
     }

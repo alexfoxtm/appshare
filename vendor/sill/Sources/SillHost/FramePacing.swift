@@ -23,11 +23,29 @@ enum FramePacing {
         var wantsKeyframe = false
         var lastLoss: TimeInterval?
         var backlogFloor = 0
+        private(set) var recoveryRequestedAt: TimeInterval?
 
         mutating func restart() {
             needsKeyframe = true
             awaitingFirst = true
             wantsKeyframe = false
+            recoveryRequestedAt = nil
+        }
+
+        mutating func admittedKeyframe() {
+            needsKeyframe = false
+            wantsKeyframe = false
+            recoveryRequestedAt = nil
+        }
+
+        /// The encoder may drop a request without producing a frame. Keep the intent until a
+        /// keyframe is admitted, with a slower retry than the first credit-based request.
+        func recoveryRequestDue(uptime: TimeInterval) -> Bool {
+            needsKeyframe && wantsKeyframe && (recoveryRequestedAt.map { uptime - $0 >= 2 } ?? true)
+        }
+
+        mutating func requestedRecovery(uptime: TimeInterval) {
+            recoveryRequestedAt = uptime
         }
 
         var recovering: Bool { needsKeyframe && !awaitingFirst }
@@ -54,8 +72,7 @@ enum FramePacing {
             let fits = away ? backlog.bytes <= awayBudget : !late
             if keyframe, hasFormat, state.awaitingFirst || fits {
                 state.awaitingFirst = false
-                state.needsKeyframe = false
-                state.wantsKeyframe = false
+                state.admittedKeyframe()
                 return .send(parameterSets: true)
             }
             if !state.awaitingFirst {
@@ -76,7 +93,7 @@ enum FramePacing {
         guard overBudget else { return .send(parameterSets: false) }
         let oneOff = !away && !late && calm(state, now: now)
         state.needsKeyframe = true
-        state.wantsKeyframe = !oneOff
+        state.wantsKeyframe = true
         if !away { state.lastLoss = now }
         return .drop(askNow: oneOff)
     }

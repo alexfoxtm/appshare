@@ -34,6 +34,26 @@ for away in [false, true] {
 var home = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
 check(FramePacing.frame(away: false, keyframe: false, hasFormat: true, backlog: .init(messages: 3),
                         now: 0, state: &home) == .drop(askNow: true), "one-off home jam requests at once")
+home.requestedRecovery(uptime: 100)
+let stalled = FramePacing.Backlog(bytes: 600_000, messages: 7, oldestWait: 1)
+check(!home.recoveryRequestDue(uptime: 101.99) && !FramePacing.readyToAsk(home, backlog: stalled),
+      "an unanswered home request respects its retry delay and cannot force frames into a stalled queue")
+check(home.recoveryRequestDue(uptime: 102) && FramePacing.readyToAsk(home, backlog: .init()),
+      "the drain sweep can retry an unanswered request while the picture is still")
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, backlog: .init(),
+                        now: 2, state: &home) == .send(parameterSets: true)
+      && !home.recoveryRequestDue(uptime: 104), "admitting the recovery keyframe stops retries")
+
+var creditRecovery = FramePacing.State(wantsKeyframe: true)
+check(creditRecovery.recoveryRequestDue(uptime: 100), "credit can request its first keyframe promptly")
+creditRecovery.requestedRecovery(uptime: 100)
+check(creditRecovery.recoveryRequestDue(uptime: 102), "credit can retry an unanswered first keyframe")
+creditRecovery.admittedKeyframe()
+check(!creditRecovery.recoveryRequestDue(uptime: 104), "a queued credit keyframe supplies the missing picture")
+creditRecovery.needsKeyframe = true
+creditRecovery.wantsKeyframe = true
+check(creditRecovery.recoveryRequestDue(uptime: 101), "a new credit loss can request promptly")
+
 var away = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
 check(FramePacing.frame(away: true, keyframe: false, hasFormat: true,
                         backlog: .init(bytes: 2_000_000, keyframeBytes: 1_800_000),
