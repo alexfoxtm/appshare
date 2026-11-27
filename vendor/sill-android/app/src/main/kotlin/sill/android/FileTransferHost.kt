@@ -95,7 +95,7 @@ internal class FileTransferHost(
         if (owner != null && owner !== next) {
             val effect = state.onDisconnect(revoked = revoked)
             if (effect.deleteStaging) {
-                saveGuard.cancelActiveCopy()?.let { deleteCreatedDocumentAsync(it) }
+                saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
                 discardStaging()
             }
             if (state.phase is FileReceiveSession.Phase.Idle) {
@@ -161,9 +161,9 @@ internal class FileTransferHost(
         val file = stagedFile
         if (current == null) {
             // Orphan successful picker result after revoke, Activity recreation, or process-bounce:
-            // clean up only a document URI newly created by our own ACTION_CREATE_DOCUMENT launch.
+            // the picker may have returned an existing destination, so only clean up an empty one.
             if (ownedPickerResult && resultCode == Activity.RESULT_OK && uri != null) {
-                deleteCreatedDocumentAsync(uri)
+                deleteFailedDestinationAsync(uri)
             }
             return
         }
@@ -197,14 +197,14 @@ internal class FileTransferHost(
             state.finishSaving(offer.id)
             discardStaging()
             transferSession = null
-            deleteCreatedDocumentAsync(uri)
+            deleteFailedDestinationAsync(uri)
             if (!activity.isFinishing && !activity.isDestroyed) {
                 tell("Couldn’t save ${offer.name}.")
             }
             return
         }
         val (copy, supersededUri) = saveGuard.beginCopy(offer.id, uri)
-        if (supersededUri != null) deleteCreatedDocumentAsync(supersededUri)
+        if (supersededUri != null) deleteFailedDestinationAsync(supersededUri, destinationOpened = true)
         showSavingDialog(offer.name)
         io.execute {
             activeWriter?.closeQuietly()
@@ -217,7 +217,7 @@ internal class FileTransferHost(
             }
             if (outcome != FileSaveGuard.CopyOutcome.SUCCESS) {
                 saveGuard.markCopyFailedOnWorker(copy)
-                deleteCreatedDocument(uri)
+                deleteFailedDestination(uri, destinationOpened = copy.destinationOpened)
             }
             file.delete()
             main.post {
@@ -265,7 +265,7 @@ internal class FileTransferHost(
             io.execute {
                 activeWriter?.closeQuietly()
                 activeWriter = null
-                if (uriToDelete != null) deleteCreatedDocument(uriToDelete)
+                if (uriToDelete != null) deleteFailedDestination(uriToDelete, destinationOpened = true)
                 wipeStagingDirectory()
             }
         } catch (_: Exception) {}
@@ -481,7 +481,7 @@ internal class FileTransferHost(
         dismissProgressDialog()
         dismissSavePromptDialog()
         dismissSavingDialog()
-        saveGuard.cancelActiveCopy()?.let { deleteCreatedDocumentAsync(it) }
+        saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
         val owner = transferSession
         val effect = state.cancelActive(FileTransfer.REASON_CANCELLED)
         sendMessages(owner, effect.outgoing)
@@ -528,6 +528,7 @@ internal class FileTransferHost(
         } catch (_: Exception) {
             return FileSaveGuard.CopyOutcome.IO_ERROR
         } ?: return FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+        copy.destinationOpened = true
 
         return try {
             outStream.use { dst ->
@@ -561,10 +562,21 @@ internal class FileTransferHost(
             uri.scheme == ContentResolver.SCHEME_CONTENT &&
             DocumentsContract.isDocumentUri(activity, uri)
 
-    private fun deleteCreatedDocument(uri: Uri): Boolean {
+    private fun deleteFailedDestination(uri: Uri, destinationOpened: Boolean): Boolean {
         if (!isOwnedDocumentUri(uri)) return false
         return try {
-            DocumentsContract.deleteDocument(activity.contentResolver, uri)
+            val resolver = activity.contentResolver
+            // Some pickers let the user replace an existing file. Before opening our
+            // truncating stream, only delete a destination the provider confirms is empty.
+            if (!destinationOpened) {
+                val sizeColumn = DocumentsContract.Document.COLUMN_SIZE
+                val empty = resolver.query(uri, arrayOf(sizeColumn), null, null, null)?.use { cursor ->
+                    val index = cursor.getColumnIndex(sizeColumn)
+                    index >= 0 && cursor.moveToFirst() && !cursor.isNull(index) && cursor.getLong(index) == 0L
+                }
+                if (empty != true) return false
+            }
+            DocumentsContract.deleteDocument(resolver, uri)
         } catch (_: SecurityException) {
             false
         } catch (_: UnsupportedOperationException) {
@@ -576,10 +588,10 @@ internal class FileTransferHost(
         }
     }
 
-    private fun deleteCreatedDocumentAsync(uri: Uri) {
+    private fun deleteFailedDestinationAsync(uri: Uri, destinationOpened: Boolean = false) {
         if (!isOwnedDocumentUri(uri)) return
         try {
-            io.execute { deleteCreatedDocument(uri) }
+            io.execute { deleteFailedDestination(uri, destinationOpened) }
         } catch (_: Exception) {
             // Executor already shut down; never perform DocumentsContract IPC on the UI thread.
         }

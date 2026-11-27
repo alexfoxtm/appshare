@@ -81,8 +81,12 @@ enum FileTransferCreditPolicy {
         guard let credit else { return .sendNow }
         guard credit.confirmed else { return .deferForCredit }
         if streaming && mediaPriorityBusy { return .deferForCredit }
-        let limit = allowance(credit: credit, bitrate: bitrate, streaming: streaming).headroomBytes
+        let budget = credit.budget(bitrate: bitrate)
+        let fileHeadroom = allowance(credit: credit, bitrate: bitrate, streaming: streaming).headroomBytes
             ?? Int(FileTransfer.maxWindowBytes)
+        // The sender already caps outstanding file payload. Leave room in the admission
+        // limit for media and keep-alives so a full chunk doesn't need an empty wire.
+        let limit = fileHeadroom + (budget - fileHeadroom) / 2
         if wireBytes <= limit {
             return credit.pending + wireBytes <= limit ? .sendNow : .deferForCredit
         }

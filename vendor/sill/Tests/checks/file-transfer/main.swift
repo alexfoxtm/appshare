@@ -136,10 +136,12 @@ func checkFailureCreditPressureAndNoMovingDeadlines() {
     check(FileTransferCreditPolicy.gate(wireBytes: chunkWire, credit: busyCredit, bitrate: bitrate,
                                         streaming: true, mediaPriorityBusy: false) == .deferForCredit,
           "media backlog temporarily defers file chunk without disconnect")
-    check(busyCredit.acknowledge(busyCredit.sent, now: 201.2), "video drains on viewer credit ack")
+    busyCredit.handed(8_000, frameAt: 201.1)
+    busyCredit.handed(StreamMessage.headerLength) // keep-alive tick sent after the next frame
+    check(busyCredit.acknowledge(busyCredit.sent - 8_014, now: 201.2), "ack clears the older video backlog")
     check(FileTransferCreditPolicy.gate(wireBytes: chunkWire, credit: busyCredit, bitrate: bitrate,
                                         streaming: true, mediaPriorityBusy: false) == .sendNow,
-          "deferred chunk resumes once video credit drains")
+          "deferred chunk resumes with a frame and tick still outstanding")
 
     // 3. Minimum 8 KiB ViewerCredit floor still fits a bounded chunk inside half the window.
     var floorCredit = makeConfirmedCredit(away: true, rttMs: 10, now: 200.0)
@@ -149,6 +151,10 @@ func checkFailureCreditPressureAndNoMovingDeadlines() {
     let floorWire = floorAllow.chunkPayloadBytes + FileTransferCreditPolicy.chunkWireOverhead
     check(floorWire <= (floorAllow.headroomBytes ?? 0) && (floorAllow.headroomBytes ?? Int.max) <= floorBudget / 2,
           "thin credit floor keeps single chunk wire size (\(floorWire) B) within half of \(floorBudget) B budget")
+    floorCredit.handed(StreamMessage.headerLength)
+    check(FileTransferCreditPolicy.gate(wireBytes: floorWire, credit: floorCredit, bitrate: 650_000,
+                                        streaming: true, mediaPriorityBusy: false) == .sendNow,
+          "a tick in flight doesn't starve file chunks at the credit floor")
 
     // 4. No moving deadlines: local chunk queueing and zero-progress duplicate acks do not extend timeout.
     let offer = FileTransfer.Offer(id: validID, name: "stalled.bin", size: 128 * 1024, sha256: validSHA)

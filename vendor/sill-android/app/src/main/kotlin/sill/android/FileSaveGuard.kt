@@ -4,8 +4,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Tracks ownership of AppShare's `ACTION_CREATE_DOCUMENT` save picker and guards copy lifecycle /
- * late-commit races so only documents newly created by this picker launch can ever be cleaned up
- * on failure, cancellation, revoke, Activity recreation, or process-bounce.
+ * late-commit races so cleanup stays tied to the destination returned by this picker launch.
  */
 internal class FileSaveGuard<T : Any>(restoredPickerPending: Boolean = false) {
     enum class CopyState {
@@ -27,6 +26,8 @@ internal class FileSaveGuard<T : Any>(restoredPickerPending: Boolean = false) {
         val uri: T,
     ) {
         internal val state = AtomicReference(CopyState.RUNNING)
+        // Read and written only on the copy worker, after opening the truncating stream.
+        internal var destinationOpened = false
 
         val isRunning: Boolean
             get() = state.get() == CopyState.RUNNING
