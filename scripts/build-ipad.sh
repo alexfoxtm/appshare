@@ -9,8 +9,9 @@ case "${1:-simulator}" in
 esac
 build="$(python3 "$root/scripts/next-build-number.py" ipad)"
 "$root/network/build.sh" apple >&2
-out="$HOME/orca/tmp/appshare-ipad-build/$sdk-$build"
-mkdir -p "$out"
+build_root="$HOME/orca/tmp/appshare-ipad-build"
+mkdir -p "$build_root"
+out="$(mktemp -d "$build_root/$sdk-$build.XXXXXX")"
 xcodebuild -project "$root/vendor/sill/iOSClient/Sill.xcodeproj" -scheme Sill -configuration Release \
     -destination "generic/platform=$platform" -derivedDataPath "$out" \
     MARKETING_VERSION="$(cat "$root/VERSION")" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO build >&2

@@ -76,7 +76,6 @@ version="$(tr -d '[:space:]' < "$root/VERSION")"
 [[ -n "$version" && "$version" != *[!A-Za-z0-9._+-]* ]] || die "VERSION is empty or unsafe to pass to xcodebuild."
 
 configure_xcode_command() {
-    derived="$build_root/iphoneos-signed-$build"
     xcode_cmd=(
         /usr/bin/nice -n 10
         xcodebuild
@@ -243,6 +242,7 @@ collect_matches
 
 if [[ "$dry" == 1 ]]; then
     build="$(python3 "$root/scripts/next-build-number.py" ipad --peek)"
+    derived="$build_root/iphoneos-signed-$build.XXXXXX"
     configure_xcode_command
     printf 'dry-run: changes nothing\n'
     if [[ "$fresh" == 1 ]]; then
@@ -264,10 +264,11 @@ if [[ "$dry" == 1 ]]; then
 fi
 
 build="$(python3 "$root/scripts/next-build-number.py" ipad)"
-configure_xcode_command
 mkdir -p "$build_root"
-net_log="$build_root/iphoneos-signed-$build-network.log"
-xcode_log="$build_root/iphoneos-signed-$build-xcodebuild.log"
+derived="$(mktemp -d "$build_root/iphoneos-signed-$build.XXXXXX")"
+configure_xcode_command
+net_log="$derived/network.log"
+xcode_log="$derived/xcodebuild.log"
 if ! /usr/bin/nice -n 10 "$root/network/build.sh" apple >"$net_log" 2>&1; then
     printf 'AppShare iPad signing: network/build.sh apple failed. Log: %s\n' "$net_log" >&2
     tail -n 80 "$net_log" >&2 || true
@@ -298,8 +299,8 @@ app="$derived/Build/Products/Release-iphoneos/AppShare.app"
 [[ "$(field_raw "$app/Info.plist" CFBundleVersion)" == "$build" ]] ||
     die "the built app does not have reserved build $build"
 
-if ! /usr/bin/codesign --verify --deep --strict "$app" 2>"$build_root/iphoneos-signed-$build-codesign.log"; then
-    cat "$build_root/iphoneos-signed-$build-codesign.log" >&2
+if ! /usr/bin/codesign --verify --deep --strict "$app" 2>"$derived/codesign.log"; then
+    cat "$derived/codesign.log" >&2
     die "codesign --verify --deep --strict failed"
 fi
 
