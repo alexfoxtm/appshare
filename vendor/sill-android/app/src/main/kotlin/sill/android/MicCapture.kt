@@ -31,7 +31,8 @@ class MicCapture(
     private val onAac: (packets: List<ByteArray>, firstSampleMs: Long, segmentStart: Boolean) -> Unit,
     private val onFailure: (codec: String, why: String) -> Unit,
     private val recordingAllowed: () -> Boolean = { true },
-    private val onSilencedChanged: (Boolean) -> Unit = {},
+    private val onSilencedChanged: () -> Unit = {},
+    private val onEnded: () -> Unit,
 ) {
     @Volatile private var running = false
     @Volatile private var stopRequested = false
@@ -45,6 +46,11 @@ class MicCapture(
     private var recordingCallback: AudioManager.AudioRecordingCallback? = null
     private val silenceGuard = RecorderSilenceGuard()
     private val callbackExecutor = Executor { it.run() }
+
+    internal val isLiveAndSilenced: Boolean
+        get() = synchronized(recordLock) {
+            running && !stopRequested && active != null && silenceGuard.isSilenced
+        }
 
     enum class Mode { OFF, PCM, AAC }
 
@@ -62,7 +68,7 @@ class MicCapture(
         stopRequested = true
         running = false
         silenced = false
-        synchronized(recordLock) {
+        val t = synchronized(recordLock) {
             silenceGuard.unbind()
             val record = active
             val callback = recordingCallback
@@ -71,9 +77,8 @@ class MicCapture(
                 try { record.unregisterAudioRecordingCallback(callback) } catch (_: Exception) {}
             }
             try { record?.stop() } catch (_: Exception) {}
+            thread.also { thread = null }
         }
-        val t = thread
-        thread = null
         t?.join(1_000)
         mode = Mode.OFF
     }
@@ -87,16 +92,26 @@ class MicCapture(
         failureSent.set(false)
         running = true
         mode = want
-        thread = Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val worker = Thread({
             try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 if (want == Mode.PCM) loopPcm() else loopAac()
             } catch (e: Exception) {
                 if (!stopRequested) fail(if (want == Mode.PCM) MicCodec.PCM_S16LE else MicCodec.AAC_ELD, e.javaClass.simpleName)
             } finally {
-                running = false
+                val ended = synchronized(recordLock) {
+                    if (thread !== Thread.currentThread() || !running || stopRequested) false
+                    else {
+                        running = false
+                        true
+                    }
+                }
+                if (ended) onEnded()
             }
-        }, "sill-mic-capture").also { it.isDaemon = true; it.start() }
+        }, "sill-mic-capture")
+        worker.isDaemon = true
+        synchronized(recordLock) { thread = worker }
+        worker.start()
     }
 
     @SuppressLint("MissingPermission")
@@ -375,11 +390,11 @@ class MicCapture(
     }
 
     private fun applySilenceConfigs(record: AudioRecord, generation: Long, configs: List<Pair<Int, Boolean>>) {
-        val updated = synchronized(recordLock) {
+        synchronized(recordLock) {
             if (stopRequested || active !== record) return
             silenceGuard.onRecordingConfigs(generation, configs)?.also { silenced = it }
         } ?: return
-        onSilencedChanged(updated)
+        onSilencedChanged()
     }
 
     private fun feed(codec: MediaCodec, pcm: ByteArray, startMs: Long): Boolean {

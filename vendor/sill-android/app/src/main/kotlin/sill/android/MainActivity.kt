@@ -80,6 +80,7 @@ import sill.protocol.ParameterSets
 import sill.protocol.PasteResult
 import sill.protocol.Payloads
 import sill.protocol.RecognitionTag
+import sill.protocol.RecentSharedApp
 import sill.protocol.SafeText
 import sill.protocol.ScopedFit
 import sill.protocol.ScopedMicrophoneSetup
@@ -2301,7 +2302,7 @@ class MainActivity : Activity() {
                 val macID = sessionMac
                 if (session === bound && listedSession === bound && bound.target.pin != null && !bound.target.plain &&
                     macID != null && picture === windowList) {
-                    sill.protocol.RecentSharedApp.confirmed(picture, paired = true)?.let { store.rememberSharedApp(macID, it) }
+                    RecentSharedApp.confirmed(picture, paired = true)?.let { store.rememberSharedApp(macID, it) }
                 }
             }
         }
@@ -3068,7 +3069,8 @@ class MainActivity : Activity() {
             onPage = { page, offer -> onChoicePage(page, offer) },
             onCancel = ::closeChooser,
             recentBundleID = sessionMac?.takeIf {
-                session?.target?.pin != null && session?.target?.plain == false && windowList?.locked != true
+                session?.target?.pin != null && session?.target?.plain == false &&
+                    listedSession === session && RecentSharedApp.canSuggest(windowList)
             }?.let(store::lastSharedApp),
         )
     }

@@ -502,6 +502,8 @@ class WindowPickerTest {
             "Mac", listOf(WindowInfo(7, "Chat", "Claude", "com.anthropic.claudefordesktop", 800, 600)),
             Source.Window(7), "L1", null, null, null, null, scopedWindow = true,
         )
+        assertNull(granted.locked)
+        assertTrue(RecentSharedApp.canSuggest(granted))
         assertEquals("com.anthropic.claudefordesktop", RecentSharedApp.confirmed(granted, paired = true))
     }
 
@@ -518,6 +520,8 @@ class WindowPickerTest {
             "Mac", listOf(WindowInfo(7, "Chat", "Claude", "com.anthropic.claudefordesktop", 800, 600)),
             Source.Window(7), "L1", null, null, null, null, scopedWindow = true,
         )
+        assertFalse(RecentSharedApp.canSuggest(null))
+        assertFalse(RecentSharedApp.canSuggest(granted.copy(locked = true)))
         assertNull(RecentSharedApp.confirmed(granted, paired = false))
         assertNull(RecentSharedApp.confirmed(granted.copy(locked = true), paired = true))
         assertNull(RecentSharedApp.confirmed(granted.copy(active = Source.None), paired = true))

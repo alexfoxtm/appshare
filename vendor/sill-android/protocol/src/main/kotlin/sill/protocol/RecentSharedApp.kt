@@ -5,6 +5,8 @@ package sill.protocol
  * by saved Mac identity; explicit selection still goes through the live picker's fresh offer.
  */
 object RecentSharedApp {
+    fun canSuggest(list: WindowList?): Boolean = list != null && list.locked != true
+
     fun confirmed(list: WindowList?, paired: Boolean): String? {
         val active = list?.active as? Source.Window ?: return null
         if (!paired || list.scopedWindow != true || list.locked == true) return null

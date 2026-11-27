@@ -96,31 +96,21 @@ class MicUplink(
             synchronized(gate) { if (captureAllowed()) emit(logic.pushAac(packets, first, segment)) }
         },
         recordingAllowed = { permissionGranted() },
-        onSilencedChanged = { isSilenced ->
-            var changed = false
-            update {
-                if (recorderSilenced == isSilenced) return@update
-                // Ignore a late un-silence after consent/session/foreground already ended.
-                if (isSilenced && !captureAllowed()) return@update
-                val entering = isSilenced && !logic.snapshot().microphoneBusy
-                if (entering) generation++
-                recorderSilenced = isSilenced
-                logic.setMicrophoneBusy(externalBusy || recorderSilenced)
-                if (entering) emit(logic.evaluate(System.currentTimeMillis()).messages)
-                changed = true
-            }
-            if (changed) handler.post { if (!closed.get()) onStateChanged() }
-        },
+        onSilencedChanged = ::recorderSilenceChanged,
+        onEnded = { if (!closed.get()) handler.post { refresh() } },
         onFailure = { codec, why ->
             handler.post {
                 if (closed.get()) return@post
-                synchronized(gate) {
+                val changed = synchronized(gate) {
+                    val recorderChanged = refreshRecorderSilence()
                     if (why == "SecurityException" || !permissionGranted()) {
                         trustOsGrant = false
                         logic.setPermissionGranted(false)
                     } else logic.markCaptureBroken(codec)
+                    recorderChanged
                 }
                 refresh() // reports onPermissionLost while consent is still on
+                if (changed && !closed.get()) onStateChanged()
             }
         },
     )
@@ -229,6 +219,29 @@ class MicUplink(
         handler.post { refresh() }
     }
 
+    private fun recorderSilenceChanged() {
+        if (closed.get()) return
+        val changed = synchronized(gate) { refreshRecorderSilence() }
+        if (changed) handler.post {
+            if (!closed.get()) {
+                refresh()
+                onStateChanged()
+            }
+        }
+    }
+
+    /** Under gate. Read the live recorder so a dead recorder or delayed callback cannot latch busy. */
+    private fun refreshRecorderSilence(): Boolean {
+        val silenced = capture.isLiveAndSilenced
+        if (recorderSilenced == silenced || (silenced && !captureAllowed())) return false
+        val entering = silenced && !logic.snapshot().microphoneBusy
+        if (entering) generation++
+        recorderSilenced = silenced
+        logic.setMicrophoneBusy(externalBusy || silenced)
+        if (entering) emit(logic.evaluate(System.currentTimeMillis()).messages)
+        return true
+    }
+
     private fun refresh() {
         if (closed.get()) return
         // The platform grant is the gate. Consent still has to be on before any kind 48 is written.
@@ -241,27 +254,30 @@ class MicUplink(
             onPermissionLost()
             if (closed.get()) return
         }
-        val decision = synchronized(gate) { logic.evaluate(System.currentTimeMillis()).also { emit(it.messages) } }
-        val keepSilenced = synchronized(gate) {
-            MicBusyPolicy.keepSilencedRecorder(logic.snapshot(), externalBusy, recorderSilenced)
+        val (decision, keepSilenced, silenceChanged) = synchronized(gate) {
+            val changed = refreshRecorderSilence()
+            val decision = logic.evaluate(System.currentTimeMillis()).also { emit(it.messages) }
+            val keepSilenced = MicBusyPolicy.keepSilencedRecorder(logic.snapshot(), externalBusy, recorderSilenced)
+            Triple(decision, keepSilenced, changed)
         }
         val want = when (decision.capture) {
             MicCaptureMode.OFF -> MicCapture.Mode.OFF
             MicCaptureMode.PCM -> MicCapture.Mode.PCM
             MicCaptureMode.AAC -> MicCapture.Mode.AAC
         }
+        var cleared = false
         if ((want == MicCapture.Mode.OFF && !keepSilenced) || !permissionGranted()) {
             capture.stop()
-            val cleared = synchronized(gate) {
+            cleared = synchronized(gate) {
                 if (recorderSilenced) {
                     recorderSilenced = false
                     logic.setMicrophoneBusy(externalBusy)
                     true
                 } else false
             }
-            if (cleared) onStateChanged()
         }
         if (want != MicCapture.Mode.OFF && permissionGranted()) capture.ensure(want)
+        if (silenceChanged || cleared) onStateChanged()
     }
 
     private fun permissionGranted(): Boolean =
