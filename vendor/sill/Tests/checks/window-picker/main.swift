@@ -561,16 +561,29 @@ do {
                                           ownBundleID: "dev.appshare.mac",
                                           confirmedAt: 1_700_000_600, sign: sign)
     precondition(recB != nil && recB?.record.generation == 1)
-    // Self bundle, malformed bundleID, and non-.app path fail closed without overwriting.
-    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
-                                            bundleID: "dev.appshare.mac", bundlePath: "/Applications/AppShare.app",
-                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
-    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
-                                            bundleID: "bad id", bundlePath: "/Applications/Bad.app",
-                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
-    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
-                                            bundleID: "com.example.tool", bundlePath: "/usr/bin/env",
-                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
+    // Every failure to remember a newer confirmed share removes the previous app for its device.
+    let invalidShares: [(bundle: String, path: String?, canSign: Bool)] = [
+        ("dev.appshare.mac", "/Applications/AppShare.app", true),
+        ("bad id", "/Applications/Bad.app", true),
+        ("com.example.tool", "/usr/bin/env", true),
+        ("com.example.tool", nil, true),
+        ("com.example.tool", "/Applications/Tool.app", false),
+    ]
+    for invalid in invalidShares {
+        var updated = store
+        precondition(updated.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                                 bundleID: invalid.bundle, bundlePath: invalid.path,
+                                                 ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700,
+                                                 sign: { invalid.canSign ? sign($0) : nil }) == nil)
+        var reloaded = LastSharedAppStore()
+        precondition(!reloaded.restore(updated.encodedSnapshot()!, macID: macID, pairedAtByFingerprint: paired,
+                                       ownBundleID: "dev.appshare.mac", verify: verify))
+        precondition(reloaded.count == 1 && reloaded.verifiedRecord(for: devA, macID: macID,
+                                                                   pairedAtByFingerprint: paired,
+                                                                   ownBundleID: "dev.appshare.mac", verify: verify) == nil)
+        precondition(reloaded.verifiedRecord(for: devB, macID: macID, pairedAtByFingerprint: paired,
+                                            ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.apple.Notes")
+    }
     precondition(store.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: paired,
                                       ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.anthropic.claudefordesktop")
     precondition(store.verifiedRecord(for: devB, macID: macID, pairedAtByFingerprint: paired,

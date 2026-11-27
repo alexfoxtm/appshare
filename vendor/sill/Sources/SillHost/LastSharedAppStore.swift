@@ -83,20 +83,23 @@ package struct LastSharedAppStore: Sendable {
         }
     }
 
-    /// Records the exact last confirmed share for one authenticated paired device. Fails closed
-    /// (returns nil without mutating) on invalid fields, self-bundle, or signing failure.
+    /// Records the exact last confirmed share for one authenticated paired device. A share that
+    /// cannot be recorded clears that device's older record so it is no longer offered.
     @discardableResult
     package mutating func recordConfirmedShare(deviceKey: Data, pairedAt: Double, macID: String,
-                                               bundleID: String, bundlePath: String, ownBundleID: String?,
+                                               bundleID: String, bundlePath: String?, ownBundleID: String?,
                                                confirmedAt: Double,
                                                sign: (Data) -> Data?) -> SignedLastSharedAppRecord? {
-        guard deviceKey.count == 32, !macID.isEmpty, pairedAt.isFinite, confirmedAt.isFinite,
-              let cleanBundleID = WindowPickerState.Choice.validBundleID(bundleID),
-              cleanBundleID != ownBundleID, Self.isEligibleBundlePath(bundlePath) else { return nil }
+        guard deviceKey.count == 32 else { return nil }
         let fp = Base64URL.encode(deviceKey)
+        let previous = records.removeValue(forKey: fp)?.record
+        guard !macID.isEmpty, pairedAt.isFinite, confirmedAt.isFinite,
+              let cleanBundleID = WindowPickerState.Choice.validBundleID(bundleID),
+              cleanBundleID != ownBundleID, let bundlePath,
+              Self.isEligibleBundlePath(bundlePath) else { return nil }
         let previousGen: UInt64
-        if let existing = records[fp]?.record, existing.pairedAt == pairedAt, existing.macID == macID {
-            previousGen = existing.generation
+        if let previous, previous.pairedAt == pairedAt, previous.macID == macID {
+            previousGen = previous.generation
         } else {
             previousGen = 0
         }

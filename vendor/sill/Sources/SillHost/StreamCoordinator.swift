@@ -7128,25 +7128,35 @@ extension StreamCoordinator {
 
     private func noteConfirmedScopedShare(_ share: ScopedWindowShare) {
         guard scopedWindowMode, !synthetic, !shuttingDown, lockReading == .unlocked,
-              let remote, let identity = remote.identity else { return }
+              let remote else { return }
         let id = share.publication.recipient
         guard sessionPaired(id), !revoked.contains(id),
               let key = routes[id]?.fingerprint,
               let paired = remote.pairedDevice(for: key) else { return }
+        guard let identity = remote.identity else {
+            if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
+            return
+        }
         let bundleID = share.info.bundleID
-        guard share.process.bundleIdentifier == bundleID,
-              let rawPath = share.process.bundleURL?.resolvingSymlinksInPath().path,
-              let verified = Self.verifyClosedAppBundle(bundleID: bundleID, bundlePath: rawPath) else { return }
-        if lastSharedApps.recordConfirmedShare(
+        let bundlePath: String?
+        if share.process.bundleIdentifier == bundleID,
+           let rawPath = share.process.bundleURL?.resolvingSymlinksInPath().path {
+            bundlePath = Self.verifyClosedAppBundle(bundleID: bundleID, bundlePath: rawPath)?.url.path
+        } else {
+            bundlePath = nil
+        }
+        let previousCount = lastSharedApps.count
+        let record = lastSharedApps.recordConfirmedShare(
             deviceKey: key,
             pairedAt: paired.pairedAt,
             macID: identity.macID,
             bundleID: bundleID,
-            bundlePath: verified.url.path,
+            bundlePath: bundlePath,
             ownBundleID: Bundle.main.bundleIdentifier,
             confirmedAt: Date().timeIntervalSince1970,
             sign: { identity.signRecord($0) }
-        ) != nil {
+        )
+        if record != nil || lastSharedApps.count != previousCount {
             persistLastSharedApps()
         }
     }
