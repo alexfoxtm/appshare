@@ -87,6 +87,8 @@ package final class StreamCoordinator {
     /// AppShare: the connections whose hello said they play a one-window share's app sound
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
+    private lazy var fileTransfer = HostFileTransfer(server: server)
     private var scopedMicSetupHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
@@ -839,6 +841,8 @@ package final class StreamCoordinator {
                 self.scopedMenuSubscribers.remove(id)
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
+                self.fileReceiveHellos[id] = nil
+                self.fileTransfer.peerDisconnected(id)
                 self.scopedMicSetupHellos[id] = nil
                 self.scopedSiblingFollowHellos.remove(id)
                 self.scopedWindowSwitchHellos[id] = nil
@@ -1037,6 +1041,13 @@ package final class StreamCoordinator {
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedAudioHellos[id] = connection
                     if self.scopedShare?.connection === connection { self.sendScopedCatalog() }
+                }
+            }
+            if hello.fileReceive == FileTransfer.generation {
+                Task { @MainActor in
+                    guard let self, self.connections[id] === connection, !self.revoked.contains(id),
+                          self.sessionPaired(id), self.routes[id]?.encrypted == true else { return }
+                    self.fileReceiveHellos[id] = connection
                 }
             }
             if hello.scopedDivider == ScopedDivider.generation {
@@ -1692,6 +1703,11 @@ package final class StreamCoordinator {
             refusedWhileLocked(why, message, from: connection)
             return
         }
+        if message.kind == .fileTransfer {
+            guard !arrived.locked, !lockReading.locked else { return }
+            handleFileTransfer(message, from: connection)
+            return
+        }
         // A press on a display that reads asleep wakes it and goes no further, nor does its release
         // (DisplayWake.pass, PR #228): a tap on a black picture clicks nothing out of sight. Only input the
         // lock took gets here, so what the lock refuses or lets go is never held back.
@@ -2012,6 +2028,7 @@ package final class StreamCoordinator {
             // A screen lock ends every grant and picker offer. A paired connection can wait for the
             // same user to unlock. If the console went away, its previous recipient is cut off.
             if now.locked || change?.to.locked == true {
+                fileTransfer.macLocked()
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
                 cancelBackgroundHold(restore: true)
@@ -2047,6 +2064,7 @@ package final class StreamCoordinator {
         cursorShapes.running = active != .none && allowed.pointer
         pointer.setGeometry(pointerGeometry(), fps: fps)     // nothing of the pointer read while locked
         if now.locked {
+            fileTransfer.macLocked()
             pendingLaunch = nil              // a launch asked for before the lock picks nothing now
             injector.stopRepeating()         // a held key repeats no more
         }
@@ -3179,6 +3197,8 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        fileReceiveHellos[id] = nil
+        fileTransfer.peerRevoked(id)
         if let connection = scopedLockedRecipient, ObjectIdentifier(connection) == id { scopedLockedRecipient = nil }
         screenSignInGone(id)
         forgetPicker(id)
@@ -3781,6 +3801,7 @@ package final class StreamCoordinator {
     /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
     /// by liveness.
     package func shutdownForExit() {
+        fileTransfer.shutdown()
         stopScopedShareAtMac()
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
@@ -3809,6 +3830,7 @@ package final class StreamCoordinator {
     /// Sill.app's Quit began (applicationShouldTerminate, before an update's install step or a full-screen window
     /// makes it wait): Lock this Mac when the last device leaves locks nothing from here on, as at a signal.
     package func quitBegins() {
+        fileTransfer.shutdown()
         privacy.quit()
         stopScopedShareAtMac()
     }
@@ -4586,6 +4608,57 @@ extension StreamCoordinator {
     /// Whether this recipient's app said it plays a one-window share's app sound (the Mac's toggle shows why not).
     package func scopedAppAudioAvailable(for recipient: ScopedRecipientChoice) -> Bool {
         scopedAudioHellos[recipient.id] === recipient.connection
+    }
+
+    /// Paired, encrypted, unrevoked connected sessions that advertised `Hello.fileReceive == 1`.
+    package var fileTransferRecipients: [ScopedRecipientChoice] {
+        guard !shuttingDown, lockReading == .unlocked else { return [] }
+        return connections.compactMap { id, connection in
+            guard !revoked.contains(id), sessionPaired(id), connection.state == .ready,
+                  fileReceiveHellos[id] === connection,
+                  let route = routes[id], route.encrypted, let fingerprint = route.fingerprint else { return nil }
+            let name = route.pairedName ?? "Paired device"
+            let address = String(describing: connection.endpoint)
+            return ScopedRecipientChoice(connection: connection, fingerprint: fingerprint,
+                                         label: "\(name) · \(address)")
+        }.sorted { $0.label < $1.label }
+    }
+
+    package var fileTransferStatus: FileTransferStatus { fileTransfer.status }
+
+    package func startFileTransfer(fileURL: URL, to recipient: ScopedRecipientChoice) {
+        let name = routes[recipient.id]?.pairedName ?? deviceName(recipient.connection)
+        fileTransfer.start(fileURL: fileURL, to: recipient, recipientName: name) { [weak self] target in
+            self?.fileTransferRecipientIsCurrent(target) == true
+        }
+    }
+
+    package func cancelFileTransfer() {
+        fileTransfer.cancelByUser()
+    }
+
+    package func dismissFileTransferStatus() {
+        fileTransfer.dismissStatus()
+    }
+
+    private func fileTransferRecipientIsCurrent(_ recipient: ScopedRecipientChoice) -> Bool {
+        let id = recipient.id
+        return !shuttingDown && lockReading == .unlocked
+            && !revoked.contains(id)
+            && sessionPaired(id)
+            && connections[id] === recipient.connection
+            && recipient.connection.state == .ready
+            && routes[id]?.fingerprint == recipient.fingerprint
+            && routes[id]?.encrypted == true
+            && fileReceiveHellos[id] === recipient.connection
+    }
+
+    fileprivate func handleFileTransfer(_ message: StreamMessage, from connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard !shuttingDown, lockReading == .unlocked, !revoked.contains(id),
+              sessionPaired(id), connections[id] === connection,
+              routes[id]?.encrypted == true, fileReceiveHellos[id] === connection else { return }
+        fileTransfer.receive(message, from: connection)
     }
 
     /// Kind 205 from the live grant's recipient: one step of a drag of the published divider. Anything that does not
@@ -6775,11 +6848,13 @@ extension StreamCoordinator {
                 switch goodbye.reason {
                 case "disconnect":
                     explicitDisconnects.insert(id)
+                    fileTransfer.peerDisconnected(id)
                     cancelBackgroundHold(restore: true)
                     if scopedShare?.publication.recipient == id {
                         stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
                     }
                 case "background":
+                    fileTransfer.peerBackgrounded(id)
                     if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
                         pauseScopedShareForBackground(share, id: id)
                     }
@@ -6791,6 +6866,10 @@ extension StreamCoordinator {
                     break
                 }
             }
+            return
+        }
+        if message.kind == .fileTransfer {
+            handleFileTransfer(message, from: connection)
             return
         }
         if message.kind == .windowPicker {

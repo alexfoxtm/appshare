@@ -123,6 +123,7 @@ public enum StreamMessageKind: UInt8 {
                              // device whose hello said `screenSignIn` 1
     case scopedFieldFocus = 207 // host → device: focus metadata for the current scoped window
     case viewerCredit = 208 // paired viewer byte acknowledgements, negotiated by Hello.viewerCredit
+    case fileTransfer = 209 // both ways: explicit Mac → Galaxy one-file transfer, negotiated by Hello.fileReceive
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

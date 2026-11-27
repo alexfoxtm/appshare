@@ -125,10 +125,13 @@ struct AppShareStatusPanel: View {
     let attention: [StatusPresentation.Attention]
     let canPair: Bool
     let networkState: String?
+    var fileTransferRecipients: [String] = []
+    var fileTransfer = FileTransferStatus()
     let perform: (MenuEntry.Action) -> Void
     let dismiss: () -> Void
     let showTools: () -> Void
     var checkAccess: () -> Void = {}
+    var dismissFileTransfer: () -> Void = {}
 
     private var idleReadiness: Readiness? {
         switch session.access {
@@ -151,6 +154,9 @@ struct AppShareStatusPanel: View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             header
             shareSection
+            if !fileTransferRecipients.isEmpty || fileTransfer.phase != .idle {
+                fileTransferSection
+            }
             if !noticesOutsideReadiness.isEmpty { notices(noticesOutsideReadiness) }
             if let networkState {
                 AppShareAppearance.divider
@@ -366,6 +372,135 @@ struct AppShareStatusPanel: View {
         .help(label)
         .accessibilityLabel(label)
     }
+
+    @ViewBuilder private var fileTransferSection: some View {
+        switch fileTransfer.phase {
+        case .idle:
+            Button { perform(.sendFile) } label: {
+                HStack(spacing: AppShareDesign.Layout.iconGap) {
+                    Image(systemName: "doc.badge.arrow.up")
+                        .font(.system(size: AppShareDesign.Space.lg, weight: .semibold))
+                        .frame(width: AppShareDesign.Layout.iconSlot, height: AppShareDesign.Layout.iconSlot)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
+                        Text("Send File…").font(.callout.weight(.semibold))
+                        Text(fileTransferRecipients.count == 1
+                             ? "To \(fileTransferRecipients[0])"
+                             : "\(fileTransferRecipients.count) devices available")
+                            .font(.caption)
+                            .foregroundStyle(AppShareAppearance.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppShareAppearance.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
+                .padding(.vertical, AppShareDesign.Space.md)
+                .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.mac, alignment: .leading)
+                .background(AppShareAppearance.surface, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("appshare-menu-send-file")
+        case .preparing(let fileName, let recipientName):
+            fileTransferCard(symbol: "doc.badge.arrow.up", title: "Preparing file…",
+                             detail: "\(fileName) · \(StatusText.shortName(recipientName))") {
+                HStack(spacing: AppShareDesign.Space.sm) {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { perform(.cancelFileTransfer) }
+                        .appShareSecondaryAction()
+                        .accessibilityIdentifier("appshare-menu-cancel-file")
+                }
+            }
+        case .waitingForAcceptance(let fileName, let recipientName, let size):
+            fileTransferCard(symbol: "doc.badge.arrow.up",
+                             title: "Waiting for \(StatusText.shortName(recipientName))…",
+                             detail: "\(fileName) · \(Self.formatBytes(size))") {
+                Button("Cancel") { perform(.cancelFileTransfer) }
+                    .appShareSecondaryAction()
+                    .accessibilityIdentifier("appshare-menu-cancel-file")
+            }
+        case .sending(let fileName, let recipientName, let sentBytes, let totalBytes):
+            let fraction = totalBytes > 0 ? min(1, Double(sentBytes) / Double(totalBytes)) : 1
+            fileTransferCard(symbol: "doc.badge.arrow.up",
+                             title: "Sending to \(StatusText.shortName(recipientName))…",
+                             detail: "\(fileName) · \(Self.formatBytes(sentBytes)) of \(Self.formatBytes(totalBytes))") {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                    Button("Cancel") { perform(.cancelFileTransfer) }
+                        .appShareSecondaryAction()
+                        .accessibilityIdentifier("appshare-menu-cancel-file")
+                }
+            }
+        case .completed(let fileName, let recipientName):
+            fileTransferCard(symbol: "checkmark.circle", title: "File delivered",
+                             detail: "\(fileName) sent to \(StatusText.shortName(recipientName)). Choose Save on the device.") {
+                HStack(spacing: AppShareDesign.Space.sm) {
+                    if !fileTransferRecipients.isEmpty {
+                        Button("Send Another…") {
+                            dismissFileTransfer()
+                            perform(.sendFile)
+                        }
+                        .appShareSecondaryAction()
+                        .accessibilityIdentifier("appshare-menu-send-file")
+                    }
+                    Button("Dismiss", action: dismissFileTransfer)
+                        .appShareSecondaryAction()
+                }
+            }
+        case .failed(let fileName, let message):
+            fileTransferCard(symbol: "exclamationmark.triangle",
+                             title: fileName.map { "Couldn’t send \($0)" } ?? "File transfer stopped",
+                             detail: message) {
+                HStack(spacing: AppShareDesign.Space.sm) {
+                    if !fileTransferRecipients.isEmpty {
+                        Button("Send File…") {
+                            dismissFileTransfer()
+                            perform(.sendFile)
+                        }
+                        .appShareSecondaryAction()
+                        .accessibilityIdentifier("appshare-menu-send-file")
+                    }
+                    Button("Dismiss", action: dismissFileTransfer)
+                        .appShareSecondaryAction()
+                }
+            }
+        }
+    }
+
+    private func fileTransferCard<Actions: View>(symbol: String, title: String, detail: String,
+                                                 @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.md) {
+            HStack(alignment: .top, spacing: AppShareDesign.Layout.iconGap) {
+                Image(systemName: symbol)
+                    .font(.system(size: AppShareDesign.Space.lg, weight: .semibold))
+                    .frame(width: AppShareDesign.Layout.iconSlot, height: AppShareDesign.Layout.iconSlot)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
+                    Text(title).font(.callout.weight(.semibold))
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(AppShareAppearance.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            actions()
+                .padding(.leading, AppShareDesign.Layout.iconSlot + AppShareDesign.Layout.iconGap)
+        }
+        .padding(AppShareDesign.Layout.gutter)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppShareAppearance.surface, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+    }
+
+    private static func formatBytes(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+    }
 }
 
 /// Reads the coordinator only while the panel is visible, including the pre-stream picker transition.
@@ -378,10 +513,16 @@ struct LiveAppShareStatusPanel: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let recipients = (model.coordinator?.fileTransferRecipients ?? []).map { recipient in
+                StatusText.shortName(recipient.label.components(separatedBy: " · ").first ?? recipient.label)
+            }
             AppShareStatusPanel(session: session, readiness: readiness, attention: model.presentation.attention,
                                 canPair: model.presentation.canPair, networkState: networkState,
+                                fileTransferRecipients: recipients,
+                                fileTransfer: model.coordinator?.fileTransferStatus ?? .init(),
                                 perform: perform, dismiss: dismiss, showTools: showTools,
-                                checkAccess: model.permissions.checkCaptureAccess)
+                                checkAccess: model.permissions.checkCaptureAccess,
+                                dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus() })
         }
     }
 

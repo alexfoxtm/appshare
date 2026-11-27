@@ -1,0 +1,412 @@
+import Foundation
+
+/// Explicit Mac → Galaxy single-file transfer over the authenticated AppShare session (kind 209).
+///
+/// Capability negotiation: a paired viewer advertises `Hello.fileReceive = 1`. The Mac never sends
+/// kind 209 to an older viewer, an unpaired session, or a viewer that omitted `fileReceive = 1`.
+///
+/// Framing: a 1-byte op prefix followed by UTF-8 JSON for control messages or a fixed binary header
+/// for chunks (adapted from the bounded-chunk, ack/backpressure, and SHA-256 concepts in
+/// Saffsanity/sill#417 / #391):
+/// - `1` `offer`    (host → device): JSON `{id, name, size, sha256, mimeType?}`
+/// - `2` `chunk`    (host → device): `op(1) | id(36 ASCII lowercase UUID) | offset(8 BE UInt64) | bytes(1...65536)`
+/// - `3` `accept`   (device → host): JSON `{id, window?}`
+/// - `4` `ack`      (device → host): JSON `{id, received}`
+/// - `5` `complete` (device → host): JSON `{id, verified}`
+/// - `6` `cancel`   (both ways):     JSON `{id, reason}`
+///
+/// Pure Foundation only, so checks compile this directly without AppKit or Network.
+public enum FileTransfer {
+    public static let generation = 1
+    public static let chunkSize = 65_536
+    /// Maximum single-file payload supported per transfer: 100 MiB.
+    public static let maxFileSize: UInt64 = 100 * 1024 * 1024
+    /// Maximum bytes in flight ahead of receiver acknowledgements (4 × 64 KiB = 256 KiB).
+    public static let maxWindowBytes: UInt64 = 4 * UInt64(chunkSize)
+    public static let maxControlPayloadBytes = 2_048
+    public static let maxDevicePayloadBytes = 2_048
+    public static let tokenLength = 36
+    public static let chunkHeaderBytes = 1 + tokenLength + 8
+    public static let maxHostPayloadBytes = chunkHeaderBytes + chunkSize
+    public static let maxFileNameBytes = 255
+    public static let maxMimeTypeBytes = 128
+    public static let offerTimeout: TimeInterval = 60
+    public static let transferIdleTimeout: TimeInterval = 30
+    public static let emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    public enum Op: UInt8, Sendable {
+        case offer = 1
+        case chunk = 2
+        case accept = 3
+        case ack = 4
+        case complete = 5
+        case cancel = 6
+    }
+
+    public enum CancelReason {
+        public static let declined = "declined"
+        public static let cancelled = "cancelled"
+        public static let busy = "busy"
+        public static let background = "background"
+        public static let locked = "locked"
+        public static let hashMismatch = "hashMismatch"
+        public static let invalid = "invalid"
+        public static let storage = "storage"
+        public static let failed = "failed"
+        public static let timeout = "timeout"
+        public static let disconnected = "disconnected"
+    }
+
+    public struct Offer: Codable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let size: UInt64
+        public let sha256: String
+        public let mimeType: String?
+
+        public init(id: String, name: String, size: UInt64, sha256: String, mimeType: String? = nil) {
+            self.id = id
+            self.name = name
+            self.size = size
+            self.sha256 = sha256
+            self.mimeType = mimeType
+        }
+
+        public var isValid: Bool {
+            FileTransfer.isValidToken(id)
+                && FileTransfer.isValidFileName(name)
+                && size <= FileTransfer.maxFileSize
+                && FileTransfer.isValidSHA256(sha256)
+                && (mimeType == nil || FileTransfer.sanitizeMimeType(mimeType) == mimeType)
+        }
+    }
+
+    public struct Chunk: Equatable, Sendable {
+        public let id: String
+        public let offset: UInt64
+        public let data: Data
+
+        public init(id: String, offset: UInt64, data: Data) {
+            self.id = id
+            self.offset = offset
+            self.data = data
+        }
+
+        public var isValid: Bool {
+            FileTransfer.isValidToken(id)
+                && !data.isEmpty
+                && data.count <= FileTransfer.chunkSize
+                && offset <= FileTransfer.maxFileSize
+                && UInt64(data.count) <= FileTransfer.maxFileSize - offset
+        }
+    }
+
+    public struct Accept: Codable, Equatable, Sendable {
+        public let id: String
+        public let window: UInt64?
+
+        public init(id: String, window: UInt64? = nil) {
+            self.id = id
+            self.window = window
+        }
+
+        public var isValid: Bool {
+            guard FileTransfer.isValidToken(id) else { return false }
+            if let window, window == 0 || window > FileTransfer.maxWindowBytes * 4 { return false }
+            return true
+        }
+    }
+
+    public struct Ack: Codable, Equatable, Sendable {
+        public let id: String
+        public let received: UInt64
+
+        public init(id: String, received: UInt64) {
+            self.id = id
+            self.received = received
+        }
+
+        public var isValid: Bool {
+            FileTransfer.isValidToken(id) && received <= FileTransfer.maxFileSize
+        }
+    }
+
+    public struct Complete: Codable, Equatable, Sendable {
+        public let id: String
+        public let verified: Bool
+
+        public init(id: String, verified: Bool) {
+            self.id = id
+            self.verified = verified
+        }
+
+        public var isValid: Bool { FileTransfer.isValidToken(id) }
+    }
+
+    public struct Cancel: Codable, Equatable, Sendable {
+        public let id: String
+        public let reason: String
+
+        public init(id: String, reason: String) {
+            self.id = id
+            self.reason = reason
+        }
+
+        public var isValid: Bool {
+            FileTransfer.isValidToken(id) && !reason.isEmpty && reason.utf8.count <= 64
+                && reason.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7E }
+        }
+    }
+
+    public enum Message: Equatable, Sendable {
+        case offer(Offer)
+        case chunk(Chunk)
+        case accept(Accept)
+        case ack(Ack)
+        case complete(Complete)
+        case cancel(Cancel)
+
+        public func encoded() -> Data? {
+            switch self {
+            case .offer(let o):
+                guard o.isValid else { return nil }
+                return encodeControl(op: .offer, value: o)
+            case .chunk(let c):
+                guard c.isValid else { return nil }
+                var out = Data(capacity: FileTransfer.chunkHeaderBytes + c.data.count)
+                out.append(Op.chunk.rawValue)
+                out.append(contentsOf: c.id.utf8)
+                out.appendBigEndian(c.offset)
+                out.append(c.data)
+                return out.count <= FileTransfer.maxHostPayloadBytes ? out : nil
+            case .accept(let a):
+                guard a.isValid else { return nil }
+                return encodeControl(op: .accept, value: a)
+            case .ack(let a):
+                guard a.isValid else { return nil }
+                return encodeControl(op: .ack, value: a)
+            case .complete(let c):
+                guard c.isValid else { return nil }
+                return encodeControl(op: .complete, value: c)
+            case .cancel(let c):
+                guard c.isValid else { return nil }
+                return encodeControl(op: .cancel, value: c)
+            }
+        }
+
+        private func encodeControl<T: Encodable>(op: Op, value: T) -> Data? {
+            let body = Wire.encode(value)
+            guard !body.isEmpty, 1 + body.count <= FileTransfer.maxControlPayloadBytes else { return nil }
+            var out = Data(capacity: 1 + body.count)
+            out.append(op.rawValue)
+            out.append(body)
+            return out
+        }
+
+        public static func parse(_ payload: Data) -> Message? {
+            guard let first = payload.first, let op = Op(rawValue: first) else { return nil }
+            switch op {
+            case .offer:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let o = Wire.decode(Offer.self, from: Data(payload.dropFirst())), o.isValid else { return nil }
+                return .offer(o)
+            case .chunk:
+                guard payload.count > FileTransfer.chunkHeaderBytes,
+                      payload.count <= FileTransfer.maxHostPayloadBytes else { return nil }
+                let idStart = payload.startIndex + 1
+                let idEnd = idStart + FileTransfer.tokenLength
+                guard let id = String(data: payload.subdata(in: idStart..<idEnd), encoding: .utf8),
+                      FileTransfer.isValidToken(id) else { return nil }
+                let offset = payload.readBigEndian(UInt64.self, at: 1 + FileTransfer.tokenLength)
+                let body = payload.subdata(in: (payload.startIndex + FileTransfer.chunkHeaderBytes)..<payload.endIndex)
+                let chunk = Chunk(id: id, offset: offset, data: body)
+                return chunk.isValid ? .chunk(chunk) : nil
+            case .accept:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let a = Wire.decode(Accept.self, from: Data(payload.dropFirst())), a.isValid else { return nil }
+                return .accept(a)
+            case .ack:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let a = Wire.decode(Ack.self, from: Data(payload.dropFirst())), a.isValid else { return nil }
+                return .ack(a)
+            case .complete:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let c = Wire.decode(Complete.self, from: Data(payload.dropFirst())), c.isValid else { return nil }
+                return .complete(c)
+            case .cancel:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let c = Wire.decode(Cancel.self, from: Data(payload.dropFirst())), c.isValid else { return nil }
+                return .cancel(c)
+            }
+        }
+    }
+
+    public static func isValidToken(_ value: String) -> Bool {
+        WindowPickerMessage.isLowercaseUUID(value)
+    }
+
+    public static func isValidSHA256(_ value: String) -> Bool {
+        guard value.utf8.count == 64 else { return false }
+        return value.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// Strict single-component file name: no path separators, relative markers, NUL, controls, or bidi overrides.
+    public static func isValidFileName(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= maxFileNameBytes else { return false }
+        guard value != ".", value != ".." else { return false }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        for s in value.unicodeScalars {
+            if s == "/" || s == "\\" || s.value == 0 { return false }
+            if s.value < 0x20 || s.value == 0x7F || (0x80...0x9F).contains(s.value) { return false }
+            if (0x2028...0x202E).contains(s.value) || (0x2066...0x2069).contains(s.value) { return false }
+            if (0x200B...0x200F).contains(s.value) || (0x2060...0x2064).contains(s.value) || s.value == 0xFEFF { return false }
+        }
+        return true
+    }
+
+    /// Produces a valid single-component name from a local Mac filename, preserving its extension when truncated.
+    public static func sanitizeFileName(_ raw: String) -> String? {
+        let filtered = String(String.UnicodeScalarView(raw.unicodeScalars.filter { s in
+            if s == "/" || s == "\\" || s.value == 0 { return false }
+            if s.value < 0x20 || s.value == 0x7F || (0x80...0x9F).contains(s.value) { return false }
+            if (0x2028...0x202E).contains(s.value) || (0x2066...0x2069).contains(s.value) { return false }
+            if (0x200B...0x200F).contains(s.value) || (0x2060...0x2064).contains(s.value) || s.value == 0xFEFF { return false }
+            return true
+        })).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !filtered.isEmpty, filtered != ".", filtered != ".." else { return nil }
+        if filtered.utf8.count <= maxFileNameBytes {
+            return isValidFileName(filtered) ? filtered : nil
+        }
+        let ext = (filtered as NSString).pathExtension
+        let suffix = !ext.isEmpty && ext.utf8.count <= 32 ? ".\(ext)" : ""
+        let budget = maxFileNameBytes - suffix.utf8.count
+        var stem = ""
+        for ch in filtered {
+            let next = String(ch)
+            if stem.utf8.count + next.utf8.count > budget { break }
+            stem.append(ch)
+        }
+        let candidate = (stem + suffix).trimmingCharacters(in: .whitespacesAndNewlines)
+        return isValidFileName(candidate) ? candidate : nil
+    }
+
+    public static func sanitizeMimeType(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxMimeTypeBytes else { return nil }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        func isToken(_ part: Substring) -> Bool {
+            part.unicodeScalars.allSatisfy { s in
+                (s.value >= 0x30 && s.value <= 0x39)
+                    || (s.value >= 0x61 && s.value <= 0x7A)
+                    || s == "." || s == "-" || s == "+" || s == "_"
+            }
+        }
+        return isToken(parts[0]) && isToken(parts[1]) ? trimmed : nil
+    }
+}
+
+/// Pure sender-side state machine for one Mac → device file transfer. Enforces single-transfer
+/// lifecycle, exact transfer ID matching, monotonic acknowledgements, bounded backpressure window,
+/// and finite timeouts.
+public struct FileSendSession: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case offered
+        case sending
+        case completed
+        case cancelled(String)
+    }
+
+    public let offer: FileTransfer.Offer
+    public private(set) var phase: Phase = .offered
+    public private(set) var sentOffset: UInt64 = 0
+    public private(set) var ackedOffset: UInt64 = 0
+    public private(set) var windowBytes: UInt64 = FileTransfer.maxWindowBytes
+    public let startedAt: TimeInterval
+    public private(set) var lastActivityAt: TimeInterval
+
+    public init?(offer: FileTransfer.Offer, now: TimeInterval) {
+        guard offer.isValid else { return nil }
+        self.offer = offer
+        self.startedAt = now
+        self.lastActivityAt = now
+    }
+
+    public var id: String { offer.id }
+    public var isActive: Bool {
+        switch phase {
+        case .offered, .sending: return true
+        case .completed, .cancelled: return false
+        }
+    }
+
+    public mutating func onAccept(_ accept: FileTransfer.Accept, now: TimeInterval) -> Bool {
+        guard phase == .offered, accept.isValid, accept.id == offer.id else { return false }
+        if let requested = accept.window {
+            windowBytes = min(max(UInt64(FileTransfer.chunkSize), requested), FileTransfer.maxWindowBytes)
+        } else {
+            windowBytes = FileTransfer.maxWindowBytes
+        }
+        phase = .sending
+        lastActivityAt = now
+        return true
+    }
+
+    /// Returns the next sequential chunk byte range permitted by the backpressure window, or nil.
+    public func nextChunkRange() -> Range<UInt64>? {
+        guard phase == .sending, sentOffset < offer.size else { return nil }
+        guard sentOffset >= ackedOffset, sentOffset - ackedOffset < windowBytes else { return nil }
+        let remaining = offer.size - sentOffset
+        let windowRoom = windowBytes - (sentOffset - ackedOffset)
+        let length = min(UInt64(FileTransfer.chunkSize), min(remaining, windowRoom))
+        guard length > 0 else { return nil }
+        return sentOffset..<(sentOffset + length)
+    }
+
+    public mutating func noteChunkSent(endOffset: UInt64, now: TimeInterval) -> Bool {
+        guard phase == .sending, endOffset > sentOffset, endOffset <= offer.size,
+              endOffset - sentOffset <= UInt64(FileTransfer.chunkSize),
+              endOffset - ackedOffset <= windowBytes else { return false }
+        sentOffset = endOffset
+        lastActivityAt = now
+        return true
+    }
+
+    public mutating func onAck(_ ack: FileTransfer.Ack, now: TimeInterval) -> Bool {
+        guard phase == .sending, ack.isValid, ack.id == offer.id,
+              ack.received >= ackedOffset, ack.received <= sentOffset, ack.received <= offer.size else { return false }
+        ackedOffset = ack.received
+        lastActivityAt = now
+        return true
+    }
+
+    public mutating func onComplete(_ complete: FileTransfer.Complete, now: TimeInterval) -> Bool {
+        guard phase == .sending, complete.isValid, complete.id == offer.id,
+              complete.verified, sentOffset == offer.size else { return false }
+        ackedOffset = offer.size
+        lastActivityAt = now
+        phase = .completed
+        return true
+    }
+
+    public mutating func onCancel(_ cancel: FileTransfer.Cancel) -> Bool {
+        guard isActive, cancel.isValid, cancel.id == offer.id else { return false }
+        phase = .cancelled(cancel.reason)
+        return true
+    }
+
+    public mutating func cancelLocally(reason: String) -> FileTransfer.Cancel? {
+        guard isActive else { return nil }
+        phase = .cancelled(reason)
+        return FileTransfer.Cancel(id: offer.id, reason: reason)
+    }
+
+    public func isTimedOut(now: TimeInterval) -> Bool {
+        switch phase {
+        case .offered: return now - startedAt >= FileTransfer.offerTimeout
+        case .sending: return now - lastActivityAt >= FileTransfer.transferIdleTimeout
+        case .completed, .cancelled: return false
+        }
+    }
+}

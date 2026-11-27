@@ -177,6 +177,8 @@ final class StreamServer {
         /// AppShare: its hello's `scopedAudio` (0 for none), and the grant and epoch whose format it was sent.
         var scopedAudio = 0
         var scopedAudioSent: (stamp: ScopedAudioStamp, epoch: Int)?
+        /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
+        var fileReceive = 0
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
         /// it is sent the view's window list (`broadcastList`), every other device the plain one.
         var viewsOffConsole = false
@@ -1482,6 +1484,8 @@ final class StreamServer {
         // The Mac's sound goes only to a device that said it plays a codec this host makes.
         client.audioCodec = AudioCodec.choose(offered: hello.audio)
         client.scopedAudio = hello.scopedAudio ?? 0
+        client.fileReceive = (client.route.fingerprint != nil && client.route.encrypted && hello.fileReceive == FileTransfer.generation)
+            ? FileTransfer.generation : 0
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello)
@@ -1735,6 +1739,52 @@ final class StreamServer {
         }
     }
 
+    /// AppShare's explicit Mac → Galaxy file transfer (kind 209) to one paired, capable connection.
+    /// Fenced on the network queue: requires the exact registered, unrevoked, ready, encrypted,
+    /// paired connection that advertised `Hello.fileReceive == 1`. Non-cancel messages also require
+    /// an unlocked Mac (`!lockGate.locked`), no background pause, and `live() == true`.
+    /// Does not increment video `inflight`, while keeping `ViewerCredit` byte offsets synchronized.
+    func sendFileTransfer(_ message: FileTransfer.Message, to connection: NWConnection,
+                          live: @escaping @Sendable () -> Bool = { true },
+                          completion: (@Sendable (Bool) -> Void)? = nil) {
+        guard let payload = message.encoded() else { completion?(false); return }
+        let isCancel: Bool
+        if case .cancel = message { isCancel = true } else { isCancel = false }
+        let id = ObjectIdentifier(connection)
+        let data = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970,
+                                 isKeyframe: false, payload: payload).serialized()
+        queue.async { [self] in
+            guard let client = clients[id], client.connection === connection,
+                  !client.revoked, !client.evicted, client.connection.state == .ready,
+                  client.route.fingerprint != nil, client.route.encrypted,
+                  client.fileReceive == FileTransfer.generation else {
+                completion?(false)
+                return
+            }
+            if !isCancel {
+                guard !client.backgroundPaused, !lockGate.locked, live() else {
+                    completion?(false)
+                    return
+                }
+            }
+            let now = Date().timeIntervalSince1970
+            guard isCancel || !exceedsPacingLimits(client, now: now, adding: data.count) else {
+                completion?(false)
+                return
+            }
+            client.credit?.handed(data.count)
+            client.lastSentAt = now
+            client.pendingBytes += data.count
+            client.connection.send(content: data, completion: .contentProcessed { [weak client] error in
+                if let client {
+                    client.pendingBytes -= data.count
+                    client.takenThisSecond += data.count
+                }
+                completion?(error == nil)
+            })
+        }
+    }
+
     /// A window list in two forms (StreamCoordinator.listMessages; docs/off-console-plan.md): the off-console
     /// view's to each device whose hello said it shows it (`Client.viewsOffConsole`), the plain one, as Sill for
     /// Mac 0.6.0 sends it, to every other. Thread-safe.
@@ -1822,7 +1872,8 @@ final class StreamServer {
                 : header.kind == .windowPicker ? WindowPickerMessage.maxPayloadBytes
                 : header.kind == .scopedAudioListen ? ScopedAudioListen.maxPayloadBytes
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
-                : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes : StreamMessage.maxClientPayload
+                : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
+                : header.kind == .fileTransfer ? FileTransfer.maxDevicePayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
                 c.cancel()
@@ -1921,6 +1972,15 @@ final class StreamServer {
                         // remembers supported clients here; it cannot look up or publish menu data yet.
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                    } else if header.kind == .fileTransfer {
+                        // Explicit Mac → Galaxy file transfer control messages (accept, ack, complete, cancel):
+                        // only from a paired, encrypted, unrevoked session that advertised Hello.fileReceive == 1,
+                        // never while the Mac reads locked.
+                        if client.route.fingerprint != nil, client.route.encrypted,
+                           client.fileReceive == FileTransfer.generation, !arrived.locked {
+                            self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                        }
                     } else if header.kind == .goodbye, client.route.fingerprint != nil, payload.count <= 1024 {
                         // Explicit manual disconnect from a paired viewer ends any background hold immediately.
                         if let bye = Wire.decode(Goodbye.self, from: payload), bye.reason == "disconnect" {
@@ -2002,6 +2062,12 @@ final class StreamServer {
                     }
                 } else if header.kind == .pairingWanted && client.route.isRemote {
                     // "Show your pairing code" comes only from a device near the Mac: ignored here.
+                } else if header.kind == .fileTransfer {
+                    if client.route.fingerprint != nil, client.route.encrypted,
+                       client.fileReceive == FileTransfer.generation, !arrived.locked {
+                        self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                      isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                    }
                 } else if header.kind == .microphone, let onMicrophone = self.onMicrophoneMessage {
                     // A device's microphone (MicrophoneReceiver): off this queue at once, in order; it drops packets
                     // rather than queue too much of them, so this loop never waits for it.

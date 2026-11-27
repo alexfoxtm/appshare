@@ -1,0 +1,708 @@
+package sill.android
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.SystemClock
+import android.text.format.Formatter
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import sill.protocol.DesignTokens
+import sill.protocol.FileReceiveSession
+import sill.protocol.FileTransfer
+import sill.protocol.Session
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+
+/**
+ * MainActivity-owned controller for explicit Mac → Galaxy single-file reception (kind 209).
+ *
+ * Enforces explicit acceptance, private app-cache staging, bounded off-main-thread writes and
+ * SHA-256 verification, Android system save picker (`ACTION_CREATE_DOCUMENT`) with zero storage
+ * permissions, and deterministic cleanup on decline, cancel, background, lock, revoke, or disconnect.
+ */
+internal class FileTransferHost(
+    private val activity: Activity,
+    private val main: Handler,
+    private val requestSaveCode: Int,
+    private val macName: () -> String,
+    private val isForeground: () -> Boolean,
+    private val isLocked: () -> Boolean,
+    private val tell: (String) -> Unit,
+) {
+    private class StagingWriter(val id: String, val file: File) {
+        val stream = BufferedOutputStream(FileOutputStream(file), FileTransfer.CHUNK_SIZE)
+        val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+        var bytesWritten = 0L
+        var closed = false
+
+        fun closeQuietly() {
+            if (closed) return
+            closed = true
+            try { stream.close() } catch (_: Exception) {}
+        }
+    }
+
+    private val state = FileReceiveSession()
+    private val stagingDir = File(activity.cacheDir, "file-transfer-staging")
+    private val io = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "appshare-file-rx").apply { isDaemon = true }
+    }
+
+    private var boundSession: Session? = null
+    private var transferSession: Session? = null
+    private var stagedFile: File? = null
+    private var activeWriter: StagingWriter? = null
+    private var saveCopyInFlight = false
+
+    private var offerDialog: AlertDialog? = null
+    private var progressDialog: AlertDialog? = null
+    private var progressBar: ProgressBar? = null
+    private var progressText: TextView? = null
+    private var savePromptDialog: AlertDialog? = null
+    private var savingDialog: AlertDialog? = null
+    private var timeoutTick: Runnable? = null
+
+    init {
+        io.execute { wipeStagingDirectory() }
+    }
+
+    fun onSessionChanged(next: Session?, revoked: Boolean) {
+        boundSession = next
+        val owner = transferSession
+        if (owner != null && owner !== next) {
+            val effect = state.onDisconnect(revoked = revoked)
+            if (effect.deleteStaging) discardStaging()
+            if (state.phase is FileReceiveSession.Phase.Idle) {
+                transferSession = null
+                cancelTimeout()
+                dismissAllDialogs()
+            }
+        }
+    }
+
+    fun onResume() {
+        val verified = state.phase as? FileReceiveSession.Phase.Verified ?: return
+        if (isForeground() && !activity.isFinishing && !activity.isDestroyed && savePromptDialog?.isShowing != true) {
+            showSavePromptDialog(verified.offer)
+        }
+    }
+
+    fun onBackground() {
+        val owner = transferSession
+        val wasInFlight = state.phase is FileReceiveSession.Phase.Offered ||
+            state.phase is FileReceiveSession.Phase.Receiving
+        val effect = state.onBackground()
+        sendMessages(owner, effect.outgoing)
+        if (effect.deleteStaging) discardStaging()
+        if (wasInFlight) {
+            transferSession = null
+            cancelTimeout()
+            dismissOfferDialog()
+            dismissProgressDialog()
+        }
+    }
+
+    fun onMacLocked() {
+        val phase = state.phase
+        if (phase !is FileReceiveSession.Phase.Offered && phase !is FileReceiveSession.Phase.Receiving) return
+        val owner = transferSession
+        val effect = state.cancelActive(FileTransfer.REASON_LOCKED)
+        sendMessages(owner, effect.outgoing)
+        if (effect.deleteStaging) discardStaging()
+        transferSession = null
+        cancelTimeout()
+        dismissOfferDialog()
+        dismissProgressDialog()
+    }
+
+    fun onWire(session: Session, payload: ByteArray) {
+        if (boundSession !== session) return
+        val message = FileTransfer.parse(payload) ?: return
+        val now = SystemClock.uptimeMillis()
+        when (message) {
+            is FileTransfer.Message.OfferMsg -> handleOffer(session, message.offer, now)
+            is FileTransfer.Message.ChunkMsg -> handleChunk(session, message.chunk, now)
+            is FileTransfer.Message.CancelMsg -> handleRemoteCancel(session, message.cancel)
+            is FileTransfer.Message.AcceptMsg,
+            is FileTransfer.Message.AckMsg,
+            is FileTransfer.Message.CompleteMsg -> Unit
+        }
+    }
+
+    fun onSavePickerResult(resultCode: Int, uri: Uri?) {
+        val current = state.phase as? FileReceiveSession.Phase.Saving ?: return
+        val offer = current.offer
+        val file = stagedFile
+        if (resultCode != Activity.RESULT_OK || uri == null || file == null) {
+            state.finishSaving(offer.id)
+            discardStaging()
+            transferSession = null
+            if (resultCode != Activity.RESULT_OK && !activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, "File wasn’t saved.", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        saveCopyInFlight = true
+        showSavingDialog(offer.name)
+        io.execute {
+            activeWriter?.closeQuietly()
+            activeWriter = null
+            var ok = false
+            try {
+                activity.contentResolver.openOutputStream(uri, "w")?.use { dst ->
+                    FileInputStream(file).use { src ->
+                        val buf = ByteArray(FileTransfer.CHUNK_SIZE)
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n < 0) break
+                            dst.write(buf, 0, n)
+                        }
+                    }
+                    dst.flush()
+                    ok = true
+                }
+            } catch (_: Exception) {
+                ok = false
+            } finally {
+                file.delete()
+            }
+            main.post {
+                saveCopyInFlight = false
+                dismissSavingDialog()
+                state.finishSaving(offer.id)
+                if (stagedFile == file) stagedFile = null
+                transferSession = null
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    if (ok) Toast.makeText(activity, "Saved ${offer.name}", Toast.LENGTH_SHORT).show()
+                    else tell("Couldn’t save ${offer.name}.")
+                }
+            }
+        }
+    }
+
+    fun shutdown() {
+        cancelTimeout()
+        dismissAllDialogs()
+        state.cancelActive(FileTransfer.REASON_CANCELLED)
+        boundSession = null
+        transferSession = null
+        stagedFile = null
+        try {
+            io.execute {
+                activeWriter?.closeQuietly()
+                activeWriter = null
+                wipeStagingDirectory()
+            }
+        } catch (_: Exception) {}
+        io.shutdown()
+    }
+
+    private fun handleOffer(session: Session, offer: FileTransfer.Offer, now: Long) {
+        val paired = session.target.pin != null && !session.target.plain
+        val fg = isForeground() && !activity.isFinishing && !activity.isDestroyed
+        val locked = isLocked()
+        val effect = state.onOffer(offer, paired = paired, foreground = fg, locked = locked, nowMs = now)
+        sendMessages(session, effect.outgoing)
+        val offered = state.phase as? FileReceiveSession.Phase.Offered
+        if (offered != null && offered.offer.id == offer.id) {
+            transferSession = session
+            scheduleTimeout()
+            showOfferDialog(offer)
+        }
+    }
+
+    private fun handleChunk(session: Session, chunk: FileTransfer.Chunk, now: Long) {
+        if (transferSession !== session) return
+        val effect = state.onChunk(chunk, now)
+        sendMessages(session, effect.outgoing)
+        if (effect.deleteStaging) {
+            discardStaging()
+            transferSession = null
+            cancelTimeout()
+            dismissProgressDialog()
+            if (!activity.isFinishing && !activity.isDestroyed) tell("File transfer stopped.")
+            return
+        }
+        val toStage = effect.stageChunk ?: return
+        val receiving = state.phase as? FileReceiveSession.Phase.Receiving ?: return
+        val offer = receiving.offer
+        val expectedId = offer.id
+        val expectedSize = offer.size
+        io.execute {
+            val writer = activeWriter
+            if (writer == null || writer.id != expectedId || writer.closed) return@execute
+            var error = false
+            var written = 0L
+            var finalSha: String? = null
+            try {
+                writer.stream.write(toStage.data)
+                writer.digest.update(toStage.data)
+                writer.bytesWritten += toStage.data.size.toLong()
+                written = writer.bytesWritten
+                if (written == expectedSize) {
+                    writer.stream.flush()
+                    writer.closeQuietly()
+                    finalSha = hex(writer.digest.digest())
+                }
+            } catch (_: Exception) {
+                error = true
+                writer.closeQuietly()
+                writer.file.delete()
+                if (activeWriter === writer) activeWriter = null
+            }
+            main.post {
+                if (transferSession !== session) return@post
+                val live = state.phase as? FileReceiveSession.Phase.Receiving
+                if (live == null || live.offer.id != expectedId) return@post
+                if (error) {
+                    val fail = state.onStorageError(expectedId)
+                    sendMessages(session, fail.outgoing)
+                    discardStaging()
+                    transferSession = null
+                    cancelTimeout()
+                    dismissProgressDialog()
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        tell("Couldn’t receive the file due to a storage error.")
+                    }
+                    return@post
+                }
+                val done = state.noteChunkStaged(expectedId, written, finalSha, SystemClock.uptimeMillis())
+                sendMessages(session, done.outgoing)
+                if (done.deleteStaging) {
+                    discardStaging()
+                    transferSession = null
+                    cancelTimeout()
+                    dismissProgressDialog()
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        tell("The received file couldn’t be verified.")
+                    }
+                    return@post
+                }
+                when (val next = state.phase) {
+                    is FileReceiveSession.Phase.Receiving -> updateProgress(next.receivedBytes, next.offer.size)
+                    is FileReceiveSession.Phase.Verified -> {
+                        cancelTimeout()
+                        dismissProgressDialog()
+                        launchSavePickerOrPrompt(next.offer)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun handleRemoteCancel(session: Session, cancel: FileTransfer.Cancel) {
+        if (transferSession !== session) return
+        val wasActive = state.phase is FileReceiveSession.Phase.Offered ||
+            state.phase is FileReceiveSession.Phase.Receiving
+        val effect = state.onRemoteCancel(cancel)
+        if (effect.deleteStaging) discardStaging()
+        if (wasActive && state.phase is FileReceiveSession.Phase.Idle) {
+            transferSession = null
+            cancelTimeout()
+            dismissOfferDialog()
+            dismissProgressDialog()
+            if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
+                val msg = when (cancel.reason) {
+                    FileTransfer.REASON_LOCKED -> "${macName()} locked before the transfer finished."
+                    FileTransfer.REASON_TIMEOUT -> "The file transfer timed out."
+                    FileTransfer.REASON_CANCELLED -> "${macName()} cancelled the file transfer."
+                    else -> "File transfer stopped."
+                }
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun acceptOffer(offer: FileTransfer.Offer) {
+        dismissOfferDialog()
+        val session = transferSession
+        if (session == null || boundSession !== session || session.isEnded || !isForeground() || isLocked()) {
+            declineOffer(offer.id)
+            return
+        }
+        val file = File(stagingDir, "incoming-${offer.id}.tmp")
+        val effect = state.accept(offer.id, SystemClock.uptimeMillis())
+        when (state.phase) {
+            is FileReceiveSession.Phase.Receiving -> {
+                stagedFile = file
+                io.execute {
+                    activeWriter?.closeQuietly()
+                    activeWriter = null
+                    try {
+                        stagingDir.mkdirs()
+                        activeWriter = StagingWriter(offer.id, file)
+                    } catch (_: Exception) {
+                        file.delete()
+                        main.post {
+                            if (transferSession !== session) return@post
+                            val fail = state.onStorageError(offer.id)
+                            sendMessages(session, fail.outgoing)
+                            discardStaging()
+                            transferSession = null
+                            cancelTimeout()
+                            dismissProgressDialog()
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                tell("Couldn’t prepare temporary storage for the file.")
+                            }
+                        }
+                    }
+                }
+                sendMessages(session, effect.outgoing)
+                showProgressDialog(offer)
+            }
+            is FileReceiveSession.Phase.Verified -> {
+                stagedFile = file
+                io.execute {
+                    var ok = false
+                    try {
+                        stagingDir.mkdirs()
+                        FileOutputStream(file).use {}
+                        ok = true
+                    } catch (_: Exception) {
+                        file.delete()
+                    }
+                    main.post {
+                        if (transferSession !== session || state.phase !is FileReceiveSession.Phase.Verified) return@post
+                        if (!ok) {
+                            val fail = state.cancelActive(FileTransfer.REASON_STORAGE)
+                            sendMessages(session, fail.outgoing)
+                            discardStaging()
+                            transferSession = null
+                            cancelTimeout()
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                tell("Couldn’t prepare temporary storage for the file.")
+                            }
+                            return@post
+                        }
+                        sendMessages(session, effect.outgoing)
+                        cancelTimeout()
+                        launchSavePickerOrPrompt(offer)
+                    }
+                }
+            }
+            else -> {
+                sendMessages(session, effect.outgoing)
+                if (effect.deleteStaging) discardStaging()
+                transferSession = null
+                cancelTimeout()
+            }
+        }
+    }
+
+    private fun declineOffer(id: String) {
+        dismissOfferDialog()
+        val owner = transferSession
+        val effect = state.decline(id)
+        sendMessages(owner, effect.outgoing)
+        if (state.phase is FileReceiveSession.Phase.Idle) {
+            transferSession = null
+            cancelTimeout()
+        }
+    }
+
+    private fun cancelActiveByUser() {
+        dismissOfferDialog()
+        dismissProgressDialog()
+        dismissSavePromptDialog()
+        val owner = transferSession
+        val effect = state.cancelActive(FileTransfer.REASON_CANCELLED)
+        sendMessages(owner, effect.outgoing)
+        if (effect.deleteStaging) discardStaging()
+        transferSession = null
+        cancelTimeout()
+    }
+
+    private fun launchSavePickerOrPrompt(offer: FileTransfer.Offer) {
+        if (!isForeground() || activity.isFinishing || activity.isDestroyed) return
+        if (!state.beginSaving(offer.id)) return
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = offer.mimeType ?: "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, offer.name)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, requestSaveCode)
+        } catch (_: Exception) {
+            state.finishSaving(offer.id)
+            discardStaging()
+            transferSession = null
+            tell("No file picker is available on this device.")
+        }
+    }
+
+    private fun showOfferDialog(offer: FileTransfer.Offer) {
+        dismissOfferDialog()
+        if (activity.isFinishing || activity.isDestroyed) return
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
+        }
+        val nameView = TextView(activity).apply {
+            DiscoveryStyle.styleBody(this)
+            text = offer.name
+        }
+        val detailView = TextView(activity).apply {
+            DiscoveryStyle.styleMuted(this)
+            val sizeText = Formatter.formatShortFileSize(activity, offer.size)
+            text = "$sizeText · You’ll choose where to save it after it finishes downloading."
+        }
+        box.addView(nameView)
+        box.addView(detailView, lp(top = DesignTokens.Layout.LINE_GAP_DP))
+        val accept = button("Accept", primary = true) { acceptOffer(offer) }
+        val decline = button("Decline", primary = false) { declineOffer(offer.id) }
+        box.addView(accept, lp(top = DesignTokens.Space.MD_DP))
+        box.addView(decline, lp(top = DesignTokens.Space.XS_DP))
+
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Receive file from ${macName()}?")
+            .setView(box)
+            .setOnCancelListener { declineOffer(offer.id) }
+            .create()
+        offerDialog = dialog
+        dialog.show()
+    }
+
+    private fun showProgressDialog(offer: FileTransfer.Offer) {
+        dismissProgressDialog()
+        if (activity.isFinishing || activity.isDestroyed) return
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
+        }
+        val nameView = TextView(activity).apply {
+            DiscoveryStyle.styleBody(this)
+            text = offer.name
+        }
+        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = offer.size == 0L
+            max = 1000
+            progress = 0
+        }
+        val statusView = TextView(activity).apply {
+            DiscoveryStyle.styleMuted(this)
+            text = "0 B of ${Formatter.formatShortFileSize(activity, offer.size)}"
+        }
+        val cancel = button("Cancel", primary = false) { cancelActiveByUser() }
+        box.addView(nameView)
+        box.addView(bar, lp(top = DesignTokens.Space.MD_DP))
+        box.addView(statusView, lp(top = DesignTokens.Space.XS_DP))
+        box.addView(cancel, lp(top = DesignTokens.Space.MD_DP))
+
+        progressBar = bar
+        progressText = statusView
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Receiving file")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        progressDialog = dialog
+        dialog.show()
+    }
+
+    private fun updateProgress(received: Long, total: Long) {
+        val bar = progressBar ?: return
+        val label = progressText ?: return
+        if (total > 0L) {
+            bar.isIndeterminate = false
+            bar.progress = ((received * 1000L) / total).toInt().coerceIn(0, 1000)
+        }
+        label.text = "${Formatter.formatShortFileSize(activity, received)} of ${Formatter.formatShortFileSize(activity, total)}"
+    }
+
+    private fun showSavePromptDialog(offer: FileTransfer.Offer) {
+        dismissSavePromptDialog()
+        if (activity.isFinishing || activity.isDestroyed) return
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
+        }
+        val nameView = TextView(activity).apply {
+            DiscoveryStyle.styleBody(this)
+            text = "${offer.name} is ready to save."
+        }
+        val save = button("Save…", primary = true) {
+            dismissSavePromptDialog()
+            launchSavePickerOrPrompt(offer)
+        }
+        val discard = button("Discard", primary = false) { cancelActiveByUser() }
+        box.addView(nameView)
+        box.addView(save, lp(top = DesignTokens.Space.MD_DP))
+        box.addView(discard, lp(top = DesignTokens.Space.XS_DP))
+
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("File ready")
+            .setView(box)
+            .setOnCancelListener { cancelActiveByUser() }
+            .create()
+        savePromptDialog = dialog
+        dialog.show()
+    }
+
+    private fun showSavingDialog(name: String) {
+        dismissSavingDialog()
+        if (activity.isFinishing || activity.isDestroyed) return
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
+        }
+        val bar = ProgressBar(activity).apply { isIndeterminate = true }
+        val label = TextView(activity).apply {
+            DiscoveryStyle.styleMuted(this)
+            text = "Saving $name…"
+        }
+        box.addView(bar)
+        box.addView(label, lp(top = DesignTokens.Space.SM_DP))
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Saving file")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        savingDialog = dialog
+        dialog.show()
+    }
+
+    private fun scheduleTimeout() {
+        cancelTimeout()
+        val tick = object : Runnable {
+            override fun run() {
+                if (state.phase !is FileReceiveSession.Phase.Offered &&
+                    state.phase !is FileReceiveSession.Phase.Receiving
+                ) {
+                    timeoutTick = null
+                    return
+                }
+                val owner = transferSession
+                val effect = state.checkTimeout(SystemClock.uptimeMillis())
+                if (effect.outgoing.isNotEmpty() || effect.deleteStaging) {
+                    sendMessages(owner, effect.outgoing)
+                    if (effect.deleteStaging) discardStaging()
+                    transferSession = null
+                    timeoutTick = null
+                    dismissOfferDialog()
+                    dismissProgressDialog()
+                    if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
+                        Toast.makeText(activity, "File transfer timed out.", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
+                main.postDelayed(this, 1_000L)
+            }
+        }
+        timeoutTick = tick
+        main.postDelayed(tick, 1_000L)
+    }
+
+    private fun cancelTimeout() {
+        timeoutTick?.let { main.removeCallbacks(it) }
+        timeoutTick = null
+    }
+
+    private fun sendMessages(session: Session?, messages: List<FileTransfer.Message>) {
+        if (session == null || messages.isEmpty()) return
+        for (msg in messages) {
+            val bytes = FileTransfer.encode(msg) ?: continue
+            session.sendFileTransfer(bytes) { boundSession === session && !session.isEnded }
+        }
+    }
+
+    private fun discardStaging() {
+        val file = stagedFile
+        stagedFile = null
+        try {
+            io.execute {
+                activeWriter?.closeQuietly()
+                activeWriter = null
+                file?.delete()
+            }
+        } catch (_: Exception) {
+            file?.delete()
+        }
+    }
+
+    private fun wipeStagingDirectory() {
+        val files = stagingDir.listFiles() ?: return
+        for (f in files) {
+            try { f.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun dismissOfferDialog() {
+        val d = offerDialog
+        offerDialog = null
+        d?.setOnCancelListener(null)
+        d?.dismiss()
+    }
+
+    private fun dismissProgressDialog() {
+        val d = progressDialog
+        progressDialog = null
+        progressBar = null
+        progressText = null
+        d?.dismiss()
+    }
+
+    private fun dismissSavePromptDialog() {
+        val d = savePromptDialog
+        savePromptDialog = null
+        d?.setOnCancelListener(null)
+        d?.dismiss()
+    }
+
+    private fun dismissSavingDialog() {
+        val d = savingDialog
+        savingDialog = null
+        d?.dismiss()
+    }
+
+    private fun dismissAllDialogs() {
+        dismissOfferDialog()
+        dismissProgressDialog()
+        dismissSavePromptDialog()
+        dismissSavingDialog()
+    }
+
+    private fun button(label: String, primary: Boolean, onTap: () -> Unit): Button =
+        Button(activity).apply {
+            text = label
+            contentDescription = label
+            isAllCaps = false
+            if (primary) DiscoveryStyle.styleAction(this, primary = true, compact = true, capsule = true)
+            else DiscoveryStyle.stylePlain(this)
+            setOnClickListener { onTap() }
+        }
+
+    private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
+
+    private fun lp(top: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(top)
+        }
+
+    private fun hex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = digits[v ushr 4]
+            chars[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(chars)
+    }
+}

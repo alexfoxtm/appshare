@@ -61,6 +61,8 @@ interface SessionListener {
      * or an input event, and it does not mean the Mac is unlocked.
      */
     fun onScreenSignIn(payload: ByteArray) {}
+    /** Kind 209: explicit Mac → Galaxy file transfer message. The payload is only valid for this call. */
+    fun onFileTransfer(payload: ByteArray) {}
     /** Once, at the end. [goodbye] when the Mac said why; [error] for anything else. */
     fun onEnded(goodbye: Goodbye?, error: Throwable?) {}
 }
@@ -158,7 +160,8 @@ class Session(
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
-            scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired))
+            scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
+            fileReceive = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -372,6 +375,27 @@ class Session(
         return try {
             writer.execute {
                 if (ended.get()) return@execute
+                try {
+                    out?.write(bytes)
+                    out?.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    /** Kind 209 device → host control message (accept, ack, complete, cancel) on a paired session. */
+    fun sendFileTransfer(payload: ByteArray, stillAllowed: () -> Boolean = { true }): Boolean {
+        if (!paired || ended.get() || payload.isEmpty() || payload.size > FileTransfer.MAX_DEVICE_PAYLOAD) return false
+        if (!stillAllowed()) return false
+        val bytes = Wire.encode(Kind.FILE_TRANSFER, payload)
+        return try {
+            writer.execute {
+                if (ended.get() || !stillAllowed()) return@execute
                 try {
                     out?.write(bytes)
                     out?.flush()
@@ -896,6 +920,9 @@ class Session(
                         ScreenSignIn.parse(m.payload)?.let(::observeScreenSignIn)
                 }
                 listener.onScreenSignIn(m.payload)
+            }
+            Kind.FILE_TRANSFER -> {
+                if (paired && goodbye == null) listener.onFileTransfer(m.payload)
             }
             else -> listener.onOther(m.kind, m.payload)
         }

@@ -2,6 +2,7 @@ package sill.android
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -120,6 +121,7 @@ class MainActivity : Activity() {
     private var streamView: StreamView? = null
     private var signIn: ScreenSignInHost? = null
     private var signInForeground = false
+    private lateinit var fileTransfer: FileTransferHost
     private val decoder = VideoDecoder(main) { w, h -> main.post { streamView?.setVideoSize(w, h) } }
 
     // The session and what it has said.
@@ -244,6 +246,18 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
+        fileTransfer = FileTransferHost(
+            this,
+            main,
+            requestSaveCode = REQUEST_SAVE_FILE,
+            macName = { current?.name ?: windowList?.macName ?: "The Mac" },
+            isForeground = { inForeground && !stopped },
+            isLocked = {
+                windowList?.locked == true ||
+                    getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+            },
+            tell = ::tell,
+        )
         hub = EmbeddedHub.get(this)
         hub.attach(this, ::onAccount, ::openLogin)
         discovery = Discovery(this) { macs ->
@@ -284,6 +298,7 @@ class MainActivity : Activity() {
         signInForeground = true
         syncSignIn()
         inForeground = true
+        fileTransfer.onResume()
         audioForeground = true
         audio?.setForeground(true)
         val returning = cover
@@ -305,6 +320,10 @@ class MainActivity : Activity() {
     @Deprecated("Scanner result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_SAVE_FILE) {
+            fileTransfer.onSavePickerResult(resultCode, data?.data)
+            return
+        }
         if (requestCode == REQUEST_LAN_PAIR) {
             if (resultCode != RESULT_OK) return
             val link = NetworkPairScanner.takeLanResult(data) ?: return
@@ -338,6 +357,7 @@ class MainActivity : Activity() {
         signInForeground = false
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
         syncSignIn()
+        fileTransfer.onBackground()
         streamView?.stopGestures()
         audioForeground = false
         audio?.setForeground(false)
@@ -557,6 +577,7 @@ class MainActivity : Activity() {
         invalidateConnection()
         detachAudio()
         if (!isChangingConfigurations) {
+            if (::fileTransfer.isInitialized) fileTransfer.shutdown()
             clearOffer()
             releaseBridge()
             foldWatch?.stop()
@@ -2147,6 +2168,7 @@ class MainActivity : Activity() {
         if (next != null) clearPendingNetwork()
         if (session !== next) signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
         session = next
+        if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(next, revoked = false)
         decoder.bind(next)
         sessionLive = false
         discovery.setSessionActive(false)
@@ -2323,6 +2345,14 @@ class MainActivity : Activity() {
                 }
             }
         }
+        override fun onFileTransfer(payload: ByteArray) {
+            val bound = self()
+            val copy = payload.copyOf()
+            main.post {
+                if (session !== bound) return@post
+                fileTransfer.onWire(bound, copy)
+            }
+        }
         override fun onPong(payload: ByteArray) {
             val copy = payload.copyOf()
             main.post {
@@ -2352,6 +2382,9 @@ class MainActivity : Activity() {
             else if (goodbye != null) windowChoice.onGoodbye(goodbye.reason, now)
             else windowChoice.onSocketFailure(now)
         releaseBridge()
+        val revoked = error is Session.Refused ||
+            goodbye?.reason == Goodbye.REMOVED || goodbye?.reason == Goodbye.PAIRING_REQUIRED
+        if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(null, revoked = revoked)
         val c = current
         noteSession(null)
         bindFieldSession(null)
@@ -3106,6 +3139,7 @@ class MainActivity : Activity() {
         val live = signInLive()
         signIn?.onList(list, live, live)
         syncSignIn()
+        if (list.locked == true) fileTransfer.onMacLocked()
         applyTrackpadFor(list)
         applyFold()
         syncPickerChrome()
@@ -3611,6 +3645,7 @@ class MainActivity : Activity() {
         private const val REQUEST_NETWORK_PAIR = 0x4E50
         private const val REQUEST_LAN_PAIR = 0x4C41
         private const val REQUEST_PERMISSION_GUIDE = 0x5047
+        private const val REQUEST_SAVE_FILE = 0x4653
         private const val LAN_HOLD_MS = 15_000L
         private const val OFFER_MS = 90_000L
         private const val BACKGROUND_HOLD_MS = 300_000L

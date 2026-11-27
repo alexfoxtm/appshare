@@ -21,6 +21,7 @@ struct MenuEntry: Equatable {
         case toggleLaunchAtLogin
         case showLog, showSettings, quit
         case shareOneWindow, stopWindowShare
+        case sendFile, cancelFileTransfer
         /// Settings on one tab (Remote Access…); the plain `showSettings` stays for ⌘,. (Swift
         /// allows no second case named `showSettings`.)
         case showSettingsTab(SettingsTab)
@@ -212,6 +213,11 @@ enum MenuBuilder {
                 menu.insert(MenuEntry(kind: .item, title: title,
                                       subtitle: coordinator.scopedWindowNote,
                                       action: sharing || choosing ? .stopWindowShare : .shareOneWindow), at: 1)
+                if coordinator.fileTransferStatus.isActive {
+                    menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: 2)
+                } else if !coordinator.fileTransferRecipients.isEmpty {
+                    menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: 2)
+                }
             } else {
                 menu.insert(MenuEntry(kind: .item, title: "Full Desktop Access Enabled",
                                       subtitle: "Connected devices can view and control this Mac", enabled: false), at: 1)
@@ -273,6 +279,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var glyph: StatusGlyph.State?
     private var menuOpen = false
     private var shareWindow: ScopedShareWindow?
+    private let sendFileController = SendFileController()
 
     private static let attentionImage: NSImage? = {
         let image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Needs attention")
@@ -347,6 +354,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func performPanelAction(_ action: MenuEntry.Action) {
         popover?.performClose(nil)
         perform(action)
+    }
+
+    private func showPanelIfClosed() {
+        guard let popover, !popover.isShown, let button = item.button, button.window != nil else { return }
+        if let host = popover.contentViewController {
+            popover.contentSize = host.view.fittingSize
+        }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     /// Used only by the pre-host synthetic preview hook. Exercises the real status item and keys.
@@ -479,6 +494,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .stopWindowShare:
             shareWindow?.close()
             model.coordinator?.stopScopedShareAtMac()
+        case .sendFile:
+            guard let coordinator = model.coordinator else { return }
+            sendFileController.present(coordinator: coordinator) { [weak self] in
+                self?.showPanelIfClosed()
+            }
+        case .cancelFileTransfer:
+            sendFileController.close()
+            model.coordinator?.cancelFileTransfer()
         case .showLog: model.showLog?()
         case .showSettings: model.showSettings?(nil)
         case .showSettingsTab(let tab): model.showSettings?(tab)

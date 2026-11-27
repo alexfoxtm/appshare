@@ -170,6 +170,9 @@ public struct Hello: Codable, Sendable, Equatable {
     public var screenSignInHandoff: Int?
     /// 1 opts in to the fixed status on eligible locked lists without a sign-in offer. Requires `screenSignIn` 1.
     public var screenSignInFeedback: Int?
+    /// AppShare: 1 (`FileTransfer.generation`) from a paired device that can receive explicit Mac → device
+    /// file transfers over kind 209 after explicit user acceptance. Nil from every other device.
+    public var fileReceive: Int?
 
     public init(appVersion: String? = nil, build: String? = nil, protocol: Int? = nil, device: String? = nil,
                 audio: [String]? = nil, offConsoleView: Int? = nil) {

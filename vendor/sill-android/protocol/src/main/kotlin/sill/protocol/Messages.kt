@@ -318,7 +318,7 @@ object Payloads {
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
-              compactQuality: Boolean = false): Map<String, Any?> =
+              compactQuality: Boolean = false, fileReceive: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
@@ -327,6 +327,7 @@ object Payloads {
                 put("compactQuality", 1)
                 put("viewerCredit", 1)
             }
+            if (fileReceive) put("fileReceive", FileTransfer.GENERATION)
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
