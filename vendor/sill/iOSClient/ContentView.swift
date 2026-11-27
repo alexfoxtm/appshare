@@ -469,8 +469,11 @@ struct ContentView: View {
 ///   `notice` (a goodbye reason this build does not know: the Mac's two-line message, no link);
 ///   or remote access's: `remote` (Remote rows), `addmac`, `addcode`, `addcodeerror`, `pairing`,
 ///   `remotedial`, `remotefail` (with `-SillRemoteFailure vpnoff|timeout|timeoutip|refused|dns|
-///   wrongmac|revoked|notsill|gaveup|quit|removed|remoteoff`), `camera` (refused) or
-///   `externalpair` (an outside link's confirmation); or pairing at home's
+///   wrongmac|revoked|notsill|gaveup|quit|removed|remoteoff`), `camera` (refused),
+///   `externalpair` (an outside link's confirmation) or `addaddress` (a saved Mac's Add a Local
+///   Address card over its Remote rows; `-SillAddressProblem address|zone|notkeepable|notlocal|
+///   alreadydialed|full|ineligible|pendingpairing|missing` gives it a problem line,
+///   `-SillAddressAdded 1` the added one); or pairing at home's
 ///   (docs/home-pairing-plan.md §7.9): `homerows` (a saved Wi-Fi row, "Not paired", an unpaired
 ///   "Wired" over the cable, a Wired row through a USB Ethernet adapter reading "Not paired", an
 ///   open door's row reading "Not paired", "Update Sill", and long names), `homeasking` (a tap's ask: "Pairing with Mac mini…", the row
@@ -896,7 +899,8 @@ struct LayoutHarness: View {
             let options = MockCatalog.connectScreenOptions(c)
             ZStack {
                 Color.black
-                ConnectScreen(client: mock, adding: options.adding, typed: options.typed, scannerOverride: options.scanner)
+                ConnectScreen(client: mock, adding: options.adding, typed: options.typed, scannerOverride: options.scanner,
+                              addressCard: options.addressCard)
             }
         } else {
             StreamScreen(client: mock,
@@ -1268,6 +1272,8 @@ struct ConnectScreen: View {
     /// The saved Mac whose New Group… alert is up, and the name typed there.
     @State private var newGroupFor: String?
     @State private var newGroupName = ""
+    /// The saved Mac whose Add a Local Address card is up (its row's or tile's menu), by Mac ID.
+    @State private var addressCard: String?
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -1283,22 +1289,39 @@ struct ConnectScreen: View {
         return style == .tiles && (styleRaw != nil || hasPreviews)
     }
 
-    init(client: StreamClient, adding: Bool = false, typed: Bool = false, scannerOverride: CodeScanner.Mode? = nil) {
+    init(client: StreamClient, adding: Bool = false, typed: Bool = false, scannerOverride: CodeScanner.Mode? = nil,
+         addressCard: String? = nil) {
         self.client = client
         self.scannerOverride = scannerOverride
         _adding = State(initialValue: adding)
         _homeCard = State(initialValue: client.homeAsk.flatMap { $0.phase == .shown ? $0.name : nil })
         _typed = State(initialValue: typed)
+        _addressCard = State(initialValue: addressCard)
     }
 
-    /// A card is up in the rows' place: Add a Mac, or the home card.
-    private var carded: Bool { adding || homeCard != nil }
+    /// True when any pairing flow is open or in flight, blocking Add a Local Address.
+    private var pendingPairingForAddressCard: Bool {
+        client.pendingLink != nil || adding || homeCard != nil || client.homeAsk != nil || client.isPairingActive
+    }
+
+    /// The live eligible saved Mac for the open Add a Local Address card, or nil if stale.
+    private var activeAddressMac: SavedMac? {
+        SavedMacs.activeTypedLocalTarget(addressCard, in: client.savedMacs, pendingPairing: pendingPairingForAddressCard)
+    }
+
+    /// A card is up in the rows' place: Add a Mac, the home card, or Add a Local Address.
+    private var carded: Bool { adding || homeCard != nil || activeAddressMac != nil }
+
+    /// A card with the scanner is up: its side-by-side layout on a wide short screen.
+    /// Add a Local Address has no scanner: the column stays its own width.
+    private var scannerCarded: Bool { adding || homeCard != nil }
 
     /// "Pair with Mac mini" over the home card; "Add a Mac" over Add a Mac and an outside link's
-    /// confirmation.
+    /// confirmation; "Add a Local Address" over a saved Mac's local address card.
     private var title: String {
         if client.pendingLink != nil || adding { return "Add a Mac" }
         if let mac = homeCard { return DiscoveryPolicy.HomeCopy.cardTitle(mac: mac) }
+        if activeAddressMac != nil { return "Add a Local Address" }
         return "Your Macs"
     }
 
@@ -1330,7 +1353,7 @@ struct ConnectScreen: View {
                         visibleHeight: geo.size.height, scrollHeight: layout.roomAboveFold,
                         gap: Self.footerGap, atTop: toTop) {
                         column(layout)
-                            .frame(width: carded && layout.fitsScannerBesideText && !typeSize.isAccessibilitySize && !typed
+                            .frame(width: scannerCarded && layout.fitsScannerBesideText && !typeSize.isAccessibilitySize && !typed
                                    ? layout.sideBySideWidth : layout.columnWidth,
                                    alignment: .leading)
                             // Placed by its leading edge, not centred: the side-by-side card is wider
@@ -1385,8 +1408,26 @@ struct ConnectScreen: View {
         .onChange(of: client.pairing) { old, new in
             // Paired but no session came (10 s): the card closes, and the Mac is a saved row.
             if case .paired = old, new == .idle, !client.connected { fold() }
+            if client.isPairingActive, addressCard != nil { addressCard = nil; editing = false }
+        }
+        .onChange(of: client.savedMacs) { _, list in
+            if let id = addressCard,
+               SavedMacs.activeTypedLocalTarget(id, in: list, pendingPairing: pendingPairingForAddressCard) == nil {
+                addressCard = nil
+                editing = false
+            }
+        }
+        .onChange(of: client.pendingLink) { _, link in
+            if link != nil, addressCard != nil {
+                addressCard = nil
+                editing = false
+            }
         }
         .onChange(of: client.homeAsk) { _, ask in
+            if ask != nil, addressCard != nil {
+                addressCard = nil
+                editing = false
+            }
             if let ask, ask.phase == .shown {
                 // The Mac shows its code: the home card for that row.
                 if homeCard != ask.name { unfoldHome(ask.name) }
@@ -1492,6 +1533,8 @@ struct ConnectScreen: View {
                     // over the home card: the link may name another Mac.
                     typed = !scannerUsable
                     adding = true
+                    addressCard = nil
+                    editing = false
                     client.confirmPendingLink()
                 }, cancel: { client.cancelPendingLink() })
                 .padding(16)
@@ -1499,6 +1542,13 @@ struct ConnectScreen: View {
             } else if adding {
                 AddMacCard(client: client, layout: layout, typed: $typed, scannerMode: scannerMode, close: fold, editing: $editing)
                     .padding(16)
+                    .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if let mac = activeAddressMac {
+                AddressCard(client: client, layout: layout, mac: mac, macName: client.displayName(mac.macID),
+                            close: foldAddress, editing: $editing)
+                    .id(mac.macID)
+                    .padding(AppShareDesign.Layout.gutter)
                     .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else if let mac = homeCard {
@@ -1628,6 +1678,10 @@ struct ConnectScreen: View {
                 Button { client.connect(to: mac) } label: { Label("Connect", systemImage: "globe") }
             } else if mac.route == .network {
                 Button { client.connectRemotely(id) } label: { Label("Connect Remotely", systemImage: "globe") }
+            }
+            // Only an actively paired, non-embedded saved Mac can take a local fallback address.
+            if client.canOfferAddLocalAddress(for: id) {
+                Button { unfoldAddress(id) } label: { Label("Add a Local Address…", systemImage: "plus.circle") }
             }
             let currentGroup = ConnectionList.cleanGroup(client.macGroups[id])
             Menu {
@@ -1761,7 +1815,10 @@ struct ConnectScreen: View {
         client.cancelHomeAsk()      // a tap's ask still waiting for its answer: Add a Mac is another way
         client.pairing = .idle
         typed = !scannerUsable
-        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.3, bounce: 0.1)) { adding = true }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.3, bounce: 0.1)) {
+            adding = true
+            addressCard = nil
+        }
         titleFocused = true
     }
 
@@ -1773,6 +1830,7 @@ struct ConnectScreen: View {
         withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.3, bounce: 0.1)) {
             adding = false
             homeCard = mac
+            addressCard = nil
         }
         titleFocused = true
     }
@@ -1785,6 +1843,7 @@ struct ConnectScreen: View {
         withAnimation(.easeOut(duration: 0.18)) {
             adding = false
             homeCard = nil
+            addressCard = nil
         }
         titleFocused = true
     }
@@ -1793,6 +1852,27 @@ struct ConnectScreen: View {
     private func foldHome() {
         editing = false
         withAnimation(.easeOut(duration: 0.18)) { homeCard = nil }
+        titleFocused = true
+    }
+
+    /// A saved Mac's Add a Local Address card, from its row's or tile's menu: the rows fold away
+    /// for it, and any tap ask still in flight stops so its reply cannot replace the card.
+    private func unfoldAddress(_ macID: String) {
+        guard client.canOfferAddLocalAddress(for: macID) else { return }
+        client.cancelHomeAsk()
+        editing = false
+        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.3, bounce: 0.1)) {
+            adding = false
+            homeCard = nil
+            addressCard = macID
+        }
+        titleFocused = true
+    }
+
+    /// Cancel, Done, Esc and the escape gesture on the local address card: the rows come back.
+    private func foldAddress() {
+        editing = false
+        withAnimation(.easeOut(duration: 0.18)) { addressCard = nil }
         titleFocused = true
     }
 

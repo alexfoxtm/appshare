@@ -29,6 +29,7 @@ KOTLIN_OUT = "vendor/sill-android/protocol/src/main/kotlin/sill/protocol/DesignT
 OWNED = [
     "vendor/sill/Sources/SillMenuBar/StatusGlyph.swift",
     "vendor/sill/Sources/SillMenuBar/ScopedShareWindow.swift",
+    "vendor/sill/iOSClient/AddressCard.swift",
     "vendor/sill/iOSClient/EmbeddedNetworkSection.swift",
     "vendor/sill-android/app/src/main/kotlin/sill/android/DiscoveryStyle.kt",
     "vendor/sill-android/app/src/main/kotlin/sill/android/GalaxyChrome.kt",

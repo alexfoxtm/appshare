@@ -97,6 +97,50 @@ enum PairingProblem: Equatable {
     }
 }
 
+/// Why a local address typed onto a saved Mac's record was not added (AddressCard shows it under
+/// the field; StreamClient.addTypedAddress says which).
+enum AddressProblem: Equatable {
+    case address
+    case zone
+    /// Link-local, zone-scoped or (in Release) loopback: never saved.
+    case notKeepable
+    /// External, public, VPN or standalone Tailscale address: outside AppShare's LAN-only policy.
+    case notLocal
+    /// The record already dials that destination on the local network.
+    case alreadyDialed(String)
+    /// The record already has `SavedMacs.typedCap` typed addresses.
+    case full(String)
+    /// The record is revoked, awaiting key replacement, or bound to AppShare Network's peer ID.
+    case ineligible(String)
+    /// Another pairing or link confirmation is in progress.
+    case pendingPairing
+    /// No record with that Mac ID (Forgotten or replaced while the card was up).
+    case missing(String)
+
+    var text: String {
+        switch self {
+        case .address:
+            return "That doesn’t look like a local address. Try 192.168.1.20 or mac-mini.local."
+        case .zone:
+            return "Remove the part after %: it only works on this network."
+        case .notKeepable:
+            return "That address can’t be saved. Try a private local IP address or .local name."
+        case .notLocal:
+            return "Use a local network address (private IP or .local name). For away connections, use AppShare Network."
+        case .alreadyDialed(let mac):
+            return "\(mac) already tries that local address."
+        case .full(let mac):
+            return "\(mac) already has \(SavedMacs.typedCap) local addresses you added."
+        case .ineligible(let mac):
+            return "\(mac) isn’t eligible for a local address right now. Pair it again or use AppShare Network."
+        case .pendingPairing:
+            return "Finish or cancel pairing before adding a local address."
+        case .missing(let mac):
+            return "\(mac) was forgotten. Pair with it again to add a local address."
+        }
+    }
+}
+
 extension StreamClient {
     /// "iPhone" or "iPad", for copy about this device.
     static var deviceWord: String { UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad" }
@@ -113,6 +157,59 @@ extension StreamClient {
     // MARK: Saved Macs
 
     func savedMac(_ macID: String) -> SavedMac? { savedMacs.first { $0.macID == macID } }
+
+    /// True while a pairing exchange is in flight or just completed and waiting to connect.
+    var isPairingActive: Bool {
+        switch pairing {
+        case .working, .paired: return true
+        case .idle, .failed: return false
+        }
+    }
+
+    /// Whether a saved Mac's menu may offer Add a Local Address… (an in-flight home tap ask is
+    /// cancelled when the card opens, as Add a Mac's unfold does).
+    func canOfferAddLocalAddress(for macID: String) -> Bool {
+        guard pendingLink == nil, !isPairingActive, let mac = savedMac(macID) else { return false }
+        return SavedMacs.canAddTypedLocalAddress(mac)
+    }
+
+    /// A local fallback address typed onto a saved Mac's record (Add a Local Address… on its row
+    /// or tile): appended to `typedAddresses` without a code or pairing, and dialed in its own
+    /// group after the Mac's eligible local addresses (`RemoteDialPolicy.localCandidates`). Every
+    /// dial stays pinned to the record's existing key alone. Nil: added; else why it was refused.
+    func addTypedAddress(_ text: String, for macID: String, fallbackName: String? = nil) -> AddressProblem? {
+        guard pendingLink == nil, homeAsk == nil, !isPairingActive else { return .pendingPairing }
+        let name = savedMac(macID) != nil ? displayName(macID) : (fallbackName ?? "This Mac")
+        guard let existing = savedMac(macID) else { return .missing(name) }
+        guard SavedMacs.canAddTypedLocalAddress(existing) else { return .ineligible(name) }
+        let parsed: ParsedAddress
+        switch AddressParser.parse(text) {
+        case .success(let a): parsed = a
+        case .failure(.zone): return .zone
+        case .failure: return .address
+        }
+        let address = RemoteDialPolicy.address(for: parsed)
+        switch SavedMacs.addingTyped(address, to: macID, in: savedMacs, allowLoopback: Self.keepsLoopback,
+                                     canDial: Self.localDialAddress) {
+        case .added(let list):
+            savedMacs = list
+            #if DEBUG
+            // The layout harness's mock: in memory only. The record it holds is made up, and writing
+            // it would replace this device's own saved Macs (and prune their pictures and groups).
+            if !mockDiscovery { persistSavedMacs() }
+            print("remote: typed local address added to \(name) (\(macID)): \(parsed.text)")
+            #else
+            persistSavedMacs()
+            #endif
+            return nil
+        case .alreadyDialed: return .alreadyDialed(name)
+        case .full: return .full(name)
+        case .notKeepable: return .notKeepable
+        case .notLocal: return .notLocal
+        case .ineligible: return .ineligible(name)
+        case .missing: return .missing(name)
+        }
+    }
 
     /// "Mac mini", or "Mac mini (2)" for the second of that name.
     func displayName(_ macID: String) -> String {
@@ -476,14 +573,15 @@ extension StreamClient {
                    handoffCandidate: RemoteDialPolicy.Candidate? = nil) {
         guard let mac = savedMac(macID), let pin = mac.fingerprintData else { return }
         let name = displayName(macID)
-        let addresses = mac.allAddresses.filter(Self.localDialAddress)
+        let localCandidates = embeddedPeer != nil ? [] : RemoteDialPolicy.localCandidates(
+            for: mac, allowLoopback: Self.keepsLoopback, localIPv4: Self.localIPv4Networks())
         if let peer = embeddedPeer {
             guard mac.embeddedPeerID == peer.id, mac.revoked != true, mac.newKey != true else { return }
             guard EmbeddedNetwork.shared.snapshot.state == .running else {
                 status = "Sign in to Tailscale in AppShare to connect to \(name)."
                 return
             }
-        } else if mac.embeddedPeerID != nil || addresses.isEmpty {
+        } else if mac.embeddedPeerID != nil || localCandidates.isEmpty {
             if why != .automatic { status = "Choose \(name) in AppShare Network or connect on the same local network." }
             return
         }
@@ -499,11 +597,12 @@ extension StreamClient {
         hostName = name
         let via = embeddedPeer == nil ? "on the local network" : "through Tailscale"
         status = why == .automatic ? "Reconnecting to \(name) \(via)…" : "Connecting to \(name) \(via)…"
-        // The embedded route carries no OS address candidates. The old address route is LAN-only.
-        let candidates = handoffCandidate.map { [$0] } ?? (embeddedPeer != nil ? [] : RemoteDialPolicy.order(
-            addresses, remotePort: mac.remotePort, lastWorked: mac.lastWorked, localIPv4: Self.localIPv4Networks()))
+        // The embedded route carries no OS address candidates. The old address route is LAN-only:
+        // eligible advertised local addresses first, then typed local fallbacks in their own group
+        // (`Candidate.typed`), pinned strictly to this record's key.
+        let candidates = handoffCandidate.map { [$0] } ?? localCandidates
         #if DEBUG
-        print("remote: dialing \(name) (\(macID)) \(why): \(candidates.map { $0.remembered ? "\($0.key) (remembered)" : $0.key })")
+        print("remote: dialing \(name) (\(macID)) \(why): \(candidates.map { "\($0.key)\($0.remembered ? " (remembered)" : $0.typed ? " (typed)" : "")" })")
         #endif
         // A Mac set up again (a new key) that this device paired again: at an address that names
         // one machine, its newer record's key may answer for this one, and a handshake completed
@@ -651,7 +750,7 @@ extension StreamClient {
             return
         }
         #if DEBUG
-        print("remote: dial of \(name) failed: \(failure)\(candidate.map { " (\($0.key)\($0.remembered ? ", remembered" : ""))" } ?? ""): “\(words)”")
+        print("remote: dial of \(name) failed: \(failure)\(candidate.map { " (\($0.key)\($0.remembered ? ", remembered" : $0.typed ? ", typed" : ""))" } ?? ""): “\(words)”")
         #endif
         switch why {
         case .automatic:

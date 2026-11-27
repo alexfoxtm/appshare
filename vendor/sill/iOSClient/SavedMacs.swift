@@ -135,6 +135,76 @@ enum SavedMacs {
     /// At most this many remembered addresses per Mac, those the Mac listed last first: Tailscale
     /// lists three (its name, an IPv4 and an IPv6 address), so four keep one VPN's set and one more.
     static let rememberCap = 4
+    /// At most this many typed addresses per Mac (`addingTyped`): enough for local fallbacks while
+    /// keeping a list that can only grow from slowing dials.
+    static let typedCap = 8
+
+    /// Whether `mac` may accept a typed local fallback address (Add a Local Address…): an actively
+    /// paired, non-revoked, non-replaced record with a readable pin that uses local addresses rather
+    /// than the separate embedded AppShare Network peer-ID route.
+    static func canAddTypedLocalAddress(_ mac: SavedMac) -> Bool {
+        mac.embeddedPeerID == nil && mac.revoked != true && mac.newKey != true && mac.fingerprintData != nil
+    }
+
+    /// Whether an open Add a Local Address card for `macID` stays valid in `list` while no pairing
+    /// flow is pending (`pendingPairing`: outside link confirmation, home ask, or active pairing).
+    /// Returns the live record when valid, or nil when the modal is stale (Forgotten, revoked,
+    /// marked `newKey`, superseded/replaced, bound to an embedded peer ID, or pairing is pending).
+    static func activeTypedLocalTarget(_ macID: String?, in list: [SavedMac], pendingPairing: Bool) -> SavedMac? {
+        guard !pendingPairing, let macID, let mac = list.first(where: { $0.macID == macID }),
+              canAddTypedLocalAddress(mac) else { return nil }
+        return mac
+    }
+
+    /// What laying a typed local address on a saved Mac's record found (`addingTyped`).
+    enum TypedAdd: Equatable {
+        /// The list with the address as the record's last typed one.
+        case added([SavedMac])
+        /// The destination (host at its effective port, case-folded) is already dialed on the LAN
+        /// by the Mac's own list or another typed address.
+        case alreadyDialed
+        /// The record already has `typedCap` typed addresses.
+        case full
+        /// Link-local, zone-scoped or (in Release) loopback (`keepable`): never saved.
+        case notKeepable
+        /// Not a private local network address or `.local` name (`canDial`): external, public, VPN
+        /// or standalone Tailscale routes are refused.
+        case notLocal
+        /// The record is revoked, awaiting key replacement (`newKey`), bound to the separate
+        /// embedded peer-ID route (`embeddedPeerID`), or lacks a readable pin.
+        case ineligible
+        /// No record with that Mac ID (Forgotten or replaced while the card was up).
+        case missing
+    }
+
+    /// A typed local fallback address laid on `macID`'s record without pairing again (Add a Local
+    /// Address… on its row or tile): appended to `typedAddresses` and dialed in its own group after
+    /// the Mac's eligible local addresses, pinned to this record's existing key alone. Preserves
+    /// existing stored routes and enforces `typedCap`, LAN-only dial eligibility (`canDial`),
+    /// `keepable`, and effective-port/case duplicate detection.
+    static func addingTyped(_ address: MacAddress, to macID: String, in list: [SavedMac],
+                            allowLoopback: Bool, canDial: (MacAddress) -> Bool) -> TypedAdd {
+        guard let i = list.firstIndex(where: { $0.macID == macID }) else { return .missing }
+        let mac = list[i]
+        guard canAddTypedLocalAddress(mac) else { return .ineligible }
+        guard keepable(address.host, allowLoopback: allowLoopback) else { return .notKeepable }
+        guard canDial(address) else { return .notLocal }
+        func destination(_ a: MacAddress) -> String {
+            let lower = a.host.lowercased()
+            let host = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
+            return "\(host)|\(a.port ?? mac.remotePort)"
+        }
+        let dialable = Set(mac.allAddresses.filter(canDial).map(destination))
+        if dialable.contains(destination(address)) { return .alreadyDialed }
+        var typed = mac.typedAddresses ?? []
+        guard typed.count < typedCap else { return .full }
+        typed.append(address)
+        var next = mac
+        next.typedAddresses = typed
+        var out = list
+        out[i] = next
+        return .added(out)
+    }
 
     static func decode(_ text: String?) -> [SavedMac] {
         guard let text, let data = text.data(using: .utf8) else { return [] }

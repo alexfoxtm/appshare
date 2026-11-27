@@ -193,7 +193,12 @@ final class RemoteConnector {
         // The whole of trust: the pin, or on the typed pairing path any P-256 key (nil is no P-256).
         // The one TLS builder every connection to a Mac goes through (DeviceTLS).
         let embedded = bridge != nil
-        let others: [Data] = { if !embedded, case .session = mode { return successors[candidate.key] ?? [] }; return [] }()
+        let others: [Data] = {
+            if !embedded, !candidate.typed, !candidate.remembered, case .session = mode {
+                return successors[candidate.key] ?? []
+            }
+            return []
+        }()
         let refused = WeakConnection()
         let tls = DeviceTLS.options(identity: identity, alpn: alpn, pin: pin, queue: queue, alsoAccept: others) { [weak self] in
             guard let self, !self.finished, embedded,
