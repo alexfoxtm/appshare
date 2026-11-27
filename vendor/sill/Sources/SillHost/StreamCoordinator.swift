@@ -40,9 +40,14 @@ package final class StreamCoordinator {
         guard source == .desktop, !synthetic || catalog.testDisplays != nil else { return wanted }
         return DesktopDisplays.rate(wanted, refreshHz: catalog.desktopStop?.refreshHz)
     }
+    /// The rate the running pipeline asks of the encoder and the capture: `fps`, or less where a
+    /// hardware encoder does not keep up at the stream's size (StreamRate, Saffsanity/sill#122). `fps`
+    /// stays the devices' rate, which every restart rule compares against; set with `encoder`.
+    private var pipelineFPS: Int = 60
     /// The bitrate knob is per 60 fps; a faster stream gets proportionally more so each frame
-    /// keeps its share of bits.
-    private var streamBitrate: Int { bitrate * fps / 60 }
+    /// keeps its share of bits. At the rate the pipeline runs (`pipelineFPS`): the remote ceiling the
+    /// adaptive bitrate climbs back to is the running encoder's.
+    private var streamBitrate: Int { bitrate * pipelineFPS / 60 }
     /// The quality the pipeline runs: the away pair while it runs the away quality (`awayRunning`),
     /// else the home pair (HostConfig.effective).
     private var scale: CGFloat { config.effective(away: awayRunning).captureScale }
@@ -2942,8 +2947,13 @@ package final class StreamCoordinator {
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
+        // What the encoder can keep up with at this size (StreamRate, Saffsanity/sill#122): `fps` stays
+        // the devices' rate, which every restart rule compares against, and only this pipeline runs slower.
+        let rate = StreamRate.capped(fps, pixels: width * height, software: useSoftwareEncoder)
+        // The bitrate knob is per 60 fps, at the rate that runs. An away target keeps its own bitrate.
+        let rateBitrate = bitrate * rate / 60
         let startingBitrate = scopedTarget?.bitrate ?? (scopedGeneration != nil && fps == CompactQuality.fps
-            ? min(streamBitrate, CompactQuality.bitrate) : streamBitrate)
+            ? min(rateBitrate, CompactQuality.bitrate) : rateBitrate)
         let scopedScale = scopedTarget.map { CGFloat($0.scale) } ?? captureScale
         let captureEpoch = scopedGeneration.map { _ in restartEpoch ?? UUID() }
         if let captureEpoch {
@@ -2951,7 +2961,7 @@ package final class StreamCoordinator {
             scopedShare?.captureEpoch = captureEpoch
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
         }
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
+        let enc = try HEVCEncoder(width: width, height: height, fps: rate, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
@@ -3002,7 +3012,7 @@ package final class StreamCoordinator {
                     }
                 }
             }
-            try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false, sourceRect: sourceRect,
+            try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: false, sourceRect: sourceRect,
                                     scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                     waitForFirstFrame: waitsForFirstFrame,
                                     scopedDeadline: scopedDeadline,
@@ -3023,11 +3033,12 @@ package final class StreamCoordinator {
             }
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
-            syntheticCapture.start(width: width, height: height, fps: fps)
+            syntheticCapture.start(width: width, height: height, fps: rate)
         }
         encoder = enc
+        pipelineFPS = rate
         resetAdaptiveRemoteBitrate()
-        if scopedTarget == nil, startingBitrate < streamBitrate, let share = scopedShare {
+        if scopedTarget == nil, startingBitrate < rateBitrate, let share = scopedShare {
             adaptiveRemoteBitrate = startingBitrate
             scheduleAdaptiveRecovery(for: share)
         }
@@ -3035,9 +3046,9 @@ package final class StreamCoordinator {
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
-        print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(HostConfig.mbps(startingBitrate)) Mbps")
+        print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < fps ? " (of \(fps): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
-            $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: fps,
+            $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: rate,
                                                   mbps: bitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
                                                   softwareEncoder: useSoftwareEncoder)
         }

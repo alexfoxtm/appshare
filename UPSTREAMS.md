@@ -9,12 +9,13 @@ AppShare is developed and shipped under its own product identities. The referenc
 | Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
 
-Sill #406 and the encoder changes #122 and #295 remain outstanding. The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
+Sill #406 and the encoder change #295 remain outstanding. The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
 
 ## Adopted changes
 
+- 2026-11-27 — Adapted the hardware stream rate cap from [Saffsanity/sill#122](https://github.com/Saffsanity/sill/pull/122), head `f1602fa83766b6336c3499394cdc6507fba10057`. `StreamRate.capped` keeps the devices' rate while the stream fits 520 MP/s and otherwise steps down through 90, 60, 48 and 30. The Mac's encoder and capture run at that rate, and the bitrate, the remote adaptive ceiling and the menu card follow it. `fps` stays the devices' rate for every restart rule, link judgement, Compact check and the virtual display. The software encoder keeps its own cap of 60. An away video target keeps its own bitrate. Skipped: the CI matrix edit (AppShare's CI reads check folders), upstream's CLAUDE.md log and the checks README table row (AppShare keeps a README per check).
 - 2026-11-26 — Adapted the unanswered keyframe request retry from [Saffsanity/sill#443](https://github.com/Saffsanity/sill/pull/443), head `2957a885`. The Mac retries after the existing queue checks allow it, with at least two seconds between requests for the same recovery. This covers viewers with and without receiver credit. AppShare retains its existing queue sizes, frame age limits, and healthy-peer protection.
 - 2026-11-26 — [Saffsanity/sill#439](https://github.com/Saffsanity/sill/pull/439), head `a3effe57`. Ported TypedText.step(for:) so CR, LF and CRLF type Return; InputInjector classifies one Character at a time.
 - 2026-11-25 — [Saffsanity/sill#432](https://github.com/Saffsanity/sill/pull/432), head `28c16f17`. Ported the frame queue age rule, keyframe recovery spacing, and per-viewer queue limits with AppShare's route and background handling. Adapted the pure checks.
