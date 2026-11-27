@@ -489,6 +489,40 @@ class WindowPickerTest {
         assertEquals(WindowPicker.Phase.PENDING, empty.phase(1))
     }
 
+    @Test fun recentSharedAppMatchesLiveOfferByStableBundleId() {
+        val raw = """{"version":1,"state":"ready","offer":"$offer","choices":[
+            {"id":"$first","app":"Notes","title":"Draft","appID":"$third","bundleID":"com.apple.Notes"},
+            {"id":"$second","app":"Claude","title":"Chat","appID":"$second","bundleID":"com.anthropic.claudefordesktop"}]}"""
+        val parsed = assertNotNull(WindowPicker.parse(Json.parseObject(raw.toByteArray())))
+        val groups = WindowPicker.groups(parsed.choices)
+        val suggested = RecentSharedApp.suggested(groups, "com.anthropic.claudefordesktop")
+        assertEquals("Claude", suggested?.name)
+        assertEquals(second, suggested?.windows?.single()?.id)
+        val granted = WindowList(
+            "Mac", listOf(WindowInfo(7, "Chat", "Claude", "com.anthropic.claudefordesktop", 800, 600)),
+            Source.Window(7), "L1", null, null, null, null, scopedWindow = true,
+        )
+        assertEquals("com.anthropic.claudefordesktop", RecentSharedApp.confirmed(granted, paired = true))
+    }
+
+    @Test fun recentSharedAppRejectsMalformedUnpairedLockedAndOldHostChoices() {
+        val raw = """{"version":1,"state":"ready","offer":"$offer","choices":[
+            {"id":"$first","app":"Legacy","title":"Doc"},
+            {"id":"$second","app":"Bad","title":"Doc","bundleID":"bad id\n"}]}"""
+        val parsed = assertNotNull(WindowPicker.parse(Json.parseObject(raw.toByteArray())))
+        assertEquals(2, parsed.choices.size)
+        assertNull(parsed.choices[0].bundleID)
+        assertNull(parsed.choices[1].bundleID)
+        assertNull(RecentSharedApp.suggested(WindowPicker.groups(parsed.choices), "com.apple.Notes"))
+        val granted = WindowList(
+            "Mac", listOf(WindowInfo(7, "Chat", "Claude", "com.anthropic.claudefordesktop", 800, 600)),
+            Source.Window(7), "L1", null, null, null, null, scopedWindow = true,
+        )
+        assertNull(RecentSharedApp.confirmed(granted, paired = false))
+        assertNull(RecentSharedApp.confirmed(granted.copy(locked = true), paired = true))
+        assertNull(RecentSharedApp.confirmed(granted.copy(active = Source.None), paired = true))
+    }
+
     private fun jsonReady(
         app: String,
         title: String,

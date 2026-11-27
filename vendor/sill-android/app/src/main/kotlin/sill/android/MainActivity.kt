@@ -2265,7 +2265,18 @@ class MainActivity : Activity() {
             main.post { renderMic() }
         }
         override fun onParameterSets(sets: ParameterSets) = decoder.onParameterSets(self(), sets)
-        override fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) = decoder.onFrame(self(), payload, keyframe)
+        override fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) {
+            val bound = self()
+            val picture = bound.windowList
+            decoder.onFrame(bound, payload, keyframe)
+            if (keyframe) main.post {
+                val macID = sessionMac
+                if (session === bound && listedSession === bound && bound.target.pin != null && !bound.target.plain &&
+                    macID != null && picture === windowList) {
+                    sill.protocol.RecentSharedApp.confirmed(picture, paired = true)?.let { store.rememberSharedApp(macID, it) }
+                }
+            }
+        }
         override fun onThumbnail(windowID: Long, jpeg: ByteArray) { thumbnails[windowID] = jpeg }
         override fun onAppIcon(bundleID: String, png: ByteArray) { icons[bundleID] = png }
         override fun onAppList(apps: List<AppInfo>) { this@MainActivity.apps = apps }
@@ -3017,6 +3028,9 @@ class MainActivity : Activity() {
             onRequest = { onChoiceRequest() },
             onPage = { page, offer -> onChoicePage(page, offer) },
             onCancel = ::closeChooser,
+            recentBundleID = sessionMac?.takeIf {
+                session?.target?.pin != null && session?.target?.plain == false && windowList?.locked != true
+            }?.let(store::lastSharedApp),
         )
     }
 

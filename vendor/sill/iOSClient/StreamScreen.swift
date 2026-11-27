@@ -2815,6 +2815,7 @@ private struct ScopedWindowPicker: View {
         let name: String
         let windows: [WindowPickerState.Choice]
         let iconPNG: String?
+        let bundleID: String?
     }
 
     private var apps: [AppGroup] {
@@ -2824,7 +2825,9 @@ private struct ScopedWindowPicker: View {
             guard let first = windows.first else { return nil }
             let label = SafeText.label(first.app, limit: WindowPickerState.maxApp)
             let icon = picker?.icons == WindowPickerIcon.version ? windows.lazy.compactMap(\.iconPNG).first : nil
-            return AppGroup(id: id, name: label.isEmpty ? "Mac App" : label, windows: windows, iconPNG: icon)
+            let bundleID = windows.lazy.compactMap(\.bundleID).first
+            return AppGroup(id: id, name: label.isEmpty ? "Mac App" : label, windows: windows, iconPNG: icon,
+                            bundleID: bundleID)
         }.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             if order == .orderedSame { return $0.id < $1.id }
@@ -2918,24 +2921,41 @@ private struct ScopedWindowPicker: View {
 
     private func appList(_ apps: [AppGroup], offer: String) -> some View {
         let names = Dictionary(grouping: apps, by: \.name)
+        let suggested = client.suggestedWindowPickerBundleID.flatMap { bundleID in
+            apps.first(where: { $0.bundleID == bundleID })
+        }
+        let rest = suggested == nil ? apps : apps.filter { $0.id != suggested?.id }
         return List {
-            ForEach(apps) { app in
-                Button {
-                    if app.windows.count == 1, let window = app.windows.first {
-                        choose(window, offer: offer)
-                    } else {
-                        path.append(app.id)
-                    }
-                } label: {
-                    pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
-                              icon: app.iconPNG)
+            if let suggested {
+                Section("Last Shared") {
+                    appButton(suggested, offer: offer, names: names)
                 }
-                .buttonStyle(.plain)
-                .listRowBackground(Palette.bar)
-                .listRowSeparatorTint(Palette.controlOpen)
+            }
+            if !rest.isEmpty {
+                Section(suggested == nil ? "" : "All Apps") {
+                    ForEach(rest) { app in
+                        appButton(app, offer: offer, names: names)
+                    }
+                }
             }
         }
         .scrollContentBackground(.hidden)
+    }
+
+    private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]]) -> some View {
+        Button {
+            if app.windows.count == 1, let window = app.windows.first {
+                choose(window, offer: offer)
+            } else {
+                path.append(app.id)
+            }
+        } label: {
+            pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
+                      icon: app.iconPNG)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Palette.bar)
+        .listRowSeparatorTint(Palette.controlOpen)
     }
 
     private func windowList(_ app: AppGroup, offer: String) -> some View {

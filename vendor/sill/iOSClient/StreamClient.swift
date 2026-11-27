@@ -1000,6 +1000,7 @@ final class StreamClient: ObservableObject {
     }
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
+    private var pendingRememberWindowID: UInt32?
 
     @Published private var pendingScopedSwitch: (request: UUID, target: UInt32)?
 
@@ -1066,6 +1067,20 @@ final class StreamClient: ObservableObject {
     }
 
     var switchingWindow: Bool { windowSelection != nil }
+    var suggestedWindowPickerBundleID: String? {
+        guard connected, hostScopedWindow, lockWhy == nil else { return nil }
+        let paired = session.map { $0.route.isRemote ? $0.macID != nil : Self.isPaired($0.home) } ?? false
+        return SavedMacs.suggestedBundleID(for: session?.macID, paired: paired, in: savedMacs)
+    }
+
+    private func rememberSharedApp(windowID: UInt32, paired: Bool) {
+        guard connected, hostScopedWindow, lockWhy == nil, !switchingWindow, active == .window(windowID),
+              let window = windows.first(where: { $0.id == windowID }),
+              let updated = SavedMacs.notingSharedApp(window.bundleID, for: session?.macID,
+                                                      paired: paired, in: savedMacs) else { return }
+        savedMacs = updated
+        storeSavedMacs()
+    }
     var reconnectingWindow: Bool { windowSelection?.reconnecting == true }
     var windowSelectionMacID: String? { windowSelection?.macID }
     var windowHandoffUsesEmbeddedRoute: Bool {
@@ -4455,6 +4470,7 @@ final class StreamClient: ObservableObject {
             self.scopedFrameAdmission = nil
             self.incomingPictureScope = nil
             self.listedPictureScope = nil
+            self.pendingRememberWindowID = nil
             self.pendingMove = nil; self.stopMeasuring()
         }
         firstListDeadline?.cancel()
@@ -5504,6 +5520,14 @@ final class StreamClient: ObservableObject {
                     self.scopedPictureScope = scope
                 }
             }
+            if header.isKeyframe, lastParameterSets != nil, scopedFrameAdmission == true,
+               let windowID = pendingRememberWindowID {
+                pendingRememberWindowID = nil
+                DispatchQueue.main.async {
+                    guard self.connection === receivedOn else { return }
+                    self.rememberSharedApp(windowID: windowID, paired: pairedConnection)
+                }
+            }
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = receivedOn
@@ -5514,6 +5538,11 @@ final class StreamClient: ObservableObject {
                 lastParameterSets = nil
                 lastKeyframe = nil
                 if switchScope != nil { send(.keyframeRequest, Data()) }
+            }
+            if list.scopedWindow == true, list.locked != true, case .window(let windowID) = list.active {
+                pendingRememberWindowID = windowID
+            } else {
+                pendingRememberWindowID = nil
             }
             let signInList = MacSignInList(list)
             macSignInScopeLock.withLock {

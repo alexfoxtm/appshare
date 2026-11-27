@@ -515,3 +515,13 @@ let offeredKinds: [WindowPickerBroker.Source.Kind] = [.window, .minimized, .app(
 precondition(offeredKinds.filter { $0.allowsOwner(isRegular: false) } == [.window])
 precondition(offeredKinds.allSatisfy { $0.allowsOwner(isRegular: true) })
 print("Window picker: a scoped accessory owner can offer exact on-screen windows only.")
+
+// Optional stable bundleID: populated from the authenticated broker source; malformed or absent
+// values degrade cleanly without breaking choice decoding or reusing ephemeral appIDs.
+let withBundle = ready(a, keyA, at: 8_000_000, sources: [one, two]).choices!
+precondition(withBundle[0].bundleID == "x.notes" && withBundle[1].bundleID == "x.b")
+let decodedMalformed = Wire.decode(WindowPickerState.Choice.self, from: Data(#"{"id":"\#(one.windowID)","app":"Notes","title":"T","bundleID":"bad id\n"}"#.utf8))
+precondition(decodedMalformed?.app == "Notes" && decodedMalformed?.bundleID == nil)
+let decodedLegacy = Wire.decode(WindowPickerState.Choice.self, from: Data(#"{"id":"\#(one.windowID)","app":"Notes","title":"T"}"#.utf8))
+precondition(decodedLegacy?.app == "Notes" && decodedLegacy?.bundleID == nil)
+print("Window picker: optional stable bundleID decodes safely and drops malformed values.")

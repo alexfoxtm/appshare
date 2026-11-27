@@ -223,7 +223,8 @@ package struct WindowPickerBroker {
                                      id: choice.id, app: choice.source.app, title: choice.source.label,
                                      kind: choice.source.windowID == 0 ? WindowPickerState.Choice.appKind
                                          : WindowPickerState.Choice.windowKind,
-                                     appID: appID, detail: choice.source.detail)
+                                     appID: appID, detail: choice.source.detail,
+                                     bundleID: choice.source.bundleID)
                                  if seenApps.insert(appID).inserted { row.iconPNG = offer.icons[appID] }
                                  return row
                              },

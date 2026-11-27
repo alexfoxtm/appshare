@@ -94,6 +94,8 @@ object WindowPicker {
         val detail: String? = null,
         /** One icon on the first choice of the app on this page. */
         val iconPNG: String? = null,
+        /** Optional stable macOS bundle identifier for recent-app suggestions. */
+        val bundleID: String? = null,
     ) {
         /** The native row. The id stays off the screen; it is not a window id. */
         fun row(): String = when {
@@ -242,6 +244,7 @@ object WindowPicker {
                 iconPNG = row.str("iconPNG")?.takeIf {
                     supportsIcons && it.length <= MAX_ENCODED_ICON_BYTES
                 },
+                bundleID = row.str("bundleID")?.takeIf(RecentSharedApp::validBundleID),
             ))
         }
         val page = if ("page" in raw) intField(raw, "page") ?: return null else 0

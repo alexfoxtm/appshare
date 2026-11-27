@@ -467,10 +467,13 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         public var detail: String?
         /// One base64 PNG on the first choice of an app on this page, only after the viewer opts in.
         public var iconPNG: String?
+        /// Optional stable macOS bundle identifier for recent-app suggestions; never replaces the
+        /// ephemeral per-offer `id` or `appID`.
+        public var bundleID: String?
         public init(id: String, app: String, title: String, kind: String? = nil, appID: String? = nil,
-                    detail: String? = nil, iconPNG: String? = nil) {
+                    detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil) {
             self.id = id; self.app = app; self.title = title; self.kind = kind; self.appID = appID
-            self.detail = detail; self.iconPNG = iconPNG
+            self.detail = detail; self.iconPNG = iconPNG; self.bundleID = bundleID.flatMap(Self.validBundleID)
         }
 
         public init(from decoder: Decoder) throws {
@@ -481,9 +484,22 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
             kind = try values.decodeIfPresent(String.self, forKey: .kind)
             appID = try values.decodeIfPresent(String.self, forKey: .appID)
             detail = try values.decodeIfPresent(String.self, forKey: .detail)
-            // A malformed optional icon must not take away the choice.
+            // A malformed optional icon or bundle ID must not take away the choice.
             let encoded = try? values.decode(String.self, forKey: .iconPNG)
             iconPNG = encoded.flatMap { $0.utf8.count <= WindowPickerIcon.maxEncodedBytes ? $0 : nil }
+            let rawBundleID = try? values.decode(String.self, forKey: .bundleID)
+            bundleID = rawBundleID.flatMap(Self.validBundleID)
+        }
+
+        public static func validBundleID(_ value: String) -> String? {
+            guard !value.isEmpty, value.utf8.count <= 256,
+                  value.unicodeScalars.allSatisfy({
+                      ($0.value >= 0x30 && $0.value <= 0x39) ||
+                      ($0.value >= 0x41 && $0.value <= 0x5A) ||
+                      ($0.value >= 0x61 && $0.value <= 0x7A) ||
+                      $0 == "." || $0 == "-" || $0 == "_" || $0 == "+"
+                  }) else { return nil }
+            return value
         }
 
         public static let windowKind = "window", appKind = "app"
@@ -624,11 +640,12 @@ extension String {
 
 extension WindowPickerState.Choice {
     public static func bounded(id: UUID, app: String, title: String, kind: String? = nil, appID: UUID? = nil,
-                               detail: String? = nil) -> Self {
+                               detail: String? = nil, bundleID: String? = nil) -> Self {
         .init(id: id.uuidString.lowercased(), app: app.pickerBounded(WindowPickerState.maxApp),
               title: title.pickerBounded(WindowPickerState.maxTitle), kind: kind,
               appID: appID?.uuidString.lowercased(),
-              detail: detail.map { $0.pickerBounded(WindowPickerState.maxDetail) })
+              detail: detail.map { $0.pickerBounded(WindowPickerState.maxDetail) },
+              bundleID: bundleID)
     }
 }
 

@@ -188,5 +188,16 @@ refreshedEmpty.addresses = []
 check("applyingLink: also when that kind 18 listed no addresses (Remote Access off): the Mac's word stands",
       SavedMacs.applyingLink(linkAddrs, port: 8455, to: refreshedEmpty, allowLoopback: false) == refreshedEmpty)
 
+// Last successfully shared Mac app: persisted per saved, paired Mac; revoked/unpaired/unsaved yield none.
+let remembered = SavedMacs.notingSharedApp("com.anthropic.claudefordesktop", for: macs[0].macID, paired: true, in: macs)
+check("recent shared app: records and suggests stable bundleID for a saved paired Mac",
+      remembered != nil && SavedMacs.suggestedBundleID(for: macs[0].macID, paired: true, in: remembered!) == "com.anthropic.claudefordesktop")
+let revokedRemembered = SavedMacs.revoking(macs[0].macID, in: remembered ?? macs) ?? macs
+check("recent shared app: refuses unpaired, revoked, unsaved, and malformed bundle IDs",
+      SavedMacs.suggestedBundleID(for: macs[0].macID, paired: false, in: remembered!) == nil
+      && SavedMacs.suggestedBundleID(for: macs[0].macID, paired: true, in: revokedRemembered) == nil
+      && SavedMacs.suggestedBundleID(for: "UNKNOWNMAC000001", paired: true, in: remembered!) == nil
+      && SavedMacs.notingSharedApp("bad id\n", for: macs[0].macID, paired: true, in: macs) == nil)
+
 print(fails == 0 ? "ALL PASS (\(passes))" : "\(fails) FAIL, \(passes) pass")
 if fails > 0 { exit(1) }

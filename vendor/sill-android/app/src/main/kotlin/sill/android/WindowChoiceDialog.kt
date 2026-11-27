@@ -15,6 +15,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
+import sill.protocol.RecentSharedApp
 import sill.protocol.WindowPicker
 
 /**
@@ -35,6 +36,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private var request: () -> Unit = {}
     private var onPage: (Int, String) -> Unit = { _, _ -> }
     private var note: String? = null
+    private var recentBundleID: String? = null
     private var cancel: () -> Unit = {}
 
     fun show(
@@ -49,6 +51,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         onRequest: () -> Unit,
         onPage: (Int, String) -> Unit,
         onCancel: () -> Unit,
+        recentBundleID: String? = null,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         choose = onChoose
@@ -58,7 +61,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         val next = choices.toList()
         val same = dialog?.isShowing == true && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
-            this.requestedPage == requestedPage && this.note == note
+            this.requestedPage == requestedPage && this.note == note && this.recentBundleID == recentBundleID
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.phase = phase
         rows = next
@@ -67,6 +70,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         this.pageCount = pageCount
         this.requestedPage = requestedPage
         this.note = note
+        this.recentBundleID = recentBundleID
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
         if (same) return
         present()
@@ -81,6 +85,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         requestedPage = null
         offer = null
         note = null
+        recentBundleID = null
         drill = null
         choose = { _, _ -> }
         request = {}
@@ -126,21 +131,53 @@ internal class WindowChoiceDialog(private val activity: Activity) {
 
     private fun appList(body: LinearLayout, capturedOffer: String?) {
         if (requestedPage != null) status(body, WindowPicker.PENDING_TEXT, busy = true, again = false)
-        for (group in WindowPicker.groups(rows)) {
-            val only = group.windows.singleOrNull()?.id
-            val key = group.key
-            body.addView(row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG))) {
-                if (only != null) {
-                    val token = capturedOffer ?: return@row
-                    choose(only, token)
-                } else {
-                    drill = key
-                    present()
-                }
-            })
+        val groups = WindowPicker.groups(rows)
+        val recent = RecentSharedApp.suggested(groups, recentBundleID)
+        if (recent != null) {
+            body.addView(sectionHeader("Last Shared", topSpace = DesignTokens.Space.XS_DP))
+            body.addView(appRow(recent, capturedOffer))
+            val rest = groups.filter { it.key != recent.key }
+            if (rest.isNotEmpty()) {
+                body.addView(View(activity).apply {
+                    setBackgroundColor(DesignTokens.Neutral.DIVIDER)
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(DesignTokens.Layout.HAIRLINE_DP),
+                ).apply {
+                    topMargin = dp(DesignTokens.Space.SM_DP)
+                    bottomMargin = dp(DesignTokens.Space.XS_DP)
+                })
+                body.addView(sectionHeader("All Apps", topSpace = DesignTokens.Space.SM_DP))
+                for (group in rest) body.addView(appRow(group, capturedOffer))
+            }
+        } else {
+            for (group in groups) body.addView(appRow(group, capturedOffer))
         }
         if (pageCount > 1 && capturedOffer != null) body.addView(pager(capturedOffer))
     }
+
+    private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
+        val only = group.windows.singleOrNull()?.id
+        val key = group.key
+        return row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG))) {
+            if (only != null) {
+                val token = capturedOffer ?: return@row
+                choose(only, token)
+            } else {
+                drill = key
+                present()
+            }
+        }
+    }
+
+    private fun sectionHeader(label: String, topSpace: Int): TextView =
+        TextView(activity).apply {
+            text = label
+            setTextColor(DesignTokens.Neutral.SUPPORTING)
+            textSize = 13f
+            isAccessibilityHeading = true
+            setPadding(0, dp(topSpace), 0, dp(DesignTokens.Space.XS_DP))
+        }
 
     private fun windowList(body: LinearLayout, group: WindowPicker.AppGroup, capturedOffer: String?) {
         body.addView(row("Back", "All apps") {

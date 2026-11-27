@@ -66,6 +66,9 @@ struct SavedMac: Codable, Hashable, Identifiable {
     var rememberedAddresses: [RememberedAddress]?
     /// Stable app node ID bound to this Mac's pin after the pairing proof succeeds.
     var embeddedPeerID: String? = nil
+    /// The last app whose scoped picture this paired Mac successfully delivered.
+    /// Only its stable bundle ID is persisted; a new session still chooses from a fresh offer.
+    var lastSharedBundleID: String? = nil
 
     var id: String { macID }
     var fingerprintData: Data? { Base64URL.decode(fingerprint).flatMap { $0.count == 32 ? $0 : nil } }
@@ -97,6 +100,26 @@ struct RememberedAddress: Codable, Hashable {
 /// the cap, what is never saved, the VPN addresses a later list lacks, names for display, and
 /// recognising a TXT tag.
 enum SavedMacs {
+    /// Returns the last shared bundle ID only for a currently saved, paired, unrevoked Mac.
+    static func suggestedBundleID(for macID: String?, paired: Bool, in list: [SavedMac]) -> String? {
+        guard paired, let macID, let mac = list.first(where: { $0.macID == macID }),
+              mac.fingerprintData != nil, mac.revoked != true, mac.newKey != true,
+              let bundleID = mac.lastSharedBundleID else { return nil }
+        return WindowPickerState.Choice.validBundleID(bundleID)
+    }
+
+    /// Persists a stable bundle ID for a saved, paired, unrevoked Mac; nil when unchanged or ineligible.
+    static func notingSharedApp(_ bundleID: String, for macID: String?, paired: Bool,
+                                in list: [SavedMac]) -> [SavedMac]? {
+        guard paired, let macID, let clean = WindowPickerState.Choice.validBundleID(bundleID),
+              let index = list.firstIndex(where: { $0.macID == macID }),
+              list[index].fingerprintData != nil, list[index].revoked != true, list[index].newKey != true,
+              list[index].lastSharedBundleID != clean else { return nil }
+        var updated = list
+        updated[index].lastSharedBundleID = clean
+        return updated
+    }
+
     /// UserDefaults key, JSON text. `-Sill.savedMacs '<JSON>'` seeds a run (the argument domain is
     /// never written); `'[]'` empties it.
     static let defaultsKey = "Sill.savedMacs"

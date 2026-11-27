@@ -7,6 +7,7 @@ import android.util.Base64
 import sill.protocol.DeviceIdentity
 import sill.protocol.Json
 import sill.protocol.PairedMac
+import sill.protocol.RecentSharedApp
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyPairGenerator
@@ -86,10 +87,29 @@ class Store(context: Context) {
     }
 
     @Synchronized
-    fun forget(macID: String) = write(pairedMacs().filter { it.macID != macID })
+    fun forget(macID: String) {
+        prefs.edit().remove("lastSharedApp.$macID").apply()
+        write(pairedMacs().filter { it.macID != macID })
+    }
 
     @Synchronized
-    fun forgetAll() = write(emptyList())
+    fun forgetAll() {
+        val edit = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("lastSharedApp.") }.forEach { edit.remove(it) }
+        edit.apply()
+        write(emptyList())
+    }
+
+    @Synchronized
+    fun lastSharedApp(macID: String): String? =
+        pairedMacs().takeIf { list -> list.any { it.macID == macID } }
+            ?.let { prefs.getString("lastSharedApp.$macID", null)?.takeIf(RecentSharedApp::validBundleID) }
+
+    @Synchronized
+    fun rememberSharedApp(macID: String, bundleID: String) {
+        if (!RecentSharedApp.validBundleID(bundleID) || pairedMacs().none { it.macID == macID }) return
+        if (lastSharedApp(macID) != bundleID) prefs.edit().putString("lastSharedApp.$macID", bundleID).apply()
+    }
 
     companion object { private const val KEY_ALIAS = "dev.appshare.android.device-key" }
 
