@@ -993,7 +993,8 @@ struct ScopedPointerPanel: View {
             Trackpad(send: { client.sendInput($0) }, setPointer: { client.setOwnPointer($0, from: .trackpad) },
                      feed: { let state = client.pointerFeedState; return (state.anchor, state.reseeds) },
                      onFingers: { client.trackpadFingers($0) }, latched: latched,
-                     onModifiersConsumed: { latched = [] }, sendGesture: { client.sendGesture($0, fingers: $1) })
+                     onModifiersConsumed: { latched = [] }, sendGesture: { client.sendGesture($0, fingers: $1) },
+                     acceptsNewPointer: { client.displayView.acceptsNewPointer })
                 .frame(height: height)
         }
         .padding(.horizontal, 12)

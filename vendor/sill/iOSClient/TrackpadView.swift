@@ -26,6 +26,7 @@ struct Trackpad: View {
     var verticalSpan: CGFloat? = nil
     /// A three- or four-finger gesture, for the Mac (`StreamClient.sendGesture`). True when it went.
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var acceptsNewPointer: () -> Bool = { true }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
 
@@ -35,7 +36,7 @@ struct Trackpad: View {
             DotGrid().allowsHitTesting(false)
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
                          latched: latched, onModifiersConsumed: onModifiersConsumed,
-                         verticalSpan: verticalSpan, sendGesture: sendGesture)
+                         verticalSpan: verticalSpan, sendGesture: sendGesture, acceptsNewPointer: acceptsNewPointer)
             VStack {
                 Spacer(minLength: 0)
                 Text("Drag to move the pointer. Tap to click, two fingers to scroll.")
@@ -85,6 +86,7 @@ struct TrackpadView: UIViewRepresentable {
     let onModifiersConsumed: () -> Void
     var verticalSpan: CGFloat? = nil
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    var acceptsNewPointer: () -> Bool = { true }
 
     func makeUIView(context: Context) -> TrackpadSurface {
         let view = TrackpadSurface(frame: .zero)
@@ -104,6 +106,7 @@ struct TrackpadView: UIViewRepresentable {
         uiView.latchedModifiers = latched
         uiView.verticalSpan = verticalSpan
         uiView.sendGesture = sendGesture
+        uiView.acceptsNewPointer = acceptsNewPointer
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -112,6 +115,7 @@ struct TrackpadView: UIViewRepresentable {
 
 final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var send: (InputEvent) -> Void = { _ in }
+    var acceptsNewPointer: () -> Bool = { true }
     /// Writes this device's own pointer (`StreamClient.setOwnPointer`, from the trackpad: a fraction
     /// of the frame). Called with the virtual cursor on every move, click, drag and scroll, so the
     /// sprite follows the finger at touch rate rather than a network round trip behind it. Never
@@ -204,6 +208,10 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// which is UIKit's doing, so there is deliberately no device check here.
     private let clickHaptic = UIImpactFeedbackGenerator(style: .rigid)
 
+    private weak var tap: UITapGestureRecognizer?
+    private weak var twoFingerTap: UITapGestureRecognizer?
+    private weak var longPress: UILongPressGestureRecognizer?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -232,12 +240,16 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         tap.numberOfTapsRequired = 1
         tap.numberOfTouchesRequired = 1
+        tap.delegate = self
         addGestureRecognizer(tap)
+        self.tap = tap
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
+        twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
+        self.twoFingerTap = twoFingerTap
 
         // Press and hold, then drag: the left button goes down and stays down, so a window or a
         // selection can be dragged from the pad. It has to run alongside the tracker, which is what
@@ -247,6 +259,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         longPress.numberOfTouchesRequired = 1
         longPress.delegate = self
         addGestureRecognizer(longPress)
+        self.longPress = longPress
 
         // Only counts: it never recognizes, takes no touch from anyone and delays nothing.
         fingerCounter.onCount = { [weak self] n in self?.onFingers(n) }
@@ -265,7 +278,18 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // The two click recognizers were exclusive before they gained a delegate for the refit gate.
+        !((gestureRecognizer === tap && other === twoFingerTap)
+            || (gestureRecognizer === twoFingerTap && other === tap))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tap || gestureRecognizer === twoFingerTap || gestureRecognizer === longPress {
+            return acceptsNewPointer()
+        }
+        return true
+    }
 
     // MARK: - Pointer
 
@@ -496,6 +520,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         guard !strokes.silent else { return }
         switch gesture.state {
         case .began:
+            guard acceptsNewPointer() else { return }
             dragging = true
             // Firmer than a click: the button is now held down.
             clickHaptic.impactOccurred(intensity: 1.0)
@@ -537,6 +562,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// The click itself carries no position beyond the cursor and no modifiers: pointer events have
     /// no modifier field at all, which is why the latched ones are pressed around it below.
     private func click(down: PointerAction, up: PointerAction) {
+        guard acceptsNewPointer() else { return }
         clickHaptic.impactOccurred(intensity: 0.8)
         catchUp()
         setPointer(cursor)

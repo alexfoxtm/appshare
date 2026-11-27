@@ -143,7 +143,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var hold = TouchHold()
     /// The finger pan, for where a scroll that a stroke's silence closes ends.
     private weak var scrollPan: UIPanGestureRecognizer?
+    private weak var tap: UITapGestureRecognizer?
     private weak var twoFingerTap: UITapGestureRecognizer?
+    private weak var longPress: UILongPressGestureRecognizer?
     private lazy var dividerPan = ScopedDividerPan(target: self, action: #selector(handleDividerPan))
     /// The iPad's trackpad (two fingers) or a Magic Mouse, and a mouse's wheel: scroll events over the
     /// picture, which carry no touch (`handleTrackpadScroll`, `handleWheel`).
@@ -188,11 +190,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         tap.numberOfTapsRequired = 1
         tap.allowedTouchTypes = directOnly
+        tap.delegate = self
         addGestureRecognizer(tap)
+        self.tap = tap
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.allowedTouchTypes = directOnly
+        twoFingerTap.delegate = self
         twoFingerTap.isEnabled = false
         addGestureRecognizer(twoFingerTap)
         self.twoFingerTap = twoFingerTap
@@ -201,7 +206,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         longPress.minimumPressDuration = TouchHold.press
         longPress.numberOfTouchesRequired = 1
         longPress.allowedTouchTypes = directOnly
+        longPress.delegate = self
         addGestureRecognizer(longPress)
+        self.longPress = longPress
 
         // One or two fingers scroll; the Mac gets the content delta, not a drag.
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
@@ -281,7 +288,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     // MARK: - Coordinates
 
     /// Where the layer actually draws the video inside this view.
-    private var videoRect: CGRect { HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize) }
+    var readVideoRect: (() -> CGRect)? = nil
+    var acceptsNewPointer: () -> Bool = { true }
+    private var videoRect: CGRect { readVideoRect?() ?? HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize) }
 
     /// A point in this view as a fraction of the video frame. Points in the letterbox are clamped to
     /// the video's edge when `clamped` (moves and drags should keep working past the edge) and
@@ -289,7 +298,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The zoom comes off first (StreamZoom), then StreamFit maps it, as HEVCDisplayView draws it.
     private func normalized(_ point: CGPoint, clamped: Bool) -> (x: Double, y: Double)? {
         let u = zoom.unzoomedPoint(point, in: bounds.size)
-        guard let f = StreamFit.fraction(of: u, in: bounds, videoSize: videoSize, clamped: clamped) else { return nil }
+        guard let f = StreamFit.fraction(of: u, inVideoRect: videoRect, clamped: clamped) else { return nil }
         return (Double(f.x), Double(f.y))
     }
 
@@ -307,7 +316,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private func dividerLanding(at point: CGPoint) -> ScopedDividerPan.Landing? {
         let rect = videoRect
         let scale = zoom.scale
-        guard scopedWindow, let divider = scopedDivider, !strokes.silent,
+        guard scopedWindow, acceptsNewPointer(), let divider = scopedDivider, !strokes.silent,
               let p = normalized(point, clamped: false), let send = makeScopedDividerInput(divider) else { return nil }
 
         // A thin divider needs a little tolerance on glass. Clamp an accepted landing to the
@@ -349,6 +358,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// once the tap is one: a tap on the letterbox, or before the first frame, sends nothing and keeps the
     /// composition on the device, as `touchesBegan` does.
     private func tap(at point: CGPoint) {
+        guard acceptsNewPointer() else { return }
         setOwnPointer(nil, .none)
         guard sendPointer(.move, at: point, clamped: false) != nil else { return }
         forgetTyped()
@@ -361,7 +371,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let point = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            guard !strokes.silent else { return }
+            guard !strokes.silent, acceptsNewPointer() else { return }
             if scopedWindow || !TouchHold.enabled {
                 secondaryClick(at: point)
                 return
@@ -397,6 +407,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     private func secondaryClick(at point: CGPoint) {
+        guard acceptsNewPointer() else { return }
         setOwnPointer(nil, .none)
         guard sendPointer(.move, at: point, clamped: false) != nil else { return }
         forgetTyped()
@@ -656,7 +667,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The pointer's scrolls take scroll events only: no touch at all (UIKit asks this for touches, not
     /// for scroll events).
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !(gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll)
+        if gestureRecognizer === tap || gestureRecognizer === twoFingerTap || gestureRecognizer === longPress {
+            return acceptsNewPointer()
+        }
+        return !(gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll)
     }
 
     /// The pointer's scrolls and its hover run together: the pointer rests over the picture while two
@@ -740,6 +754,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// own path, whatever the zoom shows there; returns the fraction of the frame it went out at (nil:
     /// the letterbox, or no picture).
     func scriptTouch(x: Double, y: Double) -> CGPoint? {
+        guard acceptsNewPointer() else { return nil }
         let point = CGPoint(x: x * bounds.width, y: y * bounds.height)
         let at = normalized(point, clamped: false)
         tap(at: point)
@@ -871,7 +886,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if touch.type == .pencil { setOwnPointer(at, .pencil) } else { setOwnPointer(nil, .none) }
     }
     /// Which button the current pointer press holds down, so the up matches the down.
-    private var pointerButtonIsSecondary = false
+    private var pointerPress: (touch: ObjectIdentifier, secondary: Bool, last: CGPoint)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // Any new touch stops a coasting flick, the way touching a moving list does on iOS (and
@@ -881,40 +896,60 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             super.touchesBegan(touches, with: event); return
         }
         if touch.type == .pencil { pencilTouching = true }
+        guard acceptsNewPointer(), pointerPress == nil else { return }
         let point = touch.location(in: self)
         guard let at = sendPointer(.move, at: point, clamped: false) else { return }
         ownPointer(at, for: touch)
         forgetTyped()
         // A trackpad's secondary click (two fingers, or right button) is a right click on the Mac.
-        pointerButtonIsSecondary = touch.type == .indirectPointer && (event?.buttonMask.contains(.secondary) ?? false)
-        sendPointer(pointerButtonIsSecondary ? .rightDown : .leftDown, at: point, clamped: false)
+        let secondary = touch.type == .indirectPointer && (event?.buttonMask.contains(.secondary) ?? false)
+        pointerPress = (ObjectIdentifier(touch), secondary, at)
+        send(.pointer(secondary ? .rightDown : .leftDown, x: Double(at.x), y: Double(at.y)))
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesMoved(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesMoved(touches, with: event)
+            return
         }
         // A move while the button is down is a drag on the host's side.
-        if let at = sendPointer(.move, at: touch.location(in: self), clamped: true) { ownPointer(at, for: touch) }
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            guard pointerPress?.touch == ObjectIdentifier(touch) else { continue }
+            if let at = sendPointer(.move, at: touch.location(in: self), clamped: true) {
+                pointerPress?.last = at
+                ownPointer(at, for: touch)
+            }
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesEnded(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesEnded(touches, with: event)
+            return
         }
-        if touch.type == .pencil { pencilTouching = false }
-        if let at = sendPointer(pointerButtonIsSecondary ? .rightUp : .leftUp, at: touch.location(in: self), clamped: true) { ownPointer(at, for: touch) }
-        pointerButtonIsSecondary = false
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            endPointerPress(touch)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = Self.pointerTouch(in: touches) else {
-            super.touchesCancelled(touches, with: event); return
+        guard Self.pointerTouch(in: touches) != nil else {
+            super.touchesCancelled(touches, with: event)
+            return
         }
+        for touch in touches where touch.type == .pencil || touch.type == .indirectPointer {
+            endPointerPress(touch)
+        }
+    }
+
+    private func endPointerPress(_ touch: UITouch) {
         if touch.type == .pencil { pencilTouching = false }
-        // Never leave the button stuck down.
-        if let at = sendPointer(pointerButtonIsSecondary ? .rightUp : .leftUp, at: touch.location(in: self), clamped: true) { ownPointer(at, for: touch) }
-        pointerButtonIsSecondary = false
+        guard let press = pointerPress, press.touch == ObjectIdentifier(touch) else { return }
+        pointerPress = nil
+        let point = normalized(touch.location(in: self), clamped: true)
+        let at = point.map { CGPoint(x: $0.x, y: $0.y) } ?? press.last
+        send(.pointer(press.secondary ? .rightUp : .leftUp, x: Double(at.x), y: Double(at.y)))
+        ownPointer(at, for: touch)
     }
 
     // MARK: - Keyboard
@@ -1573,7 +1608,7 @@ extension InputOverlayView {
 
     /// The top middle of the picture, where the composition shows.
     private var compositionAnchor: CGRect {
-        let rect = HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize)
+        let rect = videoRect
         let area = rect.width > 0 ? rect : bounds
         return CGRect(x: area.midX, y: area.minY + 16, width: 0, height: 0)
     }
@@ -1824,6 +1859,12 @@ final class HardwareKeyboardMonitor: ObservableObject {
 /// rotation. Main thread.
 final class KeyboardFrameMonitor: ObservableObject {
     static let shared = KeyboardFrameMonitor()
+    struct Motion {
+        var duration: TimeInterval = 0.25
+        var options: UIView.AnimationOptions = .curveEaseInOut
+    }
+
+    private(set) var motion = Motion()
     @Published private(set) var frame: CGRect? = nil
     /// The keyboard as Sill last read it (a look or a reload's report), until the keyboard goes.
     @Published private(set) var read: CGRect? = nil
@@ -2199,6 +2240,10 @@ final class KeyboardFrameMonitor: ObservableObject {
             }
         }
         let wasUp = frame != nil
+        if now != frame, duration > 0 {
+            let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 0
+            motion = Motion(duration: duration, options: UIView.AnimationOptions(rawValue: curve << 16))
+        }
         let update = {
             if now != self.frame { self.frame = now }
             if !hiding {
@@ -2259,6 +2304,8 @@ struct InputOverlay: UIViewRepresentable {
     /// view.
     var readZoom: (() -> StreamZoom)? = nil
     var writeZoom: ((StreamZoom) -> Void)? = nil
+    var readVideoRect: (() -> CGRect)? = nil
+    var acceptsNewPointer: () -> Bool = { true }
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -2282,6 +2329,8 @@ struct InputOverlay: UIViewRepresentable {
         uiView.sendTerminalHardwareText = sendTerminalHardwareText
         uiView.readZoom = readZoom
         uiView.writeZoom = writeZoom
+        uiView.readVideoRect = readVideoRect
+        uiView.acceptsNewPointer = acceptsNewPointer
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.
         uiView.onModifiersConsumed = onModifiersConsumed

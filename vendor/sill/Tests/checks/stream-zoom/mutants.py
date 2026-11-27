@@ -29,7 +29,7 @@ MUTANTS = [
     ("Z15 the visible part as big as the pane", "return CGRect(x: origin.x, y: origin.y, width: size.width / s, height: size.height / s)",
      "return CGRect(x: origin.x, y: origin.y, width: size.width, height: size.height)"),
     # The stroke.
-    ("S1 two fingers on a zoomed picture not the picture's at once", "            if owner == .undecided, zoom.isZoomed { owner = .picture }\n", ""),
+    ("S1 two fingers on a zoomed picture not the picture's at once", "            if owner == .undecided, zoom.isZoomed, panZoomedPicture { owner = .picture }\n", ""),
     ("S2 the pan's start always the Mac's (a pinch whose midpoint moved scrolls)",
      "                if spacing > travel {\n                    owner = .picture\n                    return\n                }\n", ""),
     ("S3 a pinch judged by its spacing alone (a drifting scroll zooms)", "guard spacing >= Self.pinchTravel, spacing > travel else { return false }",

@@ -5,11 +5,13 @@ import CoreMedia
 import SwiftUI
 import StreamProtocol
 
-/// A UIView whose layer is an AVSampleBufferDisplayLayer, which decodes HEVC in hardware itself.
+/// A UIView with an AVSampleBufferDisplayLayer, which decodes HEVC in hardware itself.
 /// No VTDecompressionSession needed for the spike.
 final class HEVCDisplayView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
-    private var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    private let displayLayer = AVSampleBufferDisplayLayer()
+    /// Moves video and the cursor hotspot together, inside the unzoomed pane.
+    private let picture = UIView()
+    private var pictureLayer: CALayer { picture.layer }
     /// The video layer itself, for Picture in Picture's content source (PictureInPicture): the PiP window
     /// shows what it decodes, never the sublayers above (the pointer sprite, the DEBUG readout).
     var sampleBufferLayer: AVSampleBufferDisplayLayer { displayLayer }
@@ -17,11 +19,12 @@ final class HEVCDisplayView: UIView {
     private var formatDescription: CMVideoFormatDescription?
     private var waitingForKeyframe = true
     private var lastParameterSets: Data?
+    private var pendingFormatSize: CGSize?
     /// Picture in Picture paused (PictureInPicturePolicy.frozen): no frame goes onto the layer, which keeps
     /// the last one it showed, until it plays again (`setFrozen`). On `renderQueue`.
     private var frozen = false
 
-    /// The streamed frame's pixel size, reported on main whenever new parameter sets arrive.
+    /// The streamed frame's pixel size, reported on main when the new format's first frame is enqueued.
     /// Input needs it: touches are normalized against the video, not against this view.
     var onVideoSize: ((CGSize) -> Void)?
     /// The same event, fired on main right after `onVideoSize`. `StreamClient` owns `onVideoSize`
@@ -61,14 +64,25 @@ final class HEVCDisplayView: UIView {
     /// Where the sprite's tip is, a fraction of the video frame, or nil when hidden: what
     /// `StreamClient.renderPointer` last handed over.
     private var pointer: CGPoint?
-    /// Main-thread copy of the frame size the layer draws. `apply` runs on the network queue and
-    /// hops here with it; `clear` zeroes it. Zero hides the sprite: there is no frame to point into.
+    /// Main-thread copy of the frame size the layer draws. Zero hides the sprite.
     private var pointerVideoSize: CGSize = .zero
+    private var scopedPane: StreamFit.Pane?
+    private var fitTransition = StreamFit.Transition()
+    private var fitTimeout: DispatchWorkItem?
+    private var keyboardMotion = KeyboardFrameMonitor.Motion()
+    private var reduceMotion = false
+    var acceptsNewPointer: Bool { fitTransition.acceptsNewPointer }
+    var displayedVideoRect: CGRect {
+        if pictureLayer.animationKeys()?.isEmpty == false, let presented = pictureLayer.presentation() {
+            return presented.frame
+        }
+        return picture.frame
+    }
     /// The picture's zoom (StreamZoom; ZoomedStreamView scales this whole view by it): the sprite is
     /// drawn at the zoomed place by that, and at its own size by the inverse scale about its hotspot,
     /// as iPadOS's pointer and the Mac's own stay their size over a zoomed picture.
     private var zoom = StreamZoom()
-    /// Stacking inside this view's layer, which is the video layer: sibling sublayers draw in
+    /// Stacking inside the picture layer: sibling sublayers draw in
     /// zPosition order, so the sprite sits above the picture whatever the display layer adds
     /// underneath, and the DEBUG readout sits above the sprite.
     private static let cursorZ: CGFloat = 100
@@ -95,7 +109,10 @@ final class HEVCDisplayView: UIView {
         // before the picture, UIKit's hit test on the bar's buttons found this view at 5× (-SillHitTest).
         isUserInteractionEnabled = false
         displayLayer.videoGravity = .resizeAspect
-        layer.addSublayer(cursorLayer)
+        pictureLayer.anchorPoint = .zero
+        addSubview(picture)
+        pictureLayer.addSublayer(displayLayer)
+        pictureLayer.addSublayer(cursorLayer)
         observeLayer()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -131,14 +148,8 @@ final class HEVCDisplayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        placeCursor()   // rotation and letterbox changes move the video rect under it
+        layoutPicture()
         #if DEBUG
-        if let debugFrame {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            debugFrame.frame = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
-            CATransaction.commit()
-        }
         if let hud {
             // Rotation reparents this view into a new SwiftUI host; keep the readout above anything
             // added since and pinned to the new bounds (the part of them the zoom shows).
@@ -146,6 +157,76 @@ final class HEVCDisplayView: UIView {
             hud.place(in: zoom.visibleRect(in: bounds.size), scale: zoom.scale)
         }
         #endif
+    }
+
+    func setScopedPane(_ pane: StreamFit.Pane?, motion: KeyboardFrameMonitor.Motion, reduceMotion: Bool) {
+        scopedPane = pane
+        keyboardMotion = motion
+        self.reduceMotion = reduceMotion
+        if pane == nil { fitTransition = StreamFit.Transition() }
+        layoutPicture()
+    }
+
+    /// Editor reveal can run before SwiftUI hands the changed pane to the display view.
+    func targetVideoRect(in pane: StreamFit.Pane) -> CGRect {
+        var next = fitTransition
+        next.update(pane: pane, frame: pointerVideoSize, now: CACurrentMediaTime())
+        return next.rect(frame: pointerVideoSize)
+    }
+
+    private func layoutPicture() {
+        var animate = false
+        let oldDeadline = fitTransition.deadline
+        let rect: CGRect
+        if let scopedPane {
+            animate = fitTransition.update(pane: scopedPane, frame: pointerVideoSize, now: CACurrentMediaTime())
+            rect = fitTransition.rect(frame: pointerVideoSize)
+        } else {
+            rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
+        }
+        if oldDeadline != fitTransition.deadline || fitTimeout == nil || scopedPane == nil {
+            fitTimeout?.cancel()
+            fitTimeout = nil
+            if let deadline = fitTransition.deadline {
+                let timer = DispatchWorkItem { [weak self] in
+                    guard let self, self.fitTransition.deadline == deadline else { return }
+                    self.fitTimeout = nil
+                    self.layoutPicture()
+                }
+                fitTimeout = timer
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - CACurrentMediaTime()), execute: timer)
+            }
+        }
+
+        guard rect != picture.frame else { return }
+        let previous = displayedVideoRect
+        let start = animate && !reduceMotion && !previous.isEmpty && !rect.isEmpty
+            ? StreamFit.animationStart(from: previous, to: rect) : rect
+        UIView.performWithoutAnimation {
+            pictureLayer.removeAllAnimations()
+            picture.transform = .identity
+            picture.frame = rect
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            displayLayer.frame = picture.bounds
+            #if DEBUG
+            debugFrame?.frame = picture.bounds
+            #endif
+            placeCursor()
+            CATransaction.commit()
+            if start != rect {
+                let scale = start.width / rect.width
+                picture.transform = CGAffineTransform(scaleX: scale, y: scale)
+                picture.center = start.origin
+            }
+        }
+        if start != rect {
+            UIView.animate(withDuration: keyboardMotion.duration, delay: 0,
+                           options: [keyboardMotion.options, .allowUserInteraction]) {
+                self.picture.transform = .identity
+                self.picture.center = rect.origin
+            }
+        }
     }
 
     /// The picture's zoom changed (ZoomedStreamView, as it scales this view): the sprite keeps its size,
@@ -195,11 +276,10 @@ final class HEVCDisplayView: UIView {
             let frame = CALayer()
             frame.backgroundColor = UIColor(white: 0.16, alpha: 1).cgColor
             frame.zPosition = Self.cursorZ - 1
-            layer.addSublayer(frame)
+            pictureLayer.addSublayer(frame)
             debugFrame = frame
         }
-        setNeedsLayout()
-        placeCursor()
+        layoutPicture()
     }
 
     /// `debugFrameSize`'s rectangle; nil unless the harness asked for it.
@@ -240,7 +320,7 @@ final class HEVCDisplayView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard let p = pointer, let at = StreamFit.point(at: p, in: bounds, videoSize: pointerVideoSize) else {
+        guard let p = pointer, let at = StreamFit.point(at: p, in: pictureLayer.bounds, videoSize: pointerVideoSize) else {
             cursorLayer.isHidden = true
             return
         }
@@ -313,14 +393,7 @@ final class HEVCDisplayView: UIView {
         formatDescription = desc
         waitingForKeyframe = true
         let dimensions = CMVideoFormatDescriptionGetDimensions(desc)
-        let size = CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.pointerVideoSize = size
-            self.onVideoSize?(size)
-            self.placeCursor()
-            self.onVideoSizeForPointer?(size)
-        }
+        pendingFormatSize = CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
         // Remove the last frame too: switching sources should show black until the new keyframe,
         // not the previous window frozen in place.
         displayLayer.flushAndRemoveImage()
@@ -353,6 +426,7 @@ final class HEVCDisplayView: UIView {
     func clear() {
         formatDescription = nil
         lastParameterSets = nil
+        pendingFormatSize = nil
         waitingForKeyframe = true
         #if DEBUG
         interruptedAt = nil
@@ -360,8 +434,12 @@ final class HEVCDisplayView: UIView {
         displayLayer.flushAndRemoveImage()
         // The pointer's copy of the size is main-thread state; the client zeroes its own alongside.
         DispatchQueue.main.async { [weak self] in
-            self?.pointerVideoSize = .zero
-            self?.placeCursor()
+            guard let self else { return }
+            self.pointerVideoSize = .zero
+            self.fitTransition = StreamFit.Transition()
+            self.fitTimeout?.cancel()
+            self.fitTimeout = nil
+            self.layoutPicture()
         }
     }
 
@@ -410,6 +488,16 @@ final class HEVCDisplayView: UIView {
         if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming) { return }
         if resuming { resumedAt = CACurrentMediaTime() }
         displayLayer.enqueue(sample)
+        if let size = pendingFormatSize {
+            pendingFormatSize = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pointerVideoSize = size
+                self.layoutPicture()
+                self.onVideoSize?(size)
+                self.onVideoSizeForPointer?(size)
+            }
+        }
         if resuming {
             #if DEBUG
             if let at = interruptedAt {
@@ -513,6 +601,9 @@ struct StreamView: UIViewRepresentable {
     let client: StreamClient
     /// The picture's zoom, which the sprite counters (`HEVCDisplayView.setZoom`).
     var zoom = StreamZoom()
+    var scopedPane: StreamFit.Pane? = nil
+    var keyboardMotion = KeyboardFrameMonitor.Motion()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Hosts the client's single display view. SwiftUI may build the new layout's host before it
     /// dismantles the old one, so detach the view from wherever it was first.
@@ -523,7 +614,7 @@ struct StreamView: UIViewRepresentable {
         view.attachDiagnostics(to: client)
         #endif
         wirePointer(view)
-        view.setZoom(zoom)
+        updateUIView(view, context: context)
         return view
     }
 
@@ -545,7 +636,10 @@ struct StreamView: UIViewRepresentable {
         client.renderPointer()
     }
 
-    func updateUIView(_ uiView: HEVCDisplayView, context: Context) { uiView.setZoom(zoom) }
+    func updateUIView(_ uiView: HEVCDisplayView, context: Context) {
+        uiView.setScopedPane(scopedPane, motion: keyboardMotion, reduceMotion: reduceMotion)
+        uiView.setZoom(zoom)
+    }
 }
 
 // MARK: - The picture's zoom
@@ -583,11 +677,23 @@ final class StreamZoomModel: ObservableObject {
 struct ZoomedStreamView: View {
     let client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
+    var scopedPane: StreamFit.Pane? = nil
+    var keyboardMotion = KeyboardFrameMonitor.Motion()
+
+    private var zoomAnchor: UnitPoint {
+        guard let scopedPane, scopedPane.size.height > 0 else { return .center }
+        return UnitPoint(x: 0.5, y: scopedPane.zoomSize.height / (2 * scopedPane.size.height))
+    }
 
     var body: some View {
-        StreamView(client: client, zoom: zoom.zoom)
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { zoom.paneResized(to: $0) }
-            .scaleEffect(zoom.zoom.scale)
+        StreamView(client: client, zoom: zoom.zoom, scopedPane: scopedPane, keyboardMotion: keyboardMotion)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                zoom.paneResized(to: scopedPane?.zoomSize ?? size)
+            }
+            .onChange(of: scopedPane) { _, pane in
+                if let pane { zoom.paneResized(to: pane.zoomSize) }
+            }
+            .scaleEffect(zoom.zoom.scale, anchor: zoomAnchor)
             .offset(zoom.zoom.offset)
             // Drawn past the pane when zoomed, and a clip does not clip hit testing: never a touch's target
             // (sideways the bar comes before the picture, and its buttons' touches must stay theirs).
