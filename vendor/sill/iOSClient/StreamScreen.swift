@@ -2809,6 +2809,7 @@ private struct ScopedWindowPicker: View {
     @State private var requestID = UUID()
     @State private var loading = true
     @State private var requestProblem: String?
+    @State private var showsInstalledApps = false
 
     private struct AppGroup: Identifiable {
         let id: String
@@ -2844,22 +2845,19 @@ private struct ScopedWindowPicker: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if scenePhase == .active, let picker = client.windowPicker {
-                    if loading {
-                        status("Loading apps…", busy: true)
-                    } else if let requestProblem {
-                        status("Couldn’t Load Apps", detail: requestProblem)
-                    } else if picker.state == .denied {
-                        let note = picker.note.map { SafeText.label($0, limit: WindowPickerState.maxNote) } ?? ""
-                        status("App List Unavailable", detail: note.isEmpty ? "The Mac didn’t provide its app list." : note)
-                    } else if let offer = picker.offer, picker.state == .ready, !apps.isEmpty {
-                        appList(apps, offer: offer)
-                    } else if picker.state == .ready {
-                        status("No Shareable Windows", detail: "Open an app window on the Mac, then try again.")
-                    } else {
-                        status("App List Unavailable", detail: "Reload the list to see which apps are open.")
+            VStack(spacing: 0) {
+                if scenePhase == .active, let picker = client.windowPicker, path.isEmpty {
+                    if picker.allApps == WindowPickerState.allAppsVersion {
+                        Picker("Mac apps", selection: $showsInstalledApps) {
+                            Text("Running").tag(false)
+                            Text("All Apps").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(minHeight: AppShareDesign.MinTarget.ios)
+                        .padding(.horizontal, AppShareDesign.Space.lg)
+                        .disabled(loading)
                     }
+                    pickerContents(picker)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2888,12 +2886,42 @@ private struct ScopedWindowPicker: View {
         .tint(Palette.accent)
         .task(id: requestID) { await loadApps() }
         .onDisappear { client.closeWindowPicker() }
+        .onChange(of: showsInstalledApps) { _, _ in
+            path = []
+            loading = true
+            requestProblem = nil
+            requestID = UUID()
+        }
         .onChange(of: client.windowPicker) { previous, current in
             if previous?.offer != current?.offer { path = [] }
-            if current?.state == .ready || (current?.state == .denied && previous?.state != .denied) {
+            guard let current else { return }
+            if (current.state == .ready && (current.catalog == WindowPickerState.installedCatalog) == showsInstalledApps)
+                || (current.state == .denied && previous?.state != .denied) {
                 loading = false
                 requestProblem = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pickerContents(_ picker: WindowPickerState) -> some View {
+        if loading {
+            status("Loading apps…", busy: true)
+        } else if let requestProblem {
+            status("Couldn’t Load Apps", detail: requestProblem)
+        } else if picker.state == .denied {
+            let note = picker.note.map { SafeText.label($0, limit: WindowPickerState.maxNote) } ?? ""
+            status("App List Unavailable", detail: note.isEmpty ? "The Mac didn’t provide its app list." : note)
+        } else if picker.state == .ready, (picker.catalog == WindowPickerState.installedCatalog) == showsInstalledApps {
+            if let offer = picker.offer, !apps.isEmpty {
+                appList(apps, offer: offer)
+            } else if showsInstalledApps {
+                status("No Apps to Share", detail: "AppShare couldn’t find any apps it can open on this Mac.")
+            } else {
+                status("No Shareable Windows", detail: "Open an app window on the Mac, then try again.")
+            }
+        } else {
+            status("App List Unavailable", detail: "Reload the list to see which apps are available.")
         }
     }
 
@@ -2926,7 +2954,7 @@ private struct ScopedWindowPicker: View {
         let reopenSuggested = client.canSuggestWindowPickerReopen
             ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
             : nil
-        let suggested = reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
+        let suggested = showsInstalledApps ? nil : reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
             apps.first(where: { $0.bundleID == bundleID })
         }
         let rest = suggested == nil ? apps : apps.filter { $0.id != suggested?.id }
@@ -2937,7 +2965,7 @@ private struct ScopedWindowPicker: View {
                 }
             }
             if !rest.isEmpty {
-                Section(suggested == nil ? "" : "All Apps") {
+                Section(suggested == nil ? "" : "Other Running Apps") {
                     ForEach(rest) { app in
                         appButton(app, offer: offer, names: names)
                     }
@@ -3004,6 +3032,9 @@ private struct ScopedWindowPicker: View {
         }
         if first.kind == WindowPickerState.Choice.reopenKind {
             return choiceDetail(first) ?? WindowPickerState.Choice.reopenDetail
+        }
+        if first.kind == WindowPickerState.Choice.installedKind {
+            return choiceDetail(first) ?? WindowPickerState.Choice.installedDetail
         }
         if let detail = choiceDetail(first) { return detail }
         let title = windowTitle(first)
@@ -3072,7 +3103,7 @@ private struct ScopedWindowPicker: View {
     private func loadApps() async {
         loading = true
         requestProblem = nil
-        let requested = await client.requestWindowChoices()
+        let requested = await client.requestWindowChoices(allApps: showsInstalledApps)
         guard !Task.isCancelled else { return }
         guard requested else {
             loading = false

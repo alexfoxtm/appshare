@@ -703,3 +703,45 @@ do {
     precondition(runningPage.choices?.count == 1 && runningPage.choices?[0].kind == WindowPickerState.Choice.windowKind)
     print("Window picker: signed per-pairing closed-app reopen, opt-in negotiation, page-0 placement, and post-unlock fail-closed checks passed.")
 }
+
+do {
+    let source = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: date, app: "Notes", title: "",
+                                           bundleID: "com.apple.Notes",
+                                           kind: .installedApp(bundlePath: "/System/Applications/Notes.app"))
+    let openApp = WindowPickerBroker.Source(windowID: 100, pid: 35, launched: date, app: "Music", title: "Library",
+                                            bundleID: "com.apple.Music")
+    let duplicate = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: date, app: "Music", title: "",
+                                              bundleID: openApp.bundleID,
+                                              kind: .installedApp(bundlePath: "/System/Applications/Music.app"))
+    var broker = WindowPickerBroker()
+    guard case .lookup(let running) = broker.request(from: a, key: keyA, now: 200) else {
+        fatalError("expected running catalog")
+    }
+    _ = broker.fill(running, sources: [openApp, source], now: 200)
+    let runningOffer = broker.state(for: a, key: keyA)
+    precondition(runningOffer.catalog == nil && runningOffer.choices?.count == 1)
+
+    guard case .lookup(let installed) = broker.request(from: a, key: keyA, includesIcons: true,
+                                                       includesAllApps: true, now: 200.1) else {
+        fatalError("expected installed catalog after switching modes")
+    }
+    precondition(broker.state(for: a, key: keyA).catalog == WindowPickerState.installedCatalog)
+    let sources = WindowPickerCatalog.withInstalledApps(running: [openApp], installed: [source, duplicate])
+    precondition(sources == [openApp, source])
+    _ = broker.fill(installed, sources: sources, installedIcons: [source.bundleID: png], now: 200.1)
+    let offer = broker.state(for: a, key: keyA)
+    precondition(offer.catalog == WindowPickerState.installedCatalog && offer.offer != runningOffer.offer)
+    let row = offer.choices![1]
+    precondition(row.kind == WindowPickerState.Choice.installedKind && row.iconPNG == encodedIcon
+                 && row.detail == WindowPickerState.Choice.installedDetail)
+    precondition(!String(decoding: Wire.encode(offer), as: UTF8.self).contains("/System/Applications"))
+    let (selected, ticket) = grant(broker.choose(offer: offer.offer!, id: row.id, from: a, key: keyA, now: 201))!
+    precondition(selected == source && broker.isCurrent(ticket))
+    precondition(!broker.hold(ticket, source: source, route: home, now: 201))
+    broker.revoke(key: keyA)
+    precondition(!broker.isCurrent(ticket) && broker.state(for: a, key: keyA).catalog == nil)
+    precondition(WindowPickerMessage.parse(Data(#"{"action":"request","allApps":true}"#.utf8))?.allApps == true)
+    precondition(WindowPickerMessage.parse(Data(#"{"action":"request","offer":"\#(u)","allApps":true}"#.utf8)) == nil)
+    precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)","id":"\#(u)","allApps":true}"#.utf8)) == nil)
+    print("Window picker: installed opt-in, running-app deduplication, opaque selection, and revoke checks passed.")
+}

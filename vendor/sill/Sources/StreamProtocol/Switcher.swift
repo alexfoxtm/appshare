@@ -503,11 +503,15 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         }
 
         public static let windowKind = "window", appKind = "app", reopenKind = "reopen"
+        public static let installedKind = "installed"
         public static let reopenDetail = "Closed · Open & share"
+        public static let installedDetail = "Open & share"
     }
 
     public static let version = 1
     public static let reopenLastVersion = 1
+    public static let allAppsVersion = 1
+    public static let installedCatalog = "installed"
     /// Choices on one page.
     public static let maxChoices = 48
     /// Pages in one offer: an offer lists at most `maxChoices * maxPages` choices.
@@ -543,12 +547,19 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public var icons: Int?
     /// Reopen-last-shared-app format supported by the host (`1`), including when the picker is available.
     public var reopenLast: Int?
+    /// Scoped installed-app catalog capability. The running picker remains the default.
+    public var allApps: Int?
+    /// The installed catalog is named only while its lookup or offer is current.
+    public var catalog: String?
 
     public init(state: Phase, offer: String? = nil, choices: [Choice]? = nil, page: Int? = nil,
-                pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil) {
+                pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil,
+                allApps: Int? = nil, catalog: String? = nil) {
         self.version = Self.version; self.state = state; self.offer = offer; self.choices = choices
         self.page = page; self.pageCount = pageCount; self.note = note; self.icons = icons
         self.reopenLast = reopenLast
+        self.allApps = allApps
+        self.catalog = catalog
     }
 }
 
@@ -595,11 +606,14 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
     public var icons: Bool?
     /// The viewer opts in to receiving this pairing's single verified closed last-shared app choice on page 0.
     public var reopenLast: Bool?
+    /// A fresh request for the installed catalog instead of the running catalog.
+    public var allApps: Bool?
 
     public init(action: Action, offer: String? = nil, id: String? = nil, page: UInt? = nil, icons: Bool? = nil,
-                reopenLast: Bool? = nil) {
+                reopenLast: Bool? = nil, allApps: Bool? = nil) {
         self.action = action; self.offer = offer; self.id = id; self.page = page; self.icons = icons
         self.reopenLast = reopenLast
+        self.allApps = allApps
     }
 
     /// Decodes a bounded payload, rejecting a choose without two lowercase UUIDs and a page past the cap.
@@ -610,9 +624,10 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
         case .request:
             if let page = message.page, page >= UInt(WindowPickerState.maxPages) { return nil }
             if let offer = message.offer, !isLowercaseUUID(offer) { return nil }
+            if message.allApps != nil && (message.offer != nil || (message.page ?? 0) != 0) { return nil }
             return message
         case .choose:
-            guard message.reopenLast == nil, let offer = message.offer, let id = message.id,
+            guard message.reopenLast == nil, message.allApps == nil, let offer = message.offer, let id = message.id,
                   isLowercaseUUID(offer), isLowercaseUUID(id) else { return nil }
             return message
         }

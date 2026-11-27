@@ -1036,6 +1036,7 @@ final class StreamClient: ObservableObject {
     @Published var windowPickerProblem: String?
     @Published private var windowSelection: WindowSelection?
     private var pickerOpen = false
+    private var pickerWantsInstalledApps = false
     private var pickerPages: WindowPickerPages?
     private var pickerDeniedUntil: ContinuousClock.Instant?
 
@@ -1098,10 +1099,22 @@ final class StreamClient: ObservableObject {
     }
 
     @MainActor
-    func requestWindowChoices() async -> Bool {
+    func requestWindowChoices(allApps: Bool = false) async -> Bool {
         guard !Task.isCancelled, windowPicker != nil, !switchingWindow, let connection else { return false }
+        guard !allApps || windowPicker?.allApps == WindowPickerState.allAppsVersion else { return false }
         let host = sessionHost
+        let lookupDeadline = ContinuousClock.now.advanced(by: .seconds(16))
+        // A sheet may have been dismissed while the other catalog was still loading.
+        // Wait for that lookup to finish before changing modes on the same connection.
+        while let picker = windowPicker, picker.state == .pending,
+              (picker.catalog == WindowPickerState.installedCatalog) != allApps {
+            guard ContinuousClock.now < lookupDeadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) }
+            catch { return false }
+            guard !Task.isCancelled, self.connection === connection, sessionHost == host else { return false }
+        }
         pickerOpen = true
+        pickerWantsInstalledApps = allApps
         pickerPages = nil
         // The host ignores a request for 3 s after denying it. Keep the reload on this sheet
         // and connection until the cooldown is over, then start the reply timeout in the view.
@@ -1112,11 +1125,13 @@ final class StreamClient: ObservableObject {
         }
         guard let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
-        let reopenLast = picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
+        let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
         if picker.state != .pending,
-           !sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast), on: connection) { return false }
+           !sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
+                                   allApps: allApps ? true : nil), on: connection) { return false }
         if picker.state == .ready || picker.state == .denied {
-            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast)
+            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                             allApps: picker.allApps)
         }
         return true
     }
@@ -1124,12 +1139,14 @@ final class StreamClient: ObservableObject {
     func closeWindowPicker() {
         clearWindowPickerPages()
         if let picker = windowPicker, picker.state == .ready {
-            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast)
+            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                             allApps: picker.allApps)
         }
     }
 
     private func clearWindowPickerPages() {
         pickerOpen = false
+        pickerWantsInstalledApps = false
         pickerPages = nil
     }
 
@@ -1167,6 +1184,10 @@ final class StreamClient: ObservableObject {
             if windowPicker != nil { windowPicker = nil }
             return
         }
+        let installed = picker.catalog == WindowPickerState.installedCatalog
+        if pickerOpen && (picker.state == .pending || picker.state == .ready),
+           installed != pickerWantsInstalledApps { return }
+        if picker.catalog != nil && (!installed || picker.allApps != WindowPickerState.allAppsVersion) { return }
         if picker.state != .ready {
             if picker.state == .denied, windowPicker?.state != .denied {
                 // WindowPickerBroker.deniedCooldown, also used by Galaxy.
@@ -1174,9 +1195,11 @@ final class StreamClient: ObservableObject {
             }
             pickerPages = nil
             setWindowPicker(WindowPickerState(state: picker.state, note: picker.state == .denied ? picker.note : nil,
-                                              icons: picker.icons, reopenLast: picker.reopenLast))
+                                              icons: picker.icons, reopenLast: picker.reopenLast,
+                                              allApps: picker.allApps, catalog: picker.catalog))
         } else if !pickerOpen || switchingWindow {
-            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast))
+            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                              allApps: picker.allApps))
         } else {
             receiveWindowPickerPage(picker)
         }
@@ -1196,7 +1219,12 @@ final class StreamClient: ObservableObject {
               windowPicker?.offer != offer else { return }
         let reopenCount = choices.filter { $0.kind == WindowPickerState.Choice.reopenKind }.count
         if reopenCount > 0 {
-            guard picker.reopenLast == WindowPickerState.reopenLastVersion, page == 0, reopenCount == 1 else { return }
+            guard !pickerWantsInstalledApps, picker.reopenLast == WindowPickerState.reopenLastVersion,
+                  page == 0, reopenCount == 1 else { return }
+        }
+        if choices.contains(where: { $0.kind == WindowPickerState.Choice.installedKind }) {
+            guard pickerWantsInstalledApps, picker.catalog == WindowPickerState.installedCatalog,
+                  picker.allApps == WindowPickerState.allAppsVersion else { return }
         }
 
         if pickerPages?.offer != offer {
@@ -1215,7 +1243,8 @@ final class StreamClient: ObservableObject {
             complete.pageCount = nil
             setWindowPicker(complete)
         } else {
-            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast))
+            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                              allApps: picker.allApps))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
             if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
             else { pickerPages = nil }

@@ -581,7 +581,7 @@ final class WindowCatalog {
     /// This Mac's applications folders, read by every look in this order (the first bundle with an ID wins).
     /// Both Utilities folders are read twice, as a folder inside /Applications or /System/Applications and as
     /// given: harmless, since the first bundle with an ID wins and the second read finds the same ones.
-    nonisolated private static var applicationFolders: [String] {
+    nonisolated static var applicationFolders: [String] {
         ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
          FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
     }
