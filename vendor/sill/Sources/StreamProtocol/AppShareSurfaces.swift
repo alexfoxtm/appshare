@@ -50,6 +50,12 @@ public enum AppShareSurfaces {
         Slot(id: "compose", role: .secondary, label: "{composer}", when: ["composer"], repeats: false),
         Slot(id: "sessionControls", role: .menu, label: "Session controls", when: [], repeats: false),
     ]
+    /// App catalog below the connected Mac header
+    public static let sessionAppCatalog: [Slot] = [
+        Slot(id: "running", role: .secondary, label: "Running", when: [], repeats: false),
+        Slot(id: "allApps", role: .secondary, label: "All Apps", when: [], repeats: false),
+        Slot(id: "appRow", role: .row, label: "{apps}", when: [], repeats: true),
+    ]
     /// Session controls menu (the header's more menu)
     public static let sessionMore: [Slot] = [
         Slot(id: "chooseWindow", role: .menuItem, label: "Choose App", when: ["windowPicker"], repeats: false),

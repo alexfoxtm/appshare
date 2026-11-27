@@ -93,6 +93,16 @@
         { "id": "sessionControls", "role": "menu",    "label": "Session controls" }
       ]
     },
+    "session.appCatalog": {
+      "title": "App catalog below the connected Mac header",
+      "capture": "Paired to a Mac that offers All Apps, with no app shared. Compare the two tabs under the session header and the app rows.",
+      "host": "The paired Mac supplies running windows and offers its installed catalog on request.",
+      "slots": [
+        { "id": "running", "role": "secondary", "label": "Running" },
+        { "id": "allApps", "role": "secondary", "label": "All Apps" },
+        { "id": "appRow", "role": "row", "label": "{apps}", "repeat": true }
+      ]
+    },
     "session.more": {
       "title": "Session controls menu (the header's more menu)",
       "capture": "Session controls open. Only the menu's items are compared; header elements behind it are ignored.",

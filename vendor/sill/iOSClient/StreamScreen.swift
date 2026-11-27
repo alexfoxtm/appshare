@@ -434,6 +434,7 @@ struct StreamScreen: View {
             }
             .sheet(isPresented: $windowPickerPresented) {
                 ScopedWindowPicker(client: client) { windowPickerPresented = false }
+                    .presentationBackground(Palette.panel)
             }
             .onChange(of: client.windowPicker == nil) { _, unavailable in
                 if unavailable { windowPickerPresented = false }
@@ -541,7 +542,9 @@ struct StreamScreen: View {
                                              foldTop: posture.info(in: geo.size).horizontalBand?.minY)
             ZStack {
                 Group {
-                    if usesScopedViewer {
+                    if client.showsInlineAppPicker {
+                        connectedAppPicker(width: geo.size.width)
+                    } else if usesScopedViewer {
                         let fold = posture.info(in: geo.size)
                         if fold.horizontalBand != nil {
                             portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
@@ -2212,10 +2215,19 @@ struct StreamScreen: View {
     }
 
     private func showWindowPicker() {
-        guard client.windowPicker != nil, !client.switchingWindow, scenePhase == .active else { return }
+        guard client.windowPicker != nil, !client.showsInlineAppPicker,
+              !client.switchingWindow, scenePhase == .active else { return }
         setSettings(false, restoreKeyboard: false)
         overlay.setKeyboard(shown: false)
         windowPickerPresented = true
+    }
+
+    private func connectedAppPicker(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            scopedHeader(width: width)
+            ScopedWindowPicker(client: client, inline: true) {}
+        }
+        .background(Palette.panel)
     }
 
     private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
@@ -2575,7 +2587,7 @@ struct ScopedWindowHeader: View {
     private var caps: Set<String> {
         var visible: Set<String> = []
         if window != nil { visible.insert("window") }
-        if client.windowPicker != nil { visible.insert("windowPicker") }
+        if client.windowPicker != nil && !client.showsInlineAppPicker { visible.insert("windowPicker") }
         if client.menus.hasMenus { visible.insert("menus") }
         if client.inlineFieldCanEdit || client.scopedComposerLabel != nil || client.scopedFieldFocusOffered {
             visible.insert("composer")
@@ -2588,7 +2600,19 @@ struct ScopedWindowHeader: View {
         let tabs = client.scopedWindowTabs.tabs
         let identityLimit = min(220, barWidth * 0.35)
         HStack(spacing: 6) {
-            if let leadingPageWidth, let trailingPageWidth {
+            if client.showsInlineAppPicker {
+                Button(action: disconnect) { icon("chevron.left") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Back to Macs")
+                VStack(spacing: 2) {
+                    Text(hostName).font(.headline).lineLimit(1)
+                    Text("Connected").font(.caption).foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                sessionControls(label: "Session controls")
+            } else if let leadingPageWidth, let trailingPageWidth {
                 splitHeader(tabs: tabs, leadingWidth: max(0, leadingPageWidth - leadingInset),
                             trailingWidth: max(0, trailingPageWidth - 12))
             } else {
@@ -2802,6 +2826,7 @@ struct ScopedWindowHeader: View {
 
 private struct ScopedWindowPicker: View {
     @ObservedObject var client: StreamClient
+    var inline = false
     let close: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -2846,20 +2871,23 @@ private struct ScopedWindowPicker: View {
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                if scenePhase == .active, let picker = client.windowPicker, path.isEmpty {
+                if scenePhase == .active, let picker = client.windowPicker {
                     if picker.allApps == WindowPickerState.allAppsVersion {
                         Picker("Mac apps", selection: $showsInstalledApps) {
-                            Text("Running").tag(false)
-                            Text("All Apps").tag(true)
+                            ForEach(AppShareSurfaces.sessionAppCatalog.prefix(2), id: \.id) { slot in
+                                Text(slot.label).tag(slot.id == "allApps")
+                            }
                         }
                         .pickerStyle(.segmented)
                         .frame(minHeight: AppShareDesign.MinTarget.ios)
                         .padding(.horizontal, AppShareDesign.Space.lg)
+                        .padding(.top, inline ? AppShareDesign.Space.md : 0)
                         .disabled(loading)
                     }
                     pickerContents(picker)
                 }
             }
+            .frame(maxWidth: inline ? 640 : .infinity, maxHeight: .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.panel.ignoresSafeArea())
             .foregroundStyle(Palette.text)
@@ -2869,23 +2897,34 @@ private struct ScopedWindowPicker: View {
                 if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
                    let app = apps.first(where: { $0.id == appID }) {
                     windowList(app, offer: offer)
+                        .toolbar(.visible, for: .navigationBar)
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        client.closeWindowPicker()
-                        close()
+                    if !inline {
+                        Button("Cancel") {
+                            client.closeWindowPicker()
+                            close()
+                        }
                     }
                 }
             }
             .toolbarBackground(Palette.panel, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(inline ? .hidden : .visible, for: .navigationBar)
         }
-        .presentationBackground(Palette.panel)
         .tint(Palette.accent)
         .task(id: requestID) { await loadApps() }
         .onDisappear { client.closeWindowPicker() }
+        .onChange(of: scenePhase) { _, phase in
+            guard inline else { return }
+            if phase == .active {
+                requestID = UUID()
+            } else {
+                client.closeWindowPicker()
+            }
+        }
         .onChange(of: showsInstalledApps) { _, _ in
             path = []
             loading = true

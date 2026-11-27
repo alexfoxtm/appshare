@@ -1039,6 +1039,12 @@ final class StreamClient: ObservableObject {
     private var pickerWantsInstalledApps = false
     private var pickerPages: WindowPickerPages?
     private var pickerDeniedUntil: ContinuousClock.Instant?
+    private var pickerLastRequest: [Bool: ContinuousClock.Instant] = [:]
+
+    var showsInlineAppPicker: Bool {
+        connected && hostScopedWindow && active == .none && lockWhy == nil && lockShade == nil
+            && !switchingWindow && windowPicker?.allApps == WindowPickerState.allAppsVersion
+    }
 
     private struct WindowPickerPages {
         let offer: String
@@ -1116,9 +1122,10 @@ final class StreamClient: ObservableObject {
         pickerOpen = true
         pickerWantsInstalledApps = allApps
         pickerPages = nil
-        // The host ignores a request for 3 s after denying it. Keep the reload on this sheet
-        // and connection until the cooldown is over, then start the reply timeout in the view.
-        while let until = pickerDeniedUntil, until > .now {
+        // Fresh requests are spaced per catalog on the host, and a denial cools down both.
+        // Start the view's reply timeout only after we can send on this same connection.
+        while let until = [pickerDeniedUntil, pickerLastRequest[allApps]?.advanced(by: .milliseconds(1050))]
+            .compactMap({ $0 }).max(), until > .now {
             do { try await Task.sleep(until: until, clock: .continuous) }
             catch { return false }
             guard !Task.isCancelled, pickerOpen, self.connection === connection, sessionHost == host else { return false }
@@ -1126,9 +1133,11 @@ final class StreamClient: ObservableObject {
         guard let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
         let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
-        if picker.state != .pending,
-           !sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
-                                   allApps: allApps ? true : nil), on: connection) { return false }
+        if picker.state != .pending {
+            guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
+                                         allApps: allApps ? true : nil), on: connection) else { return false }
+            pickerLastRequest[allApps] = .now
+        }
         if picker.state == .ready || picker.state == .denied {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                              allApps: picker.allApps)
@@ -3455,6 +3464,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         windowPicker = nil
         pickerDeniedUntil = nil
+        pickerLastRequest.removeAll()
         windowSelection = nil
         lastAutoDesktop = .distantPast
         desktopRecheck?.cancel()           // the new connection's first list decides afresh
@@ -4531,6 +4541,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         windowPicker = nil
         pickerDeniedUntil = nil
+        pickerLastRequest.removeAll()
         windowPickerProblem = nil
         if !preserveWindowSelection { windowSelection = nil }
         hostTerminalInput = nil

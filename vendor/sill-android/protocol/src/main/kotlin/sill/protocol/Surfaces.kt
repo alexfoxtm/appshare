@@ -46,6 +46,12 @@ object Surfaces {
         Slot("compose", Role.SECONDARY, "{composer}", listOf("composer"), false),
         Slot("sessionControls", Role.MENU, "Session controls", listOf(), false),
     )
+    /** App catalog below the connected Mac header */
+    val SESSION_APP_CATALOG: List<Slot> = listOf(
+        Slot("running", Role.SECONDARY, "Running", listOf(), false),
+        Slot("allApps", Role.SECONDARY, "All Apps", listOf(), false),
+        Slot("appRow", Role.ROW, "{apps}", listOf(), true),
+    )
     /** Session controls menu (the header's more menu) */
     val SESSION_MORE: List<Slot> = listOf(
         Slot("chooseWindow", Role.MENU_ITEM, "Choose App", listOf("windowPicker"), false),
