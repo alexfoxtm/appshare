@@ -134,13 +134,15 @@ func typedAdd() {
     check("typed add: another key or non-AppShare TLS at a typed address counts for nothing (never wrongMac)",
           R.classify(.tls(-9808), candidate: typedCandidate, usedTunnel: false) == nil
           && R.classify(.tls(-9808), candidate: typedNonLan, usedTunnel: false) == nil
-          && R.classify(.tls(-9836), candidate: typedCandidate, usedTunnel: false) == nil)
+          && R.classify(.tls(-9836), candidate: typedCandidate, usedTunnel: false) == nil
+          && R.classify(.tls(-9825), candidate: typedCandidate, usedTunnel: false) == nil
+          && R.classify(.tls(-9829), candidate: typedCandidate, usedTunnel: false) == nil)
     check("typed add: a name that does not resolve at a typed address counts for nothing",
           R.classify(.dns(R.dnsNoSuchName), candidate: typedNameCandidate, usedTunnel: false) == nil
           && R.classify(.dns(R.dnsNoSuchRecord), candidate: typedNameCandidate, usedTunnel: false) == nil)
     check("typed add: the pinned Mac's own refusals and silence still count at a typed address",
-          R.classify(.tls(-9825), candidate: typedCandidate, usedTunnel: false) == .revoked
-          && R.classify(.tlsAfterReady(-9825), candidate: typedCandidate, usedTunnel: false) == .revoked
+          R.classify(.tlsAfterReady(-9825), candidate: typedCandidate, usedTunnel: false) == .revoked
+          && R.classify(.tlsAfterReady(-9829), candidate: typedCandidate, usedTunnel: false) == .revoked
           && R.classify(.goodbye(Goodbye.remoteOff), candidate: typedCandidate, usedTunnel: false) == .remoteOff
           && R.classify(.timeout, candidate: typedCandidate, usedTunnel: false) == .noAnswer)
     let newer = SavedMac(macID: MacID.make(fingerprint: Data(repeating: 7, count: 32)),

@@ -300,7 +300,10 @@ enum RemoteDialPolicy {
         let vpnAddress = candidate.kind == MacAddress.vpn || isVPNAddress(candidate.host)
         if candidate.remembered || candidate.typed {
             switch end {
-            case .tls(-9825), .tls(-9829), .tls(-9816), .tls(-9806): break
+            case .tls(-9825), .tls(-9829):
+                // A typed route cannot report revocation before the pin has been verified.
+                if candidate.typed { return nil }
+            case .tls(-9816), .tls(-9806): break
             case .tls, .dns: return nil
             default: break
             }
