@@ -37,6 +37,12 @@ struct EncoderMailbox<Frame> {
     private(set) var lastPTS: CMTime = .invalid
     /// The next frame to go in becomes a keyframe.
     var keyframeRequested = false
+    /// Whether this session still owes publication a usable IDR keyframe (with parameter sets and
+    /// payload). Starts true for a fresh session and resets to true after a slow-state session swap.
+    private(set) var needsUsableKeyframe = true
+    /// Monotonic session generation incremented on every slow-state session swap so a retiring
+    /// session's late IDR callback cannot clear the new session's `needsUsableKeyframe`.
+    private(set) var sessionGeneration: UInt64 = 0
     /// The last id given out: 1 for the first frame let in, 2 for the next, and so on.
     private var lastID = 0
 
@@ -134,6 +140,31 @@ struct EncoderMailbox<Frame> {
     mutating func giveUp() -> Bool {
         dead = true; waiting = nil
         return inside?.handed == true
+    }
+
+    /// A slow-state replacement session took over: advance the session generation and require a
+    /// usable IDR keyframe from the new session so a retiring session's late IDR cannot clear it.
+    mutating func noteSessionSwapped() {
+        sessionGeneration &+= 1
+        needsUsableKeyframe = true
+    }
+
+    /// Record an encoded output after payload extraction. Returns `true` only when a usable IDR
+    /// keyframe (sync sample + parameter sets + payload) for the live `sessionGeneration` was
+    /// delivered, clearing `needsUsableKeyframe`.
+    @discardableResult
+    mutating func noteEncodedOutput(isKeyframe: Bool, hasParameterSets: Bool,
+                                    deliveredPayload: Bool, sessionGeneration: UInt64) -> Bool {
+        guard !dead, sessionGeneration == self.sessionGeneration,
+              isKeyframe && hasParameterSets && deliveredPayload else { return false }
+        needsUsableKeyframe = false
+        return true
+    }
+
+    /// Whether VideoToolbox should receive ForceKeyFrame (and retry on failure/non-sync):
+    /// requested explicitly, swapping to a fresh session, or still awaiting an initial usable IDR.
+    static func forcesKeyframe(requested: Bool, swappedSession: Bool, needsUsableKeyframe: Bool) -> Bool {
+        requested || swappedSession || needsUsableKeyframe
     }
 
     enum Teardown: Equatable {

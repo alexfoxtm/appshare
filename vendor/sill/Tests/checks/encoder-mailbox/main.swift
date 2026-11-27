@@ -993,6 +993,95 @@ do {
     expect(l.teardown == .drain, "a live session with a frame on encodeQueue tears down as \(l.teardown), not a drain")
     _ = l.handOver(1, pts: p, now: 0)
     expect(l.teardown == .drain, "a live session with the frame inside tears down as \(l.teardown), not a drain")
+
+    scenarioName = "direct: initial/swapped keyframe stays pending until usable IDR+PS+payload lands (TB-23 #2b)"
+    var kf = B()
+    let gen0 = kf.sessionGeneration
+    expect(kf.needsUsableKeyframe, "fresh mailbox starts requiring a usable IDR keyframe")
+    expect(B.forcesKeyframe(requested: false, swappedSession: false, needsUsableKeyframe: kf.needsUsableKeyframe),
+           "fresh session forces a keyframe while needsUsableKeyframe is true")
+    expect(!kf.noteEncodedOutput(isKeyframe: false, hasParameterSets: true, deliveredPayload: true, sessionGeneration: gen0),
+           "non-sync sample does not satisfy initial keyframe requirement")
+    expect(kf.needsUsableKeyframe, "needsUsableKeyframe stays true after non-sync sample")
+    expect(!kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: false, deliveredPayload: true, sessionGeneration: gen0),
+           "sync sample missing parameter sets does not satisfy initial keyframe requirement")
+    expect(kf.needsUsableKeyframe, "needsUsableKeyframe stays true when parameter sets are missing")
+    expect(!kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: false, sessionGeneration: gen0),
+           "failed payload extraction does not satisfy initial keyframe requirement")
+    expect(kf.needsUsableKeyframe, "needsUsableKeyframe stays true when payload delivery fails")
+    expect(kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: gen0),
+           "usable IDR with parameter sets and payload satisfies initial keyframe requirement")
+    expect(!kf.needsUsableKeyframe, "needsUsableKeyframe clears once a usable IDR is delivered")
+    expect(!B.forcesKeyframe(requested: false, swappedSession: false, needsUsableKeyframe: kf.needsUsableKeyframe),
+           "subsequent frames without request or swap do not force redundant keyframes")
+    expect(B.forcesKeyframe(requested: true, swappedSession: false, needsUsableKeyframe: false),
+           "an explicit request still forces a keyframe")
+    expect(B.forcesKeyframe(requested: false, swappedSession: true, needsUsableKeyframe: false),
+           "a swapped session still forces a keyframe")
+    kf.noteSessionSwapped()
+    let gen1 = kf.sessionGeneration
+    expect(gen1 != gen0 && kf.needsUsableKeyframe,
+           "session swap advances sessionGeneration and re-arms needsUsableKeyframe")
+    expect(!kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: gen0),
+           "retiring session's late usable IDR cannot satisfy the new session's keyframe requirement")
+    expect(kf.needsUsableKeyframe,
+           "needsUsableKeyframe stays armed after a retiring session's stale IDR callback")
+    expect(kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: gen1),
+           "new session's own usable IDR satisfies needsUsableKeyframe")
+    expect(!kf.needsUsableKeyframe, "needsUsableKeyframe clears after new session's usable IDR")
+    kf.noteSessionSwapped()
+    let gen2 = kf.sessionGeneration
+    _ = kf.giveUp()
+    expect(!kf.noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: gen2),
+           "dead session cannot accept a late usable IDR")
+    expect(kf.needsUsableKeyframe, "dead session does not clear needsUsableKeyframe")
+}
+
+// S18: forced keyframe unusable-output failure path — retries are bounded at 3 with no busy loop,
+// and an old session callback never clears or increments the new session's retry accounting.
+do {
+    scenarioName = "bounded retry on unusable forced keyframes"
+    typealias B = EncoderMailbox<Int>
+    var box = B()
+    var forcedRetries = 0
+    var requests = 0
+    func onOutput(isKeyframe: Bool, hasPS: Bool, payload: Bool, forced: Bool, gen: UInt64) {
+        let usable = box.noteEncodedOutput(isKeyframe: isKeyframe, hasParameterSets: hasPS,
+                                           deliveredPayload: payload, sessionGeneration: gen)
+        if usable { forcedRetries = 0; return }
+        if forced, !box.dead, gen == box.sessionGeneration, forcedRetries < 3 {
+            forcedRetries += 1
+            requests += 1
+            box.keyframeRequested = true
+        }
+    }
+    let gen0 = box.sessionGeneration
+    // Five consecutive unusable outputs (non-sync, missing PS, empty payload, non-sync, non-sync):
+    // retries stop at 3 with no busy loop while needsUsableKeyframe stays armed.
+    for (k, ps, p) in [(false, true, true), (true, false, true), (true, true, false), (false, false, false), (false, true, true)] {
+        let forced = B.forcesKeyframe(requested: box.keyframeRequested, swappedSession: false, needsUsableKeyframe: box.needsUsableKeyframe)
+        box.keyframeRequested = false
+        expect(forced, "unusable output keeps forcing keyframe")
+        onOutput(isKeyframe: k, hasPS: ps, payload: p, forced: forced, gen: gen0)
+    }
+    expect(forcedRetries == 3 && requests == 3 && box.needsUsableKeyframe,
+           "retries stay bounded at 3 (\(forcedRetries), requests \(requests)) while needsUsableKeyframe remains armed")
+    // Slow-state session swap resets retry budget for the new session; late gen0 callbacks neither
+    // clear needsUsableKeyframe nor consume gen1's retry budget.
+    box.noteSessionSwapped()
+    forcedRetries = 0
+    let gen1 = box.sessionGeneration
+    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen0)
+    onOutput(isKeyframe: false, hasPS: false, payload: false, forced: true, gen: gen0)
+    expect(box.needsUsableKeyframe && forcedRetries == 0 && requests == 3,
+           "retiring session callbacks leave gen1 requirement and retry budget untouched")
+    // Live gen1 usable IDR clears needsUsableKeyframe and retry accounting.
+    onOutput(isKeyframe: false, hasPS: true, payload: true, forced: true, gen: gen1)
+    expect(box.needsUsableKeyframe && forcedRetries == 1 && requests == 4,
+           "gen1 unusable output retries once")
+    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen1)
+    expect(!box.needsUsableKeyframe && forcedRetries == 0,
+           "gen1 usable IDR clears needsUsableKeyframe and resets forcedRetries")
 }
 
 print(failures == 0 ? "PASS: \(checks) checks" : "FAIL: \(failures) of \(checks) checks")

@@ -382,8 +382,12 @@ final class HEVCEncoder {
             retired = session
             session = next
             self.session = next
+            mailbox.noteSessionSwapped()
+            forcedRetries = 0
             slowState?.swapped(at: now)
         }
+        let needsUsableKeyframe = mailbox.needsUsableKeyframe
+        let sessionGeneration = mailbox.sessionGeneration
         lock.unlock()
         guard let handOver else { return }   // a frame queued just before the watchdog gave up
         if let retired {
@@ -400,8 +404,10 @@ final class HEVCEncoder {
             Self.retire(retired)
         }
         if handOver.ptsFixed { bump("enc.ptsFixed") }
-        // A new session starts with a keyframe anyway; forcing it keeps the retry below for it.
-        let forced = handOver.keyframe || retired != nil
+        // Force a keyframe whenever requested, swapped, or still awaiting a usable initial IDR
+        // (ForceKeyFrame is a hint, so keep retrying until a sync sample + parameter sets + payload land).
+        let forced = EncoderMailbox<(CVPixelBuffer, CMTime)>.forcesKeyframe(
+            requested: handOver.keyframe, swappedSession: retired != nil, needsUsableKeyframe: needsUsableKeyframe)
         let props: CFDictionary? = forced ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let pts = handOver.pts
 
@@ -424,25 +430,29 @@ final class HEVCEncoder {
                 // VideoToolbox dropped the frame (real-time mode over its data-rate cap). A forced
                 // keyframe must not go with it: on a static window nothing would ask again and a
                 // client waiting for a keyframe would wait for good.
-                if forced { self.retryKeyframe() }
+                if forced { self.retryKeyframe(for: sessionGeneration) }
                 return
             }
             self.bump("enc.out")
-            self.handle(sampleBuffer)
+            let deliveredUsableKeyframe = self.handle(sampleBuffer, sessionGeneration: sessionGeneration)
+            if forced, !deliveredUsableKeyframe {
+                self.retryKeyframe(for: sessionGeneration)
+            }
         }
         if status != noErr {
             // Refused outright; the handler may never run. Free the slot ourselves, or the watchdog
             // would call a transient error a hang and drop the stream to the software encoder.
             bump("enc.refused")
-            if forced { retryKeyframe() }
+            if forced { retryKeyframe(for: sessionGeneration) }
             frameReturned(id, bytes: nil)
         }
     }
 
-    /// The forced keyframe was dropped: ask again, a bounded number of times per request.
-    private func retryKeyframe() {
+    /// The forced keyframe was dropped or came back unusable: ask again for the live session,
+    /// a bounded number of times per request.
+    private func retryKeyframe(for sessionGeneration: UInt64) {
         lock.lock()
-        let again = forcedRetries < 3
+        let again = !mailbox.dead && sessionGeneration == mailbox.sessionGeneration && forcedRetries < 3
         if again { forcedRetries += 1 }
         lock.unlock()
         if again { requestKeyframe() }
@@ -557,7 +567,8 @@ final class HEVCEncoder {
         if !quiet { Stats.shared.bump(key) }
     }
 
-    private func handle(_ sb: CMSampleBuffer) {
+    @discardableResult
+    private func handle(_ sb: CMSampleBuffer, sessionGeneration: UInt64) -> Bool {
         var isKey = true
         if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]],
            let first = arr.first, let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
@@ -566,16 +577,23 @@ final class HEVCEncoder {
         var ps: ParameterSets?
         if isKey, let desc = CMSampleBufferGetFormatDescription(sb) {
             ps = Self.parameterSets(from: desc)
-            lock.lock(); forcedRetries = 0; lock.unlock()
         }
-        guard let block = CMSampleBufferGetDataBuffer(sb) else { return }
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { return false }
         let length = CMBlockBufferGetDataLength(block)
+        guard length > 0 else { return false }
         var data = Data(count: length)
         let copied = data.withUnsafeMutableBytes { raw -> OSStatus in
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
         }
-        guard copied == noErr else { return }
+        guard copied == noErr else { return false }
+        lock.lock()
+        let usableKeyframe = mailbox.noteEncodedOutput(isKeyframe: isKey, hasParameterSets: ps != nil,
+                                                       deliveredPayload: true,
+                                                       sessionGeneration: sessionGeneration)
+        if usableKeyframe { forcedRetries = 0 }
+        lock.unlock()
         onEncoded?(data, isKey, ps)
+        return usableKeyframe
     }
 
     static func parameterSets(from desc: CMFormatDescription) -> ParameterSets? {
@@ -583,14 +601,16 @@ final class HEVCEncoder {
         var nalLen: Int32 = 0
         guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(desc, parameterSetIndex: 0, parameterSetPointerOut: nil,
                                                                  parameterSetSizeOut: nil, parameterSetCountOut: &count,
-                                                                 nalUnitHeaderLengthOut: &nalLen) == noErr else { return nil }
+                                                                 nalUnitHeaderLengthOut: &nalLen) == noErr,
+              count > 0, nalLen > 0 else { return nil }
         var sets: [Data] = []
         for i in 0..<count {
             var ptr: UnsafePointer<UInt8>?
             var size = 0
             guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(desc, parameterSetIndex: i, parameterSetPointerOut: &ptr,
                                                                      parameterSetSizeOut: &size, parameterSetCountOut: nil,
-                                                                     nalUnitHeaderLengthOut: nil) == noErr, let ptr else { return nil }
+                                                                     nalUnitHeaderLengthOut: nil) == noErr,
+                  let ptr, size > 0 else { return nil }
             sets.append(Data(bytes: ptr, count: size))
         }
         return ParameterSets(nalUnitHeaderLength: Int(nalLen), sets: sets)
