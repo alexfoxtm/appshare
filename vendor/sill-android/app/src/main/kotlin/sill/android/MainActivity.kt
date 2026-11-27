@@ -250,6 +250,7 @@ class MainActivity : Activity() {
             this,
             main,
             requestSaveCode = REQUEST_SAVE_FILE,
+            savedInstanceState = savedInstanceState,
             macName = { current?.name ?: windowList?.macName ?: "The Mac" },
             isForeground = { inForeground && !stopped },
             isLocked = {
@@ -568,6 +569,11 @@ class MainActivity : Activity() {
         if (netSnap.failure != "logout-state") netSnap = netSnap.copy(state = "stopped", peers = emptyList())
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::fileTransfer.isInitialized) fileTransfer.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
         permissionsDialog?.dismiss()
         cancelBackgroundHold()
@@ -576,8 +582,8 @@ class MainActivity : Activity() {
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
         invalidateConnection()
         detachAudio()
+        if (::fileTransfer.isInitialized) fileTransfer.shutdown()
         if (!isChangingConfigurations) {
-            if (::fileTransfer.isInitialized) fileTransfer.shutdown()
             clearOffer()
             releaseBridge()
             foldWatch?.stop()

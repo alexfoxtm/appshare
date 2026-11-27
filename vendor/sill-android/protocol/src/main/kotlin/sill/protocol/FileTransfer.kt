@@ -437,6 +437,14 @@ class FileReceiveSession {
         return true
     }
 
+    /** Returns Saving → Verified when the user cancels the save picker without deleting staging. */
+    fun cancelSaving(id: String): Boolean {
+        val current = phase as? Phase.Saving ?: return false
+        if (current.offer.id != id) return false
+        phase = Phase.Verified(current.offer)
+        return true
+    }
+
     fun finishSaving(id: String): Effect {
         val current = phase as? Phase.Saving ?: return Effect()
         if (current.offer.id != id) return Effect()

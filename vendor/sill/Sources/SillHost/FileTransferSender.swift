@@ -244,11 +244,11 @@ final class HostFileTransfer {
 
         let token = transfer.token
         let liveBox = transfer.liveBox
-        server.sendFileTransfer(.offer(offer), to: recipient.connection, live: { liveBox.withLock { $0 } }) { [weak self] ok in
-            guard !ok else { return }
+        server.sendFileTransfer(.offer(offer), to: recipient.connection, live: { liveBox.withLock { $0 } }) { [weak self] result in
+            guard result != .sent else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.active?.token == token else { return }
-                self.finishWithFailure(message: "Couldn’t send the file offer.", notifyReason: nil)
+                self.handleSendResult(result, isOffer: true)
             }
         }
     }
@@ -365,7 +365,10 @@ final class HostFileTransfer {
             finishWithFailure(message: "File transfer stopped because the device disconnected.", notifyReason: nil)
             return
         }
-        guard let range = transfer.session.nextChunkRange(), let handle = transfer.fileHandle else { return }
+        let allowance = server.fileTransferAllowance(for: transfer.recipient.connection)
+        guard let range = transfer.session.nextChunkRange(maxWindowBytes: allowance.windowBytes,
+                                                          maxChunkBytes: allowance.chunkPayloadBytes),
+              let handle = transfer.fileHandle else { return }
         transfer.readInFlight = true
         let token = transfer.token
         let transferID = transfer.session.id
@@ -395,16 +398,50 @@ final class HostFileTransfer {
                 }
                 let chunk = FileTransfer.Chunk(id: transferID, offset: offset, data: chunkData)
                 self.server.sendFileTransfer(.chunk(chunk), to: current.recipient.connection,
-                                             live: { liveBox.withLock { $0 } }) { [weak self] ok in
-                    guard !ok else { return }
+                                             live: { liveBox.withLock { $0 } }) { [weak self] result in
                     Task { @MainActor [weak self] in
                         guard let self, self.active?.token == token else { return }
-                        self.finishWithFailure(message: "File transfer stopped because the device disconnected.",
-                                               notifyReason: nil)
+                        if result == .sent {
+                            self.pumpChunks()
+                        } else {
+                            self.handleSendResult(result, isOffer: false)
+                        }
                     }
                 }
                 self.pumpChunks()
             }
+        }
+    }
+
+    private func handleSendResult(_ result: FileTransferSendResult, isOffer: Bool) {
+        switch result {
+        case .sent, .cancelled:
+            return
+        case .disconnected:
+            finishWithFailure(
+                message: isOffer ? "Couldn’t send the file offer." : "File transfer stopped because the device disconnected.",
+                notifyReason: nil
+            )
+        case .revoked:
+            finishWithFailure(
+                message: "File transfer stopped because this device’s access was removed.",
+                notifyReason: nil
+            )
+        case .locked:
+            finishWithFailure(
+                message: "File transfer stopped because this Mac locked.",
+                notifyReason: nil
+            )
+        case .backgroundPaused:
+            finishWithFailure(
+                message: "File transfer stopped because the device left AppShare.",
+                notifyReason: nil
+            )
+        case .policyRefused:
+            finishWithFailure(
+                message: isOffer ? "Couldn’t send the file offer." : "File transfer couldn’t be sent to this device.",
+                notifyReason: FileTransfer.CancelReason.failed
+            )
         }
     }
 

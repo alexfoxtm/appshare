@@ -93,6 +93,13 @@ final class StreamServer {
         var videoKeyframeBytes = 0
         var bulk: [(StreamMessageKind, Data)] = []
         var bulkBytes = 0
+        struct PendingFileTransfer {
+            let data: Data
+            let live: @Sendable () -> Bool
+            let completion: (@Sendable (FileTransferSendResult) -> Void)?
+        }
+        var pendingFileTransfers: [PendingFileTransfer] = []
+        var pendingFileTransferBytes = 0
         var compactProbe: CompactQuality.Probe?
         var compactProbeUntil: TimeInterval = 0
         /// When it was admitted (registered), which is when the dead-peer grace starts.
@@ -313,9 +320,11 @@ final class StreamServer {
                     scheduleCatalogRelease(for: client)
                 }
             } else if stopped {
+                let now = Date().timeIntervalSince1970
                 for client in clients.values {
                     if client.deferredCatalog != nil { releaseCatalog(for: client) }
                     else { drainBulk(for: client) }
+                    drainFileTransfers(for: client, now: now)
                 }
             }
         }
@@ -1257,6 +1266,7 @@ final class StreamServer {
             let list = clients.values.filter { matching($0.route) }
             for client in list {
                 client.revoked = true
+                failPendingFileTransfers(for: client, result: .revoked)
                 onClientRevoked?(client.connection)
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
                 goodbye(Goodbye(reason: reason), to: client.connection)
@@ -1278,6 +1288,7 @@ final class StreamServer {
                 return
             }
             client.revoked = true
+            failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
             let reason = followingSibling
                 ? Goodbye(reason: Goodbye.siblingFollow, message: "Switching to another window of the shared app…")
@@ -1589,6 +1600,7 @@ final class StreamServer {
                 continue
             }
             if exceedsPacingLimits(client, now: now) { continue }
+            drainFileTransfers(for: client, now: now)
             if client.connection.state == .ready, !client.backgroundPaused,
                requestRecovery(for: client, backlog: backlog(of: client, now: now), now: now) {
                 request = true
@@ -1620,6 +1632,7 @@ final class StreamServer {
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
+        failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
         print("Client left: \(client.connection.endpoint)")
@@ -1638,8 +1651,10 @@ final class StreamServer {
         queue.async { [weak self] in
             guard let client = self?.clients[id] else { return }
             client.backgroundPaused = paused
-            if paused { client.credit?.wasStalled = true }
-            else { client.lastHeardAt = Date().timeIntervalSince1970 }
+            if paused {
+                client.credit?.wasStalled = true
+                self?.failPendingFileTransfers(for: client, result: .backgroundPaused)
+            } else { client.lastHeardAt = Date().timeIntervalSince1970 }
             if client.credit != nil { self?.requireFreshPicture(client) }
         }
     }
@@ -1739,50 +1754,195 @@ final class StreamServer {
         }
     }
 
+    /// Current credit-bounded file-transfer window and chunk payload cap for `connection`.
+    /// Read from the main actor before slicing the next chunk so credit peers never queue 256 KiB
+    /// into a smaller media window.
+    func fileTransferAllowance(for connection: NWConnection) -> FileTransferCreditPolicy.Allowance {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        let id = ObjectIdentifier(connection)
+        return queue.sync {
+            guard let client = clients[id], client.connection === connection else {
+                return FileTransferCreditPolicy.allowance(credit: nil, bitrate: 15_000_000, streaming: streaming)
+            }
+            return FileTransferCreditPolicy.allowance(
+                credit: client.credit,
+                bitrate: creditBitrate(client),
+                streaming: streaming
+            )
+        }
+    }
+
     /// AppShare's explicit Mac → Galaxy file transfer (kind 209) to one paired, capable connection.
     /// Fenced on the network queue: requires the exact registered, unrevoked, ready, encrypted,
     /// paired connection that advertised `Hello.fileReceive == 1`. Non-cancel messages also require
     /// an unlocked Mac (`!lockGate.locked`), no background pause, and `live() == true`.
-    /// Does not increment video `inflight`, while keeping `ViewerCredit` byte offsets synchronized.
+    /// Chunks on `ViewerCredit` peers wait behind live media and stay within credit headroom
+    /// (`FileTransferCreditPolicy`), calling `ViewerCredit.handed` only when bytes are handed to
+    /// the connection so byte offsets stay exact.
     func sendFileTransfer(_ message: FileTransfer.Message, to connection: NWConnection,
                           live: @escaping @Sendable () -> Bool = { true },
-                          completion: (@Sendable (Bool) -> Void)? = nil) {
-        guard let payload = message.encoded() else { completion?(false); return }
+                          completion: (@Sendable (FileTransferSendResult) -> Void)? = nil) {
+        guard let payload = message.encoded() else { completion?(.policyRefused); return }
         let isCancel: Bool
-        if case .cancel = message { isCancel = true } else { isCancel = false }
+        let isChunk: Bool
+        switch message {
+        case .cancel: isCancel = true; isChunk = false
+        case .chunk: isCancel = false; isChunk = true
+        default: isCancel = false; isChunk = false
+        }
         let id = ObjectIdentifier(connection)
         let data = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970,
                                  isKeyframe: false, payload: payload).serialized()
         queue.async { [self] in
-            guard let client = clients[id], client.connection === connection,
-                  !client.revoked, !client.evicted, client.connection.state == .ready,
-                  client.route.fingerprint != nil, client.route.encrypted,
-                  client.fileReceive == FileTransfer.generation else {
-                completion?(false)
+            guard let client = clients[id], client.connection === connection else {
+                completion?(.disconnected)
                 return
             }
-            if !isCancel {
-                guard !client.backgroundPaused, !lockGate.locked, live() else {
-                    completion?(false)
-                    return
-                }
+            guard !client.revoked else {
+                completion?(.revoked)
+                return
+            }
+            guard !client.evicted, client.connection.state == .ready else {
+                completion?(.disconnected)
+                return
+            }
+            guard client.route.fingerprint != nil, client.route.encrypted,
+                  client.fileReceive == FileTransfer.generation else {
+                completion?(.policyRefused)
+                return
             }
             let now = Date().timeIntervalSince1970
-            guard isCancel || !exceedsPacingLimits(client, now: now, adding: data.count) else {
-                completion?(false)
+            if isCancel {
+                purgeDeadFileTransfers(for: client)
+                sendFileTransferBytes(data, to: client, now: now, completion: completion)
                 return
             }
-            client.credit?.handed(data.count)
-            client.lastSentAt = now
-            client.pendingBytes += data.count
-            client.connection.send(content: data, completion: .contentProcessed { [weak client] error in
-                if let client {
-                    client.pendingBytes -= data.count
-                    client.takenThisSecond += data.count
+            guard live() else {
+                completion?(.cancelled)
+                return
+            }
+            guard !lockGate.locked else {
+                completion?(.locked)
+                return
+            }
+            guard !client.backgroundPaused else {
+                completion?(.backgroundPaused)
+                return
+            }
+            if !isChunk {
+                guard !exceedsPacingLimits(client, now: now, adding: data.count) else {
+                    completion?(client.evicted ? .disconnected : .policyRefused)
+                    return
                 }
-                completion?(error == nil)
-            })
+                sendFileTransferBytes(data, to: client, now: now, completion: completion)
+                return
+            }
+            guard client.pendingFileTransferBytes + data.count <= FileTransferCreditPolicy.maxQueuedBytes else {
+                completion?(.policyRefused)
+                return
+            }
+            client.pendingFileTransfers.append(.init(data: data, live: live, completion: completion))
+            client.pendingFileTransferBytes += data.count
+            drainFileTransfers(for: client, now: now)
         }
+    }
+
+    /// On `queue`: drops queued file chunks whose transfer is no longer live.
+    private func purgeDeadFileTransfers(for client: Client) {
+        guard !client.pendingFileTransfers.isEmpty else { return }
+        var kept: [Client.PendingFileTransfer] = []
+        kept.reserveCapacity(client.pendingFileTransfers.count)
+        var keptBytes = 0
+        for item in client.pendingFileTransfers {
+            if item.live() {
+                kept.append(item)
+                keptBytes += item.data.count
+            } else {
+                item.completion?(.cancelled)
+            }
+        }
+        client.pendingFileTransfers = kept
+        client.pendingFileTransferBytes = keptBytes
+    }
+
+    /// On `queue`: fails and clears all queued file chunks for `client`.
+    private func failPendingFileTransfers(for client: Client, result: FileTransferSendResult) {
+        guard !client.pendingFileTransfers.isEmpty else { return }
+        let items = client.pendingFileTransfers
+        client.pendingFileTransfers.removeAll(keepingCapacity: false)
+        client.pendingFileTransferBytes = 0
+        for item in items {
+            item.completion?(item.live() ? result : .cancelled)
+        }
+    }
+
+    /// On `queue`: hands queued file chunks to `client.connection` in FIFO order whenever live media
+    /// has priority headroom and `ViewerCredit` allows it.
+    private func drainFileTransfers(for client: Client, now: TimeInterval) {
+        guard !client.pendingFileTransfers.isEmpty else { return }
+        if client.revoked {
+            failPendingFileTransfers(for: client, result: .revoked)
+            return
+        }
+        if client.evicted || client.connection.state != .ready {
+            failPendingFileTransfers(for: client, result: .disconnected)
+            return
+        }
+        if client.route.fingerprint == nil || !client.route.encrypted || client.fileReceive != FileTransfer.generation {
+            failPendingFileTransfers(for: client, result: .policyRefused)
+            return
+        }
+        if lockGate.locked {
+            failPendingFileTransfers(for: client, result: .locked)
+            return
+        }
+        if client.backgroundPaused {
+            failPendingFileTransfers(for: client, result: .backgroundPaused)
+            return
+        }
+        let mediaBusy = streaming
+            && !(client.catalogFallback && !client.firstPictureQueued && client.waitingFrames.isEmpty)
+            && (!client.waitingFrames.isEmpty || client.pacing.wantsKeyframe
+                || !client.firstPictureQueued || client.pacing.needsKeyframe)
+        while let item = client.pendingFileTransfers.first {
+            guard item.live() else {
+                client.pendingFileTransfers.removeFirst()
+                client.pendingFileTransferBytes -= item.data.count
+                item.completion?(.cancelled)
+                continue
+            }
+            let gate = FileTransferCreditPolicy.gate(
+                wireBytes: item.data.count,
+                credit: client.credit,
+                bitrate: creditBitrate(client),
+                streaming: streaming,
+                mediaPriorityBusy: mediaBusy
+            )
+            guard gate == .sendNow else { return }
+            guard !exceedsPacingLimits(client, now: now, adding: item.data.count) else {
+                failPendingFileTransfers(for: client, result: client.evicted ? .disconnected : .policyRefused)
+                return
+            }
+            client.pendingFileTransfers.removeFirst()
+            client.pendingFileTransferBytes -= item.data.count
+            sendFileTransferBytes(item.data, to: client, now: now, completion: item.completion)
+        }
+    }
+
+    /// On `queue`: hands one serialized kind-209 message to `client.connection` and accounts its
+    /// exact bytes in `ViewerCredit` and link pacing.
+    private func sendFileTransferBytes(_ data: Data, to client: Client, now: TimeInterval,
+                                       completion: (@Sendable (FileTransferSendResult) -> Void)?) {
+        client.credit?.handed(data.count)
+        client.lastSentAt = now
+        client.pendingBytes += data.count
+        client.connection.send(content: data, completion: .contentProcessed { [weak client] error in
+            if let client {
+                client.pendingBytes -= data.count
+                client.takenThisSecond += data.count
+            }
+            completion?(error == nil ? .sent : .disconnected)
+        })
     }
 
     /// A window list in two forms (StreamCoordinator.listMessages; docs/off-console-plan.md): the off-console
@@ -1922,6 +2082,7 @@ final class StreamServer {
                                 self.onKeyframeNeeded?()
                             }
                             self.drainBulk(for: client)
+                            self.drainFileTransfers(for: client, now: now)
                         }
                     }
                     self.receiveLoop(client)
@@ -2502,6 +2663,7 @@ final class StreamServer {
     private func evict(_ client: Client, reason: String) {
         guard !client.evicted else { return }
         client.evicted = true
+        failPendingFileTransfers(for: client, result: .disconnected)
         print("\(reason), dropping: \(client.connection.endpoint)")
         client.connection.cancel()
     }

@@ -2,10 +2,13 @@ package sill.android
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.text.format.Formatter
 import android.view.ViewGroup
 import android.widget.Button
@@ -35,6 +38,7 @@ internal class FileTransferHost(
     private val activity: Activity,
     private val main: Handler,
     private val requestSaveCode: Int,
+    savedInstanceState: Bundle?,
     private val macName: () -> String,
     private val isForeground: () -> Boolean,
     private val isLocked: () -> Boolean,
@@ -54,6 +58,9 @@ internal class FileTransferHost(
     }
 
     private val state = FileReceiveSession()
+    private val saveGuard = FileSaveGuard<Uri>(
+        restoredPickerPending = savedInstanceState?.getBoolean(STATE_SAVE_PICKER_PENDING, false) == true,
+    )
     private val stagingDir = File(activity.cacheDir, "file-transfer-staging")
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "appshare-file-rx").apply { isDaemon = true }
@@ -63,7 +70,6 @@ internal class FileTransferHost(
     private var transferSession: Session? = null
     private var stagedFile: File? = null
     private var activeWriter: StagingWriter? = null
-    private var saveCopyInFlight = false
 
     private var offerDialog: AlertDialog? = null
     private var progressDialog: AlertDialog? = null
@@ -77,12 +83,21 @@ internal class FileTransferHost(
         io.execute { wipeStagingDirectory() }
     }
 
+    fun onSaveInstanceState(outState: Bundle) {
+        if (saveGuard.pickerPending) {
+            outState.putBoolean(STATE_SAVE_PICKER_PENDING, true)
+        }
+    }
+
     fun onSessionChanged(next: Session?, revoked: Boolean) {
         boundSession = next
         val owner = transferSession
         if (owner != null && owner !== next) {
             val effect = state.onDisconnect(revoked = revoked)
-            if (effect.deleteStaging) discardStaging()
+            if (effect.deleteStaging) {
+                saveGuard.cancelActiveCopy()?.let { deleteCreatedDocumentAsync(it) }
+                discardStaging()
+            }
             if (state.phase is FileReceiveSession.Phase.Idle) {
                 transferSession = null
                 cancelTimeout()
@@ -141,51 +156,98 @@ internal class FileTransferHost(
     }
 
     fun onSavePickerResult(resultCode: Int, uri: Uri?) {
-        val current = state.phase as? FileReceiveSession.Phase.Saving ?: return
-        val offer = current.offer
+        val ownedPickerResult = saveGuard.consumePickerResult()
+        val current = state.phase as? FileReceiveSession.Phase.Saving
         val file = stagedFile
-        if (resultCode != Activity.RESULT_OK || uri == null || file == null) {
-            state.finishSaving(offer.id)
-            discardStaging()
-            transferSession = null
-            if (resultCode != Activity.RESULT_OK && !activity.isFinishing && !activity.isDestroyed) {
-                Toast.makeText(activity, "File wasn’t saved.", Toast.LENGTH_SHORT).show()
+        if (current == null) {
+            // Orphan successful picker result after revoke, Activity recreation, or process-bounce:
+            // clean up only a document URI newly created by our own ACTION_CREATE_DOCUMENT launch.
+            if (ownedPickerResult && resultCode == Activity.RESULT_OK && uri != null) {
+                deleteCreatedDocumentAsync(uri)
             }
             return
         }
-        saveCopyInFlight = true
+        val offer = current.offer
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            // Picker cancelled: return Saving → Verified and offer Save… / Discard without retransfer.
+            if (file != null && file.exists() && state.cancelSaving(offer.id)) {
+                if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
+                    showSavePromptDialog(offer)
+                }
+            } else {
+                state.finishSaving(offer.id)
+                discardStaging()
+                transferSession = null
+            }
+            return
+        }
+        if (!ownedPickerResult || !isOwnedDocumentUri(uri)) {
+            if (file != null && file.exists() && state.cancelSaving(offer.id)) {
+                if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
+                    showSavePromptDialog(offer)
+                }
+            } else {
+                state.finishSaving(offer.id)
+                discardStaging()
+                transferSession = null
+            }
+            return
+        }
+        if (file == null || !file.exists()) {
+            state.finishSaving(offer.id)
+            discardStaging()
+            transferSession = null
+            deleteCreatedDocumentAsync(uri)
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                tell("Couldn’t save ${offer.name}.")
+            }
+            return
+        }
+        val (copy, supersededUri) = saveGuard.beginCopy(offer.id, uri)
+        if (supersededUri != null) deleteCreatedDocumentAsync(supersededUri)
         showSavingDialog(offer.name)
         io.execute {
             activeWriter?.closeQuietly()
             activeWriter = null
-            var ok = false
-            try {
-                activity.contentResolver.openOutputStream(uri, "w")?.use { dst ->
-                    FileInputStream(file).use { src ->
-                        val buf = ByteArray(FileTransfer.CHUNK_SIZE)
-                        while (true) {
-                            val n = src.read(buf)
-                            if (n < 0) break
-                            dst.write(buf, 0, n)
-                        }
-                    }
-                    dst.flush()
-                    ok = true
+            var outcome = copyStagedFile(file, uri, copy)
+            if (outcome == FileSaveGuard.CopyOutcome.SUCCESS) {
+                if (!saveGuard.markCopyFinishedOnWorker(copy)) {
+                    outcome = FileSaveGuard.CopyOutcome.CANCELLED
                 }
-            } catch (_: Exception) {
-                ok = false
-            } finally {
-                file.delete()
             }
+            if (outcome != FileSaveGuard.CopyOutcome.SUCCESS) {
+                saveGuard.markCopyFailedOnWorker(copy)
+                deleteCreatedDocument(uri)
+            }
+            file.delete()
             main.post {
-                saveCopyInFlight = false
+                when (outcome) {
+                    FileSaveGuard.CopyOutcome.SUCCESS -> {
+                        if (!saveGuard.commitOnMain(copy)) return@post
+                    }
+                    FileSaveGuard.CopyOutcome.CANCELLED -> {
+                        saveGuard.finishFailedOnMain(copy)
+                        return@post
+                    }
+                    FileSaveGuard.CopyOutcome.PROVIDER_REFUSED,
+                    FileSaveGuard.CopyOutcome.IO_ERROR -> {
+                        if (!saveGuard.finishFailedOnMain(copy)) return@post
+                    }
+                }
                 dismissSavingDialog()
                 state.finishSaving(offer.id)
                 if (stagedFile == file) stagedFile = null
                 transferSession = null
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    if (ok) Toast.makeText(activity, "Saved ${offer.name}", Toast.LENGTH_SHORT).show()
-                    else tell("Couldn’t save ${offer.name}.")
+                    when (outcome) {
+                        FileSaveGuard.CopyOutcome.SUCCESS ->
+                            Toast.makeText(activity, "Saved ${offer.name}", Toast.LENGTH_SHORT).show()
+                        FileSaveGuard.CopyOutcome.PROVIDER_REFUSED ->
+                            tell("The chosen location didn’t allow saving ${offer.name}.")
+                        FileSaveGuard.CopyOutcome.IO_ERROR ->
+                            tell("Couldn’t save ${offer.name}.")
+                        FileSaveGuard.CopyOutcome.CANCELLED -> Unit
+                    }
                 }
             }
         }
@@ -194,6 +256,7 @@ internal class FileTransferHost(
     fun shutdown() {
         cancelTimeout()
         dismissAllDialogs()
+        val uriToDelete = saveGuard.cancelActiveCopy()
         state.cancelActive(FileTransfer.REASON_CANCELLED)
         boundSession = null
         transferSession = null
@@ -202,6 +265,7 @@ internal class FileTransferHost(
             io.execute {
                 activeWriter?.closeQuietly()
                 activeWriter = null
+                if (uriToDelete != null) deleteCreatedDocument(uriToDelete)
                 wipeStagingDirectory()
             }
         } catch (_: Exception) {}
@@ -416,6 +480,8 @@ internal class FileTransferHost(
         dismissOfferDialog()
         dismissProgressDialog()
         dismissSavePromptDialog()
+        dismissSavingDialog()
+        saveGuard.cancelActiveCopy()?.let { deleteCreatedDocumentAsync(it) }
         val owner = transferSession
         val effect = state.cancelActive(FileTransfer.REASON_CANCELLED)
         sendMessages(owner, effect.outgoing)
@@ -426,20 +492,96 @@ internal class FileTransferHost(
 
     private fun launchSavePickerOrPrompt(offer: FileTransfer.Offer) {
         if (!isForeground() || activity.isFinishing || activity.isDestroyed) return
+        if (saveGuard.hasActiveCopy) return
         if (!state.beginSaving(offer.id)) return
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = offer.mimeType ?: "application/octet-stream"
             putExtra(Intent.EXTRA_TITLE, offer.name)
         }
+        saveGuard.onPickerLaunched()
         try {
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, requestSaveCode)
         } catch (_: Exception) {
+            saveGuard.onPickerLaunchFailed()
             state.finishSaving(offer.id)
             discardStaging()
             transferSession = null
             tell("No file picker is available on this device.")
+        }
+    }
+
+    private fun copyStagedFile(
+        file: File,
+        uri: Uri,
+        copy: FileSaveGuard.ActiveCopy<Uri>,
+    ): FileSaveGuard.CopyOutcome {
+        if (!copy.isRunning) return FileSaveGuard.CopyOutcome.CANCELLED
+        val outStream = try {
+            // Use "wt" for provider-independent truncation across DocumentsProvider implementations.
+            activity.contentResolver.openOutputStream(uri, "wt")
+        } catch (_: SecurityException) {
+            return FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+        } catch (_: UnsupportedOperationException) {
+            return FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+        } catch (_: Exception) {
+            return FileSaveGuard.CopyOutcome.IO_ERROR
+        } ?: return FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+
+        return try {
+            outStream.use { dst ->
+                FileInputStream(file).use { src ->
+                    val buf = ByteArray(FileTransfer.CHUNK_SIZE)
+                    while (true) {
+                        if (!copy.isRunning) return FileSaveGuard.CopyOutcome.CANCELLED
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        dst.write(buf, 0, n)
+                    }
+                }
+                if (!copy.isRunning) return FileSaveGuard.CopyOutcome.CANCELLED
+                dst.flush()
+            }
+            if (copy.isRunning) FileSaveGuard.CopyOutcome.SUCCESS
+            else FileSaveGuard.CopyOutcome.CANCELLED
+        } catch (_: SecurityException) {
+            FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+        } catch (_: UnsupportedOperationException) {
+            FileSaveGuard.CopyOutcome.PROVIDER_REFUSED
+        } catch (_: Exception) {
+            if (!copy.isRunning) FileSaveGuard.CopyOutcome.CANCELLED
+            else FileSaveGuard.CopyOutcome.IO_ERROR
+        }
+    }
+
+    /** Fences cleanup strictly to a `content://` document URI owned by our `ACTION_CREATE_DOCUMENT` launch. */
+    private fun isOwnedDocumentUri(uri: Uri?): Boolean =
+        uri != null &&
+            uri.scheme == ContentResolver.SCHEME_CONTENT &&
+            DocumentsContract.isDocumentUri(activity, uri)
+
+    private fun deleteCreatedDocument(uri: Uri): Boolean {
+        if (!isOwnedDocumentUri(uri)) return false
+        return try {
+            DocumentsContract.deleteDocument(activity.contentResolver, uri)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun deleteCreatedDocumentAsync(uri: Uri) {
+        if (!isOwnedDocumentUri(uri)) return
+        try {
+            io.execute { deleteCreatedDocument(uri) }
+        } catch (_: Exception) {
+            // Executor already shut down; never perform DocumentsContract IPC on the UI thread.
         }
     }
 
@@ -704,5 +846,9 @@ internal class FileTransferHost(
             chars[i * 2 + 1] = digits[v and 0x0F]
         }
         return String(chars)
+    }
+
+    companion object {
+        private const val STATE_SAVE_PICKER_PENDING = "appshare.fileTransfer.savePickerPending"
     }
 }

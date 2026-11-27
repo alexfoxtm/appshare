@@ -105,7 +105,14 @@ class FileTransferTest {
             assertTrue(bgDuringPicker.outgoing.isEmpty())
             assertIs<FileReceiveSession.Phase.Saving>(receiver.phase)
 
-            // Finishing save picker requests temp cleanup and returns to Idle.
+            // Cancelling the picker returns Saving → Verified so the user can retry Save… without retransfer.
+            assertTrue(receiver.cancelSaving(validId))
+            assertIs<FileReceiveSession.Phase.Verified>(receiver.phase)
+            assertTrue(stagingFile.exists())
+
+            // Re-opening the save picker and completing it requests staging cleanup and returns to Idle.
+            assertTrue(receiver.beginSaving(validId))
+            assertIs<FileReceiveSession.Phase.Saving>(receiver.phase)
             val finish = receiver.finishSaving(validId)
             assertTrue(finish.deleteStaging)
             assertEquals(FileReceiveSession.Phase.Idle, receiver.phase)
@@ -157,7 +164,7 @@ class FileTransferTest {
         assertEquals(FileTransfer.REASON_INVALID, assertIs<FileTransfer.Message.CancelMsg>(badOffset.outgoing.single()).cancel.reason)
         assertEquals(FileReceiveSession.Phase.Idle, receiver.phase)
 
-        // Revocation deletes staging even after verification/during saving.
+        // Revocation deletes staging even after verification/during saving, and cancelSaving cannot revive Verified.
         receiver.onOffer(offer, paired = true, foreground = true, locked = false, nowMs = 400L)
         receiver.accept(validId, nowMs = 410L)
         receiver.onChunk(FileTransfer.Chunk(validId, 0L, "hello".toByteArray()), nowMs = 420L)
@@ -165,6 +172,8 @@ class FileTransferTest {
         assertTrue(receiver.beginSaving(validId))
         val revoked = receiver.onDisconnect(revoked = true)
         assertTrue(revoked.deleteStaging)
+        assertEquals(FileReceiveSession.Phase.Idle, receiver.phase)
+        assertFalse(receiver.cancelSaving(validId))
         assertEquals(FileReceiveSession.Phase.Idle, receiver.phase)
     }
 

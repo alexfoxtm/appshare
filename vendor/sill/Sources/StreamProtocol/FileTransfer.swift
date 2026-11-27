@@ -353,31 +353,36 @@ public struct FileSendSession: Equatable, Sendable {
         return true
     }
 
-    /// Returns the next sequential chunk byte range permitted by the backpressure window, or nil.
-    public func nextChunkRange() -> Range<UInt64>? {
+    /// Returns the next sequential chunk byte range permitted by the backpressure window and optional
+    /// transport credit bounds (`maxWindowBytes`, `maxChunkBytes`), or nil.
+    public func nextChunkRange(maxWindowBytes: UInt64? = nil, maxChunkBytes: Int? = nil) -> Range<UInt64>? {
         guard phase == .sending, sentOffset < offer.size else { return nil }
-        guard sentOffset >= ackedOffset, sentOffset - ackedOffset < windowBytes else { return nil }
+        let effectiveWindow = maxWindowBytes.map { min(windowBytes, max(1, $0)) } ?? windowBytes
+        let effectiveChunk = maxChunkBytes.map { min(FileTransfer.chunkSize, max(1, $0)) } ?? FileTransfer.chunkSize
+        guard sentOffset >= ackedOffset, sentOffset - ackedOffset < effectiveWindow else { return nil }
         let remaining = offer.size - sentOffset
-        let windowRoom = windowBytes - (sentOffset - ackedOffset)
-        let length = min(UInt64(FileTransfer.chunkSize), min(remaining, windowRoom))
+        let windowRoom = effectiveWindow - (sentOffset - ackedOffset)
+        let length = min(UInt64(effectiveChunk), min(remaining, windowRoom))
         guard length > 0 else { return nil }
         return sentOffset..<(sentOffset + length)
     }
 
     public mutating func noteChunkSent(endOffset: UInt64, now: TimeInterval) -> Bool {
+        _ = now
         guard phase == .sending, endOffset > sentOffset, endOffset <= offer.size,
               endOffset - sentOffset <= UInt64(FileTransfer.chunkSize),
               endOffset - ackedOffset <= windowBytes else { return false }
         sentOffset = endOffset
-        lastActivityAt = now
         return true
     }
 
     public mutating func onAck(_ ack: FileTransfer.Ack, now: TimeInterval) -> Bool {
         guard phase == .sending, ack.isValid, ack.id == offer.id,
               ack.received >= ackedOffset, ack.received <= sentOffset, ack.received <= offer.size else { return false }
-        ackedOffset = ack.received
-        lastActivityAt = now
+        if ack.received > ackedOffset {
+            ackedOffset = ack.received
+            lastActivityAt = now
+        }
         return true
     }
 
