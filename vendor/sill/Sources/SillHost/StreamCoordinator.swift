@@ -2947,6 +2947,17 @@ package final class StreamCoordinator {
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
+        // A hardware encoder that makes no session of this size (VideoToolbox would quietly hand back a
+        // software one): encoder and capture held to EncoderLimit (Saffsanity/sill#295).
+        let asked = (width: width, height: height)
+        var width = width, height = height
+        if !useSoftwareEncoder {
+            let fit = Self.hardwareFit(width, height)
+            if fit != asked {
+                print("This Mac's hardware video encoder doesn’t take \(width)×\(height): streaming \(describe) at \(fit.width)×\(fit.height), scaled down.")
+                (width, height) = fit
+            }
+        }
         // What the encoder can keep up with at this size (StreamRate, Saffsanity/sill#122): `fps` stays
         // the devices' rate, which every restart rule compares against, and only this pipeline runs slower.
         let rate = StreamRate.capped(fps, pixels: width * height, software: useSoftwareEncoder)
@@ -3036,6 +3047,7 @@ package final class StreamCoordinator {
             syntheticCapture.start(width: width, height: height, fps: rate)
         }
         encoder = enc
+        encoderAsked = asked
         pipelineFPS = rate
         resetAdaptiveRemoteBitrate()
         if scopedTarget == nil, startingBitrate < rateBitrate, let share = scopedShare {
@@ -4042,10 +4054,25 @@ package final class StreamCoordinator {
         }
     }
 
-    /// The size a hardware stream would have now: the running one's at the full capture scale, or
+    /// `width`×`height`, or held to EncoderLimit when this Mac's hardware encoder makes no session of
+    /// that size (Saffsanity/sill#295).
+    private static func hardwareFit(_ width: Int, _ height: Int) -> (width: Int, height: Int) {
+        guard let held = EncoderLimit.held(width: width, height: height),
+              !HEVCEncoder.hardwareTakes(width: width, height: height) else { return (width, height) }
+        return held
+    }
+
+    /// The size a hardware stream would have now (`hardwareProbeSizeAsked`), as `startPipeline` holds it:
+    /// a re-check at a size the hardware refuses would get a quiet software session and never return.
+    private var hardwareProbeSize: (width: Int, height: Int) {
+        let size = hardwareProbeSizeAsked
+        return Self.hardwareFit(size.width, size.height)
+    }
+
+    /// The size a hardware stream would ask for now: the running one's at the full capture scale, or
     /// the Desktop's while nothing streams (a device asks for the Desktop first); either held to its
     /// display's own scale (CaptureScale), as the stream would be.
-    private var hardwareProbeSize: (width: Int, height: Int) {
+    private var hardwareProbeSizeAsked: (width: Int, height: Int) {
         if let size = Self.testProbeSize { return size }
         if active != .none, let enc = encoder {
             // The software encoder runs at points: the hardware's stream would run at the knob, both
@@ -4177,7 +4204,7 @@ package final class StreamCoordinator {
             // was rounded up never restarts at every poll; a move to a display of another scale alone
             // is `catalogPolled`'s).
             if let scw = catalog.window(id: id) {
-                if CaptureScale.windowNeedsRestart(encoder: (encoderWidth, encoderHeight), points: scw.frame.size,
+                if CaptureScale.windowNeedsRestart(encoder: encoderAsked, points: scw.frame.size,
                                                    knob: captureScale, displayScale: Self.displayScale(of: scw)) {
                     _ = w
                     await select(active)
@@ -4206,8 +4233,14 @@ package final class StreamCoordinator {
         return true
     }
 
-    private var encoderWidth: Int { encoder?.width ?? 0 }
-    private var encoderHeight: Int { encoder?.height ?? 0 }
+    /// The size the running encoder was asked for, before a hardware encoder's limit held it
+    /// (EncoderLimit): what a window's new size is compared with, so a held one never restarts at every
+    /// poll. 0×0 without an encoder, as the encoder's own size was.
+    private var encoderAsked: (width: Int, height: Int) {
+        get { encoder == nil ? (0, 0) : encoderAskedSize }
+        set { encoderAskedSize = newValue }
+    }
+    private var encoderAskedSize = (width: 0, height: 0)
 
     // MARK: Trackpad gestures
 
