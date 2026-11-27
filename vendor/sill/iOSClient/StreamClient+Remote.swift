@@ -685,7 +685,7 @@ extension StreamClient {
     /// one. Otherwise a remote dial whose winner never delivered its window list failed as a dial;
     /// a session that ran goes back to the connect screen with the words its end deserves, and a
     /// reconnect: the network row, the Direct row, then (a saved Mac) its saved addresses (§7.4).
-    func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?) {
+    func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?, waitsForForeground: Bool) {
         let s = session
         let goodbye = self.goodbye
         firstListDeadline?.cancel()
@@ -693,7 +693,7 @@ extension StreamClient {
         let saved = s?.macID.flatMap { savedMac($0) }
         let name = saved.map { displayName($0.macID) } ?? hostName
         if let goodbye, GoodbyePolicy.isNotice(goodbye) {
-            endWithNotice(goodbye, session: s, saved: saved, name: name)
+            endWithNotice(goodbye, session: s, saved: saved, name: name, waitsForForeground: waitsForForeground)
             return
         }
         if let s, s.route.isRemote, !connected, let id = s.macID {
@@ -740,9 +740,9 @@ extension StreamClient {
         }
         tearDown(status: outcome.text)
         reconnect = shouldReconnect ? lostReconnect(session: s, saved: saved, name: name, remoteAllowed: outcome.remoteAllowed,
-                                                      afterQuit: goodbye?.reason == Goodbye.quit) : nil
+                                                      waitsForForeground: waitsForForeground, afterQuit: goodbye?.reason == Goodbye.quit) : nil
         updateDiscovery()
-        if shouldReconnect {
+        if shouldReconnect, !waitsForForeground {
             scheduleReconnectRetry()
             reconnectIfListed()
         }
@@ -755,7 +755,7 @@ extension StreamClient {
     /// not restarted), and an after-pairing dial's watch ends with its card going idle; the remote
     /// dial's failure rules, which would say "isn’t accepting remote connections" and redial, are
     /// not asked.
-    private func endWithNotice(_ goodbye: Goodbye, session s: Session?, saved: SavedMac?, name: String) {
+    private func endWithNotice(_ goodbye: Goodbye, session s: Session?, saved: SavedMac?, name: String, waitsForForeground: Bool) {
         let outcome = GoodbyePolicy.outcome(goodbye, mac: name, device: Self.deviceWord, saved: saved != nil)
         let shouldReconnect = outcome.reconnect && (s?.embeddedPeerID == nil || outcome.remoteAllowed)
         if s?.embeddedPeerID != nil, !outcome.remoteAllowed || !outcome.reconnect {
@@ -768,12 +768,13 @@ extension StreamClient {
             afterPairingWatch = nil
             pairing = .idle
         }
-        reconnect = shouldReconnect ? lostReconnect(session: s, saved: saved, name: name, remoteAllowed: outcome.remoteAllowed) : nil
+        reconnect = shouldReconnect ? lostReconnect(session: s, saved: saved, name: name, remoteAllowed: outcome.remoteAllowed,
+                                                      waitsForForeground: waitsForForeground) : nil
         #if DEBUG
         print("session: the Mac said goodbye (\(goodbye.reason.isEmpty ? "unreadable" : goodbye.reason)): “\(outcome.text)”; \(outcome.reconnect ? "reconnecting" : "not reconnecting")")
         #endif
         discoveryChanged()
-        if shouldReconnect { scheduleReconnectRetry() }
+        if shouldReconnect, !waitsForForeground { scheduleReconnectRetry() }
     }
 
     /// The automatic reconnect after a session with this Mac ended on its own (§7.4). `afterQuit`:
@@ -782,7 +783,7 @@ extension StreamClient {
     /// leaves the key it saw, which the reconnect's dials pin (DiscoveryPolicy.reconnectKey); one that
     /// saw none (a tap's dial that ended before its handshake) the key the last session under its
     /// name saw (`openKeys`, the review of #255).
-    private func lostReconnect(session s: Session?, saved: SavedMac?, name: String, remoteAllowed: Bool,
+    private func lostReconnect(session s: Session?, saved: SavedMac?, name: String, remoteAllowed: Bool, waitsForForeground: Bool,
                                afterQuit: Bool = false) -> Reconnect {
         let bonjour = s?.bonjourName ?? saved?.bonjourName
         let earlier = bonjour.flatMap { openKeys[$0] }
@@ -796,7 +797,8 @@ extension StreamClient {
                          lostAt: ProcessInfo.processInfo.systemUptime, pathAtLoss: pathSignature,
                          remoteAllowed: remoteAllowed,
                          rememberedDirect: bonjour.map { directWirelessMacs.contains($0) } ?? false,
-                         afterQuit: afterQuit, openKey: openKey, embeddedPeerID: s?.embeddedPeerID)
+                         afterQuit: afterQuit, openKey: openKey, embeddedPeerID: s?.embeddedPeerID,
+                         waitsForForeground: waitsForForeground)
     }
 
     /// The automatic reconnect's look, at every browser change, path change and due time
@@ -820,7 +822,7 @@ extension StreamClient {
     func reconnectIfListed() -> Bool {
         reconnectCheck?.cancel()
         reconnectCheck = nil
-        guard !connected, !moveUnderWay, var r = reconnect else { return false }
+        guard !connected, !moveUnderWay, var r = reconnect, !r.waitsForForeground else { return false }
         let now = ProcessInfo.processInfo.systemUptime
         let dialingAutomatically = remoteDial != nil || session?.why == .automatic
         guard connection == nil || dialingAutomatically else { return false }

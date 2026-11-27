@@ -185,6 +185,13 @@ for pip in states {
     eq(P.stops(.pausedTooLong, pip: pip), pip.active && pip.paused, "ten minutes paused stops it exactly while paused, \(pip)")
 }
 let playing = S(active: true, paused: false), paused = S(active: true, paused: true)
+check("ending PiP with the app still away closes the session after 0.5 s",
+      P.endSettle == 0.5 && P.endsSession(from: playing, to: .off, appForeground: false)
+        && P.endsSession(from: paused, to: .off, appForeground: false))
+check("returning in the settle window, pausing, or staying away without PiP keeps the session",
+      !P.endsSession(from: playing, to: .off, appForeground: true)
+        && !P.endsSession(from: playing, to: paused, appForeground: false)
+        && !P.endsSession(from: .off, to: .off, appForeground: false))
 eq(P.pictureWatched(sceneForegroundActive: false, pip: playing), true, "Sill away, Picture in Picture playing: watched (keyframes asked for)")
 eq(P.pictureWatched(sceneForegroundActive: false, pip: paused), false, "paused: not watched (the frozen picture needs nothing)")
 eq(P.pictureWatched(sceneForegroundActive: false, pip: .off), false, "Sill away without it: not watched, as before")

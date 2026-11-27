@@ -939,6 +939,8 @@ final class StreamClient: ObservableObject {
         /// saved key), a plain door, and a session that never saw one under a name none saw one.
         var openKey: Data?
         var embeddedPeerID: String? = nil
+        /// The reconnect after PiP ends in the background starts when the app returns.
+        var waitsForForeground = false
     }
     var reconnect: Reconnect?
     /// The key the last session at home under each Bonjour name saw on an open door (`p=0`), in
@@ -1721,10 +1723,19 @@ final class StreamClient: ObservableObject {
                                        pictureCame: videoSize != .zero, covered: lockShade != nil)
     }
 
+    /// The active PiP window belongs to this session until teardown. AVKit's stop may arrive later.
+    private var sessionOwnsPictureInPicture = false
+    /// A completed PiP stop awaiting the app's foreground notification. Main thread.
+    private var pictureInPictureEnd: (connection: NWConnection, work: DispatchWorkItem)?
+
     /// Picture in Picture's state changed (PictureInPicture): the picture frozen or not, the sound heard or
     /// not, what runs as in the foreground, the keyframe asks for a picture watched again or no longer, and
     /// the device's own pointer move held or let go (PictureInPicturePolicy). Main thread.
     func pictureInPictureChanged(from old: PictureInPicturePolicy.State, to new: PictureInPicturePolicy.State) {
+        let ownedPictureInPicture = sessionOwnsPictureInPicture
+        if old.active != new.active {
+            sessionOwnsPictureInPicture = new.active && connected && !hostScopedWindow
+        }
         pictureInPictureState = new
         let frozen = PictureInPicturePolicy.frozen(new)
         let view = displayView
@@ -1745,6 +1756,22 @@ final class StreamClient: ObservableObject {
             keyframeAskWork?.cancel(); keyframeAskWork = nil
         }
         pictureBackInSill()
+        pictureInPictureEnd?.work.cancel()
+        pictureInPictureEnd = nil
+        guard ownedPictureInPicture, connected, !hostScopedWindow, let c = connection,
+              PictureInPicturePolicy.endsSession(from: old, to: new, appForeground: !appInBackground) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.connected, self.connection === c, !self.hostScopedWindow,
+                  PictureInPicturePolicy.endsSession(from: old, to: self.pictureInPictureState,
+                                                     appForeground: !self.appInBackground) else {
+                self.pictureInPictureEnd = nil
+                return
+            }
+            self.endSession()
+        }
+        pictureInPictureEnd = (c, work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PictureInPicturePolicy.endSettle, execute: work)
     }
 
     /// What waited while the picture showed only in Picture in Picture goes, once it no longer does and
@@ -1925,6 +1952,15 @@ final class StreamClient: ObservableObject {
         let wasInBackground = !appInForeground
         appInBackground = false
         runningChanged()
+        pictureInPictureEnd?.work.cancel()
+        pictureInPictureEnd = nil
+        if var r = reconnect, r.waitsForForeground {
+            r.waitsForForeground = false
+            r.lostAt = ProcessInfo.processInfo.systemUptime
+            r.pathAtLoss = pathSignature
+            reconnect = r
+            scheduleReconnectRetry()
+        }
         guard browsing, wasInBackground else { return }
         rebuildIfDue(.network, cameForward: true)
         if nearbyBrowser != nil { rebuildIfDue(.nearby, cameForward: true) }
@@ -4338,11 +4374,19 @@ final class StreamClient: ObservableObject {
     /// `followBestPath`). Main thread.
     private func endSession(error: NWError? = nil, end: RemoteDialPolicy.End? = nil) {
         if freshPictureWait != nil { finishDisconnect(); return }    // a Disconnect waiting for its keyframe stands
+        let c = connection
+        let waitsForForeground = appInBackground && !hostScopedWindow
+            && c.map { $0 === pictureInPictureEnd?.connection } == true
         connection = nil
+        if waitsForForeground {
+            // Fence the close callback and keep the normal goodbye and trust checks below.
+            c?.cancel()
+            cancelRemoteDial()
+        }
         #if DEBUG
         if connected { print("session: over; back to the connect screen") }
         #endif
-        sessionEnded(error: error, end: end)
+        sessionEnded(error: error, end: end, waitsForForeground: waitsForForeground)
     }
 
     /// The browse-results handlers reconnect when the Mac's Bonjour record comes back, and the
@@ -4369,6 +4413,9 @@ final class StreamClient: ObservableObject {
     /// never delivered its window list: the connect screen never left, and its Remote rows must not
     /// vanish for another 3 s. Main thread.
     func tearDown(status: String, restartSearch: Bool = true, preserveWindowSelection: Bool = false) {
+        sessionOwnsPictureInPicture = false
+        pictureInPictureEnd?.work.cancel()
+        pictureInPictureEnd = nil
         clearMacSignIn()
         macSignInIssue = nil
         sound.sessionEnded()

@@ -34,6 +34,9 @@ enum PictureInPicturePolicy {
     /// Mac streaming all night (DeviceIdlePolicy.idleLimit's ten minutes, the same thought).
     static let pausedLimit: Double = 600
 
+    /// Allow the app to come forward when AVKit reports the stop before the return to the app.
+    static let endSettle: Double = 0.5
+
     /// Picture in Picture as AVKit has said it is, for one window's session.
     struct State: Equatable {
         /// From `willStart` to `didStop`, or to a failed start: the picture is in iOS's window, or on its way.
@@ -43,6 +46,11 @@ enum PictureInPicturePolicy {
         var paused = false
 
         static let off = State()
+    }
+
+    /// A completed stop or failed start while the app is away ends the session after the settle.
+    static func endsSession(from old: State, to new: State, appForeground: Bool) -> Bool {
+        old.active && !new.active && !appForeground
     }
 
     // MARK: - Offered
