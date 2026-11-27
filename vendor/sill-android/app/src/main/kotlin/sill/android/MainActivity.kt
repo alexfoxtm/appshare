@@ -3072,6 +3072,9 @@ class MainActivity : Activity() {
                 session?.target?.pin != null && session?.target?.plain == false &&
                     listedSession === session && RecentSharedApp.canSuggest(windowList)
             }?.let(store::lastSharedApp),
+            supportsReopenLast = windowChoice.supportsReopenLast &&
+                session?.target?.pin != null && session?.target?.plain == false &&
+                listedSession === session && RecentSharedApp.canSuggest(windowList),
         )
     }
 

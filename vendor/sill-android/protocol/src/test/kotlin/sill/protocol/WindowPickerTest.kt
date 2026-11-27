@@ -527,6 +527,66 @@ class WindowPickerTest {
         assertNull(RecentSharedApp.confirmed(granted.copy(active = Source.None), paired = true))
     }
 
+    @Test fun reopenLastSharedNegotiatesOptInAndSurfacesClosedAppOnPageZero() {
+        val advertised = WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"available","icons":1,"reopenLast":1}""".toByteArray(),
+        ))
+        assertTrue(advertised?.supportsReopenLast == true)
+        val choice = WindowChoice()
+        choice.observe(list(advertised, active = Source.None), 0, true, mac)
+        assertTrue(choice.supportsReopenLast)
+        val reqBody = assertNotNull(choice.request(0))
+        assertEquals("request", WindowPicker.readCommand(reqBody))
+        assertEquals(true, Json.parseObject(reqBody)?.bool("reopenLast"))
+        assertEquals(true, Json.parseObject(reqBody)?.bool("icons"))
+
+        // Legacy host omits reopenLast -> viewer must not opt in.
+        val legacyChoice = WindowChoice()
+        legacyChoice.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        assertFalse(legacyChoice.supportsReopenLast)
+        val legacyReq = assertNotNull(legacyChoice.request(0))
+        assertNull(Json.parseObject(legacyReq)?.bool("reopenLast"))
+
+        // Closed last-shared app appears on page 0 even with zero running apps and sends only opaque UUIDs.
+        val readyClosed = """{"version":1,"state":"ready","offer":"$offer","page":0,"pageCount":1,"icons":1,"reopenLast":1,"choices":[
+            {"id":"$first","app":"Claude","title":"","kind":"reopen","appID":"$third","detail":"Closed · Open & share","bundleID":"com.anthropic.claudefordesktop"}]}"""
+        val parsed = assertNotNull(WindowPicker.parse(Json.parseObject(readyClosed.toByteArray())))
+        assertEquals(WindowPicker.Phase.READY, parsed.phase)
+        val groups = WindowPicker.groups(parsed.choices)
+        val suggested = assertNotNull(RecentSharedApp.suggested(groups, null, page = 0, supportsReopenLast = true))
+        assertEquals("Claude", suggested.name)
+        assertEquals(WindowPicker.REOPEN_DETAIL, WindowPicker.rowDetail(suggested))
+        assertNull(RecentSharedApp.suggested(groups, null, page = 1, supportsReopenLast = true))
+        assertNull(RecentSharedApp.suggested(groups, null, page = 0, supportsReopenLast = false))
+
+        choice.observe(list(parsed, active = Source.None), 100, true, mac)
+        val chooseBody = assertNotNull(choice.choose(first, 200))
+        val chosenJson = assertNotNull(Json.parseObject(chooseBody))
+        assertEquals("choose", chosenJson.str("action"))
+        assertEquals(offer, chosenJson.str("offer"))
+        assertEquals(first, chosenJson.str("id"))
+        assertFalse(chosenJson.containsKey("bundleID"))
+        assertFalse(chosenJson.containsKey("reopenLast"))
+    }
+
+    @Test fun reopenLastSharedFailsClosedOnUnnegotiatedPageOverflowOrMalformedCommand() {
+        val unnegotiated = """{"version":1,"state":"ready","offer":"$offer","page":0,"pageCount":1,"choices":[
+            {"id":"$first","app":"Claude","title":"","kind":"reopen"}]}"""
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(Json.parseObject(unnegotiated.toByteArray()))?.phase)
+
+        val wrongPage = """{"version":1,"state":"ready","offer":"$offer","page":1,"pageCount":2,"reopenLast":1,"choices":[
+            {"id":"$first","app":"Claude","title":"","kind":"reopen"}]}"""
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(Json.parseObject(wrongPage.toByteArray()))?.phase)
+
+        val duplicateReopen = """{"version":1,"state":"ready","offer":"$offer","page":0,"pageCount":1,"reopenLast":1,"choices":[
+            {"id":"$first","app":"Claude","title":"","kind":"reopen"},
+            {"id":"$second","app":"Notes","title":"","kind":"reopen"}]}"""
+        assertEquals(WindowPicker.Phase.AVAILABLE, WindowPicker.parse(Json.parseObject(duplicateReopen.toByteArray()))?.phase)
+
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf("action" to "request", "reopenLast" to "yes"))))
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf("action" to "choose", "offer" to offer, "id" to first, "reopenLast" to true))))
+    }
+
     private fun jsonReady(
         app: String,
         title: String,

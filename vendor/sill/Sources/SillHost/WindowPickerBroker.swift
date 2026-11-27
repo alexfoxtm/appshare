@@ -67,16 +67,25 @@ package struct WindowPickerBroker {
             case minimized
             /// A running app instance for which the catalog has no exact window choice.
             case app(hidden: Bool)
+            /// The paired device's exact last confirmed shared app, currently closed on the Mac.
+            /// Offered only on page 0 when negotiated, and launched only on an explicit choose.
+            case closedApp(bundlePath: String)
 
             /// Exact on-screen picks don't need to reveal or activate a running app.
-            func allowsOwner(isRegular: Bool) -> Bool { isRegular || self == .window }
+            func allowsOwner(isRegular: Bool) -> Bool {
+                switch self {
+                case .window: return true
+                case .minimized, .app: return isRegular
+                case .closedApp: return false
+                }
+            }
         }
         package let windowID: UInt32
         package let pid: Int32
         package let launched: WindowOwnerLaunch
         /// The app's name as the device sees it (an instance sharing its name gets " (2)").
         package let app: String
-        /// The window's exact title when disclosed; the grant requires it unchanged. Empty for `.app`.
+        /// The window's exact title when disclosed; the grant requires it unchanged. Empty for `.app` and `.closedApp`.
         package let title: String
         package let bundleID: String
         package let kind: Kind
@@ -92,14 +101,15 @@ package struct WindowPickerBroker {
         static func defaultLabel(kind: Kind, title: String) -> String {
             switch kind {
             case .app(hidden: true): return "Hidden app"
-            case .app(hidden: false): return ""
+            case .app(hidden: false), .closedApp: return ""
             case .window, .minimized: return title.isEmpty ? "Untitled window" : title
             }
         }
 
         /// The activation policy can change while the chooser is open. Identity follows the launch.
         func matchesOwner(bundle: String?, launchMatches: Bool) -> Bool {
-            launchMatches && (bundle ?? "") == bundleID
+            if case .closedApp = kind { return false }
+            return launchMatches && (bundle ?? "") == bundleID
         }
 
         var detail: String? {
@@ -108,11 +118,23 @@ package struct WindowPickerBroker {
             case .minimized: return "Minimized"
             case .app(hidden: true): return "Hidden"
             case .app(hidden: false): return nil
+            case .closedApp: return WindowPickerState.Choice.reopenDetail
             }
         }
 
-        /// The same running instance of the same app.
-        func sameInstance(_ other: Source) -> Bool { pid == other.pid && launched == other.launched }
+        var isClosedApp: Bool {
+            if case .closedApp = kind { return true }
+            return false
+        }
+
+        /// The same running instance of the same app (or the same verified closed app).
+        func sameInstance(_ other: Source) -> Bool {
+            if case .closedApp(let a) = kind, case .closedApp(let b) = other.kind {
+                return bundleID == other.bundleID && a == b
+            }
+            if isClosedApp || other.isClosedApp { return false }
+            return pid == other.pid && launched == other.launched
+        }
     }
 
     /// A pick in flight: valid while it is the key's current one.
@@ -154,7 +176,7 @@ package struct WindowPickerBroker {
         var pageCount: Int { max(1, (choices.count + WindowPickerState.maxChoices - 1) / WindowPickerState.maxChoices) }
     }
     private enum Phase {
-        case pending(request: UUID, asked: TimeInterval, page: Int, includesIcons: Bool)
+        case pending(request: UUID, asked: TimeInterval, page: Int, includesIcons: Bool, includesReopenLast: Bool)
         case ready(Offer)
         /// Remember just the expired token briefly so a delayed choose gets a terminal answer.
         case expired(offer: UUID, until: TimeInterval)
@@ -219,10 +241,15 @@ package struct WindowPickerBroker {
                              choices: slice.map { index in
                                  let choice = offer.choices[index]
                                  let appID = offer.appIDs[index]
+                                 let choiceKind: String
+                                 switch choice.source.kind {
+                                 case .window, .minimized: choiceKind = WindowPickerState.Choice.windowKind
+                                 case .app: choiceKind = WindowPickerState.Choice.appKind
+                                 case .closedApp: choiceKind = WindowPickerState.Choice.reopenKind
+                                 }
                                  var row = WindowPickerState.Choice.bounded(
                                      id: choice.id, app: choice.source.app, title: choice.source.label,
-                                     kind: choice.source.windowID == 0 ? WindowPickerState.Choice.appKind
-                                         : WindowPickerState.Choice.windowKind,
+                                     kind: choiceKind,
                                      appID: appID, detail: choice.source.detail,
                                      bundleID: choice.source.bundleID)
                                  if seenApps.insert(appID).inserted { row.iconPNG = offer.icons[appID] }
@@ -240,7 +267,8 @@ package struct WindowPickerBroker {
     /// A device asks for the list. Naming its live ready offer pages that same snapshot; anything else asks for
     /// a fresh one (`lookup`), spaced and cooled down per key, and never while another key's pick is under way.
     package mutating func request(from session: ObjectIdentifier, key: Data, page: Int = 0, offer named: String? = nil,
-                                  includesIcons: Bool = false, now: TimeInterval) -> RequestOutcome {
+                                  includesIcons: Bool = false, includesReopenLast: Bool = false,
+                                  now: TimeInterval) -> RequestOutcome {
         if let entry = entries[session], entry.key != key { entries[session] = nil }
         if case .ready(var live) = entries[session]?.phase, let named, live.id.uuidString.lowercased() == named,
            now < live.expires {
@@ -260,36 +288,44 @@ package struct WindowPickerBroker {
         let request = UUID()
         entries[session] = Entry(key: key, phase: .pending(request: request, asked: now,
                                                            page: min(max(0, page), WindowPickerState.maxPages - 1),
-                                                           includesIcons: includesIcons))
+                                                           includesIcons: includesIcons,
+                                                           includesReopenLast: includesReopenLast))
         return .lookup(request)
     }
 
     /// The pending request still belongs to this session and its deadline has not passed.
     package func isLookingUp(_ request: UUID, for session: ObjectIdentifier, key: Data, now: TimeInterval) -> Bool {
         guard let entry = entries[session], entry.key == key,
-              case .pending(let pending, let asked, _, _) = entry.phase else { return false }
+              case .pending(let pending, let asked, _, _, _) = entry.phase else { return false }
         return pending == request && now - asked < Self.lookupTimeout
     }
 
     /// The Mac listed its choices for `request`: the session gets a fresh offer, in this fixed order, capped.
     /// Returns the session whose state changed, nil when the request is gone (Stop, lock, revocation, a newer one).
     package mutating func fill(_ request: UUID, sources: [Source], iconsByPID: [Int32: Data] = [:],
-                               now: TimeInterval) -> ObjectIdentifier? {
+                               closedAppIcon: Data? = nil, now: TimeInterval) -> ObjectIdentifier? {
         guard let (session, entry) = entries.first(where: {
             isLookingUp(request, for: $0.key, key: $0.value.key, now: now)
-        }), case .pending(_, _, let page, let includesIcons) = entry.phase else { return nil }
-        let listed = Array(sources.prefix(Self.maxListed))
-        var instances: [(pid: Int32, launched: WindowOwnerLaunch, id: UUID)] = []
+        }), case .pending(_, _, let page, let includesIcons, let includesReopenLast) = entry.phase else { return nil }
+        let running = sources.filter { !$0.isClosedApp }
+        let runningBundles = Set(running.map(\.bundleID).filter { !$0.isEmpty })
+        let closedCandidate: Source? = includesReopenLast
+            ? sources.first(where: { $0.isClosedApp && !$0.bundleID.isEmpty && !runningBundles.contains($0.bundleID) })
+            : nil
+        let normalized = (closedCandidate.map { [$0] } ?? []) + running
+        let listed = Array(normalized.prefix(Self.maxListed))
+        var instances: [(source: Source, id: UUID)] = []
         let appIDs: [UUID] = listed.map { source in
-            if let known = instances.first(where: { $0.pid == source.pid && $0.launched == source.launched }) { return known.id }
+            if let known = instances.first(where: { $0.source.sameInstance(source) }) { return known.id }
             let id = UUID()
-            instances.append((source.pid, source.launched, id))
+            instances.append((source, id))
             return id
         }
         var icons: [UUID: String] = [:]
         if includesIcons {
             for instance in instances {
-                if let png = iconsByPID[instance.pid], let icon = WindowPickerIcon.encode(png) {
+                let png = instance.source.isClosedApp ? closedAppIcon : iconsByPID[instance.source.pid]
+                if let png, let icon = WindowPickerIcon.encode(png) {
                     icons[instance.id] = icon
                 }
             }
@@ -335,7 +371,7 @@ package struct WindowPickerBroker {
                                       supersedingOffer: Bool = false) -> Ticket? {
         if !supersedingOffer, let entry = entries[session] {
             switch entry.phase {
-            case .pending(_, let asked, _, _) where now - asked < Self.lookupTimeout: return nil
+            case .pending(_, let asked, _, _, _) where now - asked < Self.lookupTimeout: return nil
             case .ready(let offer) where now < offer.expires: return nil
             default: break
             }
@@ -381,7 +417,8 @@ package struct WindowPickerBroker {
     @discardableResult
     package mutating func hold(_ ticket: Ticket, source: Source, route: String, now: TimeInterval,
                                revealedWindow: WindowInfo? = nil) -> Bool {
-        guard let pick = picks[ticket.key], pick.id == ticket.id, now < pick.expires else { return false }
+        guard !source.isClosedApp,
+              let pick = picks[ticket.key], pick.id == ticket.id, now < pick.expires else { return false }
         if let revealedWindow {
             guard source.kind == .window, source.windowID == revealedWindow.id,
                   source.title == revealedWindow.title, source.bundleID == revealedWindow.bundleID else { return false }
@@ -419,7 +456,7 @@ package struct WindowPickerBroker {
         var changed = false
         for (session, entry) in entries {
             switch entry.phase {
-            case .pending(_, let asked, _, _) where now - asked >= Self.lookupTimeout:
+            case .pending(_, let asked, _, _, _) where now - asked >= Self.lookupTimeout:
                 entries[session] = nil
                 changed = true
             case .ready(let offer) where now >= offer.expires:
@@ -585,7 +622,8 @@ package enum WindowPickerGate {
 /// then launch. Two instances sharing a name are "Name (2)"; a title repeated within one
 /// instance is "Title · 2". Windows keep the given order within their instance, on screen before minimized.
 package enum WindowPickerCatalog {
-    package static func arrange(_ sources: [WindowPickerBroker.Source]) -> [WindowPickerBroker.Source] {
+    package static func arrange(_ sources: [WindowPickerBroker.Source],
+                                preferredBundleID: String? = nil) -> [WindowPickerBroker.Source] {
         struct Group { var sources: [WindowPickerBroker.Source]; let first: Int }
         var groups: [Group] = []
         for (index, source) in sources.enumerated() {
@@ -595,7 +633,10 @@ package enum WindowPickerCatalog {
                 groups.append(Group(sources: [source], first: index))
             }
         }
+        let preferred = preferredBundleID.flatMap { $0.isEmpty ? nil : $0 }
         func rank(_ group: Group) -> Int {
+            if group.sources.contains(where: \.isClosedApp) { return -2 }
+            if let preferred, group.sources.contains(where: { $0.bundleID == preferred }) { return -1 }
             if group.sources.contains(where: { $0.kind == .window }) { return 0 }
             if group.sources.contains(where: { $0.kind == .minimized }) { return 1 }
             return 2
@@ -618,6 +659,7 @@ package enum WindowPickerCatalog {
             let app = count == 1 ? name : "\(name) (\(count))"
             let ordered = group.sources.filter { $0.kind == .window } + group.sources.filter { $0.kind == .minimized }
                 + group.sources.filter { if case .app = $0.kind { return true }; return false }
+                + group.sources.filter(\.isClosedApp)
             var seenTitles: [String: Int] = [:]
             for source in ordered {
                 let base = WindowPickerBroker.Source.defaultLabel(kind: source.kind, title: source.title)

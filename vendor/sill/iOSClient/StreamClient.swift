@@ -1073,6 +1073,15 @@ final class StreamClient: ObservableObject {
         return SavedMacs.suggestedBundleID(for: session?.macID, paired: paired, in: savedMacs)
     }
 
+    var canSuggestWindowPickerReopen: Bool {
+        guard connected, hostScopedWindow, lockWhy == nil,
+              windowPicker?.reopenLast == WindowPickerState.reopenLastVersion else { return false }
+        let paired = session.map { $0.route.isRemote ? $0.macID != nil : Self.isPaired($0.home) } ?? false
+        guard paired, let macID = session?.macID, let mac = savedMac(macID),
+              mac.fingerprintData != nil, mac.revoked != true, mac.newKey != true else { return false }
+        return true
+    }
+
     private func rememberSharedApp(windowID: UInt32, paired: Bool) {
         guard connected, hostScopedWindow, lockWhy == nil, !switchingWindow, active == .window(windowID),
               let window = windows.first(where: { $0.id == windowID }),
@@ -1103,10 +1112,11 @@ final class StreamClient: ObservableObject {
         }
         guard let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
+        let reopenLast = picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
         if picker.state != .pending,
-           !sendWindowPicker(.init(action: .request, icons: icons), on: connection) { return false }
+           !sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast), on: connection) { return false }
         if picker.state == .ready || picker.state == .denied {
-            windowPicker = WindowPickerState(state: .available, icons: picker.icons)
+            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast)
         }
         return true
     }
@@ -1114,7 +1124,7 @@ final class StreamClient: ObservableObject {
     func closeWindowPicker() {
         clearWindowPickerPages()
         if let picker = windowPicker, picker.state == .ready {
-            windowPicker = WindowPickerState(state: .available, icons: picker.icons)
+            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast)
         }
     }
 
@@ -1164,9 +1174,9 @@ final class StreamClient: ObservableObject {
             }
             pickerPages = nil
             setWindowPicker(WindowPickerState(state: picker.state, note: picker.state == .denied ? picker.note : nil,
-                                              icons: picker.icons))
+                                              icons: picker.icons, reopenLast: picker.reopenLast))
         } else if !pickerOpen || switchingWindow {
-            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons))
+            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast))
         } else {
             receiveWindowPickerPage(picker)
         }
@@ -1184,6 +1194,10 @@ final class StreamClient: ObservableObject {
         let pageCount = picker.pageCount ?? 1
         guard (1...WindowPickerState.maxPages).contains(pageCount), (0..<pageCount).contains(page),
               windowPicker?.offer != offer else { return }
+        let reopenCount = choices.filter { $0.kind == WindowPickerState.Choice.reopenKind }.count
+        if reopenCount > 0 {
+            guard picker.reopenLast == WindowPickerState.reopenLastVersion, page == 0, reopenCount == 1 else { return }
+        }
 
         if pickerPages?.offer != offer {
             guard page == 0 else { return }
@@ -1201,7 +1215,7 @@ final class StreamClient: ObservableObject {
             complete.pageCount = nil
             setWindowPicker(complete)
         } else {
-            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons))
+            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
             if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
             else { pickerPages = nil }

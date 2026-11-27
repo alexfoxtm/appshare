@@ -37,6 +37,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private var onPage: (Int, String) -> Unit = { _, _ -> }
     private var note: String? = null
     private var recentBundleID: String? = null
+    private var supportsReopenLast = false
     private var cancel: () -> Unit = {}
 
     fun show(
@@ -52,16 +53,18 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         onPage: (Int, String) -> Unit,
         onCancel: () -> Unit,
         recentBundleID: String? = null,
+        supportsReopenLast: Boolean = false,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         choose = onChoose
         request = onRequest
         this.onPage = onPage
         cancel = onCancel
-        val next = choices.toList()
+        val next = choices.filter { supportsReopenLast || it.kind != WindowPicker.REOPEN_KIND }
         val same = dialog?.isShowing == true && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
-            this.requestedPage == requestedPage && this.note == note && this.recentBundleID == recentBundleID
+            this.requestedPage == requestedPage && this.note == note &&
+            this.recentBundleID == recentBundleID && this.supportsReopenLast == supportsReopenLast
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.phase = phase
         rows = next
@@ -71,6 +74,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         this.requestedPage = requestedPage
         this.note = note
         this.recentBundleID = recentBundleID
+        this.supportsReopenLast = supportsReopenLast
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
         if (same) return
         present()
@@ -86,6 +90,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         offer = null
         note = null
         recentBundleID = null
+        supportsReopenLast = false
         drill = null
         choose = { _, _ -> }
         request = {}
@@ -132,7 +137,8 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private fun appList(body: LinearLayout, capturedOffer: String?) {
         if (requestedPage != null) status(body, WindowPicker.PENDING_TEXT, busy = true, again = false)
         val groups = WindowPicker.groups(rows)
-        val recent = RecentSharedApp.suggested(groups, recentBundleID)
+        val recent = RecentSharedApp.suggested(groups, recentBundleID, page = page,
+            supportsReopenLast = supportsReopenLast)
         if (recent != null) {
             body.addView(sectionHeader("Last Shared", topSpace = DesignTokens.Space.XS_DP))
             body.addView(appRow(recent, capturedOffer))

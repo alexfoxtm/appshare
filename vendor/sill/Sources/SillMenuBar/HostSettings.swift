@@ -266,4 +266,16 @@ final class HostSettings {
         raw[prefix] = nil
         defaults.set(raw, forKey: Key.remoteDevicesSeen)
     }
+
+    // MARK: Signed per-pairing last confirmed shared app records
+
+    private static let lastSharedAppsKey = "lastSharedApps"
+
+    func lastSharedAppsData() -> Data? {
+        defaults.data(forKey: Self.lastSharedAppsKey)
+    }
+
+    func saveLastSharedAppsData(_ data: Data) {
+        defaults.set(data, forKey: Self.lastSharedAppsKey)
+    }
 }

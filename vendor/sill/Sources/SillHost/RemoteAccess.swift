@@ -160,6 +160,8 @@ package final class RemoteAccess {
     /// says goodbye, reaches the coordinator only behind them. A session admitted meanwhile, not yet
     /// registered there, is cut off as it registers (`stillServes`).
     var onCutOff: (((ClientRoute) -> Bool) -> Void)?
+    /// A paired device was removed or replaced by a new pairing (its fingerprint bytes).
+    var onPairingInvalidated: ((Data) -> Void)?
 
     /// TEST ONLY: the file store's directory, where a test hook may leave the current pairing link
     /// and code; nil for every other store.
@@ -536,6 +538,7 @@ package final class RemoteAccess {
         publishTrust()
         publish()
         let fp = device.fingerprintData
+        if let fp { onPairingInvalidated?(fp) }
         let removed: @Sendable (ClientRoute) -> Bool = { fp != nil && $0.fingerprint == fp }
         onCutOff?(removed)
         server?.closeSessions(Goodbye.removed, matching: removed, done: { n in
@@ -603,6 +606,19 @@ package final class RemoteAccess {
         paired.contains { $0.fingerprintData == fingerprint }
     }
 
+    /// Current pairing timestamps keyed by base64url device fingerprint.
+    var pairedAtByFingerprint: [String: Double] {
+        var map: [String: Double] = [:]
+        for device in paired where device.fingerprintData != nil {
+            map[device.fingerprint] = device.pairedAt
+        }
+        return map
+    }
+
+    func pairedDevice(for fingerprint: Data) -> PairedDevice? {
+        paired.first { $0.fingerprintData == fingerprint }
+    }
+
     /// The home door refused plain Sill messages from one source, again and again (an older Sill;
     /// DoorPolicy.olderSillTry): the menu's item, for 10 minutes.
     private func olderDeviceSeen() {
@@ -651,6 +667,7 @@ package final class RemoteAccess {
             paired.append(device)
             save()
             publishTrust()
+            onPairingInvalidated?(attempt.deviceFingerprint)
             print("Paired \(device.displayName) (key \(RemoteIdentity.shortName(attempt.deviceFingerprint))…) from \(attempt.display), "
                   + "with \(attempt.request.method == PairRequest.qr ? "the QR code" : "the code").")
             pairingState = .paired(device.displayName)

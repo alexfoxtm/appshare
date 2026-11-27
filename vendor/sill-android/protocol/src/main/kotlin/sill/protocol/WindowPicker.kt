@@ -52,6 +52,7 @@ object WindowPicker {
     const val MAX_DETAIL = 32
     const val MAX_PAYLOAD = 512
     private const val ICON_VERSION = 1L
+    private const val REOPEN_LAST_VERSION = 1L
     private const val ICON_PIXELS = 56
     private const val MAX_ICON_BYTES = 13 * 1024
     private const val MAX_ENCODED_ICON_BYTES = ((MAX_ICON_BYTES + 2) / 3) * 4
@@ -62,6 +63,8 @@ object WindowPicker {
     )
     const val APP_KIND = "app"
     const val WINDOW_KIND = "window"
+    const val REOPEN_KIND = "reopen"
+    const val REOPEN_DETAIL = "Closed · Open & share"
     const val PENDING_MS = 60_000L
     const val READY_MS = 120_000L
     const val DENIED_MS = 3_000L
@@ -111,6 +114,7 @@ object WindowPicker {
          * labels are not documents.
          */
         fun rowTitle(): String = when {
+            kind == REOPEN_KIND -> app.ifEmpty { "Open App" }
             kind == APP_KIND && (title.isEmpty() || title == NO_WINDOW || title == HIDDEN_LABEL) ->
                 app.ifEmpty { "Open App" }
             title.isEmpty() -> UNTITLED
@@ -125,6 +129,9 @@ object WindowPicker {
          * window inventory. A window keeps its exact title when that title adds something to the app name.
          */
         fun controlDetail(appName: String): String? {
+            if (kind == REOPEN_KIND) {
+                return detail?.takeIf { it.isNotEmpty() } ?: REOPEN_DETAIL
+            }
             if (kind == APP_KIND) {
                 if (detail == HIDDEN_DETAIL || title == HIDDEN_LABEL) {
                     return HIDDEN_DETAIL.takeUnless { it == appName }
@@ -155,6 +162,7 @@ object WindowPicker {
         val pageCount: Int = 1,
         val note: String? = null,
         val supportsIcons: Boolean = false,
+        val supportsReopenLast: Boolean = false,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
@@ -169,16 +177,20 @@ object WindowPicker {
             else -> return null
         }
         val supportsIcons = raw["icons"] == ICON_VERSION
+        val supportsReopenLast = raw["reopenLast"] == REOPEN_LAST_VERSION
         if (phase != Phase.READY) {
             val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
-            return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons)
+            return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
+                supportsReopenLast = supportsReopenLast)
         }
-        return ready(raw, supportsIcons) ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons)
+        return ready(raw, supportsIcons, supportsReopenLast) ?: Advertised(Phase.AVAILABLE, null, emptyList(),
+            supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast)
     }
 
-    fun requestBody(icons: Boolean = false): ByteArray {
+    fun requestBody(icons: Boolean = false, reopenLast: Boolean = false): ByteArray {
         val body = linkedMapOf<String, Any?>("action" to "request")
         if (icons) body["icons"] = true
+        if (reopenLast) body["reopenLast"] = true
         return Json.bytes(body)
     }
 
@@ -205,6 +217,7 @@ object WindowPicker {
         return when (m.str("action")) {
             "request" -> when {
                 "icons" in m && m.bool("icons") == null -> null
+                "reopenLast" in m && m.bool("reopenLast") == null -> null
                 "page" !in m && "offer" !in m -> "request"
                 "page" in m && "offer" in m -> {
                     val page = intField(m, "page") ?: return null
@@ -214,6 +227,7 @@ object WindowPicker {
                 else -> null
             }
             "choose" -> {
+                if ("reopenLast" in m) return null
                 val offer = m.str("offer") ?: return null
                 val id = m.str("id") ?: return null
                 if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
@@ -222,12 +236,16 @@ object WindowPicker {
         }
     }
 
-    private fun ready(raw: Map<String, Any?>, supportsIcons: Boolean): Advertised? {
+    private fun ready(raw: Map<String, Any?>, supportsIcons: Boolean, supportsReopenLast: Boolean): Advertised? {
         val offer = raw.str("offer") ?: return null
         if (!ScopedField.validToken(offer)) return null
         val listed = raw.list("choices") ?: return null
         if (listed.size > MAX_CHOICES) return null
+        val page = if ("page" in raw) intField(raw, "page") ?: return null else 0
+        val pageCount = if ("pageCount" in raw) intField(raw, "pageCount") ?: return null else 1
+        if (page < 0 || pageCount < 1 || page >= pageCount || pageCount > MAX_PAGES) return null
         val choices = ArrayList<Choice>(listed.size)
+        var reopenCount = 0
         for (entry in listed) {
             @Suppress("UNCHECKED_CAST") val row = entry as? Map<String, Any?> ?: return null
             val id = row.str("id") ?: return null
@@ -236,10 +254,15 @@ object WindowPicker {
             val cleanApp = cleanLabel(app, MAX_APP) ?: return null
             val cleanTitle = cleanLabel(title, MAX_TITLE) ?: return null
             if (!ScopedField.validToken(id) || choices.any { it.id == id }) return null
+            val kind = marker(row.str("kind"), 64)
+            if (kind == REOPEN_KIND) {
+                reopenCount += 1
+                if (!supportsReopenLast || page != 0 || reopenCount > 1) return null
+            }
             choices.add(Choice(
                 id, cleanApp, cleanTitle,
                 marker(row.str("appID"), 256),
-                marker(row.str("kind"), 64),
+                kind,
                 detail = row.str("detail")?.let { cleanLabel(it, MAX_DETAIL) }?.takeIf { it.isNotEmpty() },
                 iconPNG = row.str("iconPNG")?.takeIf {
                     supportsIcons && it.length <= MAX_ENCODED_ICON_BYTES
@@ -247,10 +270,8 @@ object WindowPicker {
                 bundleID = row.str("bundleID")?.takeIf(RecentSharedApp::validBundleID),
             ))
         }
-        val page = if ("page" in raw) intField(raw, "page") ?: return null else 0
-        val pageCount = if ("pageCount" in raw) intField(raw, "pageCount") ?: return null else 1
-        if (page < 0 || pageCount < 1 || page >= pageCount || pageCount > MAX_PAGES) return null
-        return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons)
+        return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
+            supportsReopenLast = supportsReopenLast)
     }
 
     /** Refuse oversized or differently sized images before handing bytes to the bitmap decoder. */
@@ -275,7 +296,11 @@ object WindowPicker {
         val byProcess = choices.any { !it.appID.isNullOrEmpty() }
         val ordered = LinkedHashMap<String, MutableList<Choice>>()
         for (choice in choices) {
-            val key = if (byProcess && !choice.appID.isNullOrEmpty()) "id:${choice.appID}" else "name:${choice.app}"
+            val key = when {
+                choice.kind == REOPEN_KIND -> "reopen:${choice.id}"
+                byProcess && !choice.appID.isNullOrEmpty() -> "id:${choice.appID}"
+                else -> "name:${choice.app}"
+            }
             ordered.getOrPut(key) { ArrayList() }.add(choice)
         }
         return ordered.map { (key, windows) ->
@@ -401,6 +426,9 @@ class WindowChoice {
     val offered: Boolean
         get() = paired && !locked && advertised != null && sent == null && handoffPin == null
 
+    val supportsReopenLast: Boolean
+        get() = offered && advertised?.supportsReopenLast == true
+
     /** A choice was queued on this socket and the Mac has yet to act on it. */
     val opening: Boolean
         get() = sent != null
@@ -519,11 +547,13 @@ class WindowChoice {
         localNote = null
         requestHoldUntil = now + WindowPicker.REQUEST_SPACING_MS
         val supportsIcons = advertised?.supportsIcons == true
-        advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(), supportsIcons = supportsIcons)
+        val supportsReopenLast = advertised?.supportsReopenLast == true
+        advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
+            supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast)
         seenOffer = null
         phaseAt = now
         requestedPage = null
-        return WindowPicker.requestBody(icons = supportsIcons)
+        return WindowPicker.requestBody(icons = supportsIcons, reopenLast = supportsReopenLast)
     }
 
     /**
@@ -558,7 +588,8 @@ class WindowChoice {
         localNote = null
         sent = Sent(Pin(mac, launchID), offer, id, waiting = !activeWindow, at = now)
         advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
-            supportsIcons = advertised?.supportsIcons == true)
+            supportsIcons = advertised?.supportsIcons == true,
+            supportsReopenLast = advertised?.supportsReopenLast == true)
         seenOffer = null
         requestedPage = null
         succeeded = false
@@ -569,7 +600,8 @@ class WindowChoice {
     fun abandonRequest() {
         if (sent != null || advertised?.phase != WindowPicker.Phase.PENDING) return
         advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
-            supportsIcons = advertised?.supportsIcons == true)
+            supportsIcons = advertised?.supportsIcons == true,
+            supportsReopenLast = advertised?.supportsReopenLast == true)
         phaseAt = 0L
     }
 

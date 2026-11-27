@@ -2820,7 +2820,8 @@ private struct ScopedWindowPicker: View {
 
     private var apps: [AppGroup] {
         let picker = client.windowPicker
-        let choices = picker?.choices ?? []
+        let allowReopen = client.canSuggestWindowPickerReopen
+        let choices = (picker?.choices ?? []).filter { allowReopen || $0.kind != WindowPickerState.Choice.reopenKind }
         return Dictionary(grouping: choices, by: appKey).compactMap { id, windows in
             guard let first = windows.first else { return nil }
             let label = SafeText.label(first.app, limit: WindowPickerState.maxApp)
@@ -2836,6 +2837,7 @@ private struct ScopedWindowPicker: View {
     }
 
     private func appKey(_ choice: WindowPickerState.Choice) -> String {
+        if choice.kind == WindowPickerState.Choice.reopenKind { return "reopen:\(choice.id)" }
         if let id = choice.appID, WindowPickerMessage.isLowercaseUUID(id) { return "id:\(id)" }
         return "name:\(choice.app)"
     }
@@ -2921,7 +2923,10 @@ private struct ScopedWindowPicker: View {
 
     private func appList(_ apps: [AppGroup], offer: String) -> some View {
         let names = Dictionary(grouping: apps, by: \.name)
-        let suggested = client.suggestedWindowPickerBundleID.flatMap { bundleID in
+        let reopenSuggested = client.canSuggestWindowPickerReopen
+            ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
+            : nil
+        let suggested = reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
             apps.first(where: { $0.bundleID == bundleID })
         }
         let rest = suggested == nil ? apps : apps.filter { $0.id != suggested?.id }
@@ -2979,7 +2984,9 @@ private struct ScopedWindowPicker: View {
 
     private func windowTitle(_ choice: WindowPickerState.Choice) -> String {
         let title = SafeText.label(choice.title, limit: WindowPickerState.maxTitle)
-        if title.isEmpty, choice.kind == WindowPickerState.Choice.appKind { return "Open App" }
+        if title.isEmpty, choice.kind == WindowPickerState.Choice.appKind || choice.kind == WindowPickerState.Choice.reopenKind {
+            return "Open App"
+        }
         return title.isEmpty ? "Untitled Window" : title
     }
 
@@ -2994,6 +3001,9 @@ private struct ScopedWindowPicker: View {
         if app.windows.count > 1 {
             let count = "\(app.windows.count) windows"
             return showWindowTitle ? "\(windowTitle(first)) · \(count)" : count
+        }
+        if first.kind == WindowPickerState.Choice.reopenKind {
+            return choiceDetail(first) ?? WindowPickerState.Choice.reopenDetail
         }
         if let detail = choiceDetail(first) { return detail }
         let title = windowTitle(first)

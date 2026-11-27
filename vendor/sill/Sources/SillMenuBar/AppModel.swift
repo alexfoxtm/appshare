@@ -213,6 +213,10 @@ final class AppModel {
         coordinator = c
         permissions.coordinator = c
         if c.scopedWindowMode {
+            c.restoreLastSharedApps(settings.lastSharedAppsData())
+            c.onLastSharedAppsChanged = { [settings] data in
+                settings.saveLastSharedAppsData(data)
+            }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             settings.onPickerPolicyChange = { [settings, weak c] in
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)

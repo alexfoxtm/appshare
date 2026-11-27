@@ -525,3 +525,168 @@ precondition(decodedMalformed?.app == "Notes" && decodedMalformed?.bundleID == n
 let decodedLegacy = Wire.decode(WindowPickerState.Choice.self, from: Data(#"{"id":"\#(one.windowID)","app":"Notes","title":"T"}"#.utf8))
 precondition(decodedLegacy?.app == "Notes" && decodedLegacy?.bundleID == nil)
 print("Window picker: optional stable bundleID decodes safely and drops malformed values.")
+
+// Opt-in closed last-shared app reopen: signed per-pairing host record, page-0 placement even when
+// closed or beyond 48 choices, strict opt-in negotiation, and fail-closed on tamper/unpair/re-pair/lock/Stop/stale.
+do {
+    let macKey = RemoteKey.generate()!
+    let otherMacKey = RemoteKey.generate()!
+    let macPub = SecKeyCopyPublicKey(macKey)!
+    let macID = MacID.make(fingerprint: RemoteIdentity(privateKey: macKey)!.fingerprint)
+    let devA = Data(repeating: 0x11, count: 32)
+    let devB = Data(repeating: 0x22, count: 32)
+    let fpA = Base64URL.encode(devA)
+    let fpB = Base64URL.encode(devB)
+    let sign: (Data) -> Data? = { msg in
+        SecKeyCreateSignature(macKey, .ecdsaSignatureMessageX962SHA256, msg as CFData, nil) as Data?
+    }
+    let verify: (Data, Data) -> Bool = { msg, sig in
+        SecKeyVerifySignature(macPub, .ecdsaSignatureMessageX962SHA256, msg as CFData, sig as CFData, nil)
+    }
+    let signOther: (Data) -> Data? = { msg in
+        SecKeyCreateSignature(otherMacKey, .ecdsaSignatureMessageX962SHA256, msg as CFData, nil) as Data?
+    }
+
+    var store = LastSharedAppStore()
+    let paired: [String: Double] = [fpA: 1_700_000_000, fpB: 1_700_000_100]
+    let recA = store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                          bundleID: "com.anthropic.claudefordesktop",
+                                          bundlePath: "/Applications/Claude.app",
+                                          ownBundleID: "dev.appshare.mac",
+                                          confirmedAt: 1_700_000_500, sign: sign)
+    precondition(recA != nil && recA?.record.generation == 1)
+    let recB = store.recordConfirmedShare(deviceKey: devB, pairedAt: 1_700_000_100, macID: macID,
+                                          bundleID: "com.apple.Notes",
+                                          bundlePath: "/System/Applications/Notes.app",
+                                          ownBundleID: "dev.appshare.mac",
+                                          confirmedAt: 1_700_000_600, sign: sign)
+    precondition(recB != nil && recB?.record.generation == 1)
+    // Self bundle, malformed bundleID, and non-.app path fail closed without overwriting.
+    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                            bundleID: "dev.appshare.mac", bundlePath: "/Applications/AppShare.app",
+                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
+    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                            bundleID: "bad id", bundlePath: "/Applications/Bad.app",
+                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
+    precondition(store.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                            bundleID: "com.example.tool", bundlePath: "/usr/bin/env",
+                                            ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_700, sign: sign) == nil)
+    precondition(store.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: paired,
+                                      ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.anthropic.claudefordesktop")
+    precondition(store.verifiedRecord(for: devB, macID: macID, pairedAtByFingerprint: paired,
+                                      ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.apple.Notes")
+
+    // Persistence round-trip rejects tampered bundleID/path, foreign signature, foreign macID, unpair, and re-pair pairedAt change.
+    let snapshot = store.encodedSnapshot()!
+    var restored = LastSharedAppStore()
+    precondition(!restored.restore(snapshot, macID: macID, pairedAtByFingerprint: paired,
+                                   ownBundleID: "dev.appshare.mac", verify: verify))
+    precondition(restored.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: paired,
+                                         ownBundleID: "dev.appshare.mac", verify: verify)?.bundlePath == "/Applications/Claude.app")
+    // Tampered bundlePath in persisted defaults fails verification.
+    var tamperedMap = try! JSONDecoder().decode([String: SignedLastSharedAppRecord].self, from: snapshot)
+    tamperedMap[fpA]!.record.bundlePath = "/Applications/Terminal.app"
+    let tamperedData = try! JSONEncoder().encode(tamperedMap)
+    var tamperedStore = LastSharedAppStore()
+    precondition(tamperedStore.restore(tamperedData, macID: macID, pairedAtByFingerprint: paired,
+                                       ownBundleID: "dev.appshare.mac", verify: verify))
+    precondition(tamperedStore.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: paired,
+                                              ownBundleID: "dev.appshare.mac", verify: verify) == nil)
+    precondition(tamperedStore.verifiedRecord(for: devB, macID: macID, pairedAtByFingerprint: paired,
+                                              ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.apple.Notes")
+    // Foreign-Mac signature or wrong macID fails closed.
+    var foreignStore = LastSharedAppStore()
+    _ = foreignStore.recordConfirmedShare(deviceKey: devA, pairedAt: 1_700_000_000, macID: macID,
+                                          bundleID: "com.apple.Notes", bundlePath: "/System/Applications/Notes.app",
+                                          ownBundleID: "dev.appshare.mac", confirmedAt: 1_700_000_800, sign: signOther)
+    precondition(foreignStore.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: paired,
+                                             ownBundleID: "dev.appshare.mac", verify: verify) == nil)
+    precondition(restored.verifiedRecord(for: devA, macID: "OTHERMACID000000", pairedAtByFingerprint: paired,
+                                         ownBundleID: "dev.appshare.mac", verify: verify) == nil)
+    // Unpair or re-pair (new pairedAt) invalidates device A while keeping device B.
+    let repaired: [String: Double] = [fpA: 1_700_009_999, fpB: 1_700_000_100]
+    precondition(restored.verifiedRecord(for: devA, macID: macID, pairedAtByFingerprint: repaired,
+                                         ownBundleID: "dev.appshare.mac", verify: verify) == nil)
+    precondition(restored.prune(pairedAtByFingerprint: repaired, macID: macID,
+                                ownBundleID: "dev.appshare.mac", verify: verify))
+    precondition(restored.count == 1 && restored.verifiedRecord(for: devB, macID: macID, pairedAtByFingerprint: repaired,
+                                                                ownBundleID: "dev.appshare.mac", verify: verify)?.bundleID == "com.apple.Notes")
+
+    // Wire negotiation & broker gating: legacy viewer never receives closedApp; opted-in viewer gets
+    // at most one closedApp pinned on page 0 (even with >48 open windows or 0 running apps), and
+    // explicit choose grants a normal ticket while refusing closedApp handoff/stale tokens/Stop/lock.
+    precondition(WindowPickerMessage.parse(Data(#"{"action":"request","icons":true,"reopenLast":true}"#.utf8))?.reopenLast == true)
+    precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)","id":"\#(u)","reopenLast":true}"#.utf8)) == nil)
+    let closedClaude = WindowPickerBroker.Source(
+        windowID: 0, pid: 0, launched: .launchServices(Date(timeIntervalSince1970: 0)),
+        app: "Claude", title: "", bundleID: "com.anthropic.claudefordesktop",
+        kind: .closedApp(bundlePath: "/Applications/Claude.app")
+    )
+    let closedSecond = WindowPickerBroker.Source(
+        windowID: 0, pid: 0, launched: .launchServices(Date(timeIntervalSince1970: 0)),
+        app: "Notes", title: "", bundleID: "com.apple.Notes",
+        kind: .closedApp(bundlePath: "/System/Applications/Notes.app")
+    )
+    let bigRunning = (0..<60).map { i in
+        WindowPickerBroker.Source(windowID: UInt32(500 + i), pid: 50, launched: date, app: "Arc", title: "Tab \(i)", bundleID: "x.arc")
+    } + [WindowPickerBroker.Source(windowID: 999, pid: 51, launched: date, app: "Zed", title: "Main", bundleID: "x.zed")]
+    // Running preferredBundleID moves to page 0 without inventing a closed row.
+    let prioritizedRunning = WindowPickerCatalog.arrange(bigRunning, preferredBundleID: "x.zed")
+    precondition(prioritizedRunning.first?.bundleID == "x.zed")
+    // Legacy client (includesReopenLast: false) drops closedApp completely.
+    var reopenBroker = WindowPickerBroker()
+    guard case .lookup(let legacyReq) = reopenBroker.request(from: b, key: keyB, includesIcons: true, includesReopenLast: false, now: 100),
+          case .lookup(let optInReq) = reopenBroker.request(from: a, key: keyA, includesIcons: true, includesReopenLast: true, now: 100) else {
+        fatalError("expected lookups")
+    }
+    precondition(reopenBroker.fill(legacyReq, sources: [closedClaude] + bigRunning, iconsByPID: [50: png], closedAppIcon: png, now: 100) == b)
+    let legacyPage = reopenBroker.state(for: b, key: keyB)
+    precondition(legacyPage.choices?.allSatisfy { $0.kind != WindowPickerState.Choice.reopenKind } == true)
+    // Opted-in client gets at most ONE closedApp on page 0 with icon and detail, even if two were supplied.
+    precondition(reopenBroker.fill(optInReq, sources: [closedClaude, closedSecond] + bigRunning, iconsByPID: [50: png], closedAppIcon: png, now: 100) == a)
+    let optInPage0 = reopenBroker.state(for: a, key: keyA)
+    precondition(optInPage0.page == 0 && optInPage0.pageCount == 2)
+    precondition(optInPage0.choices?.first?.kind == WindowPickerState.Choice.reopenKind)
+    precondition(optInPage0.choices?.first?.app == "Claude" && optInPage0.choices?.first?.detail == WindowPickerState.Choice.reopenDetail)
+    precondition(optInPage0.choices?.first?.iconPNG == encodedIcon && optInPage0.choices?.first?.bundleID == "com.anthropic.claudefordesktop")
+    precondition(optInPage0.choices?.filter { $0.kind == WindowPickerState.Choice.reopenKind }.count == 1)
+    // Page 1 has no duplicate closedApp.
+    precondition(reopenBroker.request(from: a, key: keyA, page: 1, offer: optInPage0.offer, now: 100.5) == .paged)
+    let optInPage1 = reopenBroker.state(for: a, key: keyA)
+    precondition(optInPage1.choices?.allSatisfy { $0.kind != WindowPickerState.Choice.reopenKind } == true)
+    // Explicit choose consumes offer and grants ticket; closedApp cannot be held directly in a handoff.
+    let (pickedClosed, closedTicket) = grant(reopenBroker.choose(offer: optInPage0.offer!, id: optInPage0.choices![0].id,
+                                                                 from: a, key: keyA, now: 101))!
+    precondition(pickedClosed == closedClaude && reopenBroker.isCurrent(closedTicket))
+    precondition(!reopenBroker.hold(closedTicket, source: closedClaude, route: home, now: 101))
+    // Replay of consumed offer fails closed.
+    precondition(reopenBroker.choose(offer: optInPage0.offer!, id: optInPage0.choices![0].id, from: a, key: keyA, now: 101) == .ignored)
+    // Manual Stop / lock voids the in-flight closed-app ticket immediately.
+    reopenBroker.cancelAll(now: 102)
+    precondition(!reopenBroker.isCurrent(closedTicket) && reopenBroker.state(for: a, key: keyA).state == .denied)
+    // Lock -> unlock resets broker offers while preserving host store, then serves a brand-new fresh offer on page 0 even with 0 running apps.
+    precondition(!WindowPickerGate.offers(scopedMode: true, policy: true, unlocked: false, shuttingDown: false,
+                                          revoked: false, key: devA, paired: true, otherRecipientLive: false,
+                                          manualGrant: false, reservedByOther: false))
+    reopenBroker = WindowPickerBroker()
+    precondition(WindowPickerGate.offers(scopedMode: true, policy: true, unlocked: true, shuttingDown: false,
+                                         revoked: false, key: devA, paired: true, otherRecipientLive: false,
+                                         manualGrant: false, reservedByOther: false))
+    guard case .lookup(let postUnlockReq) = reopenBroker.request(from: a, key: devA, includesIcons: true, includesReopenLast: true, now: 200) else {
+        fatalError("expected post-unlock lookup")
+    }
+    precondition(reopenBroker.fill(postUnlockReq, sources: [closedClaude], closedAppIcon: png, now: 200) == a)
+    let postUnlockPage = reopenBroker.state(for: a, key: devA)
+    precondition(postUnlockPage.offer != optInPage0.offer && postUnlockPage.choices?.count == 1
+                 && postUnlockPage.choices?[0].kind == WindowPickerState.Choice.reopenKind)
+    // If the app is already running, closedApp for the same bundleID is suppressed.
+    let runningClaude = WindowPickerBroker.Source(windowID: 77, pid: 77, launched: date, app: "Claude", title: "Chat",
+                                                  bundleID: "com.anthropic.claudefordesktop")
+    guard case .lookup(let runningReq) = reopenBroker.request(from: a, key: devA, includesReopenLast: true, now: 205) else {
+        fatalError("expected running lookup")
+    }
+    precondition(reopenBroker.fill(runningReq, sources: [closedClaude, runningClaude], now: 205) == a)
+    let runningPage = reopenBroker.state(for: a, key: devA)
+    precondition(runningPage.choices?.count == 1 && runningPage.choices?[0].kind == WindowPickerState.Choice.windowKind)
+    print("Window picker: signed per-pairing closed-app reopen, opt-in negotiation, page-0 placement, and post-unlock fail-closed checks passed.")
+}

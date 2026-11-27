@@ -502,10 +502,12 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
             return value
         }
 
-        public static let windowKind = "window", appKind = "app"
+        public static let windowKind = "window", appKind = "app", reopenKind = "reopen"
+        public static let reopenDetail = "Closed · Open & share"
     }
 
     public static let version = 1
+    public static let reopenLastVersion = 1
     /// Choices on one page.
     public static let maxChoices = 48
     /// Pages in one offer: an offer lists at most `maxChoices * maxPages` choices.
@@ -539,11 +541,14 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public var note: String?
     /// App icon format supported by the host, including when the picker is available.
     public var icons: Int?
+    /// Reopen-last-shared-app format supported by the host (`1`), including when the picker is available.
+    public var reopenLast: Int?
 
     public init(state: Phase, offer: String? = nil, choices: [Choice]? = nil, page: Int? = nil,
-                pageCount: Int? = nil, note: String? = nil, icons: Int? = nil) {
+                pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil) {
         self.version = Self.version; self.state = state; self.offer = offer; self.choices = choices
         self.page = page; self.pageCount = pageCount; self.note = note; self.icons = icons
+        self.reopenLast = reopenLast
     }
 }
 
@@ -588,9 +593,13 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
     public var page: UInt?
     /// The viewer understands format 1, as advertised in a prior list. A fresh request opts in for its offer.
     public var icons: Bool?
+    /// The viewer opts in to receiving this pairing's single verified closed last-shared app choice on page 0.
+    public var reopenLast: Bool?
 
-    public init(action: Action, offer: String? = nil, id: String? = nil, page: UInt? = nil, icons: Bool? = nil) {
+    public init(action: Action, offer: String? = nil, id: String? = nil, page: UInt? = nil, icons: Bool? = nil,
+                reopenLast: Bool? = nil) {
         self.action = action; self.offer = offer; self.id = id; self.page = page; self.icons = icons
+        self.reopenLast = reopenLast
     }
 
     /// Decodes a bounded payload, rejecting a choose without two lowercase UUIDs and a page past the cap.
@@ -603,7 +612,7 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
             if let offer = message.offer, !isLowercaseUUID(offer) { return nil }
             return message
         case .choose:
-            guard let offer = message.offer, let id = message.id,
+            guard message.reopenLast == nil, let offer = message.offer, let id = message.id,
                   isLowercaseUUID(offer), isLowercaseUUID(id) else { return nil }
             return message
         }

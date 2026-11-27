@@ -13,10 +13,21 @@ object RecentSharedApp {
         return list.windows.firstOrNull { it.id == active.id }?.bundleID?.takeIf(::validBundleID)
     }
 
-    fun suggested(groups: List<WindowPicker.AppGroup>, bundleID: String?): WindowPicker.AppGroup? =
-        bundleID?.takeIf(::validBundleID)?.let { id ->
+    fun suggested(
+        groups: List<WindowPicker.AppGroup>,
+        bundleID: String?,
+        page: Int = 0,
+        supportsReopenLast: Boolean = false,
+    ): WindowPicker.AppGroup? {
+        if (page == 0 && supportsReopenLast) {
+            groups.firstOrNull { group ->
+                group.windows.size == 1 && group.windows[0].kind == WindowPicker.REOPEN_KIND
+            }?.let { return it }
+        }
+        return bundleID?.takeIf(::validBundleID)?.let { id ->
             groups.firstOrNull { group -> group.windows.any { it.bundleID == id } }
         }
+    }
 
     fun validBundleID(value: String): Boolean =
         value.length in 1..256 && value.all { ch ->

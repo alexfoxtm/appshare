@@ -135,6 +135,9 @@ package final class StreamCoordinator {
     /// (Sill.app), so the CLI fixture never offers it.
     private var pickerBroker = WindowPickerBroker()
     private var pickerTick: Task<Void, Never>?
+    /// Signed per-pairing host record of each paired device's exact last confirmed shared app.
+    private var lastSharedApps = LastSharedAppStore()
+    package var onLastSharedAppsChanged: ((Data) -> Void)?
     package var windowPickerPolicy: WindowPickerPolicy? {
         didSet {
             if microphoneRouteFromPicker, windowPickerPolicy?.routeDefaultInput != true { endMicrophoneRoute() }
@@ -806,6 +809,7 @@ package final class StreamCoordinator {
         // The same devices, marked as the Mac decides (RemoteAccess, on the main actor): before any of
         // their messages already waiting here, which the server's mark above would only follow.
         remote?.onCutOff = { [weak self] matching in self?.cutOff(matching) }
+        remote?.onPairingInvalidated = { [weak self] key in self?.pairingInvalidated(key) }
         // Each device's link (LinkJudge): the report its kind 16 carries, the card's row, one line.
         server.onClientLinkChanged = { [weak self] connection, verdict in
             let id = ObjectIdentifier(connection)
@@ -5277,6 +5281,7 @@ extension StreamCoordinator {
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
         if let failure = controlFailure() { return abort(failure) }
         guard publication.activate(startup) else { return abort() }
+        noteConfirmedScopedShare(share)
         switching = false
         clipboard.setEnabled(shareClipboard)
         if let terminalBinding = share.terminalBinding {
@@ -7095,7 +7100,66 @@ extension StreamCoordinator {
               let key else { return nil }
         var state = pickerBroker.state(for: id, key: key)
         state.icons = WindowPickerIcon.version
+        state.reopenLast = WindowPickerState.reopenLastVersion
         return state
+    }
+
+    package func restoreLastSharedApps(_ data: Data?) {
+        guard let remote, let identity = remote.identity else { return }
+        let changed = lastSharedApps.restore(
+            data,
+            macID: identity.macID,
+            pairedAtByFingerprint: remote.pairedAtByFingerprint,
+            ownBundleID: Bundle.main.bundleIdentifier,
+            verify: { identity.verifyRecord($0, signature: $1) }
+        )
+        if changed { persistLastSharedApps() }
+    }
+
+    private func persistLastSharedApps() {
+        guard let data = lastSharedApps.encodedSnapshot() else { return }
+        onLastSharedAppsChanged?(data)
+    }
+
+    private func pairingInvalidated(_ key: Data) {
+        if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
+        revokePickerKeys([key])
+    }
+
+    private func noteConfirmedScopedShare(_ share: ScopedWindowShare) {
+        guard scopedWindowMode, !synthetic, !shuttingDown, lockReading == .unlocked,
+              let remote, let identity = remote.identity else { return }
+        let id = share.publication.recipient
+        guard sessionPaired(id), !revoked.contains(id),
+              let key = routes[id]?.fingerprint,
+              let paired = remote.pairedDevice(for: key) else { return }
+        let bundleID = share.info.bundleID
+        guard share.process.bundleIdentifier == bundleID,
+              let rawPath = share.process.bundleURL?.resolvingSymlinksInPath().path,
+              let verified = Self.verifyClosedAppBundle(bundleID: bundleID, bundlePath: rawPath) else { return }
+        if lastSharedApps.recordConfirmedShare(
+            deviceKey: key,
+            pairedAt: paired.pairedAt,
+            macID: identity.macID,
+            bundleID: bundleID,
+            bundlePath: verified.url.path,
+            ownBundleID: Bundle.main.bundleIdentifier,
+            confirmedAt: Date().timeIntervalSince1970,
+            sign: { identity.signRecord($0) }
+        ) != nil {
+            persistLastSharedApps()
+        }
+    }
+
+    private func verifiedLastSharedApp(for key: Data) -> LastSharedAppRecord? {
+        guard let remote, let identity = remote.identity else { return nil }
+        return lastSharedApps.verifiedRecord(
+            for: key,
+            macID: identity.macID,
+            pairedAtByFingerprint: remote.pairedAtByFingerprint,
+            ownBundleID: Bundle.main.bundleIdentifier,
+            verify: { identity.verifyRecord($0, signature: $1) }
+        )
     }
 
     private func publishPicker(_ id: ObjectIdentifier) {
@@ -7153,6 +7217,13 @@ extension StreamCoordinator {
     private func prunePickerTrust() {
         let trusted = Set(status.snapshot.remote?.paired.compactMap { Base64URL.decode($0.id) } ?? [])
         revokePickerKeys(pickerBroker.keys.subtracting(trusted))
+        if let remote, let identity = remote.identity,
+           lastSharedApps.prune(pairedAtByFingerprint: remote.pairedAtByFingerprint,
+                                macID: identity.macID,
+                                ownBundleID: Bundle.main.bundleIdentifier,
+                                verify: { identity.verifyRecord($0, signature: $1) }) {
+            persistLastSharedApps()
+        }
     }
 
     /// With no share, the default input goes back at once unless the recipient's own switch still holds it: its
@@ -7229,8 +7300,10 @@ extension StreamCoordinator {
         switch request.action {
         case .request:
             let includesIcons = request.icons == true
+            let includesReopenLast = request.offer == nil && request.reopenLast == true
             switch pickerBroker.request(from: id, key: key, page: Int(request.page ?? 0), offer: request.offer,
-                                        includesIcons: includesIcons, now: pickerNow) {
+                                        includesIcons: includesIcons, includesReopenLast: includesReopenLast,
+                                        now: pickerNow) {
             case .ignored:
                 return
             case .paged:
@@ -7245,11 +7318,13 @@ extension StreamCoordinator {
                             && self.pickerState(for: id) != nil
                             && self.pickerBroker.isLookingUp(lookup, for: id, key: key, now: self.pickerNow)
                     }
-                    let sources = await self.pickerCatalog(wanted: wanted)
+                    let (sources, closedAppIcon) = await self.pickerCatalog(
+                        for: key, includesReopenLast: includesReopenLast, includesIcons: includesIcons, wanted: wanted)
                     guard wanted() else { return }
                     let icons = includesIcons ? Self.pickerIcons(for: sources) : [:]
                     guard wanted(),
                           self.pickerBroker.fill(lookup, sources: sources, iconsByPID: icons,
+                                                 closedAppIcon: includesIcons ? closedAppIcon : nil,
                                                  now: self.pickerNow) != nil else { return }
                     self.pickerChanged()
                 }
@@ -7284,8 +7359,7 @@ extension StreamCoordinator {
                     }
                     let agentApp = Self.pickerAgentApp(source)
                     let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: true, agentApp: agentApp)
-                    let (picked, failure) = await self.resolvePick(source, budget: budget, agentApp: agentApp,
-                                                                   wanted: stillOn, beforeReveal: { deadline in
+                    let beforeReveal: (TimeInterval) async -> Bool = { deadline in
                         guard share.process.bundleIdentifier == ITermAutomation.bundleIdentifier,
                               let element = share.fitElement else { return stillOn() }
                         // Let an existing fit settle. Keep later viewports from borrowing the style
@@ -7305,11 +7379,20 @@ extension StreamCoordinator {
                             return await self.refitOnce(share, element: element, restoreForReveal: true)
                         }
                         return await restore.value && share.iTermFitFrame == nil && stillOn()
-                    })
+                    }
+                    let (picked, failure): (ScopedWindowChoice?, AgentAppReveal.Failure?)
+                    if case .closedApp(let bundlePath) = source.kind {
+                        (picked, failure) = await self.resolveClosedAppPick(
+                            source, bundlePath: bundlePath, key: key, expires: expires,
+                            switchingWindow: true, wanted: stillOn, beforeReveal: beforeReveal)
+                    } else {
+                        (picked, failure) = await self.resolvePick(
+                            source, budget: budget, agentApp: agentApp, wanted: stillOn, beforeReveal: beforeReveal)
+                    }
                     guard let picked, stillOn(),
                           self.pickerBroker.hold(ticket, source: Self.exactSource(picked, app: source.app),
                                                  route: Self.handoffRoute(route), now: self.pickerNow,
-                                                 revealedWindow: budget == nil ? nil : picked.info) else {
+                                                 revealedWindow: (budget != nil || source.isClosedApp) ? picked.info : nil) else {
                         let now = self.pickerNow
                         let reason = now >= expires ? AgentAppReveal.Failure(WindowPickerBroker.timeoutNote, .timeout) : failure
                         if self.pickerBroker.fail(ticket, note: reason?.note, now: now) {
@@ -7378,15 +7461,53 @@ extension StreamCoordinator {
     }
 
     private static func pickerAgentApp(_ source: WindowPickerBroker.Source) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: source.pid),
+        guard !source.isClosedApp,
+              let app = NSRunningApplication(processIdentifier: source.pid),
               source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app)) else { return false }
         if app.activationPolicy == .accessory { return true }
         let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
         return ScopedPopupClick.isAgent(from: bundle?.object(forInfoDictionaryKey: "LSUIElement"))
     }
 
-    private func pickerCatalog(wanted: @MainActor () -> Bool) async -> [WindowPickerBroker.Source] {
-        guard wanted() else { return [] }
+    private static func plistBool(_ value: Any?) -> Bool {
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.boolValue }
+        if let s = value as? String { return s == "1" || s.lowercased() == "true" }
+        return false
+    }
+
+    /// Re-verifies one exact remembered `.app` bundle on disk without enumerating installed apps.
+    private static func verifyClosedAppBundle(bundleID: String, bundlePath: String) -> (url: URL, displayName: String)? {
+        guard let cleanID = WindowPickerState.Choice.validBundleID(bundleID),
+              cleanID != Bundle.main.bundleIdentifier,
+              LastSharedAppStore.isEligibleBundlePath(bundlePath),
+              let url = InstalledApps.launchURL(for: bundlePath, bundleID: cleanID) else { return nil }
+        let plistURL = url.appendingPathComponent("Contents/Info.plist")
+        guard let info = try? NSDictionary(contentsOf: plistURL, error: ()),
+              (info["CFBundleIdentifier"] as? String) == cleanID,
+              !plistBool(info["LSBackgroundOnly"]),
+              !plistBool(info["NSBGOnly"]),
+              let bundle = Bundle(url: url),
+              let executable = bundle.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        var display = FileManager.default.displayName(atPath: url.path)
+        if display.hasSuffix(".app") { display.removeLast(4) }
+        if display.isEmpty {
+            display = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? cleanID
+        }
+        return (url, display)
+    }
+
+    private static func closedAppIconPNG(for url: URL) -> Data? {
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        guard let png = WindowCatalog.png(image, size: WindowPickerIcon.pixels),
+              png.count <= WindowPickerIcon.maxPNGBytes else { return nil }
+        return png
+    }
+
+    private func pickerCatalog(for key: Data, includesReopenLast: Bool, includesIcons: Bool,
+                               wanted: @MainActor () -> Bool) async -> ([WindowPickerBroker.Source], Data?) {
+        guard wanted() else { return ([], nil) }
         let own = WindowCatalog.ownPID
         // Sample the processes before the query; do not attach a result to an app that reused a pid meanwhile.
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> (pid_t, WindowOwnerLaunch)? in
@@ -7395,13 +7516,13 @@ extension StreamCoordinator {
             return (app.processIdentifier, launched)
         }
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: wanted)
-        guard wanted() else { return [] }
+        guard wanted() else { return ([], nil) }
         let byOwner = Dictionary(grouping: (content?.windows ?? []).filter { CatalogWindows.lists(WindowCatalog.plain($0), ownPID: own) }) {
             $0.owningApplication?.processID ?? -1
         }
         var sources: [WindowPickerBroker.Source] = []
         for (pid, launched) in apps {
-            guard wanted() else { return [] }
+            guard wanted() else { return ([], nil) }
             guard let current = NSRunningApplication(processIdentifier: pid),
                   launched.matches(current), (current.activationPolicy == .regular || isScopedOwner(current)) else { continue }
             let name = current.localizedName ?? current.bundleIdentifier ?? "App"
@@ -7431,14 +7552,30 @@ extension StreamCoordinator {
             }
             if launched.matches(current) { sources.append(contentsOf: choices) }
         }
-        return WindowPickerCatalog.arrange(sources)
+        var preferredBundleID: String?
+        var closedAppIcon: Data?
+        if includesReopenLast, !synthetic, let record = verifiedLastSharedApp(for: key) {
+            preferredBundleID = record.bundleID
+            let alreadyListed = sources.contains { $0.bundleID == record.bundleID }
+            let stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: record.bundleID)
+                .filter { !$0.isTerminated }.isEmpty
+            if !alreadyListed && !stillRunning,
+               let verified = Self.verifyClosedAppBundle(bundleID: record.bundleID, bundlePath: record.bundlePath) {
+                sources.append(.init(windowID: 0, pid: 0,
+                                     launched: .launchServices(Date(timeIntervalSince1970: 0)),
+                                     app: verified.displayName, title: "", bundleID: record.bundleID,
+                                     kind: .closedApp(bundlePath: verified.url.path)))
+                if includesIcons { closedAppIcon = Self.closedAppIconPNG(for: verified.url) }
+            }
+        }
+        return (WindowPickerCatalog.arrange(sources, preferredBundleID: preferredBundleID), closedAppIcon)
     }
 
     /// Resolve only the exact running instances that can appear in this paired session's offer.
     private static func pickerIcons(for sources: [WindowPickerBroker.Source]) -> [Int32: Data] {
         var visited: Set<Int32> = []
         var icons: [Int32: Data] = [:]
-        for source in sources.prefix(WindowPickerBroker.maxListed) {
+        for source in sources.prefix(WindowPickerBroker.maxListed) where !source.isClosedApp {
             guard visited.insert(source.pid).inserted,
                   let app = NSRunningApplication(processIdentifier: source.pid),
                   source.launched.matches(app), let image = app.icon,
@@ -7520,9 +7657,173 @@ extension StreamCoordinator {
         switch source.kind {
         case .app: break
         case .window where !switchingWindow && agentApp: break
-        case .window, .minimized: return nil
+        case .window, .minimized, .closedApp: return nil
         }
         return AgentAppReveal.Budget(pickExpires: expires, switchingWindow: switchingWindow)
+    }
+
+    private func openApplicationBounded(at url: URL, configuration: NSWorkspace.OpenConfiguration,
+                                        deadline: TimeInterval,
+                                        wanted: @escaping @MainActor () -> Bool) async -> NSRunningApplication? {
+        final class LaunchBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            private var app: NSRunningApplication?
+            func finish(_ app: NSRunningApplication?) {
+                lock.lock()
+                if !done { self.app = app; done = true }
+                lock.unlock()
+            }
+            var state: (done: Bool, app: NSRunningApplication?) {
+                lock.lock(); defer { lock.unlock() }
+                return (done, app)
+            }
+        }
+        let box = LaunchBox()
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
+            box.finish(app)
+        }
+        while wanted(), lockReading == .unlocked, pickerNow < deadline {
+            let current = box.state
+            if current.done { return current.app }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+
+    /// Re-verifies pairing record, capture access, and exact on-disk bundle before launching a
+    /// paired device's explicitly chosen closed last-shared app, then waits boundedly for an
+    /// eligible on-screen window of that exact launched process. Never falls back to the desktop.
+    private func resolveClosedAppPick(_ source: WindowPickerBroker.Source, bundlePath: String, key: Data,
+                                      expires: TimeInterval, switchingWindow: Bool,
+                                      wanted: @escaping () -> Bool,
+                                      beforeReveal: ((TimeInterval) async -> Bool)? = nil) async
+        -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
+        let launchDeadline = expires - (switchingWindow ? 8.5 : 7.5)
+        guard !synthetic, wanted(), lockReading == .unlocked, !shuttingDown else { return (nil, nil) }
+        guard pickerNow < launchDeadline else { return (nil, .init(WindowPickerBroker.timeoutNote, .timeout)) }
+        guard let record = verifiedLastSharedApp(for: key),
+              record.bundleID == source.bundleID, record.bundlePath == bundlePath else {
+            return (nil, .init("\(source.app) is no longer available to open.", .unavailable))
+        }
+        guard await requalifyCapture(until: launchDeadline) else {
+            guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+            return (nil, .init(captureReadiness.deviceNote ?? CaptureReadiness.denied.deviceNote,
+                               captureGate.verdict == .denied ? .captureDenied : .unavailable))
+        }
+        guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+        guard let verified = Self.verifyClosedAppBundle(bundleID: source.bundleID, bundlePath: bundlePath) else {
+            return (nil, .init("\(source.app) is no longer available on this Mac.", .unavailable))
+        }
+        // If the exact verified bundle already started running while the chooser was open, reveal it directly.
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleID).first(where: {
+            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+        }), let launched = WindowOwnerLaunch(app: running) {
+            let liveSource = WindowPickerBroker.Source(
+                windowID: 0, pid: running.processIdentifier, launched: launched,
+                app: source.app, title: "", bundleID: source.bundleID,
+                kind: .app(hidden: running.isHidden)
+            )
+            let agentApp = Self.pickerAgentApp(liveSource)
+            let budget = Self.genericRevealBudget(liveSource, expires: expires, switchingWindow: switchingWindow,
+                                                  agentApp: agentApp)
+            return await resolvePick(liveSource, budget: budget, agentApp: agentApp, wanted: wanted,
+                                     beforeReveal: beforeReveal)
+        }
+        if let beforeReveal, !(await beforeReveal(launchDeadline)) {
+            guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+            return (nil, .init("AppShare couldn’t restore the shared iTerm2 window. Try again.", .unavailable))
+        }
+        guard wanted(), lockReading == .unlocked, pickerNow < launchDeadline else {
+            return (nil, pickerNow >= launchDeadline ? .init(WindowPickerBroker.timeoutNote, .timeout) : nil)
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.createsNewApplicationInstance = false
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.addsToRecentItems = false
+        configuration.promptsUserIfNeeded = false
+        guard let launchedApp = await openApplicationBounded(at: verified.url, configuration: configuration,
+                                                             deadline: launchDeadline, wanted: wanted) else {
+            guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+            return (nil, .init(pickerNow >= launchDeadline ? WindowPickerBroker.timeoutNote
+                               : "\(source.app) couldn’t be opened on this Mac.",
+                               pickerNow >= launchDeadline ? .timeout : .unavailable))
+        }
+        guard wanted(), lockReading == .unlocked else { return (nil, nil) }
+        guard !launchedApp.isTerminated,
+              launchedApp.bundleIdentifier == source.bundleID,
+              launchedApp.bundleURL?.resolvingSymlinksInPath() == verified.url,
+              let launched = WindowOwnerLaunch(app: launchedApp) else {
+            return (nil, .init("\(source.app) couldn’t be verified after opening.", .unavailable))
+        }
+        let pid = launchedApp.processIdentifier
+        let first = AgentAppReveal.firstStep(bundleID: source.bundleID)
+        func sameLaunchedInstance() -> Bool {
+            guard !launchedApp.isTerminated, let current = NSRunningApplication(processIdentifier: pid) else { return false }
+            return launched.matches(current) && current.bundleIdentifier == source.bundleID
+        }
+        func current() -> Bool { wanted() && lockReading == .unlocked && sameLaunchedInstance() }
+        let noWindowNote = AgentAppReveal.Failure("\(source.app) opened, but has no window that can be shared.", .unavailable)
+        let closedEarly = AgentAppReveal.Failure("\(source.app) closed before opening a window.", .gone)
+        let waitBegan = pickerNow
+        var nudgedWindowless = false
+        var finderWindowIDs: Set<CGWindowID>?
+        while current(), pickerNow < launchDeadline {
+            let remaining = launchDeadline - pickerNow
+            guard remaining >= AgentAppReveal.Budget.pollInterval else { break }
+            let (content, failure) = await lookupPickerContent(timeout: min(remaining, CaptureAccessGate.probeTimeout),
+                                                               wanted: current)
+            guard current() else { return (nil, sameLaunchedInstance() ? nil : closedEarly) }
+            if let content {
+                let mine = content.windows.filter {
+                    $0.owningApplication?.processID == pid && ($0.owningApplication?.bundleIdentifier ?? "") == source.bundleID
+                }
+                let visibleIDs = AgentAppReveal.visibleIDs(in: mine.map {
+                    ($0.windowID, WindowCatalog.plain($0), $0.isOnScreen)
+                }, ownPID: WindowCatalog.ownPID)
+                let newIDs = AgentAppReveal.newlyVisibleIDs(visibleIDs, after: finderWindowIDs)
+                let eligible = launchedApp.isHidden ? [] : mine.filter { newIDs.contains($0.windowID) }
+                let candidates: [SCWindow]
+                if first == .finder {
+                    candidates = eligible.filter {
+                        guard let title = $0.title else { return false }
+                        return ScopedReveal.isStandardFinderWindow(windowID: $0.windowID, pid: pid,
+                                                                   title: title, frame: $0.frame)
+                    }
+                } else {
+                    candidates = eligible
+                }
+                let main = candidates.count > 1 ? ScopedReveal.mainWindowTitle(pid: pid) : nil
+                if let chosenID = AgentAppReveal.chooseWindow(in: candidates.map { ($0.windowID, $0.title ?? "") },
+                                                              original: nil, afterReveal: finderWindowIDs != nil,
+                                                              preferredMainTitle: main),
+                   let window = candidates.first(where: { $0.windowID == chosenID }), current() {
+                    return (ScopedWindowChoice(info: WindowCatalog.info(window), owner: launchedApp, launched: launched), nil)
+                }
+                if !nudgedWindowless, pickerNow - waitBegan >= 2.0,
+                   first == .finder || first == .textEdit,
+                   ScopedReveal.hasAXWindows(pid: pid) == false {
+                    nudgedWindowless = true
+                    launchedApp.activate()
+                    if first == .finder {
+                        finderWindowIDs = ScopedReveal.newFinderWindow(launchedApp, launched: launched, allowed: {
+                            current() && captureAllowed() && self.pickerNow < launchDeadline
+                        })
+                    } else if first == .textEdit {
+                        _ = ScopedReveal.newBlankTextEditDocument(launchedApp, launched: launched, allowed: {
+                            current() && self.pickerNow < launchDeadline
+                        })
+                    }
+                }
+            } else if let failure, !captureAllowed() {
+                return (nil, failure)
+            }
+            if launchDeadline - pickerNow < AgentAppReveal.Budget.pollInterval { break }
+            try? await Task.sleep(for: .milliseconds(Int((AgentAppReveal.Budget.pollInterval * 1000).rounded())))
+        }
+        guard current() else { return (nil, sameLaunchedInstance() ? nil : closedEarly) }
+        return (nil, pickerNow >= expires ? .init(WindowPickerBroker.timeoutNote, .timeout) : noWindowNote)
     }
 
     /// Resolve an explicit pick against the same process, bundle and launch. For a first pick
@@ -7593,6 +7894,8 @@ extension StreamCoordinator {
             return (nil, unavailable)
         }
         switch source.kind {
+        case .closedApp:
+            return (nil, unavailable)
         case .minimized:
             let preparation = await prepareReveal()
             guard preparation.ready else { return (nil, preparation.failure) }
@@ -7763,6 +8066,9 @@ extension StreamCoordinator {
                     picked = nil
                     failure = .init("\(source.app) is no longer open.", .gone)
                 }
+            } else if case .closedApp(let bundlePath) = source.kind {
+                (picked, failure) = await resolveClosedAppPick(source, bundlePath: bundlePath, key: ticket.key,
+                                                               expires: expires, switchingWindow: false, wanted: wanted)
             } else {
                 (picked, failure) = await resolvePick(source, budget: budget, agentApp: agentApp, wanted: wanted)
             }

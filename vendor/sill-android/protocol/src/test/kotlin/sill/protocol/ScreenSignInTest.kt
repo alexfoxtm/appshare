@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -580,6 +581,59 @@ class ScreenSignInTest {
         } finally {
             session.close()
         }
+    }
+
+    @Test fun postAuthUnlockReturnsToFreshChooseAppOfferWithClosedLastSharedRow() {
+        val macId = "mac-1"
+        val offerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val choiceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val appId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val lockedList = locked(token, interactive = true, handoff = true)
+        val choice = WindowChoice()
+        val link = interactiveLink(handoff = true)
+
+        // While locked, no chooser is offered and no request can be sent.
+        choice.observe(lockedList, 1_000, true, macId)
+        assertFalse(choice.offered)
+        assertNull(choice.request(1_000))
+        assertFalse(WindowPicker.canSend(lockedList))
+
+        // Verified unlock hands off Apple Screen Sharing and publishes an unlocked Choose App offer.
+        val handoffFrame = ScreenSignIn.encode(ScreenSignIn.HANDOFF, token)!!
+        val retained = link.onWire(handoffFrame, 1_500)
+        assertTrue(retained.hidePage)
+        assertFalse(link.portalOpen)
+        val unlockedAvailable = WindowList.parse(
+            """{"macName":"Mac","windows":[],"active":{"none":{}},"scopedWindow":true,"launchID":"launch-1","windowPicker":{"version":1,"state":"available","icons":1,"reopenLast":1}}""".toByteArray(),
+        )!!
+        assertTrue(link.onList(unlockedAvailable, true, true, 1_600).writes.isEmpty())
+        choice.observe(unlockedAvailable, 1_600, true, macId)
+        assertTrue(choice.offered)
+        assertTrue(choice.supportsReopenLast)
+
+        // Explicit user tap on Choose App requests a fresh offer opting into reopenLast.
+        val req = assertNotNull(choice.request(1_700))
+        assertEquals(true, Json.parseObject(req)?.bool("reopenLast"))
+        val readyClosed = WindowList.parse(
+            """{"macName":"Mac","windows":[],"active":{"none":{}},"scopedWindow":true,"launchID":"launch-1","windowPicker":{"version":1,"state":"ready","offer":"$offerId","page":0,"pageCount":1,"icons":1,"reopenLast":1,"choices":[{"id":"$choiceId","app":"Claude","title":"","kind":"reopen","appID":"$appId","detail":"Closed · Open & share","bundleID":"com.anthropic.claudefordesktop"}]}}""".toByteArray(),
+        )!!
+        choice.observe(readyClosed, 1_800, true, macId)
+        val groups = WindowPicker.groups(choice.choices(1_800))
+        val suggested = assertNotNull(RecentSharedApp.suggested(groups, null, page = 0, supportsReopenLast = true))
+        assertEquals("Claude", suggested.name)
+        assertEquals(WindowPicker.REOPEN_DETAIL, WindowPicker.rowDetail(suggested))
+
+        // Explicit user tap chooses the opaque choice id; relock before grant cancels cleanly.
+        val chooseBody = assertNotNull(choice.choose(choiceId, 1_900))
+        assertEquals("choose", WindowPicker.readCommand(chooseBody))
+        assertTrue(choice.opening)
+        val granted = WindowList.parse(
+            """{"macName":"Mac","windows":[{"id":77,"title":"Chat","appName":"Claude","bundleID":"com.anthropic.claudefordesktop","width":900,"height":700}],"active":{"window":{"_0":77}},"scopedWindow":true,"launchID":"launch-1","windowPicker":{"version":1,"state":"available","icons":1,"reopenLast":1}}""".toByteArray(),
+        )!!
+        assertTrue(choice.observe(granted, 2_500, true, macId))
+        assertEquals(WindowChoice.Arrival.CONFIRMED, choice.noteStream(granted, macId, 2_500))
+        assertEquals("com.anthropic.claudefordesktop", RecentSharedApp.confirmed(granted, paired = true))
+        assertTrue(link.busy)
     }
 
     private fun openLink(): ScreenSignInLink {
