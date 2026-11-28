@@ -105,7 +105,7 @@ final class ScopedAXActions {
     }
 
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
-               allowsAction: @escaping () -> Bool) {
+               onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -203,6 +203,8 @@ final class ScopedAXActions {
             }
         }
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement]) {
+            guard allowsAction() else { return }
+            onAccepted()
             var control = access.popupControl(target, along: chain)
             if press, control.inWebTree, !ScopedPopupClick.prefersPointer(control) {
                 control.inOpenPopup = evaluateOpenPopup(using: access)
@@ -263,6 +265,8 @@ final class ScopedAXActions {
                     return
                 }
                 if isEditor {
+                    guard allowsAction() else { return }
+                    onAccepted()
                     fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
                     return
                 }
@@ -280,6 +284,8 @@ final class ScopedAXActions {
            let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
                                                 allowEditor: selectsField, allowPointerRole: press) {
             if selectsField, ScopedAXAccess.textEditor(fallback, prepare: access.prepare) == true {
+                guard allowsAction() else { return }
+                onAccepted()
                 fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
                 return
             }
@@ -293,7 +299,8 @@ final class ScopedAXActions {
             guard let bar = access.element(candidate, kAXVerticalScrollBarAttribute) else { continue }
             // A referenced scrollbar need not be on the hit path. Prove that it belongs to
             // the same branch by checking its path to this already validated ancestor.
-            guard access.path(from: bar, through: candidate, pid: pid) != nil else { return }
+            guard access.path(from: bar, through: candidate, pid: pid) != nil, allowsAction() else { return }
+            onAccepted()
             access.scroll(bar, by: scroll, allowsAction: allowsAction)
             return
         }
@@ -391,7 +398,7 @@ final class ScopedAXActions {
 
     static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
                                   continuousScroll: Bool = false, pointerWatch: PointerWatch,
-                                  allowsAction: @escaping () -> Bool) {
+                                  onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
         let frame = share.frame
         guard frame.width.isFinite, frame.height.isFinite, frame.width >= 1, frame.height >= 1 else { return }
         let x: Double, y: Double
@@ -501,6 +508,7 @@ final class ScopedAXActions {
                     } == true
             })
         })
+        if posted { onAccepted() }
         if posted, let editor {
             if let field {
                 editor.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
@@ -635,7 +643,8 @@ final class ScopedAXActions {
     /// One continuous delta: the content under the stroke's anchor moves `dx`, `dy` of the frame, natural sign, through
     /// the nearest scroll area on the anchor's path to the shared window, per axis. Nothing outside that window moves,
     /// and no event is posted.
-    func scrollContinuously(x: Double, y: Double, dx: Double, dy: Double, allowsAction: @escaping () -> Bool) {
+    func scrollContinuously(x: Double, y: Double, dx: Double, dy: Double,
+                            onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
         guard ScopedScroll.accepts(dx: dx, dy: dy), x.isFinite, y.isFinite,
               (0..<1).contains(x), (0..<1).contains(y), frame.width > 0, frame.height > 0, allowsAction() else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -661,7 +670,9 @@ final class ScopedAXActions {
             }
             verifiedAt = now
         }
-        guard var current = stroke else { return }
+        guard var current = stroke, allowsAction() else { return }
+        let hasScrollTarget = (dx != 0 && horizontalTarget != nil) || (dy != 0 && verticalTarget != nil)
+        if hasScrollTarget { onAccepted() }
         current.last = now
         if dy != 0, let target = verticalTarget {
             move(target, axis: &current.vertical, fraction: dy, extent: frame.height, vertical: true,
@@ -677,7 +688,8 @@ final class ScopedAXActions {
             wheel.noteSkip(reason, now: now) { print($0) }
         }
         guard postWheelEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
-                                                              native: wheel.blocksWheel) else { return }
+                                                              native: wheel.blocksWheel), allowsAction() else { return }
+        if !hasScrollTarget { onAccepted() }
         let anchor = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
         wheelAllows = allowsAction
         wheel.horizontal(points: dx * frame.width, anchor: anchor, windowID: windowID, io: makeWheelIO())

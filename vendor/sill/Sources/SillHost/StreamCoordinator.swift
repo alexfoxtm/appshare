@@ -7236,22 +7236,24 @@ extension StreamCoordinator {
         switch message.kind {
         case .input:
             guard let event else { return }
+            let boostAdaptive = { self.capture.boostAdaptive(scope: share.publication.generation) }
             switch event {
             case .key, .text, .terminalShortcut:
                 if let terminal = share.terminal {
-                    if terminal.apply(event, keyExtras: keyExtras) { capture.boostAdaptive(scope: share.publication.generation) }
+                    if terminal.apply(event, keyExtras: keyExtras) { boostAdaptive() }
                 } else if scopedFocusRecipient(share, id: id), share.focusedKeyboard?.apply(event, payload: message.payload) == true {
-                    capture.boostAdaptive(scope: share.publication.generation)
+                    boostAdaptive()
                 }
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }
-                capture.boostAdaptive(scope: share.publication.generation)
                 if share.usesPanelPointer {
                     ScopedAXActions.applyPanelPointer(event, share: share, continuousScroll: true,
-                                                      pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
+                                                      pointerWatch: pointer, onAccepted: boostAdaptive,
+                                                      allowsAction: scopedActionAllowed(share))
                 } else {
-                    share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, allowsAction: scopedActionAllowed(share))
+                    share.actions?.scrollContinuously(x: x, y: y, dx: dx, dy: dy, onAccepted: boostAdaptive,
+                                                      allowsAction: scopedActionAllowed(share))
                 }
             case .scrollGesture(let phase, _, _):
                 if phase == .began || phase == .momentumEnded { share.panelScrollStroke = nil }
@@ -7276,13 +7278,13 @@ extension StreamCoordinator {
                         }
                     }
                 }
-                capture.boostAdaptive(scope: share.publication.generation)
                 if share.usesPanelPointer {
                     recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
-                                                      pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
+                                                      pointerWatch: pointer, onAccepted: boostAdaptive,
+                                                      allowsAction: scopedActionAllowed(share))
                 } else {
-                    share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
+                    share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick, onAccepted: boostAdaptive,
                                          allowsAction: scopedActionAllowed(share))
                 }
                 if case .pointer(.leftUp, let x, let y) = event,

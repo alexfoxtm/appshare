@@ -142,7 +142,7 @@ final class ScopedFocusedKeyboard {
     func apply(_ event: InputEvent, payload: Data) -> Bool {
         guard let hint, hint.matchesInput(payload), let sharedWindow = target()?.0 else { return false }
 
-        return ScopedKeyboardDelivery.post(event, to: pid, layoutOnly: hint.state != .text) {
+        let result = ScopedKeyboardDelivery.post(event, to: pid, layoutOnly: hint.state != .text) {
             let access = ScopedAXAccess()
             guard target()?.0 == sharedWindow, let context = readContext(window: sharedWindow, access: access) else {
                 refresh()
@@ -161,5 +161,6 @@ final class ScopedFocusedKeyboard {
                 owner: secureInput ? secureInputOwner() : nil, app: pid, focused: context.focusedPID,
                 eligibleOwner: ScopedKeyboardDelivery.eligibleOwner) && frontmost
         }
+        return result.posted > 0
     }
 }
