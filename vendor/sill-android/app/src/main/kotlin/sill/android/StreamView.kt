@@ -1867,6 +1867,8 @@ class StreamView(
     }
 
     var onUpdateFromMac: () -> Unit = {}
+    var onCloseWindow: (WindowList, Long) -> Unit = { _, _ -> }
+    var onQuitApp: (WindowList, Long) -> Unit = { _, _ -> }
 
     private fun showAppControls() {
         val popup = PopupMenu(context, sessionButton, Gravity.END)
@@ -1883,6 +1885,7 @@ class StreamView(
             if (windowPickerOffered && !switching && !inlineListShowing()) add("windowPicker")
         }
         val list = hostList
+        val renderedStamp = fieldStamp
         val windows = WindowPicker.scopedWindows(list)
         if (!switching && pendingScopedSwitch == null && list != null && windows.size > 1) {
             val submenu = popup.menu.addSubMenu("Switch Window")
@@ -1906,6 +1909,16 @@ class StreamView(
                 "showTrackpad", "hideTrackpad" -> item(slot.label, ViewerGlyph.TRACKPAD, ::toggleTrackpad)
                 "settings" -> item(slot.label, ViewerGlyph.SETTINGS, ::showSettings)
                 "disconnect" -> item(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
+            }
+        }
+        if (!switching && !opening && pendingScopedSwitch == null && list != null &&
+            list.scopedWindow == true && list.active is Source.Window &&
+            list.locked != true && list.offConsole != true && list.scopedWindowSwitch != null) {
+            item("Close Window", ViewerGlyph.CLOSE) {
+                if (fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
+            }
+            item("Quit App…", ViewerGlyph.CLOSE) {
+                if (fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
             }
         }
         item("Update from your Mac", ViewerGlyph.SETTINGS, onUpdateFromMac)

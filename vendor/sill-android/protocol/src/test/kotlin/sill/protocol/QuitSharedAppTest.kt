@@ -12,6 +12,44 @@ class QuitSharedAppTest {
     private val scope = "c3333333-3333-4333-8333-333333333333"
     private val otherScope = "d4444444-4444-4444-8444-444444444444"
 
+    @Test fun directWindowFetchUsesFreshRowsBeforeAControlPress() {
+        val model = MacMenuModel()
+        model.subscribe()
+        val top = assertIs<MenuUpdate.Top>(model.receive(topLevel()))
+        val heading = top.rows.first { it.title == QuitSharedApp.WINDOW_MENU }
+        val fetch = model.open(heading, quitSharedApp = true)!!
+        val answer = Json.bytes(mapOf(
+            "version" to 4, "answering" to fetch["token"], "menu" to heading.id,
+            "items" to listOf(
+                mapOf("id" to "1000.1", "title" to "Close Shared Window"),
+                mapOf("id" to "1000.2", "title" to "Quit Shared App…", "action" to "quitSharedApp"),
+            ),
+        ))
+        val items = assertIs<MenuUpdate.Items>(model.receive(answer))
+        val close = items.rows.first { it.title == "Close Shared Window" }
+        assertIs<MenuPress.Send>(model.choose(close))
+        assertTrue(QuitSharedApp.isQuit(items.rows.last()))
+    }
+
+    @Test fun cancellingAnOldDirectFetchPreservesANewerMenuAndDropsLateAnswers() {
+        val model = MacMenuModel()
+        model.subscribe()
+        val top = assertIs<MenuUpdate.Top>(model.receive(topLevel()))
+        val heading = top.rows.first { it.title == QuitSharedApp.WINDOW_MENU }
+        val old = model.open(heading)!!
+        val newer = model.open(heading, quitSharedApp = true)!!
+        model.cancelOpen(old["token"] as Int)
+        fun answer(token: Any?) = Json.bytes(mapOf(
+            "version" to 4, "answering" to token, "menu" to heading.id,
+            "items" to listOf(mapOf("id" to "1000.1", "title" to "Close Shared Window")),
+        ))
+        assertIs<MenuUpdate.Ignored>(model.receive(answer(old["token"])))
+        assertIs<MenuUpdate.Items>(model.receive(answer(newer["token"])))
+        val cancelled = model.open(heading)!!
+        model.cancelOpen(cancelled["token"] as Int)
+        assertIs<MenuUpdate.Ignored>(model.receive(answer(cancelled["token"])))
+    }
+
     @Test fun freshSharedWindowFetchOptsInOnlyWhileControlIsLive() {
         val model = MacMenuModel()
         assertEquals(mapOf("token" to 1), model.subscribe())

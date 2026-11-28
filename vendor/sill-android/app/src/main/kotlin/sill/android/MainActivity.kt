@@ -154,6 +154,17 @@ class MainActivity : Activity() {
     private val clipboard = ClipboardClient()
     private val menus = MacMenuModel()
     private var menuDialog: AlertDialog? = null
+    private class DirectWindowAction(
+        val owner: Session,
+        val live: QuitSharedApp.Live,
+        val foregroundEpoch: Int,
+        val token: Int,
+        val menuID: String,
+        val quit: Boolean,
+    ) {
+        var timeout: Runnable? = null
+    }
+    @Volatile private var directWindowAction: DirectWindowAction? = null
     private var quitDialog: AlertDialog? = null
     private var quitCapture: QuitSharedApp.Capture? = null
     private var quitRow: MenuRow? = null
@@ -2357,6 +2368,7 @@ class MainActivity : Activity() {
                     streamView?.setRemoteMenusAvailable(false)
                 }
                 if (list.scopedWindowSwitchFailed) dismissQuitConfirm() else retireQuitIfStale()
+                directWindowAction?.let { if (!windowActionIsCurrent(it)) cancelWindowAction() }
                 reconnectAttempt = 0
                 onList(list)
                 if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")
@@ -2744,6 +2756,8 @@ class MainActivity : Activity() {
             iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
         )
         sv.onUpdateFromMac = galaxyUpdate::check
+        sv.onCloseWindow = { list, stamp -> requestWindowAction(list, stamp, quit = false) }
+        sv.onQuitApp = { list, stamp -> requestWindowAction(list, stamp, quit = true) }
         sv.onSwitchWindow = { expected, id ->
             val bound = session
             inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
@@ -3836,6 +3850,7 @@ class MainActivity : Activity() {
     }
 
     private fun openMenus() {
+        cancelWindowAction()
         if (menus.rows.isEmpty()) {
             tell(menus.note ?: "The Mac hasn't sent this app's menus.")
             return
@@ -3844,6 +3859,7 @@ class MainActivity : Activity() {
     }
 
     private fun presentMenu(update: MenuUpdate) {
+        if (receiveWindowAction(update)) return
         if (update is MenuUpdate.Items || update is MenuUpdate.Message) dismissQuitConfirm()
         else retireQuitIfStale()
         when (update) {
@@ -3910,6 +3926,7 @@ class MainActivity : Activity() {
                         return@setOnClickListener
                     }
                     dismissQuitConfirm()
+                    cancelWindowAction()
                     if (row.submenu) {
                         val live = liveQuit()
                         val opted = QuitSharedApp.optIn(row, live) &&
@@ -3935,6 +3952,114 @@ class MainActivity : Activity() {
                 openMenus()
             }
         }
+    }
+
+    private fun requestWindowAction(renderedList: WindowList, renderedStamp: Long, quit: Boolean) {
+        cancelWindowAction()
+        dismissQuitConfirm()
+        val bound = session
+        val live = liveQuit()
+        val heading = menus.rows.firstOrNull { it.id == "1000" && QuitSharedApp.isWindowMenu(it) }
+        if (bound == null || listedSession !== bound || fieldStamp != renderedStamp ||
+            live.scope != renderedList.scopedWindowSwitch || live.launchID != renderedList.launchID ||
+            live.windowId != (renderedList.active as? Source.Window)?.id ||
+            heading == null || !QuitSharedApp.optIn(heading, live)) {
+            tell("The Mac isn’t offering controls for this shared window. Open Menus to check for a dialog.")
+            return
+        }
+        val menuID = heading.id ?: return
+        val fetch = menus.open(heading, quitSharedApp = quit)
+        val token = fetch?.get("token") as? Int
+        if (fetch == null || token == null) {
+            tell(menus.note ?: MacMenus.CHANGED)
+            return
+        }
+        val request = DirectWindowAction(bound, live, quitForegroundEpoch, token, menuID, quit)
+        directWindowAction = request
+        val expiry = Runnable {
+            if (directWindowAction !== request) return@Runnable
+            cancelWindowAction()
+            if (inForeground && !isFinishing && !isDestroyed) {
+                tell("The Mac didn’t return this window’s controls. Try again.")
+            }
+        }
+        request.timeout = expiry
+        main.postDelayed(expiry, 8_000L)
+        val payload = Json.bytes(WindowPicker.scopedPayload(fetch, live.scope))
+        bound.send(Kind.FETCH_MENU, payload) {
+            directWindowAction === request && windowActionWireCurrent(request)
+        }
+    }
+
+    private fun windowActionIsCurrent(request: DirectWindowAction): Boolean {
+        val live = liveQuit()
+        return directWindowAction === request && request.foregroundEpoch == quitForegroundEpoch &&
+            request.owner === session && !request.owner.isEnded &&
+            live.session === request.live.session && live.scope == request.live.scope &&
+            live.launchID == request.live.launchID && live.windowId == request.live.windowId &&
+            live.app == request.live.app && live.menuApp == request.live.menuApp &&
+            live.menuVersion == request.live.menuVersion && !live.stale && live.foreground &&
+            live.authorized && !live.locked && live.paired && !live.ended
+    }
+
+    private fun windowActionWireCurrent(request: DirectWindowAction): Boolean {
+        val list = request.owner.windowList ?: return false
+        val windowID = request.live.windowId ?: return false
+        return request.foregroundEpoch == quitForegroundEpoch && session === request.owner &&
+            !request.owner.isEnded && request.owner.target.pin != null && !request.owner.target.plain &&
+            QuitSharedApp.authorized(list, paired = true) &&
+            list.scopedWindowSwitch == request.live.scope && list.launchID == request.live.launchID &&
+            list.active == Source.Window(windowID)
+    }
+
+    private fun receiveWindowAction(update: MenuUpdate): Boolean {
+        val request = directWindowAction ?: return false
+        if (update is MenuUpdate.Ignored || update is MenuUpdate.Pressed) return false
+        if (!windowActionIsCurrent(request)) {
+            cancelWindowAction()
+            return update is MenuUpdate.Items || update is MenuUpdate.Message
+        }
+        if (update is MenuUpdate.Top) return false
+        if (update is MenuUpdate.Message) {
+            cancelWindowAction()
+            tell(update.text)
+            return true
+        }
+        if (update !is MenuUpdate.Items) return false
+        val row = update.rows.firstOrNull {
+            if (request.quit) QuitSharedApp.isQuit(it)
+            else it.title == "Close Shared Window" && it.action == null &&
+                !it.separator && !it.submenu && it.enabled && it.id != null
+        }
+        val current = update.id == request.menuID && !update.stale &&
+            row?.version == request.live.menuVersion &&
+            windowActionIsCurrent(request)
+        cancelWindowAction()
+        if (!current || row == null) {
+            tell(update.note ?: "The Mac isn’t offering this action for the shared window.")
+            return true
+        }
+        if (request.quit) {
+            confirmQuit(row, request.owner, request.live.scope)
+        } else {
+            when (val press = menus.choose(row)) {
+                is MenuPress.Refused -> tell(press.note)
+                is MenuPress.Send -> {
+                    val payload = Json.bytes(WindowPicker.scopedPayload(press.body, request.live.scope))
+                    request.owner.send(Kind.PRESS_MENU_ITEM, payload) {
+                        windowActionWireCurrent(request)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun cancelWindowAction() {
+        val request = directWindowAction ?: return
+        directWindowAction = null
+        request.timeout?.let { main.removeCallbacks(it) }
+        menus.cancelOpen(request.token)
     }
 
     private fun confirmQuit(row: MenuRow, renderedSession: Session?, renderedScope: String?) {
@@ -4036,6 +4161,7 @@ class MainActivity : Activity() {
     }
 
     private fun dismissQuitConfirm() {
+        cancelWindowAction()
         quitRequest++
         quitCapture = null
         quitRow = null

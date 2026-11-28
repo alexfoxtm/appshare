@@ -167,6 +167,11 @@ class MacMenuModel {
         return MacMenus.fetch(v, id, row.title, token, quitSharedApp = opted)
     }
 
+    /** Retire only this fetch so its late reply cannot open or operate a newer menu. */
+    fun cancelOpen(token: Int) {
+        if (waitingToken == token) clearWait()
+    }
+
     fun choose(row: MenuRow): MenuPress {
         if (row.separator || row.submenu) return MenuPress.Refused(MacMenus.NO_ITEMS)
         val id = row.id
