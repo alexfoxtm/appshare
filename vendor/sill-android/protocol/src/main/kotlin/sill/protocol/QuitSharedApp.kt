@@ -86,7 +86,7 @@ object QuitSharedApp {
     /** The queued kind 25 is dropped when the share it was checked against is no longer that share. */
     fun wireStill(captured: Capture, list: WindowList?, paired: Boolean): Boolean {
         if (!paired || list == null || list.scopedWindow != true || list.locked == true || list.offConsole == true) return false
-        if (list.scopedWindowSwitchFailed || list.scopedWindowSwitch != captured.scope || list.launchID != captured.launchID) return false
+        if (list.scopedWindowSwitch != captured.scope || list.launchID != captured.launchID) return false
         val window = list.active as? Source.Window ?: return false
         return window.id == captured.windowId && appKey(list) == captured.app
     }
@@ -98,11 +98,11 @@ object QuitSharedApp {
 
     /**
      * This paired list is the live scoped window this viewer may control.
-     * A lock, the Desktop, a failed switch, or a missing scope is not.
+     * A lock, the Desktop, or a missing scope is not. A switch failure can retain the same grant.
      */
     fun authorized(list: WindowList?, paired: Boolean): Boolean {
         if (!paired || list == null || list.scopedWindow != true || list.locked == true || list.offConsole == true) return false
-        if (list.scopedWindowSwitchFailed || list.launchID.isNullOrEmpty()) return false
+        if (list.launchID.isNullOrEmpty()) return false
         val scope = list.scopedWindowSwitch ?: return false
         if (!ScopedField.validToken(scope) || list.active !is Source.Window) return false
         return !appKey(list).isNullOrEmpty()

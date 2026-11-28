@@ -2341,7 +2341,7 @@ class MainActivity : Activity() {
                     menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
-                retireQuitIfStale()
+                if (list.scopedWindowSwitchFailed) dismissQuitConfirm() else retireQuitIfStale()
                 reconnectAttempt = 0
                 onList(list)
                 if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")

@@ -93,6 +93,9 @@ class QuitSharedAppTest {
         assertEquals(4, captured.row.version)
         assertTrue(QuitSharedApp.stillCurrent(captured, live, quit))
         assertTrue(QuitSharedApp.wireStill(captured, list, paired = true))
+        val stillShared = list.copy(scopedWindowSwitchFailed = true)
+        assertTrue(QuitSharedApp.authorized(stillShared, paired = true))
+        assertTrue(QuitSharedApp.wireStill(captured, stillShared, paired = true))
         val message = QuitSharedApp.confirmMessage(captured.menuApp)
         assertTrue(message.contains("closes all windows of Notes"))
         assertTrue(message.contains("macOS may ask to save"))
@@ -123,7 +126,6 @@ class QuitSharedAppTest {
         assertFalse(QuitSharedApp.wireStill(captured, locked, paired = true))
         assertFalse(QuitSharedApp.wireStill(captured, share().copy(active = Source.Window(9)), paired = true))
         assertFalse(QuitSharedApp.wireStill(captured, list, paired = false))
-        assertFalse(QuitSharedApp.wireStill(captured, share().copy(scopedWindowSwitchFailed = true), paired = true))
         assertFalse(QuitSharedApp.authorized(share().copy(active = Source.Desktop), paired = true))
         assertFalse(QuitSharedApp.authorized(share(), paired = false))
     }
