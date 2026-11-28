@@ -47,7 +47,10 @@
     "window":             "A host-scoped window is showing (the grant's window list has an active window)",
     "menus":              "The Mac sent the window's app menus",
     "composer":           "The grant allows text: a scoped field target or terminal input",
-    "trackpadShown":      "The trackpad overlay is showing"
+    "trackpadShown":      "The trackpad overlay is showing",
+    "windowSwitch":      "The active share can switch to a sibling window",
+    "windowActions":     "The connected viewer can close the shared window or quit its app",
+    "macUpdate":         "The viewer offers its update action from the Mac"
   },
   "surfaces": {
     "chooser": {
@@ -108,14 +111,18 @@
       "capture": "Session controls open. Only the menu's items are compared; header elements behind it are ignored.",
       "host": "None. Stop Sharing on the Mac ends the same session that Disconnect ends here.",
       "slots": [
-        { "id": "chooseWindow", "role": "menuItem",    "label": "Choose App", "when": ["windowPicker"] },
-        { "id": "fitWindow",    "role": "menuItem",    "label": "Fit Window", "when": ["window"] },
-        { "id": "zoomIn",       "role": "menuItem",    "label": "Zoom In", "when": ["window"] },
-        { "id": "zoomOut",      "role": "menuItem",    "label": "Zoom Out", "when": ["window"] },
-        { "id": "showTrackpad", "role": "menuItem",    "label": "Show Trackpad", "when": ["window", "!trackpadShown"] },
-        { "id": "hideTrackpad", "role": "menuItem",    "label": "Hide Trackpad", "when": ["window", "trackpadShown"] },
-        { "id": "settings",     "role": "menuItem",    "label": "Settings" },
-        { "id": "disconnect",   "role": "destructive", "label": "Disconnect" }
+        { "id": "chooseWindow", "role": "menuItem",    "label": "Choose App",           "group": 1, "when": ["windowPicker"] },
+        { "id": "switchWindow", "role": "menuItem",    "label": "Switch Window",       "group": 1, "when": ["windowSwitch"] },
+        { "id": "fitWindow",    "role": "menuItem",    "label": "Fit Window",          "group": 2, "when": ["window"] },
+        { "id": "zoomIn",       "role": "menuItem",    "label": "Zoom In",             "group": 2, "when": ["window"] },
+        { "id": "zoomOut",      "role": "menuItem",    "label": "Zoom Out",            "group": 2, "when": ["window"] },
+        { "id": "showTrackpad", "role": "menuItem",    "label": "Show Trackpad",       "group": 2, "when": ["window", "!trackpadShown"] },
+        { "id": "hideTrackpad", "role": "menuItem",    "label": "Hide Trackpad",       "group": 2, "when": ["window", "trackpadShown"] },
+        { "id": "settings",     "role": "menuItem",    "label": "Settings",            "group": 3 },
+        { "id": "update",       "role": "menuItem",    "label": "Update from your Mac", "group": 3, "when": ["macUpdate"] },
+        { "id": "closeWindow",  "role": "menuItem",    "label": "Close Window",        "group": 4, "when": ["windowActions"] },
+        { "id": "quitApp",      "role": "destructive", "label": "Quit App…",           "group": 4, "when": ["windowActions"] },
+        { "id": "disconnect",   "role": "destructive", "label": "Disconnect",          "group": 5 }
       ]
     }
   },

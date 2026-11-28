@@ -73,12 +73,13 @@ enabled. AppShare may close during installation.
 
 On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal on paired devices**.
 Open the Mac or share an app from a paired iPad, iPhone Duo, or Galaxy, then tap **Terminal** in the viewer toolbar.
-The shell runs as your Mac user and the shared app stays visible. Terminal supports colored output,
-scrollback, interactive programs, and live sizing. With Terminal open, the keyboard goes to the shell.
+The shell runs as your Mac user and opens in a full-screen workspace. Terminal supports colored
+output, scrollback, interactive programs, and live sizing. With Terminal open, the keyboard goes to the shell.
 Swipe the key row above the keyboard for shell symbols, Ctrl‑C, Shift‑Tab, navigation, and F1–F12.
 On iPad and iPhone Duo, touch and hold the Terminal keyboard button to switch key layouts. In iPhone Duo’s book pose, AppShare uses Extended Keys to keep the row clear of the hinge.
 
-Close the pane to end its session. From the Mac menu, use **End Terminal Sessions** to stop them all.
+**Close** ends the shell and returns to the shared app or app picker. From the Mac menu, use
+**End Terminal Sessions** to stop them all.
 Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends
 the affected sessions.
 

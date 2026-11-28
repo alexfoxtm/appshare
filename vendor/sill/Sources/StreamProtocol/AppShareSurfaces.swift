@@ -12,60 +12,65 @@ public enum AppShareSurfaces {
         public let label: String
         public let when: [String]
         public let repeats: Bool
+        public let group: Int
         public var isPrimary: Bool { role == .primary }
     }
 
     /// Discovery: Your Macs
     public static let chooser: [Slot] = [
-        Slot(id: "title", role: .heading, label: "Your Macs", when: [], repeats: false),
-        Slot(id: "styleToggle", role: .toggle, label: "Show as tiles", when: ["macs"], repeats: false),
-        Slot(id: "status", role: .text, label: "{status}", when: ["statusLine"], repeats: false),
-        Slot(id: "localNetworkAvailable", role: .text, label: "Local Network available", when: ["localNetworkAvailable"], repeats: false),
-        Slot(id: "localNetworkDenied", role: .text, label: "To find your Mac, allow Local Network for AppShare in Settings.", when: ["localNetworkDenied"], repeats: false),
-        Slot(id: "localNetworkSettings", role: .secondary, label: "Open Settings for Local Network", when: ["localNetworkDenied"], repeats: false),
-        Slot(id: "updateLink", role: .secondary, label: "Update AppShare in the App Store", when: ["updateNotice"], repeats: false),
-        Slot(id: "macRow", role: .row, label: "{rows}", when: ["macs"], repeats: true),
-        Slot(id: "looking", role: .text, label: "{looking}", when: ["!macs", "!statusLine", "!localNetworkDenied"], repeats: false),
-        Slot(id: "networkTitle", role: .heading, label: "AppShare Network", when: [], repeats: false),
-        Slot(id: "networkStatus", role: .text, label: "{networkStatus}", when: [], repeats: false),
-        Slot(id: "networkAccount", role: .text, label: "{networkAccount}", when: ["networkRunning", "networkAccount"], repeats: false),
-        Slot(id: "networkCancel", role: .secondary, label: "Cancel", when: ["networkAuthorizing"], repeats: false),
-        Slot(id: "signIn", role: .primary, label: "Sign In", when: ["networkSignedOut"], repeats: false),
-        Slot(id: "signOut", role: .secondary, label: "Sign Out", when: ["networkRunning"], repeats: false),
-        Slot(id: "signOutToo", role: .secondary, label: "Sign Out", when: ["networkSignedOut", "networkSignOutToo"], repeats: false),
-        Slot(id: "networkHint", role: .text, label: "Open AppShare on your Mac and sign in to the same Tailscale account.", when: ["networkRunning", "networkPeersEmpty"], repeats: false),
-        Slot(id: "networkRow", role: .row, label: "{peers}", when: ["networkRunning", "networkPeers"], repeats: true),
-        Slot(id: "cancelConnection", role: .secondary, label: "Cancel Connection", when: ["embeddedConnecting"], repeats: false),
-        Slot(id: "searchNearby", role: .secondary, label: "Search Nearby", when: ["nearbyHint", "!searchingNearby"], repeats: false),
-        Slot(id: "alsoLooking", role: .text, label: "Also looking nearby", when: ["nearbyHint", "searchingNearby"], repeats: false),
-        Slot(id: "addMac", role: .secondary, label: "Add a Mac…", when: [], repeats: false),
-        Slot(id: "permissionSetup", role: .secondary, label: "Set up app permissions", when: ["permissionSetup"], repeats: false),
-        Slot(id: "requirement", role: .text, label: "Requires AppShare on your Mac.", when: [], repeats: false),
-        Slot(id: "version", role: .text, label: "AppShare version {*}, build {*}", when: [], repeats: false),
+        Slot(id: "title", role: .heading, label: "Your Macs", when: [], repeats: false, group: 0),
+        Slot(id: "styleToggle", role: .toggle, label: "Show as tiles", when: ["macs"], repeats: false, group: 0),
+        Slot(id: "status", role: .text, label: "{status}", when: ["statusLine"], repeats: false, group: 0),
+        Slot(id: "localNetworkAvailable", role: .text, label: "Local Network available", when: ["localNetworkAvailable"], repeats: false, group: 0),
+        Slot(id: "localNetworkDenied", role: .text, label: "To find your Mac, allow Local Network for AppShare in Settings.", when: ["localNetworkDenied"], repeats: false, group: 0),
+        Slot(id: "localNetworkSettings", role: .secondary, label: "Open Settings for Local Network", when: ["localNetworkDenied"], repeats: false, group: 0),
+        Slot(id: "updateLink", role: .secondary, label: "Update AppShare in the App Store", when: ["updateNotice"], repeats: false, group: 0),
+        Slot(id: "macRow", role: .row, label: "{rows}", when: ["macs"], repeats: true, group: 0),
+        Slot(id: "looking", role: .text, label: "{looking}", when: ["!macs", "!statusLine", "!localNetworkDenied"], repeats: false, group: 0),
+        Slot(id: "networkTitle", role: .heading, label: "AppShare Network", when: [], repeats: false, group: 0),
+        Slot(id: "networkStatus", role: .text, label: "{networkStatus}", when: [], repeats: false, group: 0),
+        Slot(id: "networkAccount", role: .text, label: "{networkAccount}", when: ["networkRunning", "networkAccount"], repeats: false, group: 0),
+        Slot(id: "networkCancel", role: .secondary, label: "Cancel", when: ["networkAuthorizing"], repeats: false, group: 0),
+        Slot(id: "signIn", role: .primary, label: "Sign In", when: ["networkSignedOut"], repeats: false, group: 0),
+        Slot(id: "signOut", role: .secondary, label: "Sign Out", when: ["networkRunning"], repeats: false, group: 0),
+        Slot(id: "signOutToo", role: .secondary, label: "Sign Out", when: ["networkSignedOut", "networkSignOutToo"], repeats: false, group: 0),
+        Slot(id: "networkHint", role: .text, label: "Open AppShare on your Mac and sign in to the same Tailscale account.", when: ["networkRunning", "networkPeersEmpty"], repeats: false, group: 0),
+        Slot(id: "networkRow", role: .row, label: "{peers}", when: ["networkRunning", "networkPeers"], repeats: true, group: 0),
+        Slot(id: "cancelConnection", role: .secondary, label: "Cancel Connection", when: ["embeddedConnecting"], repeats: false, group: 0),
+        Slot(id: "searchNearby", role: .secondary, label: "Search Nearby", when: ["nearbyHint", "!searchingNearby"], repeats: false, group: 0),
+        Slot(id: "alsoLooking", role: .text, label: "Also looking nearby", when: ["nearbyHint", "searchingNearby"], repeats: false, group: 0),
+        Slot(id: "addMac", role: .secondary, label: "Add a Mac…", when: [], repeats: false, group: 0),
+        Slot(id: "permissionSetup", role: .secondary, label: "Set up app permissions", when: ["permissionSetup"], repeats: false, group: 0),
+        Slot(id: "requirement", role: .text, label: "Requires AppShare on your Mac.", when: [], repeats: false, group: 0),
+        Slot(id: "version", role: .text, label: "AppShare version {*}, build {*}", when: [], repeats: false, group: 0),
     ]
     /// In-session header over a shared window
     public static let sessionHeader: [Slot] = [
-        Slot(id: "identity", role: .heading, label: "{app}{*}", when: [], repeats: false),
-        Slot(id: "macMenus", role: .menu, label: "{app} menus", when: ["window", "menus"], repeats: false),
-        Slot(id: "compose", role: .secondary, label: "{composer}", when: ["composer"], repeats: false),
-        Slot(id: "sessionControls", role: .menu, label: "Session controls", when: [], repeats: false),
+        Slot(id: "identity", role: .heading, label: "{app}{*}", when: [], repeats: false, group: 0),
+        Slot(id: "macMenus", role: .menu, label: "{app} menus", when: ["window", "menus"], repeats: false, group: 0),
+        Slot(id: "compose", role: .secondary, label: "{composer}", when: ["composer"], repeats: false, group: 0),
+        Slot(id: "sessionControls", role: .menu, label: "Session controls", when: [], repeats: false, group: 0),
     ]
     /// App catalog below the connected Mac header
     public static let sessionAppCatalog: [Slot] = [
-        Slot(id: "running", role: .secondary, label: "Running", when: [], repeats: false),
-        Slot(id: "allApps", role: .secondary, label: "All Apps", when: [], repeats: false),
-        Slot(id: "appRow", role: .row, label: "{apps}", when: [], repeats: true),
+        Slot(id: "running", role: .secondary, label: "Running", when: [], repeats: false, group: 0),
+        Slot(id: "allApps", role: .secondary, label: "All Apps", when: [], repeats: false, group: 0),
+        Slot(id: "appRow", role: .row, label: "{apps}", when: [], repeats: true, group: 0),
     ]
     /// Session controls menu (the header's more menu)
     public static let sessionMore: [Slot] = [
-        Slot(id: "chooseWindow", role: .menuItem, label: "Choose App", when: ["windowPicker"], repeats: false),
-        Slot(id: "fitWindow", role: .menuItem, label: "Fit Window", when: ["window"], repeats: false),
-        Slot(id: "zoomIn", role: .menuItem, label: "Zoom In", when: ["window"], repeats: false),
-        Slot(id: "zoomOut", role: .menuItem, label: "Zoom Out", when: ["window"], repeats: false),
-        Slot(id: "showTrackpad", role: .menuItem, label: "Show Trackpad", when: ["window", "!trackpadShown"], repeats: false),
-        Slot(id: "hideTrackpad", role: .menuItem, label: "Hide Trackpad", when: ["window", "trackpadShown"], repeats: false),
-        Slot(id: "settings", role: .menuItem, label: "Settings", when: [], repeats: false),
-        Slot(id: "disconnect", role: .destructive, label: "Disconnect", when: [], repeats: false),
+        Slot(id: "chooseWindow", role: .menuItem, label: "Choose App", when: ["windowPicker"], repeats: false, group: 1),
+        Slot(id: "switchWindow", role: .menuItem, label: "Switch Window", when: ["windowSwitch"], repeats: false, group: 1),
+        Slot(id: "fitWindow", role: .menuItem, label: "Fit Window", when: ["window"], repeats: false, group: 2),
+        Slot(id: "zoomIn", role: .menuItem, label: "Zoom In", when: ["window"], repeats: false, group: 2),
+        Slot(id: "zoomOut", role: .menuItem, label: "Zoom Out", when: ["window"], repeats: false, group: 2),
+        Slot(id: "showTrackpad", role: .menuItem, label: "Show Trackpad", when: ["window", "!trackpadShown"], repeats: false, group: 2),
+        Slot(id: "hideTrackpad", role: .menuItem, label: "Hide Trackpad", when: ["window", "trackpadShown"], repeats: false, group: 2),
+        Slot(id: "settings", role: .menuItem, label: "Settings", when: [], repeats: false, group: 3),
+        Slot(id: "update", role: .menuItem, label: "Update from your Mac", when: ["macUpdate"], repeats: false, group: 3),
+        Slot(id: "closeWindow", role: .menuItem, label: "Close Window", when: ["windowActions"], repeats: false, group: 4),
+        Slot(id: "quitApp", role: .destructive, label: "Quit App…", when: ["windowActions"], repeats: false, group: 4),
+        Slot(id: "disconnect", role: .destructive, label: "Disconnect", when: [], repeats: false, group: 5),
     ]
 
     /// The slots shown for these capabilities, in contract order: every `when` term holds, `!x` meaning x is off.

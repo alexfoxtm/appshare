@@ -1875,55 +1875,60 @@ class StreamView(
     private fun showAppControls() {
         val popup = PopupMenu(context, sessionButton, Gravity.END)
         popup.setForceShowIcon(true)
-        fun item(title: String, icon: ViewerGlyph, action: () -> Unit) {
-            popup.menu.add(title).apply {
-                setIcon(viewerIcon(icon))
-                setOnMenuItemClickListener { action(); true }
-            }
-        }
+        popup.menu.setGroupDividerEnabled(true)
+        val list = hostList
+        val renderedStamp = fieldStamp
+        val windows = WindowPicker.scopedWindows(list)
+        val canSwitch = !switching && pendingScopedSwitch == null && list != null && windows.size > 1
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")
             if (windowPickerOffered && !switching && !inlineListShowing()) add("windowPicker")
+            if (canSwitch) add("windowSwitch")
+            if (!switching && !opening && pendingScopedSwitch == null && list != null &&
+                list.scopedWindow == true && list.active is Source.Window &&
+                list.locked != true && list.offConsole != true && list.scopedWindowSwitch != null) {
+                add("windowActions")
+            }
+            add("macUpdate")
         }
-        val list = hostList
-        val renderedStamp = fieldStamp
-        val windows = WindowPicker.scopedWindows(list)
-        if (!switching && pendingScopedSwitch == null && list != null && windows.size > 1) {
-            val submenu = popup.menu.addSubMenu("Switch Window")
-            submenu.item.setIcon(viewerIcon(ViewerGlyph.WINDOW))
-            for (window in windows) {
-                val active = list.active == Source.Window(window.id)
-                submenu.add(window.title.ifBlank { "Untitled Window" }).apply {
-                    isCheckable = true
-                    isChecked = active
-                    isEnabled = !active
-                    setOnMenuItemClickListener { requestScopedSwitch(list, window.id); true }
+        for ((order, slot) in Surfaces.visible(Surfaces.SESSION_MORE, caps).withIndex()) {
+            fun item(icon: ViewerGlyph, action: () -> Unit) {
+                popup.menu.add(slot.group, android.view.Menu.NONE, order, slot.label).apply {
+                    setIcon(viewerIcon(icon))
+                    setOnMenuItemClickListener { action(); true }
                 }
             }
-        }
-        for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
             when (slot.id) {
-                "chooseWindow" -> item(slot.label, ViewerGlyph.WINDOW, onChooseWindow)
-                "fitWindow" -> item(slot.label, ViewerGlyph.FIT, ::resetZoom)
-                "zoomIn" -> item(slot.label, ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
-                "zoomOut" -> item(slot.label, ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
-                "showTrackpad", "hideTrackpad" -> item(slot.label, ViewerGlyph.TRACKPAD, ::toggleTrackpad)
-                "settings" -> item(slot.label, ViewerGlyph.SETTINGS, ::showSettings)
-                "disconnect" -> item(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
+                "chooseWindow" -> item(ViewerGlyph.WINDOW, onChooseWindow)
+                "switchWindow" -> if (list != null) {
+                    val submenu = popup.menu.addSubMenu(slot.group, android.view.Menu.NONE, order, slot.label)
+                    submenu.item.setIcon(viewerIcon(ViewerGlyph.WINDOW))
+                    for (window in windows) {
+                        val active = list.active == Source.Window(window.id)
+                        submenu.add(window.title.ifBlank { "Untitled Window" }).apply {
+                            isCheckable = true
+                            isChecked = active
+                            isEnabled = !active
+                            setOnMenuItemClickListener { requestScopedSwitch(list, window.id); true }
+                        }
+                    }
+                }
+                "fitWindow" -> item(ViewerGlyph.FIT, ::resetZoom)
+                "zoomIn" -> item(ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
+                "zoomOut" -> item(ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
+                "showTrackpad", "hideTrackpad" -> item(ViewerGlyph.TRACKPAD, ::toggleTrackpad)
+                "settings" -> item(ViewerGlyph.SETTINGS, ::showSettings)
+                "update" -> item(ViewerGlyph.DOWNLOAD, onUpdateFromMac)
+                "closeWindow" -> item(ViewerGlyph.CLOSE) {
+                    if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
+                }
+                "quitApp" -> item(ViewerGlyph.POWER) {
+                    if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
+                }
+                "disconnect" -> item(ViewerGlyph.DISCONNECT, onDisconnect)
             }
         }
-        if (!switching && !opening && pendingScopedSwitch == null && list != null &&
-            list.scopedWindow == true && list.active is Source.Window &&
-            list.locked != true && list.offConsole != true && list.scopedWindowSwitch != null) {
-            item("Close Window", ViewerGlyph.CLOSE) {
-                if (fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
-            }
-            item("Quit App…", ViewerGlyph.CLOSE) {
-                if (fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
-            }
-        }
-        item("Update from your Mac", ViewerGlyph.SETTINGS, onUpdateFromMac)
         controlsMenu = popup
         popup.setOnDismissListener { if (controlsMenu === popup) controlsMenu = null }
         popup.show()
@@ -1940,69 +1945,112 @@ class StreamView(
         val list = hostList?.takeUnless { it.locked == true }
         val picture = hasPicture()
         val canControl = picture && (wholeHost || menuReady || allowsText || field.pin != null)
+        val gutter = dp(DesignTokens.Layout.GUTTER_DP)
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-            setPadding(gutter, dp(DesignTokens.Space.SM_DP), gutter, gutter)
+            setPadding(gutter, dp(DesignTokens.Space.XS_DP), gutter, gutter)
         }
-        fun item(title: String, action: () -> Unit) {
-            val button = Button(context)
-            initEditorButton(button, title, primary = false) {
-                settingsDialog?.dismiss()
-                action()
+
+        fun caption(title: String, heading: Boolean = false) = TextView(context).apply {
+            text = title
+            textSize = if (heading) 14f else 13f
+            setTextColor(if (heading) DesignTokens.Neutral.TEXT else DesignTokens.Neutral.SUPPORTING)
+            if (heading) setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isAccessibilityHeading = heading
+            setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.SM_DP))
+        }
+
+        fun section(title: String, content: LinearLayout.() -> Unit): LinearLayout {
+            val rows = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = pill(DesignTokens.Neutral.SURFACE, dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat())
             }
-            body.addView(button, editorItem())
+            rows.content()
+            if (rows.childCount > 0) {
+                body.addView(caption(title, heading = true), editorItem())
+                body.addView(rows, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            return rows
         }
-        fun setting(title: String, checked: Boolean, action: (Boolean) -> Unit) {
+
+        fun LinearLayout.item(title: String, action: () -> Unit) {
+            val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+                text = title
+                textSize = 16f
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                setTextColor(DesignTokens.Neutral.TEXT)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                setOnClickListener {
+                    settingsDialog?.dismiss()
+                    action()
+                }
+            }
+            addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+
+        fun LinearLayout.setting(title: String, checked: Boolean, action: (Boolean) -> Unit) {
             val toggle = android.widget.Switch(context).apply {
                 text = title
+                textSize = 16f
                 isChecked = checked
                 minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                setTextColor(DesignTokens.Neutral.TEXT)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
                 setOnCheckedChangeListener { _, enabled -> action(enabled) }
             }
-            body.addView(toggle, editorItem())
+            addView(toggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        if (wholeHost && list != null) item("Switch Window", onWindows)
-        if (canControl) {
-            item("Scroll Up") { scrollStep(0.2) }
-            item("Scroll Down") { scrollStep(-0.2) }
-            setting("Draw mode", drawMode) { drawMode = it; onDrawModeChange(it) }
-        }
-        if (picture && allowsText && field.pin == null) setting("Ctrl sends Command", macShortcuts) {
-            macShortcuts = it
-            onMacShortcutsChange(it)
-        }
-        if (picture && ClipboardWire.hostTakes(list?.clipboard)) {
-            onClipboardOptions?.let { item("Clipboard", it) }
-            item("Paste from Device", onPaste)
-        }
-        if (picture && (list?.scopedWindow == true || list?.microphone == 1) && accessory.childCount != 0) {
-            (accessory.parent as? ViewGroup)?.removeView(accessory)
-            body.addView(accessory, editorItem())
-        }
-        val audioState = appAudio
-        val grant = audioState.grant
-        if (picture && grant != null) {
-            // Mute only silences this device's speaker; Stop Voice Chat ends both directions.
-            for (label in audioState.labels(MicScopes.micGrant(list) != null)) when (label) {
-                VoiceUi.START_VOICE -> item(label) { onVoiceChat(grant, true) }
-                VoiceUi.STOP_VOICE -> item(label) { onVoiceChat(grant, false) }
-                VoiceUi.HEAR, VoiceUi.UNMUTE -> item(label) { onAppAudio(grant, true) }
-                VoiceUi.MUTE -> item(label) { onAppAudio(grant, false) }
+
+        val mac = SafeText.label(hostList?.macName.orEmpty()).ifBlank { "Mac" }
+        body.addView(caption(mac))
+        val audioSection = section("Audio & Microphone") {
+            val audioState = appAudio
+            val grant = audioState.grant
+            if (picture && grant != null) {
+                // Mute only silences this device's speaker; Stop Voice Chat ends both directions.
+                for (label in audioState.labels(MicScopes.micGrant(list) != null)) when (label) {
+                    VoiceUi.START_VOICE -> item(label) { onVoiceChat(grant, true) }
+                    VoiceUi.STOP_VOICE -> item(label) { onVoiceChat(grant, false) }
+                    VoiceUi.HEAR, VoiceUi.UNMUTE -> item(label) { onAppAudio(grant, true) }
+                    VoiceUi.MUTE -> item(label) { onAppAudio(grant, false) }
+                }
+            }
+            if (picture && (list?.scopedWindow == true || list?.microphone == 1) && accessory.childCount != 0) {
+                (accessory.parent as? ViewGroup)?.removeView(accessory)
+                addView(accessory, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
         }
-        if (body.childCount == 0) {
-            body.addView(TextView(context).apply {
-                text = "Choose a shared window on the Mac to see its controls."
-                setTextColor(DesignTokens.Neutral.SUPPORTING)
-            }, editorItem())
+        section("Clipboard") {
+            if (picture && ClipboardWire.hostTakes(list?.clipboard)) {
+                onClipboardOptions?.let { item("Clipboard Options", it) }
+                item("Paste from Device", onPaste)
+            }
         }
+        section("Input") {
+            if (wholeHost && list != null) item("Switch Window", onWindows)
+            if (canControl) {
+                setting("Draw mode", drawMode) { drawMode = it; onDrawModeChange(it) }
+                item("Scroll Up") { scrollStep(0.2) }
+                item("Scroll Down") { scrollStep(-0.2) }
+            }
+            if (picture && allowsText && field.pin == null) setting("Ctrl sends Command", macShortcuts) {
+                macShortcuts = it
+                onMacShortcutsChange(it)
+            }
+        }
+        if (body.childCount == 1) {
+            body.addView(caption("Choose a shared window on the Mac to see its controls."), editorItem())
+        }
+        val version = BuildInfo.version(context)
+        body.addView(caption("AppShare $version (${BuildInfo.BUILD})"), editorItem())
         val scroller = ScrollView(context).apply { addView(body) }
         val dialog = AlertDialog.Builder(context).setTitle("Settings").setView(scroller)
-            .setPositiveButton("Close", null).create()
+            .setPositiveButton("Done", null).create()
         settingsDialog = dialog
         dialog.setOnDismissListener {
-            if (accessory.parent === body) body.removeView(accessory)
+            if (accessory.parent === audioSection) audioSection.removeView(accessory)
             if (settingsDialog === dialog) settingsDialog = null
         }
         dialog.show()

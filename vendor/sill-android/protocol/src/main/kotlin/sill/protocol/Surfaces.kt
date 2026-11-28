@@ -7,61 +7,65 @@ package sill.protocol
 object Surfaces {
     enum class Role { HEADING, TEXT, ROW, PRIMARY, SECONDARY, TOGGLE, MENU, MENU_ITEM, DESTRUCTIVE }
 
-    data class Slot(val id: String, val role: Role, val label: String, val `when`: List<String>, val repeats: Boolean) {
+    data class Slot(val id: String, val role: Role, val label: String, val `when`: List<String>, val repeats: Boolean, val group: Int) {
         val isPrimary: Boolean get() = role == Role.PRIMARY
     }
 
     /** Discovery: Your Macs */
     val CHOOSER: List<Slot> = listOf(
-        Slot("title", Role.HEADING, "Your Macs", listOf(), false),
-        Slot("styleToggle", Role.TOGGLE, "Show as tiles", listOf("macs"), false),
-        Slot("status", Role.TEXT, "{status}", listOf("statusLine"), false),
-        Slot("localNetworkAvailable", Role.TEXT, "Local Network available", listOf("localNetworkAvailable"), false),
-        Slot("localNetworkDenied", Role.TEXT, "To find your Mac, allow Local Network for AppShare in Settings.", listOf("localNetworkDenied"), false),
-        Slot("localNetworkSettings", Role.SECONDARY, "Open Settings for Local Network", listOf("localNetworkDenied"), false),
-        Slot("updateLink", Role.SECONDARY, "Update AppShare in the App Store", listOf("updateNotice"), false),
-        Slot("macRow", Role.ROW, "{rows}", listOf("macs"), true),
-        Slot("looking", Role.TEXT, "{looking}", listOf("!macs", "!statusLine", "!localNetworkDenied"), false),
-        Slot("networkTitle", Role.HEADING, "AppShare Network", listOf(), false),
-        Slot("networkStatus", Role.TEXT, "{networkStatus}", listOf(), false),
-        Slot("networkAccount", Role.TEXT, "{networkAccount}", listOf("networkRunning", "networkAccount"), false),
-        Slot("networkCancel", Role.SECONDARY, "Cancel", listOf("networkAuthorizing"), false),
-        Slot("signIn", Role.PRIMARY, "Sign In", listOf("networkSignedOut"), false),
-        Slot("signOut", Role.SECONDARY, "Sign Out", listOf("networkRunning"), false),
-        Slot("signOutToo", Role.SECONDARY, "Sign Out", listOf("networkSignedOut", "networkSignOutToo"), false),
-        Slot("networkHint", Role.TEXT, "Open AppShare on your Mac and sign in to the same Tailscale account.", listOf("networkRunning", "networkPeersEmpty"), false),
-        Slot("networkRow", Role.ROW, "{peers}", listOf("networkRunning", "networkPeers"), true),
-        Slot("cancelConnection", Role.SECONDARY, "Cancel Connection", listOf("embeddedConnecting"), false),
-        Slot("searchNearby", Role.SECONDARY, "Search Nearby", listOf("nearbyHint", "!searchingNearby"), false),
-        Slot("alsoLooking", Role.TEXT, "Also looking nearby", listOf("nearbyHint", "searchingNearby"), false),
-        Slot("addMac", Role.SECONDARY, "Add a Mac…", listOf(), false),
-        Slot("permissionSetup", Role.SECONDARY, "Set up app permissions", listOf("permissionSetup"), false),
-        Slot("requirement", Role.TEXT, "Requires AppShare on your Mac.", listOf(), false),
-        Slot("version", Role.TEXT, "AppShare version {*}, build {*}", listOf(), false),
+        Slot("title", Role.HEADING, "Your Macs", listOf(), false, 0),
+        Slot("styleToggle", Role.TOGGLE, "Show as tiles", listOf("macs"), false, 0),
+        Slot("status", Role.TEXT, "{status}", listOf("statusLine"), false, 0),
+        Slot("localNetworkAvailable", Role.TEXT, "Local Network available", listOf("localNetworkAvailable"), false, 0),
+        Slot("localNetworkDenied", Role.TEXT, "To find your Mac, allow Local Network for AppShare in Settings.", listOf("localNetworkDenied"), false, 0),
+        Slot("localNetworkSettings", Role.SECONDARY, "Open Settings for Local Network", listOf("localNetworkDenied"), false, 0),
+        Slot("updateLink", Role.SECONDARY, "Update AppShare in the App Store", listOf("updateNotice"), false, 0),
+        Slot("macRow", Role.ROW, "{rows}", listOf("macs"), true, 0),
+        Slot("looking", Role.TEXT, "{looking}", listOf("!macs", "!statusLine", "!localNetworkDenied"), false, 0),
+        Slot("networkTitle", Role.HEADING, "AppShare Network", listOf(), false, 0),
+        Slot("networkStatus", Role.TEXT, "{networkStatus}", listOf(), false, 0),
+        Slot("networkAccount", Role.TEXT, "{networkAccount}", listOf("networkRunning", "networkAccount"), false, 0),
+        Slot("networkCancel", Role.SECONDARY, "Cancel", listOf("networkAuthorizing"), false, 0),
+        Slot("signIn", Role.PRIMARY, "Sign In", listOf("networkSignedOut"), false, 0),
+        Slot("signOut", Role.SECONDARY, "Sign Out", listOf("networkRunning"), false, 0),
+        Slot("signOutToo", Role.SECONDARY, "Sign Out", listOf("networkSignedOut", "networkSignOutToo"), false, 0),
+        Slot("networkHint", Role.TEXT, "Open AppShare on your Mac and sign in to the same Tailscale account.", listOf("networkRunning", "networkPeersEmpty"), false, 0),
+        Slot("networkRow", Role.ROW, "{peers}", listOf("networkRunning", "networkPeers"), true, 0),
+        Slot("cancelConnection", Role.SECONDARY, "Cancel Connection", listOf("embeddedConnecting"), false, 0),
+        Slot("searchNearby", Role.SECONDARY, "Search Nearby", listOf("nearbyHint", "!searchingNearby"), false, 0),
+        Slot("alsoLooking", Role.TEXT, "Also looking nearby", listOf("nearbyHint", "searchingNearby"), false, 0),
+        Slot("addMac", Role.SECONDARY, "Add a Mac…", listOf(), false, 0),
+        Slot("permissionSetup", Role.SECONDARY, "Set up app permissions", listOf("permissionSetup"), false, 0),
+        Slot("requirement", Role.TEXT, "Requires AppShare on your Mac.", listOf(), false, 0),
+        Slot("version", Role.TEXT, "AppShare version {*}, build {*}", listOf(), false, 0),
     )
     /** In-session header over a shared window */
     val SESSION_HEADER: List<Slot> = listOf(
-        Slot("identity", Role.HEADING, "{app}{*}", listOf(), false),
-        Slot("macMenus", Role.MENU, "{app} menus", listOf("window", "menus"), false),
-        Slot("compose", Role.SECONDARY, "{composer}", listOf("composer"), false),
-        Slot("sessionControls", Role.MENU, "Session controls", listOf(), false),
+        Slot("identity", Role.HEADING, "{app}{*}", listOf(), false, 0),
+        Slot("macMenus", Role.MENU, "{app} menus", listOf("window", "menus"), false, 0),
+        Slot("compose", Role.SECONDARY, "{composer}", listOf("composer"), false, 0),
+        Slot("sessionControls", Role.MENU, "Session controls", listOf(), false, 0),
     )
     /** App catalog below the connected Mac header */
     val SESSION_APP_CATALOG: List<Slot> = listOf(
-        Slot("running", Role.SECONDARY, "Running", listOf(), false),
-        Slot("allApps", Role.SECONDARY, "All Apps", listOf(), false),
-        Slot("appRow", Role.ROW, "{apps}", listOf(), true),
+        Slot("running", Role.SECONDARY, "Running", listOf(), false, 0),
+        Slot("allApps", Role.SECONDARY, "All Apps", listOf(), false, 0),
+        Slot("appRow", Role.ROW, "{apps}", listOf(), true, 0),
     )
     /** Session controls menu (the header's more menu) */
     val SESSION_MORE: List<Slot> = listOf(
-        Slot("chooseWindow", Role.MENU_ITEM, "Choose App", listOf("windowPicker"), false),
-        Slot("fitWindow", Role.MENU_ITEM, "Fit Window", listOf("window"), false),
-        Slot("zoomIn", Role.MENU_ITEM, "Zoom In", listOf("window"), false),
-        Slot("zoomOut", Role.MENU_ITEM, "Zoom Out", listOf("window"), false),
-        Slot("showTrackpad", Role.MENU_ITEM, "Show Trackpad", listOf("window", "!trackpadShown"), false),
-        Slot("hideTrackpad", Role.MENU_ITEM, "Hide Trackpad", listOf("window", "trackpadShown"), false),
-        Slot("settings", Role.MENU_ITEM, "Settings", listOf(), false),
-        Slot("disconnect", Role.DESTRUCTIVE, "Disconnect", listOf(), false),
+        Slot("chooseWindow", Role.MENU_ITEM, "Choose App", listOf("windowPicker"), false, 1),
+        Slot("switchWindow", Role.MENU_ITEM, "Switch Window", listOf("windowSwitch"), false, 1),
+        Slot("fitWindow", Role.MENU_ITEM, "Fit Window", listOf("window"), false, 2),
+        Slot("zoomIn", Role.MENU_ITEM, "Zoom In", listOf("window"), false, 2),
+        Slot("zoomOut", Role.MENU_ITEM, "Zoom Out", listOf("window"), false, 2),
+        Slot("showTrackpad", Role.MENU_ITEM, "Show Trackpad", listOf("window", "!trackpadShown"), false, 2),
+        Slot("hideTrackpad", Role.MENU_ITEM, "Hide Trackpad", listOf("window", "trackpadShown"), false, 2),
+        Slot("settings", Role.MENU_ITEM, "Settings", listOf(), false, 3),
+        Slot("update", Role.MENU_ITEM, "Update from your Mac", listOf("macUpdate"), false, 3),
+        Slot("closeWindow", Role.MENU_ITEM, "Close Window", listOf("windowActions"), false, 4),
+        Slot("quitApp", Role.DESTRUCTIVE, "Quit App…", listOf("windowActions"), false, 4),
+        Slot("disconnect", Role.DESTRUCTIVE, "Disconnect", listOf(), false, 5),
     )
 
     /** The slots shown for these capabilities, in contract order: every `when` term holds, `!x` meaning x is off. */

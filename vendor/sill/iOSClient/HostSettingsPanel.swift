@@ -9,6 +9,7 @@ struct HostSettingsPanel: View {
     @ObservedObject private var microphoneSwitch = MicrophoneSwitch.shared
     /// Done, Esc or ⌘., and the VoiceOver escape gesture.
     let close: () -> Void
+    let disconnect: () -> Void
     /// Pair This iPad…: the stream screen puts the panel away and covers the stream with the
     /// pairing overlay.
     var pairThisDevice: () -> Void = {}
@@ -107,7 +108,7 @@ struct HostSettingsPanel: View {
         case "reverse"?: return reverseScrollRowID
         case "hold"?: return thumbnailHoldRowID
         case "clipboard"?: return clipboardRowsID
-        case "pip"?: return gesturesGroupID
+        case "pip"?: return pictureInPictureRowID
         case "keys"?: return keysGroupID
         case "typing"?: return hideThumbnailsRowID
         case "holddrag"?: return holdThenDragRowID
@@ -119,6 +120,7 @@ struct HostSettingsPanel: View {
         return nil
         #endif
     }
+    private static let pictureInPictureRowID = "pictureInPicture"
     private static let gesturesGroupID = "thisDevice"
     private static let keysGroupID = "keys"
     private static let hideThumbnailsRowID = "hideThumbnails"
@@ -330,51 +332,16 @@ struct HostSettingsPanel: View {
     private func header(words: CGFloat?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(client.macName.isEmpty ? "Mac" : client.macName)
+                Text("Settings")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($headerFocused)
-                if let state = client.settings.host {
-                    VStack(alignment: .leading, spacing: 1) {
-                        // Wraps rather than cutting the bitrate off at larger text sizes; each
-                        // value keeps its unit (no-break spaces), and a wrap falls after a "·".
-                        // It ends in how this device's connection reaches the Mac, the connect
-                        // screen's word; "Direct" is the old "Connected directly" line.
-                        Text(Self.readout(state.stream, route: client.route))
-                            .fixedSize(horizontal: false, vertical: true)
-                        // Its own line: beside the numbers it never fit the panel's width, and it
-                        // is what confirms the Virtual Display switch took effect.
-                        if state.stream?.onVirtualDisplay == true {
-                            Text("On the virtual display")
-                        }
-                        // From afar, how, with the round trip (it needs no clock agreement between
-                        // the two devices, unlike frame age); the readout above then ends in the
-                        // bitrate. Wraps like the readout (larger text on the outer display cut it
-                        // off), after a "·" as the readout does, and never inside the route: its
-                        // spaces are no-break ones, as on the Mac's card (at xxLarge on the outer
-                        // display it read "Connected through" / "Tailscale · 48 ms").
-                        if let r = remoteRoute {
-                            Text("Connected \(r.phrase.replacingOccurrences(of: " ", with: "\u{00A0}"))\u{00A0}· \(Self.rttText(client.linkStats))")
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        // Away from home (docs/remote-bundle-plan.md §5.8): which quality this
-                        // connection's Mac runs for it, from the Mac's word. Its own line, wrapping
-                        // like the readout; the quality kept whole.
-                        if let line = AwayCopy.headerLine(state.away) {
-                            Text(line.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .font(.footnote.monospacedDigit())
+                Text(mac)
+                    .font(.subheadline)
                     .foregroundStyle(Palette.muted)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Self.spokenReadout(state.stream, route: client.route, remote: remoteRoute,
-                                                           rttMs: client.linkStats?.rtt?.median)
-                                        + (AwayCopy.headerLine(state.away)?.spoken ?? ""))
-                }
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 // A locked Mac's lists have no windows while it shows nothing of itself (its LockPolicy,
                 // docs/locked-mac-plan.md): why, under the readout, its own element for VoiceOver.
                 if let why = client.lockWhy {
@@ -411,7 +378,7 @@ struct HostSettingsPanel: View {
 
     /// Disconnect, in Leave's old place of honour: the bar's last slot is Settings now.
     private var foot: some View {
-        Button(action: { client.disconnect() }) {
+        Button(role: .destructive, action: disconnect) {
             // The header already names the Mac: when a long name leaves no room, "Disconnect"
             // alone says enough (a truncated "Disconnect from…ah's MacBook Pro" read badly).
             ViewThatFits(in: .horizontal) {
@@ -434,7 +401,11 @@ struct HostSettingsPanel: View {
 
     @ViewBuilder private var macPart: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !client.hostScopedWindow, let state = client.settings.host, let shown = client.settings.displayed {
+            if client.hostScopedWindow {
+                deviceAudio
+                deviceClipboard
+            } else if let state = client.settings.host, let shown = client.settings.displayed {
+                settingsHeading("Mac Streaming")
                 if state.softwareEncoder {
                     // Neither a restart nor a return is promised: hosts before 2026-09-25 keep the
                     // software encoder until they relaunch, newer ones go back by themselves.
@@ -559,14 +530,14 @@ struct HostSettingsPanel: View {
                     Footnote(text: "These settings reset when the Mac host closes.")
                 }
                 awayFromHome
-            } else if !client.hostScopedWindow, olderMac {
+            } else if olderMac {
                 Label("Update AppShare on \(mac) to change these from here.", systemImage: "arrow.down.circle")
                     .font(.body)
                     .foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 4)
-            } else if !client.hostScopedWindow {
+            } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(Palette.muted)
                     Text("Loading settings…")
@@ -576,13 +547,57 @@ struct HostSettingsPanel: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 4)
             }
+            connectionSettings
         }
     }
 
     @ViewBuilder private var devicePart: some View {
-        thisDevice
+        if !client.hostScopedWindow {
+            deviceAudio
+            deviceClipboard
+        }
+        displaySettings
+        inputSettings
+        settingsHeading("About")
         if !client.hostScopedWindow { tour }
         versionLine
+    }
+
+    private func settingsHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.text)
+            .padding(.horizontal, AppShareDesign.Layout.gutter)
+            .padding(.top, AppShareDesign.Space.lg)
+            .padding(.bottom, AppShareDesign.Space.sm)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var connectionSettings: some View {
+        let state = client.settings.host
+        if state != nil || client.route != nil || remoteRoute != nil {
+            settingsHeading("Connection")
+            Rows {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    Text(Self.readout(state?.stream, route: client.route))
+                    if state?.stream?.onVirtualDisplay == true { Text("On the virtual display") }
+                    if let route = remoteRoute {
+                        Text("Connected \(route.phrase) · \(Self.rttText(client.linkStats))")
+                    }
+                    if let line = AwayCopy.headerLine(state?.away) { Text(line.text) }
+                }
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
+                .padding(.vertical, AppShareDesign.Space.md)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Self.spokenReadout(state?.stream, route: client.route, remote: remoteRoute,
+                                                      rttMs: client.linkStats?.rtt?.median)
+                                    + (AwayCopy.headerLine(state?.away)?.spoken ?? ""))
+            }
+        }
     }
 
     /// The last line, after Take the Tour's footnote (Noah, 2026-11-11: "at the bottom of settings";
@@ -877,74 +892,22 @@ struct HostSettingsPanel: View {
         }
     }
 
-    /// This device's own group, after the Mac's: Picture in Picture where iOS has it (#291), then on an iPhone its switch for Larger Picture, then Share Clipboard while the Mac shares its clipboard,
-    /// with Paste on ‹Mac› (the system's Paste control) under it while on, then Reverse Scrolling (for
-    /// every Mac: it only turns this device's own deltas around), then how long a thumbnail is held for
-    /// its window's lights (for every Mac: the thumbnails are this device's), then its switch for three-finger
-    /// with Paste on ‹Mac› Right Away (whether a Paste also presses ⌘V there) and Paste on ‹Mac› (the
-    /// system's Paste control) under it while on, then Reverse Scrolling (for
-    /// every Mac: it only turns this device's own deltas around), then its switch for three-finger
-    /// gestures, and what each does when the Mac takes them (Take the Tour follows it). After the Mac's
-    /// rows because it is the least changed, and the compact halves' 259 pt show the Mac's rows first.
-    /// The switches reach nothing on the Mac but the clipboard's, which subscribes or stops; a gesture
-    /// row, activated by VoiceOver, Voice Control or Switch Control, does its gesture on the Mac as three
-    /// fingers would (`sendGesture`: the switch, the Mac's `gestures`, the Desktop first while a window
-    /// streams).
-    @ViewBuilder private var thisDevice: some View {
-        Text("This \(device)")
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(Palette.muted)
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-            .padding(.bottom, 6)
-            .accessibilityAddTraits(.isHeader)
-            .id(Self.gesturesGroupID)
-        // Picture in Picture (#291, docs/picture-in-picture-plan.md): where iOS has it. The group's first row:
-        // the newest, and the one the issue names. The hub looks again when it changes.
-        if PictureInPicture.supported && !client.hostScopedWindow {
-            Rows {
-                Toggle(isOn: $pictureInPicture) {
-                    Text(PictureInPicturePolicy.Copy.title).foregroundStyle(Palette.text)
-                }
-                .rowFrame()
-                .onChange(of: pictureInPicture) { _, on in
-                    client.noteAction()
-                    PictureInPictureHub.shared.update()
-                    #if DEBUG
-                    print("pip: the switch \(on ? "on" : "off")")
-                    #endif
-                }
-            }
-            Footnote(text: PictureInPicturePolicy.Copy.footnote(mac: mac))
+    @ViewBuilder private var deviceAudio: some View {
+        if client.canPlayScopedAudio || showsMicrophoneSetting {
+            settingsHeading("Audio & Microphone")
+            scopedAudioRows
+            microphoneRows
         }
-        // Full Screen and Shake to Show Controls here only while the Mac's settings do not show (loading, or a
-        // Mac without them): FullScreenPolicy.rowsPlace.
-        if fullScreenPlace == .thisDevice { fullScreenRows }
-        if offersLargerPicture {
-            Rows {
-                Toggle(isOn: $largerPicture) {
-                    Text("Larger Picture").foregroundStyle(Palette.text)
-                }
-                .rowFrame()
-            }
-            Footnote(text: Self.largerPictureFooter)
-        }
-        if !client.hostScopedWindow, PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
-            Rows {
-                Toggle(isOn: $hideThumbnailsWhileTyping) {
-                    Text(PhoneKeyboardLift.Copy.title)
-                        .foregroundStyle(Palette.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 6)
-                }
-                .rowFrame()
-            }
-            .id(Self.hideThumbnailsRowID)
-            Footnote(text: PhoneKeyboardLift.Copy.footnote)
-        }
-        scopedAudioRows
-        // The clipboard (docs/clipboard-plan.md): only while the Mac says it shares it.
+    }
+
+    private var showsMicrophoneSetting: Bool {
+        if case .shown = client.microphoneRow { return true }
+        return false
+    }
+
+    @ViewBuilder private var deviceClipboard: some View {
         if ClipboardPolicy.hostTakes(client.hostClipboard) {
+            settingsHeading("Clipboard")
             Rows {
                 Toggle(isOn: $clipboardOn) {
                     Text(ClipboardPolicy.Copy.switchTitle).foregroundStyle(Palette.text)
@@ -973,7 +936,64 @@ struct HostSettingsPanel: View {
             }
             Footnote(text: ClipboardPolicy.Copy.footnote(on: clipboardOn, rightAway: !client.hostScopedWindow && pasteRightAway, mac: mac, device: device))
         }
-        microphoneRows
+    }
+
+    @ViewBuilder private var displaySettings: some View {
+        if !client.hostScopedWindow && PictureInPicture.supported
+            || fullScreenPlace == .thisDevice && fullScreen != nil
+            || offersLargerPicture
+            || !client.hostScopedWindow && PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+            settingsHeading("Display")
+        }
+        // Picture in Picture (#291, docs/picture-in-picture-plan.md): where iOS has it. The group's first row:
+        // the newest, and the one the issue names. The hub looks again when it changes.
+        if PictureInPicture.supported && !client.hostScopedWindow {
+            Rows {
+                Toggle(isOn: $pictureInPicture) {
+                    Text(PictureInPicturePolicy.Copy.title).foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+                .onChange(of: pictureInPicture) { _, on in
+                    client.noteAction()
+                    PictureInPictureHub.shared.update()
+                    #if DEBUG
+                    print("pip: the switch \(on ? "on" : "off")")
+                    #endif
+                }
+            }
+            .id(Self.pictureInPictureRowID)
+            Footnote(text: PictureInPicturePolicy.Copy.footnote(mac: mac))
+        }
+        // Full Screen and Shake to Show Controls here only while the Mac's settings do not show (loading, or a
+        // Mac without them): FullScreenPolicy.rowsPlace.
+        if fullScreenPlace == .thisDevice { fullScreenRows }
+        if offersLargerPicture {
+            Rows {
+                Toggle(isOn: $largerPicture) {
+                    Text("Larger Picture").foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+            }
+            Footnote(text: Self.largerPictureFooter)
+        }
+        if !client.hostScopedWindow, PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+            Rows {
+                Toggle(isOn: $hideThumbnailsWhileTyping) {
+                    Text(PhoneKeyboardLift.Copy.title)
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                }
+                .rowFrame()
+            }
+            .id(Self.hideThumbnailsRowID)
+            Footnote(text: PhoneKeyboardLift.Copy.footnote)
+        }
+        keys
+    }
+
+    @ViewBuilder private var inputSettings: some View {
+        settingsHeading("Input").id(Self.gesturesGroupID)
         if !client.hostScopedWindow {
             Rows {
                 Toggle(isOn: $holdThenDrag) {
@@ -1014,7 +1034,6 @@ struct HostSettingsPanel: View {
             }
         }
         Footnote(text: gesturesFooter)
-        keys
     }
 
     /// Keys, this device's key row: on an iPhone, Arrow Keys (#287, PhoneKeyRow), off unless turned on, with
@@ -1023,14 +1042,7 @@ struct HostSettingsPanel: View {
     /// switches are to join it. For every Mac: the row is this device's own, and the Mac sees only its keys.
     @ViewBuilder private var keys: some View {
         if !client.hostScopedWindow, PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
-            Text(PhoneKeyRow.Copy.group)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Palette.muted)
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
-                .padding(.bottom, 6)
-                .accessibilityAddTraits(.isHeader)
-                .id(Self.keysGroupID)
+            settingsHeading(PhoneKeyRow.Copy.group).id(Self.keysGroupID)
             Rows {
                 Toggle(isOn: $arrowKeys) {
                     Text(PhoneKeyRow.Copy.title).foregroundStyle(Palette.text)

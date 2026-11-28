@@ -60,12 +60,18 @@ def validate(spec):
         errors.append("canonical viewer is not listed in viewers")
     for name, surface in surfaces.items():
         seen = set()
+        previous_group = 0
         for slot in surface.get("slots", []):
             sid = slot.get("id")
             where = f"{name}.{sid}"
             if not sid or sid in seen:
                 errors.append(f"{where}: missing or duplicate id")
             seen.add(sid)
+            group = slot.get("group", 0)
+            if type(group) is not int or group < previous_group:
+                errors.append(f"{where}: groups must be nondecreasing nonnegative integers")
+            else:
+                previous_group = group
             if slot.get("role") not in roles:
                 errors.append(f"{where}: unknown role {slot.get('role')!r}")
             if not str(slot.get("label", "")).strip():
@@ -434,14 +440,14 @@ def swift_source(spec):
              "    public enum Role: String, Sendable { case " + ", ".join(spec["roles"]) + " }", "",
              "    public struct Slot: Sendable, Equatable {",
              "        public let id: String", "        public let role: Role", "        public let label: String",
-             "        public let when: [String]", "        public let repeats: Bool",
+             "        public let when: [String]", "        public let repeats: Bool", "        public let group: Int",
              "        public var isPrimary: Bool { role == .primary }", "    }", ""]
     for name, surface in spec["surfaces"].items():
         lines.append(f"    /// {surface['title']}")
         lines.append(f"    public static let {camel(name)}: [Slot] = [")
         for s in surface["slots"]:
             when = ", ".join(json.dumps(w) for w in s.get("when", []))
-            lines.append(f"        Slot(id: {json.dumps(s['id'])}, role: .{s['role']}, label: {json.dumps(s['label'], ensure_ascii=False)}, when: [{when}], repeats: {str(bool(s.get('repeat'))).lower()}),")
+            lines.append(f"        Slot(id: {json.dumps(s['id'])}, role: .{s['role']}, label: {json.dumps(s['label'], ensure_ascii=False)}, when: [{when}], repeats: {str(bool(s.get('repeat'))).lower()}, group: {s.get('group', 0)}),")
         lines.append("    ]")
     lines += ["", "    /// The slots shown for these capabilities, in contract order: every `when` term holds, `!x` meaning x is off.",
               "    public static func visible(_ slots: [Slot], caps: Set<String>) -> [Slot] {",
@@ -456,7 +462,7 @@ def kotlin_source(spec):
              "// cannot drift from the other viewers. Placeholders like {app} are filled at the call site.",
              "package sill.protocol", "", "object Surfaces {",
              "    enum class Role { " + ", ".join(snake(r) for r in spec["roles"]) + " }", "",
-             "    data class Slot(val id: String, val role: Role, val label: String, val `when`: List<String>, val repeats: Boolean) {",
+             "    data class Slot(val id: String, val role: Role, val label: String, val `when`: List<String>, val repeats: Boolean, val group: Int) {",
              "        val isPrimary: Boolean get() = role == Role.PRIMARY", "    }", ""]
     for name, surface in spec["surfaces"].items():
         lines.append(f"    /** {surface['title']} */")
@@ -464,7 +470,7 @@ def kotlin_source(spec):
         for s in surface["slots"]:
             when = ", ".join(json.dumps(w) for w in s.get("when", []))
             label = json.dumps(s["label"], ensure_ascii=False).replace("$", "\\$")
-            lines.append(f"        Slot({json.dumps(s['id'])}, Role.{snake(s['role'])}, {label}, listOf({when}), {str(bool(s.get('repeat'))).lower()}),")
+            lines.append(f"        Slot({json.dumps(s['id'])}, Role.{snake(s['role'])}, {label}, listOf({when}), {str(bool(s.get('repeat'))).lower()}, {s.get('group', 0)}),")
         lines.append("    )")
     lines += ["", "    /** The slots shown for these capabilities, in contract order: every `when` term holds, `!x` meaning x is off. */",
               "    fun visible(slots: List<Slot>, caps: Set<String>): List<Slot> =",
@@ -646,6 +652,21 @@ def self_test():
     case("header behind the open menu is ignored", f == [])
     f = run("session.more.no-window", [("Settings",) + B, ("Disconnect",) + B, ("Disconnect",) + B])
     case("a repeated item is a duplicate", any(x.startswith("duplicate disconnect") for x in f))
+    all_actions = "test.session.more.all-actions"
+    spec["states"][all_actions] = {
+        "surface": "session.more",
+        "caps": {cap: True for cap in ("window", "windowPicker", "windowSwitch", "windowActions", "macUpdate")},
+        "values": {},
+    }
+    ordered = [(title,) + B for title in (
+        "Choose App", "Switch Window", "Fit Window", "Zoom In", "Zoom Out", "Show Trackpad",
+        "Settings", "Update from your Mac", "Close Window", "Quit App…", "Disconnect",
+    )]
+    case("all session actions keep Disconnect at the bottom", run(all_actions, ordered) == [])
+    wrong = ordered[:7] + ordered[-1:] + ordered[7:-1]
+    case("the update and window actions cannot follow Disconnect",
+         any(x.startswith("order:") for x in run(all_actions, wrong)))
+    del spec["states"][all_actions]
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         bare = os.path.join(tmp, "galaxy.ax.txt")

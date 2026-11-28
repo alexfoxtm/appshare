@@ -81,7 +81,7 @@ Tokens make the screens look alike; `design/surfaces.json` makes them *say and o
 | --- | --- |
 | `chooser` | Your Macs: title, list/tile switch, status, platform permission guidance when available, Mac rows, AppShare Network card (status, Sign In / Sign Out / Cancel, hint, peer rows, Cancel Connection), Search Nearby, Add a Mac… |
 | `session.header` | Over a shared window: identity heading, the app's menus, Compose, Session controls |
-| `session.more` | Session controls: Fit Window, Zoom In, Zoom Out, Show/Hide Trackpad, Settings, Disconnect |
+| `session.more` | Session controls grouped by app selection, view, settings and updates, and window actions. Disconnect is last. |
 
 The Mac is the host, not a viewer, so its screens aren't compared slot by slot. Viewer text that points at a Mac control uses the Mac's own words (`host.terms`: AppShare Network, Pair Device, Stop Sharing). Native gestures, hit sizes, sheets and system menus stay native. The contract sets order, words and conditions, not rendering.
 

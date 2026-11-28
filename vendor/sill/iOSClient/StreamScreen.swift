@@ -673,7 +673,8 @@ struct StreamScreen: View {
                     .accessibilityHidden(while: overlayShown || tour != nil || settingsOpen)
                 }
                 if settingsOpen {
-                    HostSettingsPanel(client: client, close: { setSettings(false) }, pairThisDevice: openPairingOverlay,
+                    HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
+                                      pairThisDevice: openPairingOverlay,
                                       takeTour: takeTour, fullScreen: fullScreenRow, bottomInset: insets.bottom)
                         .transition(settingsTransition)
                         .zIndex(1)
@@ -2357,11 +2358,13 @@ struct StreamScreen: View {
             compose: toggleStreamKeyboard,
             terminal: toggleMacTerminal,
             menusOpened: menusOpened, menusClosed: menusClosed,
-            settings: { setSettings(true) }, disconnect: {
-                setSettings(false, restoreKeyboard: false)
-                confirmDisconnect = true
-            }
+            settings: { setSettings(true) }, disconnect: requestDisconnect
         )
+    }
+
+    private func requestDisconnect() {
+        setSettings(false, restoreKeyboard: false)
+        confirmDisconnect = true
     }
 
     private var scopedHeaderLeadingInset: CGFloat {
@@ -2775,6 +2778,9 @@ struct ScopedWindowHeader: View {
             visible.insert("composer")
         }
         if showTrackpad { visible.insert("trackpadShown") }
+        if client.canSwitchScopedWindow { visible.insert("windowSwitch") }
+        if client.showsSharedWindowActions { visible.insert("windowActions") }
+        if client.appleUpdateOffered { visible.insert("macUpdate") }
         return visible
     }
 
@@ -2945,45 +2951,17 @@ struct ScopedWindowHeader: View {
 
     private func sessionControls(label: String) -> some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
-        let fitAndZoom = slots.filter { ["fitWindow", "zoomIn", "zoomOut"].contains($0.id) }
+        let groups = Dictionary(grouping: slots, by: \.group)
         return Menu {
-            if client.canSwitchScopedWindow {
-                Menu("Switch Window", systemImage: "macwindow.on.rectangle") {
-                    ForEach(client.scopedWindowTabs.tabs) { tab in
-                        Button {
-                            client.selectScopedWindow(tab.id)
-                        } label: {
-                            Label(tab.title, systemImage: tab.selected ? "checkmark" : "macwindow")
-                        }
-                        .disabled(tab.selected)
-                    }
-                }
-            }
-            if let chooser = slots.first(where: { $0.id == "chooseWindow" }) {
-                sessionAction(chooser)
-            }
-            if client.showsSharedWindowActions {
+            ForEach(groups.keys.sorted(), id: \.self) { group in
                 Section {
-                    Button("Close Window", systemImage: "xmark.app") { client.requestSharedWindowAction(quit: false) }
-                    Button("Quit App…", systemImage: "power", role: .destructive) {
-                        client.requestSharedWindowAction(quit: true)
-                    }
+                    ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
                 }
             }
-            if client.appleUpdateOffered {
-                Button("Update from your Mac", systemImage: "arrow.down.circle", action: updateFromMac)
-            }
-            if !fitAndZoom.isEmpty {
-                Section {
-                    ForEach(fitAndZoom, id: \.id, content: sessionAction)
-                }
-            }
-            ForEach(slots.filter { slot in
-                slot.id != "chooseWindow" && !fitAndZoom.contains { $0.id == slot.id }
-            }, id: \.id, content: sessionAction)
         } label: {
             icon("ellipsis.circle")
         }
+        .menuOrder(.fixed)
         .accessibilityLabel(label)
     }
 
@@ -2992,6 +2970,17 @@ struct ScopedWindowHeader: View {
         switch slot.id {
         case "chooseWindow":
             Button(slot.label, systemImage: "macwindow", action: chooseWindow)
+        case "switchWindow":
+            Menu(slot.label, systemImage: "macwindow.on.rectangle") {
+                ForEach(client.scopedWindowTabs.tabs) { tab in
+                    Button {
+                        client.selectScopedWindow(tab.id)
+                    } label: {
+                        Label(tab.title, systemImage: tab.selected ? "checkmark" : "macwindow")
+                    }
+                    .disabled(tab.selected)
+                }
+            }
         case "fitWindow":
             Button(slot.label, systemImage: "arrow.up.left.and.arrow.down.right", action: fit)
         case "zoomIn":
@@ -3002,6 +2991,14 @@ struct ScopedWindowHeader: View {
             Button(slot.label, systemImage: "rectangle.dashed", action: trackpad)
         case "settings":
             Button(slot.label, systemImage: "gearshape", action: settings)
+        case "update":
+            Button(slot.label, systemImage: "arrow.down.circle", action: updateFromMac)
+        case "closeWindow":
+            Button(slot.label, systemImage: "xmark.app") { client.requestSharedWindowAction(quit: false) }
+        case "quitApp":
+            Button(slot.label, systemImage: "power", role: .destructive) {
+                client.requestSharedWindowAction(quit: true)
+            }
         case "disconnect":
             Button(slot.label, systemImage: "xmark.circle", role: .destructive, action: disconnect)
         default:
