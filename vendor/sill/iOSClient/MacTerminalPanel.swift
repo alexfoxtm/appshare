@@ -33,6 +33,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         view.keyboardAppearance = .dark
         view.contentInsetAdjustmentBehavior = .never
         view.accessibilityLabel = "Mac Terminal"
+        view.setExtendedKeys(true)
         view.onLayout = { [weak self] in self?.updateGrid() }
         view.onPasteTooLarge = { [weak self] in
             self?.client?.macTerminalNotice = "Paste up to 16 KB at a time in Terminal."
@@ -154,6 +155,8 @@ final class AppShareTerminalView: TerminalView {
     var onLayout: (() -> Void)?
     var onPasteTooLarge: (() -> Void)?
     var keyboardReady = false
+    private var swiftTermKeyRow: UIView?
+    private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
     private var reportedSize: CGSize?
     private var reportScheduled = false
 
@@ -196,7 +199,181 @@ final class AppShareTerminalView: TerminalView {
         return super.becomeFirstResponder()
     }
 
+    func setExtendedKeys(_ enabled: Bool) {
+        if swiftTermKeyRow == nil { swiftTermKeyRow = inputAccessoryView }
+        controlModifier = false
+        (swiftTermKeyRow as? TerminalAccessory)?.controlModifier = false
+        inputView = nil
+        inputAccessoryView = enabled ? extendedKeyRow : swiftTermKeyRow
+        if isFirstResponder { reloadInputViews() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        controlModifier = false
+        return super.resignFirstResponder()
+    }
+
     override func windowCommand(source: Terminal, command: Terminal.WindowManipulationCommand) -> [UInt8]? { nil }
+}
+
+/// An input accessory owned by the terminal responder, so UIKit docks it above its keyboard.
+private final class MacTerminalKeyRow: UIInputView {
+    private static let target = CGFloat(AppShareDesign.MinTarget.ios)
+    private static let padding = CGFloat(AppShareDesign.Space.xs)
+    private weak var terminal: AppShareTerminalView?
+    private var controlKey: UIButton?
+
+    init(terminal: AppShareTerminalView) {
+        self.terminal = terminal
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: Self.target + 2 * Self.padding),
+                   inputViewStyle: .keyboard)
+        allowsSelfSizing = true
+        autoresizingMask = .flexibleWidth
+        backgroundColor = UIColor(Palette.bar)
+        semanticContentAttribute = .forceLeftToRight
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsHorizontalScrollIndicator = true
+        addSubview(scroll)
+
+        let row = UIStackView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.spacing = Self.padding
+        scroll.addSubview(row)
+        func add(_ label: String, name: String? = nil, _ action: @escaping (AppShareTerminalView) -> Void) {
+            row.addArrangedSubview(key(label, name: name, action))
+        }
+
+        let control = key("Ctrl", name: "Control next key") { [weak self] view in
+            view.controlModifier.toggle()
+            self?.showControlState()
+        }
+        controlKey = control
+        row.addArrangedSubview(control)
+        add("Esc", name: "Escape") { Self.send(EscapeSequences.cmdEsc, to: $0) }
+        add("Tab") { Self.send(EscapeSequences.cmdTab, to: $0) }
+        add("Shift+Tab", name: "Shift Tab") { Self.send(EscapeSequences.cmdBackTab, to: $0) }
+        add("Ctrl-C", name: "Control C") { Self.send([0x03], to: $0) }
+        for (label, name, code) in [("↑", "Up arrow", UInt8(0x41)), ("↓", "Down arrow", 0x42),
+                                     ("←", "Left arrow", 0x44), ("→", "Right arrow", 0x43)] {
+            add(label, name: name) { Self.sendCursorKey(code, to: $0) }
+        }
+        for (symbol, name) in Self.shellSymbols {
+            add(symbol, name: name) { $0.insertText(symbol) }
+        }
+        add("Home") { Self.sendCursorKey(0x48, to: $0) }
+        add("End") { Self.sendCursorKey(0x46, to: $0) }
+        add("PgUp", name: "Page Up") { Self.sendNumberedKey(EscapeSequences.cmdPageUp, to: $0) }
+        add("PgDn", name: "Page Down") { Self.sendNumberedKey(EscapeSequences.cmdPageDown, to: $0) }
+        for (offset, bytes) in EscapeSequences.cmdF.enumerated() {
+            add("F\(offset + 1)") { Self.sendNumberedKey(bytes, to: $0) }
+        }
+        let mouse = makeButton("Mouse", name: "Terminal mouse reporting")
+        mouse.accessibilityValue = terminal.allowMouseReporting ? "On" : "Off"
+        mouse.addAction(UIAction { [weak mouse, weak terminal] _ in
+            guard let terminal, terminal.keyboardReady, terminal.isFirstResponder else { return }
+            terminal.allowMouseReporting.toggle()
+            mouse?.accessibilityValue = terminal.allowMouseReporting ? "On" : "Off"
+        }, for: .touchUpInside)
+        row.addArrangedSubview(mouse)
+
+        let hide = key("", name: "Hide keyboard") { _ = $0.resignFirstResponder() }
+        hide.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        addSubview(hide)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -Self.padding),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: Self.padding),
+            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -Self.padding),
+            row.centerYAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerYAnchor),
+            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: Self.padding),
+            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -Self.padding),
+            row.heightAnchor.constraint(equalToConstant: Self.target),
+            hide.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Self.padding),
+            hide.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hide.heightAnchor.constraint(equalToConstant: Self.target),
+        ])
+        showControlState()
+        NotificationCenter.default.addObserver(self, selector: #selector(controlReset(_:)),
+                                               name: .terminalViewControlModifierReset, object: terminal)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: Self.target + 2 * Self.padding)
+    }
+
+    private func key(_ label: String, name: String?, _ action: @escaping (AppShareTerminalView) -> Void) -> UIButton {
+        let button = makeButton(label, name: name)
+        button.addAction(UIAction { [weak terminal] _ in
+            guard let terminal, terminal.keyboardReady, terminal.isFirstResponder else { return }
+            action(terminal)
+        }, for: .touchUpInside)
+        return button
+    }
+
+    private func makeButton(_ label: String, name: String?) -> UIButton {
+        let button = UIButton(type: .system)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = name ?? label
+        button.tintColor = UIColor(Palette.text)
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = label
+        let inset = CGFloat(AppShareDesign.Space.sm)
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
+        button.configuration = configuration
+        button.backgroundColor = UIColor(Palette.control)
+        button.layer.cornerRadius = CGFloat(AppShareDesign.Layout.controlRadius)
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.target).isActive = true
+        return button
+    }
+
+    @objc private func controlReset(_ notification: Notification) { showControlState() }
+
+    private func showControlState() {
+        let armed = terminal?.controlModifier == true
+        controlKey?.isSelected = armed
+        controlKey?.accessibilityValue = armed ? "On for next key" : "Off"
+        controlKey?.backgroundColor = UIColor(armed ? Palette.controlOpen : Palette.control)
+    }
+
+    private static func send(_ bytes: [UInt8], to terminal: AppShareTerminalView) {
+        terminal.controlModifier = false
+        terminal.send(bytes)
+    }
+
+    private static func sendCursorKey(_ final: UInt8, to terminal: AppShareTerminalView) {
+        if terminal.controlModifier {
+            send([0x1b, 0x5b, 0x31, 0x3b, 0x35, final], to: terminal)
+        } else {
+            let prefix: UInt8 = terminal.getTerminal().applicationCursor ? 0x4f : 0x5b
+            send([0x1b, prefix, final], to: terminal)
+        }
+    }
+
+    private static func sendNumberedKey(_ bytes: [UInt8], to terminal: AppShareTerminalView) {
+        if terminal.controlModifier, let final = bytes.last {
+            let prefix = bytes[1] == 0x4f ? [UInt8(0x1b), 0x5b, 0x31] : Array(bytes.dropLast())
+            send(prefix + [0x3b, 0x35, final], to: terminal)
+        } else {
+            send(bytes, to: terminal)
+        }
+    }
+
+    private static let shellSymbols = [
+        ("|", "Pipe"), ("~", "Tilde"), ("/", "Slash"), ("-", "Hyphen"),
+        ("`", "Backtick"), ("\\", "Backslash"), ("_", "Underscore"), ("=", "Equals"),
+        ("(", "Left parenthesis"), (")", "Right parenthesis"),
+        ("[", "Left bracket"), ("]", "Right bracket"), ("{", "Left brace"), ("}", "Right brace"),
+        ("'", "Single quote"), ("\"", "Double quote"), ("$", "Dollar sign"), ("&", "Ampersand"),
+        ("*", "Asterisk"), ("+", "Plus"), ("<", "Less than"), (">", "Greater than"),
+        (";", "Semicolon"), (":", "Colon"), ("@", "At sign"), ("#", "Hash"),
+        ("%", "Percent"), ("^", "Caret"), ("!", "Exclamation mark"), ("?", "Question mark"),
+        (".", "Period"), (",", "Comma"),
+    ]
 }
 
 struct MacTerminalPanel: View {
@@ -212,10 +389,13 @@ struct MacTerminalPanel: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
                 }
                 Spacer(minLength: 0)
-                Button {
-                    _ = session.view.becomeFirstResponder()
+                Menu {
+                    Button("AppShare Extended Keys") { session.view.setExtendedKeys(true) }
+                    Button("SwiftTerm Keys") { session.view.setExtendedKeys(false) }
                 } label: {
                     icon("keyboard")
+                } primaryAction: {
+                    _ = session.view.becomeFirstResponder()
                 }
                 .disabled(!session.ready || session.inputSuspended)
                 .accessibilityLabel("Show Terminal keyboard")

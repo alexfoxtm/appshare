@@ -47,7 +47,9 @@ internal class MacTerminalPane(
     private val main = Handler(Looper.getMainLooper())
     private val keys = LinearLayout(context)
     private val rail = HorizontalScrollView(context).apply {
-        isHorizontalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = true
+        isScrollbarFadingEnabled = false
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         addView(keys)
     }
     private val endLabel = TextView(context).apply {
@@ -99,10 +101,24 @@ internal class MacTerminalPane(
         }
         addKey("Esc", "Escape") { terminal.specialKey(KeyEvent.KEYCODE_ESCAPE) }
         addKey("Tab", "Tab") { terminal.specialKey(KeyEvent.KEYCODE_TAB) }
+        addKey("Shift+Tab", "Shift Tab") {
+            terminal.specialKey(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT)
+        }
+        addKey("Ctrl-C", "Control C") { terminal.symbolKey("\u0003") }
         addKey("↑", "Up arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_UP) }
         addKey("↓", "Down arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_DOWN) }
         addKey("←", "Left arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_LEFT) }
         addKey("→", "Right arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        for ((symbol, description) in shellSymbols) {
+            addKey(symbol, description) { terminal.symbolKey(symbol) }
+        }
+        addKey("Home", "Home") { terminal.specialKey(KeyEvent.KEYCODE_MOVE_HOME) }
+        addKey("End", "End") { terminal.specialKey(KeyEvent.KEYCODE_MOVE_END) }
+        addKey("PgUp", "Page Up") { terminal.specialKey(KeyEvent.KEYCODE_PAGE_UP) }
+        addKey("PgDn", "Page Down") { terminal.specialKey(KeyEvent.KEYCODE_PAGE_DOWN) }
+        for (number in 1..12) {
+            addKey("F$number", "F$number") { terminal.specialKey(KeyEvent.KEYCODE_F1 + number - 1) }
+        }
         fun action(glyph: ViewerGlyph, label: String, click: () -> Unit): ImageButton {
             val button = ImageButton(context).apply {
                 contentDescription = label
@@ -128,11 +144,13 @@ internal class MacTerminalPane(
         textSize = 13f
         setTextColor(DesignTokens.Neutral.TEXT)
         background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
-        setPadding(0, 0, 0, 0)
-        minWidth = 0
-        minimumWidth = 0
+        val inset = dp(DesignTokens.Space.SM_DP)
+        setPadding(inset, 0, inset, 0)
+        minWidth = target
+        minimumWidth = target
+        isSingleLine = true
         setOnClickListener { click() }
-        keys.addView(this, LayoutParams(target, target))
+        keys.addView(this, LayoutParams(LayoutParams.WRAP_CONTENT, target))
     }
 
     private fun updateControl() {
@@ -515,12 +533,17 @@ internal class MacTerminalPane(
             }.also { input = it }
         }
 
-        fun specialKey(code: Int) {
+        fun specialKey(code: Int, modifiers: Int = 0) {
             if (!hasWindowFocus() || session.hasMacTerminalExited(requestId)) return
             requestFocus()
-            val modifiers = if (control) KeyHandler.KEYMOD_CTRL else 0
-            sendSpecial(code, modifiers)
+            sendSpecial(code, modifiers or if (control) KeyHandler.KEYMOD_CTRL else 0)
             consumeControl()
+        }
+
+        fun symbolKey(symbol: String) {
+            if (!opened || closed || !hasWindowFocus() || session.hasMacTerminalExited(requestId)) return
+            requestFocus()
+            sendText(symbol)
         }
 
         private fun sendSpecial(code: Int, modifiers: Int): Boolean {
@@ -597,6 +620,17 @@ internal class MacTerminalPane(
     }
 
     private companion object {
+        val shellSymbols = listOf(
+            "|" to "Pipe", "~" to "Tilde", "/" to "Slash", "-" to "Hyphen",
+            "`" to "Backtick", "\\" to "Backslash", "_" to "Underscore", "=" to "Equals",
+            "(" to "Left parenthesis", ")" to "Right parenthesis",
+            "[" to "Left bracket", "]" to "Right bracket", "{" to "Left brace", "}" to "Right brace",
+            "'" to "Single quote", "\"" to "Double quote", "$" to "Dollar sign", "&" to "Ampersand",
+            "*" to "Asterisk", "+" to "Plus", "<" to "Less than", ">" to "Greater than",
+            ";" to "Semicolon", ":" to "Colon", "@" to "At sign", "#" to "Hash",
+            "%" to "Percent", "^" to "Caret", "!" to "Exclamation mark", "?" to "Question mark",
+            "." to "Period", "," to "Comma",
+        )
         const val FRAME_DELAY_MS = 16L
         const val OPEN_TIMEOUT_MS = 10_000L
         const val OUTPUT_PER_FRAME = 32 * 1024

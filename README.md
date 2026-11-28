@@ -31,6 +31,8 @@ On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal 
 Open the Mac or share an app from a paired iPad or Galaxy, then tap **Terminal** in the viewer toolbar.
 The shell runs as your Mac user and the shared app stays visible. Terminal supports colored output,
 scrollback, interactive programs, and live sizing. With Terminal open, the keyboard goes to the shell.
+Swipe the key row above the keyboard for shell symbols, Ctrl‑C, Shift‑Tab, navigation, and F1–F12.
+On iPad, touch and hold the Terminal keyboard button to switch between AppShare Extended Keys and SwiftTerm Keys.
 
 Close the pane to end its session. From the Mac menu, use **End Terminal Sessions** to stop them all.
 Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends
