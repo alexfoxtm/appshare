@@ -187,8 +187,8 @@ final class StreamServer {
         /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
         var fileReceive = 0
         var macTerminal = false
-        let terminalForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
-        var terminalDisconnected = false
+        let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
+        var viewerDisconnected = false
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
         /// it is sent the view's window list (`broadcastList`), every other device the plain one.
         var viewsOffConsole = false
@@ -1271,7 +1271,7 @@ final class StreamServer {
             let list = clients.values.filter { matching($0.route) }
             for client in list {
                 client.revoked = true
-                client.terminalForeground.withLock { $0 = nil }
+                client.viewerForeground.withLock { $0 = nil }
                 failPendingFileTransfers(for: client, result: .revoked)
                 onClientRevoked?(client.connection)
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
@@ -1294,7 +1294,7 @@ final class StreamServer {
                 return
             }
             client.revoked = true
-            client.terminalForeground.withLock { $0 = nil }
+            client.viewerForeground.withLock { $0 = nil }
             failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
             let reason = followingSibling
@@ -1641,7 +1641,7 @@ final class StreamServer {
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
-        client.terminalForeground.withLock { $0 = nil }
+        client.viewerForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
@@ -1831,6 +1831,18 @@ final class StreamServer {
                 bitrate: creditBitrate(client),
                 streaming: streaming
             )
+        }
+    }
+
+    /// The Apple installer can start only for the live session that requested it.
+    func viewerUpdateForeground(on connection: NWConnection) -> UUID? {
+        queue.sync {
+            let id = ObjectIdentifier(connection)
+            guard let client = clients[id], client.connection === connection, !client.revoked,
+                  !client.evicted, !client.backgroundPaused, !lockGate.locked, client.connection.state == .ready,
+                  client.route.encrypted, client.route.fingerprint != nil,
+                  client.fileReceive == FileTransfer.generation else { return nil }
+            return client.viewerForeground.withLock { $0 }
         }
     }
 
@@ -2120,16 +2132,17 @@ final class StreamServer {
                     self.receiveLoop(client)
                     return
                 }
-                if header.kind == .goodbye, client.macTerminal, payload.count <= 1024,
+                if header.kind == .goodbye, (client.macTerminal || client.fileReceive == FileTransfer.generation),
+                   payload.count <= 1024,
                    let goodbye = Wire.decode(Goodbye.self, from: payload) {
                     switch goodbye.reason {
                     case "disconnect":
-                        client.terminalDisconnected = true
-                        client.terminalForeground.withLock { $0 = nil }
+                        client.viewerDisconnected = true
+                        client.viewerForeground.withLock { $0 = nil }
                     case "background":
-                        client.terminalForeground.withLock { $0 = nil }
-                    case "foreground" where !client.terminalDisconnected:
-                        client.terminalForeground.withLock { if $0 == nil { $0 = UUID() } }
+                        client.viewerForeground.withLock { $0 = nil }
+                    case "foreground" where !client.viewerDisconnected:
+                        client.viewerForeground.withLock { if $0 == nil { $0 = UUID() } }
                     default:
                         break
                     }
@@ -2142,7 +2155,7 @@ final class StreamServer {
                         self.receiveLoop(client)
                         return
                     }
-                    let foreground = client.terminalForeground
+                    let foreground = client.viewerForeground
                     guard let stamp = foreground.withLock({ $0 }) else {
                         self.receiveLoop(client)
                         return
@@ -2766,7 +2779,7 @@ final class StreamServer {
     private func evict(_ client: Client, reason: String) {
         guard !client.evicted else { return }
         client.evicted = true
-        client.terminalForeground.withLock { $0 = nil }
+        client.viewerForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: .disconnected)
         print("\(reason), dropping: \(client.connection.endpoint)")
         client.connection.cancel()

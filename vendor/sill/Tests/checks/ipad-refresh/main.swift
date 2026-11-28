@@ -653,6 +653,48 @@ func profile(_ uuid: String, days: Double) -> Data {
     profileData(uuid: uuid, created: clock, expires: clock.addingTimeInterval(days * day))
 }
 
+do {  // A confirmed viewer update installs the staged build with the cached profile.
+    let (w, e, d) = attemptWorld("viewer-update")
+    guard case .success(let stored) = IPAInventory.stored(in: w.state), let build = Int(stored.stamp.build) else {
+        fatalError("missing staged viewer update fixture")
+    }
+    put(profile("cached-update", days: 7), w.xcodeProfiles, "cached-update")
+    func listedBuild(_ value: Int) -> String {
+        #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","bundleVersion":"\#(value)"}]}}"#
+    }
+    d.apps = listedBuild(build - 1)
+    w.fake.devicectl = { args in
+        if args.contains("install") { d.apps = listedBuild(build) }
+        return d.answer(args)
+    }
+    let r = e.installUpdate(device: udid, build: build, sha256: stored.stamp.sha256) { true }
+    check(r.ok && w.fake.count("install") == 1 && w.fake.count("xcodebuild") == 0,
+          "viewer update uses the cached profile and confirms the new build")
+}
+
+do {  // An update request invalidated during preparation never calls the installer.
+    let (w, e, d) = attemptWorld("viewer-update-ended")
+    guard case .success(let stored) = IPAInventory.stored(in: w.state), let build = Int(stored.stamp.build) else {
+        fatalError("missing staged viewer update fixture")
+    }
+    put(profile("cached-update", days: 7), w.xcodeProfiles, "cached-update")
+    d.apps = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","bundleVersion":"\#(build - 1)"}]}}"#
+    var reads = 0
+    let r = e.installUpdate(device: udid, build: build, sha256: stored.stamp.sha256) {
+        reads += 1
+        return reads == 1
+    }
+    check(!r.ok && reads == 2 && w.fake.count("install") == 0,
+          "viewer update stops if its authorization ends before installation")
+    let stampURL = w.state.appendingPathComponent(IPadRefreshRules.stampName)
+    let stamp = try! String(contentsOf: stampURL, encoding: .utf8)
+    try! stamp.replacingOccurrences(of: "build=\(build)", with: "build=\(build + 1)")
+        .write(to: stampURL, atomically: true, encoding: .utf8)
+    let bad = e.installUpdate(device: udid, build: build + 1, sha256: stored.stamp.sha256) { true }
+    check(!bad.ok && bad.message.contains("does not match the approved update") && w.fake.count("install") == 0,
+          "viewer update rejects an IPA whose actual build differs from its stamp")
+}
+
 do {  // (a) Refresh now with a 7-day cached profile: renews once, signs, verifies, installs, writes the receipt.
     let (w, e, _) = attemptWorld("refreshnow")
     put(profile("cached7", days: 7), w.xcodeProfiles, "cached7")

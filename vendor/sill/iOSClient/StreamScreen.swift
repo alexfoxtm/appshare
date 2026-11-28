@@ -212,6 +212,7 @@ struct StreamScreen: View {
     @State private var fieldInsertionMessage: String?
     @State private var scopedTrackpadShown = false
     @State private var windowPickerPresented = false
+    @State private var appleUpdatePresented = false
     @State private var windowPickerSheetShowing = false
     @State private var confirmDisconnect = false
     /// Modifiers held down by the portrait key row until the next key, character or click uses
@@ -441,6 +442,10 @@ struct StreamScreen: View {
             .overlay { incomingFileNotice }
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
+            }
+            .sheet(isPresented: $appleUpdatePresented, onDismiss: client.dismissAppleUpdate) {
+                AppleViewerUpdateSheet(client: client)
+                    .presentationDetents([.medium])
             }
             .sheet(isPresented: $windowPickerPresented, onDismiss: {
                 if windowPickerSheetShowing { client.closeWindowPicker() }
@@ -737,7 +742,7 @@ struct StreamScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // A gesture cut short by a scene change never ends: put the transient UI away.
-            if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false }
+            if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false }
             if phase == .background {
                 composerTarget = nil
                 client.closeMacTerminal()
@@ -1314,7 +1319,7 @@ struct StreamScreen: View {
 
     private var terminalInputBlocked: Bool {
         fileReceiver.export != nil || scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
-            || windowPickerPresented || windowPickerSheetShowing || composerTarget != nil || confirmDisconnect
+            || windowPickerPresented || windowPickerSheetShowing || appleUpdatePresented || composerTarget != nil || confirmDisconnect
             || client.windowPickerProblem != nil || client.macTerminalNotice != nil || client.switchingWindow
     }
 
@@ -1340,7 +1345,7 @@ struct StreamScreen: View {
         if tour != nil { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen { takers.insert(.menus) }
-        if composerTarget != nil || windowPickerPresented || client.switchingWindow || client.macTerminal != nil {
+        if composerTarget != nil || windowPickerPresented || appleUpdatePresented || client.switchingWindow || client.macTerminal != nil {
             takers.insert(.terminalComposer)
         }
         if client.inlineFieldTarget != nil || (scopedFieldKeyboard && canFocusScopedField) { takers.insert(.inlineField) }
@@ -2316,6 +2321,11 @@ struct StreamScreen: View {
             showTrackpad: scopedTrackpadShown,
             trackpad: toggleScopedTrackpad, fit: fitScopedWindow, zoomBy: changeScopedZoom,
             chooseWindow: showWindowPicker,
+            updateFromMac: {
+                setSettings(false, restoreKeyboard: false)
+                overlay.setKeyboard(shown: false)
+                appleUpdatePresented = true
+            },
             compose: toggleStreamKeyboard,
             terminal: toggleMacTerminal,
             menusOpened: menusOpened, menusClosed: menusClosed,
@@ -2687,6 +2697,41 @@ struct BarMetrics {
                                     showsTextSize: true)
 }
 
+private struct AppleViewerUpdateSheet: View {
+    @ObservedObject var client: StreamClient
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                switch client.appleUpdateState {
+                case .checking:
+                    ProgressView("Checking for updates…")
+                case .offered(let update):
+                    LabeledContent("Available build", value: "AppShare \(update.version) (\(update.build))")
+                    Text("Your Mac will install the update using its trusted developer-device connection.")
+                        .foregroundStyle(.secondary)
+                    Button("Install Update") { client.installAppleUpdate(update) }
+                case .installing:
+                    ProgressView("The Mac is preparing the update…")
+                    Text("AppShare may close during installation. Open it again to reconnect.")
+                        .foregroundStyle(.secondary)
+                case .note(let message):
+                    Text(message)
+                }
+            }
+            .navigationTitle("Update from your Mac")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear(perform: client.checkAppleUpdate)
+        }
+    }
+}
+
 struct ScopedWindowHeader: View {
     @ObservedObject var client: StreamClient
     let window: WindowInfo?
@@ -2701,6 +2746,7 @@ struct ScopedWindowHeader: View {
     let fit: () -> Void
     let zoomBy: (CGFloat) -> Void
     let chooseWindow: () -> Void
+    let updateFromMac: () -> Void
     let compose: () -> Void
     let terminal: () -> Void
     let menusOpened: () -> Void
@@ -2909,6 +2955,17 @@ struct ScopedWindowHeader: View {
             }
             if let chooser = slots.first(where: { $0.id == "chooseWindow" }) {
                 sessionAction(chooser)
+            }
+            if client.showsSharedWindowActions {
+                Section {
+                    Button("Close Window", systemImage: "xmark.app") { client.requestSharedWindowAction(quit: false) }
+                    Button("Quit App…", systemImage: "power", role: .destructive) {
+                        client.requestSharedWindowAction(quit: true)
+                    }
+                }
+            }
+            if client.appleUpdateOffered {
+                Button("Update from your Mac", systemImage: "arrow.down.circle", action: updateFromMac)
             }
             if !fitAndZoom.isEmpty {
                 Section {

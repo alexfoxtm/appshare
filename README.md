@@ -27,9 +27,9 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
 ## Close a shared window or quit its app
 
-During a controlled app share on Galaxy, iPhone Duo, or iPad, open **Menus → Shared Window**.
-Choose **Close Shared Window** to close the window, or **Quit Shared App…** and confirm to request
-a normal quit of that app. Quitting can close every window of the app. macOS can ask you to save
+During a controlled app share on Galaxy, iPhone Duo, or iPad, open **Session controls**.
+Choose **Close Window** to close the shared window, or **Quit App…** and confirm to request a
+normal quit of that app. Quitting can close every window of the app. macOS can ask you to save
 changes, and AppShare exposes the controls of a dialog attached to the shared window. A prompt
 on a different window may need to be answered on the Mac.
 
@@ -56,6 +56,18 @@ SDK build tools. AppShare shows the staged build in **Settings → AppShare Netw
 python3 scripts/check-product-artifacts.py --apk /path/to/AppShare.apk \
   --aapt2 /path/to/android-sdk/build-tools/37.0.0/aapt2 --stage-galaxy-update
 ```
+
+## Update iPhone or iPad from the Mac
+
+On the Mac, choose the device in **AppShare Settings → iPhone & iPad** and enable **Install and
+refresh AppShare from this Mac**. A cable connection in AppShare links the viewer to the Apple
+device selected in Settings. Use **Refresh Now** once to install the viewer with update support
+and sign it for that device.
+
+With the viewer connected to the paired Mac, open **Session controls → Update from your Mac**
+and choose **Install Update** when a newer staged build is available. The Mac installs it with
+the existing developer profile. The device must be reachable by Xcode and have Developer Mode
+enabled. AppShare may close during installation.
 
 ## Use the Terminal panel
 

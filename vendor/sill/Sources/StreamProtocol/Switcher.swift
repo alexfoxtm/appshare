@@ -148,6 +148,8 @@ public struct WindowList: Codable {
     public var macTerminal: Int?
     /// File-transfer update controls are accepted on this paired AppShare connection.
     public var galaxyUpdate: Int?
+    /// Paired viewers may check for an update installed by the Mac’s Apple device tools.
+    public var appleUpdate: Int?
     /// 1 on the live iTerm2 grant for the recipient whose hello carried `terminalKeyExtras` 1.
     public var terminalKeyExtras: Int?
     /// One exact editable field selected by the viewer through a scoped click. Omission revokes the token.

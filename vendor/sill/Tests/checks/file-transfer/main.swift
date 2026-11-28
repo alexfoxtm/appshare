@@ -404,7 +404,21 @@ func checkGalaxyUpdateControls() {
           "refuse unsafe or oversized update controls")
 }
 
+func checkAppleUpdateControls() {
+    let offer = FileTransfer.AppleUpdateOffer(ticket: validID, version: "0.6.2", build: 60)
+    for (op, message) in [(10, FileTransfer.Message.appleUpdateCheck(.init(id: validID, build: 59))),
+                          (11, .appleUpdateInfo(.init(id: validID, offer: offer))),
+                          (12, .appleUpdateInstall(.init(id: validID, ticket: offer.ticket)))] {
+        let bytes = message.encoded()
+        check(bytes?.first == UInt8(op) && bytes.flatMap(FileTransfer.Message.parse) == message,
+              "Apple update op \(op) round-trips on the file channel")
+    }
+    let invalid = FileTransfer.Message.appleUpdateInstall(.init(id: validID, ticket: "device path"))
+    check(invalid.encoded() == nil, "Apple update install requires an opaque offer token")
+}
+
 checkGalaxyUpdateControls()
+checkAppleUpdateControls()
 checkMainCreditBoundedSend()
 checkFailureCreditPressureAndNoMovingDeadlines()
 checkReceiptStoresExactFile()

@@ -118,6 +118,28 @@ final class IPadRefreshController {
         }
     }
 
+    /// A viewer chose a particular staged build for this configured device.
+    func installUpdate(udid: String, build: Int, sha256: String,
+                       canInstall: @escaping @MainActor () -> Bool,
+                       completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        guard enabled, !running, canInstall(), page?.configured?.udid == udid,
+              page?.configured?.on == true, page?.stored?.sha256 == sha256 else { return false }
+        running = true
+        evaluate()
+        work.async { [engine] in
+            let result = engine.installUpdate(device: udid, build: build, sha256: sha256) {
+                DispatchQueue.main.sync { MainActor.assumeIsolated { canInstall() } }
+            }
+            DispatchQueue.main.async {
+                self.running = false
+                self.notice = result.ok ? nil : result.message
+                self.evaluate()
+                completion(result.ok)
+            }
+        }
+        return true
+    }
+
     // MARK: The scheduler
 
     /// Reads the page model and the arming off the main thread, logs what changed, sets the timer,

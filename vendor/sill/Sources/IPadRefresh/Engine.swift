@@ -216,6 +216,18 @@ public final class RefreshEngine: @unchecked Sendable {
         attempt(device: device, automatic: false)
     }
 
+    private struct ViewerUpdate {
+        let build: Int
+        let sha256: String
+        let canInstall: () -> Bool
+    }
+
+    /// The viewer confirmed a particular staged build. Use its existing cached profile and
+    /// replace only an older installed AppShare on the locally configured device.
+    public func installUpdate(device: String, build: Int, sha256: String, canInstall: @escaping () -> Bool) -> AttemptResult {
+        attempt(device: device, automatic: false, update: ViewerUpdate(build: build, sha256: sha256, canInstall: canInstall))
+    }
+
     /// The scheduler's run, when it is due now; nil when it is not (or another run holds the lock).
     public func automaticIfDue() -> AttemptResult? {
         let s = store.settings()
@@ -252,7 +264,8 @@ public final class RefreshEngine: @unchecked Sendable {
         return (found.app, profile.uuid, profile.expiration)
     }
 
-    func attempt(device requested: String?, automatic: Bool, armedExpiry: Date? = nil) -> AttemptResult {
+    private func attempt(device requested: String?, automatic: Bool, armedExpiry: Date? = nil,
+                         update: ViewerUpdate? = nil) -> AttemptResult {
         let s = store.settings()
         let started = env.now()
         let udid = (requested ?? s.device ?? "").uppercased()
@@ -270,17 +283,19 @@ public final class RefreshEngine: @unchecked Sendable {
         do { try store.runLock.acquire() } catch { return result(false, Self.busyMessage) }
         defer { store.runLock.release() }
 
-        let kind = automatic ? "automatic" : "Refresh now"
+        let kind = update != nil ? "Update from the device" : automatic ? "automatic" : "Refresh now"
         env.log("[ipad-refresh] \(kind) attempt for \(udid) started")
         // The retry hold first, so an attempt that never finishes (a crash, a kill) counts as failed.
-        try? store.updateSchedule(udid) { d in
-            d.lastAttemptStart = started
-            d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)
+        if update == nil {
+            try? store.updateSchedule(udid) { d in
+                d.lastAttemptStart = started
+                d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)
+            }
         }
         // run() fills the result as it goes, so a failure still reports the renewal that ran.
         var outcome = result(false, "")
         do {
-            try run(udid: udid, automatic: automatic, armedExpiry: armedExpiry, settings: s, out: &outcome)
+            try run(udid: udid, automatic: automatic, armedExpiry: armedExpiry, settings: s, update: update, out: &outcome)
         } catch let stop as Stop {
             outcome.message = stop.message
         } catch {
@@ -289,7 +304,7 @@ public final class RefreshEngine: @unchecked Sendable {
         outcome.finished = env.now()
         let retry = RefreshScheduler.retryAfter(attemptStart: started, succeeded: outcome.ok, newExpiry: outcome.profileExpiry, now: env.now())
         try? store.updateSchedule(udid) { d in
-            d.retryNotBefore = retry
+            if update == nil { d.retryNotBefore = retry }
             d.last = outcome
             if outcome.ok { d.floor = nil }
         }
@@ -299,11 +314,18 @@ public final class RefreshEngine: @unchecked Sendable {
         return outcome
     }
 
-    func run(udid: String, automatic: Bool, armedExpiry: Date?, settings s: RefreshSettings, out: inout AttemptResult) throws {
+    private func run(udid: String, automatic: Bool, armedExpiry: Date?, settings s: RefreshSettings,
+                     update: ViewerUpdate?, out: inout AttemptResult) throws {
         let type = s.deviceType ?? "iPad"
         guard case .success(let stored) = IPAInventory.stored(in: store.dir) else {
             if case .failure(let why) = IPAInventory.stored(in: store.dir) { throw Stop(message: why.description) }
             throw Stop(message: Self.noIPA)
+        }
+        if let update {
+            guard update.canInstall() else { throw DeviceControl.Failure.cancelled }
+            guard stored.stamp.sha256 == update.sha256, Int(stored.stamp.build) == update.build else {
+                throw Stop(message: "The staged AppShare build changed. Check for an update again.")
+            }
         }
         let control = devices()
         // The configured device listed, exactly, with Developer Mode on, before anything renews: an
@@ -312,9 +334,15 @@ public final class RefreshEngine: @unchecked Sendable {
         do { listed = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
         // An automatic run also needs AppShare already on it: it never adds the app where the user
         // removed it.
-        if automatic {
-            let apps: (exact: Int, suffixed: [String], url: String?)
+        if automatic || update != nil {
+            let apps: (exact: Int, suffixed: [String], url: String?, build: Int?)
             do { apps = try control.apps(listed, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
+            if let update {
+                guard apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
+                      installed > 0, installed < update.build else {
+                    throw Stop(message: "The configured device does not have an older AppShare build to update.")
+                }
+            }
             guard apps.exact >= 1 else {
                 throw Stop(message: "AppShare is not on the \(listed.type); an automatic refresh never adds it. Use Refresh now")
             }
@@ -324,7 +352,9 @@ public final class RefreshEngine: @unchecked Sendable {
 
         // Renew: Refresh now always; an automatic run because less than 3 days remain.
         var chosen = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now())
-        let renew = !automatic || chosen.map { $0.expiration.timeIntervalSince(env.now()) < IPadRefreshRules.renewBefore } ?? true
+        let renew = update == nil && (!automatic || (chosen.map {
+            $0.expiration.timeIntervalSince(env.now()) < IPadRefreshRules.renewBefore
+        } ?? true))
         if renew {
             let r = renewer().renew(udid: udid)
             out.renewal = r.state.rawValue
@@ -345,8 +375,23 @@ public final class RefreshEngine: @unchecked Sendable {
         }
         let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
         try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        var source = stored
+        if update != nil {
+            // The stager can replace the public path at any moment. Hash and unpack the same
+            // private copy once it is inside this attempt’s working directory.
+            let snapshot = work.appendingPathComponent("update.ipa")
+            try FileManager.default.copyItem(at: stored.ipa, to: snapshot)
+            let values = try snapshot.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                throw Stop(message: "The staged AppShare update is not a regular IPA file.")
+            }
+            source.ipa = snapshot
+        }
         let found: (app: URL, version: String, build: String)
-        do { found = try IPAInventory.unpack(stored, into: unpacked, runner: env.runner, pins: pins) } catch { throw Stop(message: "\(error)") }
+        do { found = try IPAInventory.unpack(source, into: unpacked, runner: env.runner, pins: pins) } catch { throw Stop(message: "\(error)") }
+        if let update, Int(found.build) != update.build {
+            throw Stop(message: "The AppShare build inside the IPA does not match the approved update.")
+        }
         do { try AppSigner(runner: env.runner, pins: pins).sign(app: found.app, profile: profile, work: work) } catch { throw Stop(message: "\(error)") }
         try env.cancellation?.check()
 
@@ -354,20 +399,34 @@ public final class RefreshEngine: @unchecked Sendable {
         let device: PairedDevice
         do { device = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
         let url: String?
-        do { url = try control.install(found.app, on: device, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
-        // The receipt as soon as the device confirms the install, before the inventory: an inventory
-        // that fails or times out must not leave the same profile reinstalled every 6 h.
+        do {
+            url = try control.install(found.app, on: device, bundleID: pins.bundleID) {
+                guard let update else { return true }
+                // Recheck the real installed build before each attempt, including CoreDevice retries.
+                guard let apps = try? control.apps(device, bundleID: self.pins.bundleID),
+                      apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
+                      installed > 0, installed < update.build else { return false }
+                let configured = self.store.settings()
+                return configured.on && configured.device == udid && update.canInstall()
+            }
+        } catch { throw Stop(message: "\(error)") }
+        // Preserve the local refresh receipt timing. A viewer update records a receipt only
+        // after inventory confirms the actual replacement build.
         let receipt = InstallReceipt(udid: udid, bundleID: pins.bundleID, profileUUID: profile.uuid, profileExpiry: profile.expiration,
                                      installed: env.now(), identity: pins.identity, team: pins.team, ipaSHA256: stored.stamp.sha256,
                                      installURL: url, version: found.version, build: found.build)
-        try store.save(receipt)
+        if update == nil { try store.save(receipt) }
         out.profileUUID = profile.uuid
         out.profileExpiry = profile.expiration
-        let apps: (exact: Int, suffixed: [String], url: String?)
+        let apps: (exact: Int, suffixed: [String], url: String?, build: Int?)
         do { apps = try control.apps(device, bundleID: pins.bundleID) } catch { throw Stop(message: "Installed, but \(error)") }
         guard apps.exact == 1, apps.suffixed.isEmpty else {
             throw Stop(message: "Installed, but the \(device.type) lists \(apps.exact) \(pins.bundleID) and \(apps.suffixed.count) suffixed bundle ID(s)")
         }
+        if let update, apps.build != update.build {
+            throw Stop(message: "The device did not report the expected AppShare build after installation.")
+        }
+        if update != nil { try store.save(receipt) }
         let installURL = apps.url ?? url
         out.ok = true
         out.installURL = installURL

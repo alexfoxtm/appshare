@@ -325,7 +325,8 @@ final class HostFileTransfer {
             transfer.invalidate()
             active = nil
             status = .init(phase: .failed(fileName: fileName, message: msg))
-        case .offer, .chunk, .updateCheck, .updateInfo, .updateDownload:
+        case .offer, .chunk, .updateCheck, .updateInfo, .updateDownload,
+             .appleUpdateCheck, .appleUpdateInfo, .appleUpdateInstall:
             break
         }
     }

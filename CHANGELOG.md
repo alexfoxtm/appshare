@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Mac:** A grouped Settings sidebar keeps all sections accessible, with a shorter General page.
+- **iPhone Duo and iPad:** Check for and install a newer staged build from Session controls on a configured development device.
+- **Galaxy, iPhone Duo, and iPad:** Close Window and Quit App… are available directly in Session controls during a controlled share.
+
 - **Galaxy:** Check, download, and install a newer signed AppShare build from your paired Mac over AppShare Network.
 
 - **Galaxy, iPhone Duo, and iPad:** Ask to quit the shared Mac app from the Shared Window menu. macOS handles any save prompts.

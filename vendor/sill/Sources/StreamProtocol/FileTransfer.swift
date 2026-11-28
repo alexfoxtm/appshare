@@ -20,6 +20,7 @@ import Foundation
 public enum FileTransfer {
     public static let generation = 1
     public static let updateGeneration = 1
+    public static let appleUpdateGeneration = 1
     public static let chunkSize = 65_536
     /// Maximum single-file payload supported per transfer: 100 MiB.
     public static let maxFileSize: UInt64 = 100 * 1024 * 1024
@@ -46,6 +47,9 @@ public enum FileTransfer {
         case updateCheck = 7
         case updateInfo = 8
         case updateDownload = 9
+        case appleUpdateCheck = 10
+        case appleUpdateInfo = 11
+        case appleUpdateInstall = 12
     }
 
     public enum CancelReason {
@@ -180,9 +184,7 @@ public enum FileTransfer {
 
         public var isValid: Bool {
             (packageName == "dev.appshare.android" || packageName == "dev.appshare.android.debug")
-                && !versionName.isEmpty && versionName.utf8.count <= 64
-                && versionName.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x41...0x5A).contains($0)
-                    || (0x61...0x7A).contains($0) || [0x2D, 0x2E, 0x2B, 0x5F].contains($0) }
+                && FileTransfer.isVersionLabel(versionName)
                 && (1...Int(Int32.max)).contains(build)
                 && size > 0 && size <= FileTransfer.maxFileSize && FileTransfer.isValidSHA256(sha256)
         }
@@ -221,6 +223,59 @@ public enum FileTransfer {
         public var isValid: Bool { FileTransfer.isValidToken(id) && FileTransfer.isValidSHA256(sha256) }
     }
 
+    public struct AppleUpdateCheck: Codable, Equatable, Sendable {
+        public let id: String
+        public let build: Int
+
+        public init(id: String, build: Int) { self.id = id; self.build = build }
+
+        public var isValid: Bool { FileTransfer.isValidToken(id) && (1...999_999_999).contains(build) }
+    }
+
+    public struct AppleUpdateOffer: Codable, Equatable, Sendable {
+        public let ticket: String
+        public let version: String
+        public let build: Int
+
+        public init(ticket: String, version: String, build: Int) {
+            self.ticket = ticket
+            self.version = version
+            self.build = build
+        }
+
+        public var isValid: Bool {
+            FileTransfer.isValidToken(ticket) && (1...999_999_999).contains(build)
+                && FileTransfer.isVersionLabel(version)
+        }
+    }
+
+    public struct AppleUpdateInfo: Codable, Equatable, Sendable {
+        public let id: String
+        public let offer: AppleUpdateOffer?
+        public let note: String?
+
+        public init(id: String, offer: AppleUpdateOffer? = nil, note: String? = nil) {
+            self.id = id
+            self.offer = offer
+            self.note = note
+        }
+
+        public var isValid: Bool {
+            guard FileTransfer.isValidToken(id) else { return false }
+            if let offer { return offer.isValid && note == nil }
+            return note.map { !$0.isEmpty && $0.utf8.count <= 240 } == true
+        }
+    }
+
+    public struct AppleUpdateInstall: Codable, Equatable, Sendable {
+        public let id: String
+        public let ticket: String
+
+        public init(id: String, ticket: String) { self.id = id; self.ticket = ticket }
+
+        public var isValid: Bool { FileTransfer.isValidToken(id) && FileTransfer.isValidToken(ticket) }
+    }
+
     public enum Message: Equatable, Sendable {
         case offer(Offer)
         case chunk(Chunk)
@@ -231,6 +286,9 @@ public enum FileTransfer {
         case updateCheck(UpdateCheck)
         case updateInfo(UpdateInfo)
         case updateDownload(UpdateDownload)
+        case appleUpdateCheck(AppleUpdateCheck)
+        case appleUpdateInfo(AppleUpdateInfo)
+        case appleUpdateInstall(AppleUpdateInstall)
 
         public func encoded() -> Data? {
             switch self {
@@ -266,6 +324,15 @@ public enum FileTransfer {
             case .updateDownload(let download):
                 guard download.isValid else { return nil }
                 return encodeControl(op: .updateDownload, value: download)
+            case .appleUpdateCheck(let check):
+                guard check.isValid else { return nil }
+                return encodeControl(op: .appleUpdateCheck, value: check)
+            case .appleUpdateInfo(let info):
+                guard info.isValid else { return nil }
+                return encodeControl(op: .appleUpdateInfo, value: info)
+            case .appleUpdateInstall(let install):
+                guard install.isValid else { return nil }
+                return encodeControl(op: .appleUpdateInstall, value: install)
             }
         }
 
@@ -324,7 +391,26 @@ public enum FileTransfer {
                 guard payload.count <= FileTransfer.maxControlPayloadBytes,
                       let download = Wire.decode(UpdateDownload.self, from: Data(payload.dropFirst())), download.isValid else { return nil }
                 return .updateDownload(download)
+            case .appleUpdateCheck:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let check = Wire.decode(AppleUpdateCheck.self, from: Data(payload.dropFirst())), check.isValid else { return nil }
+                return .appleUpdateCheck(check)
+            case .appleUpdateInfo:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let info = Wire.decode(AppleUpdateInfo.self, from: Data(payload.dropFirst())), info.isValid else { return nil }
+                return .appleUpdateInfo(info)
+            case .appleUpdateInstall:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let install = Wire.decode(AppleUpdateInstall.self, from: Data(payload.dropFirst())), install.isValid else { return nil }
+                return .appleUpdateInstall(install)
             }
+        }
+    }
+
+    private static func isVersionLabel(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 64 && value.utf8.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x5A).contains($0)
+                || (0x61...0x7A).contains($0) || [0x2D, 0x2E, 0x2B, 0x5F].contains($0)
         }
     }
 

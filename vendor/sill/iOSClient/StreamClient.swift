@@ -1614,6 +1614,22 @@ final class StreamClient: ObservableObject {
     /// no other pairing started, and nobody cancelled, while it waited.
     var pairingAttempt = 0
 
+    enum AppleUpdateState {
+        case checking
+        case offered(FileTransfer.AppleUpdateOffer)
+        case installing
+        case note(String)
+    }
+
+    private struct AppleUpdateRequest {
+        let id: String
+        let owner: NWConnection
+    }
+
+    @Published private(set) var appleUpdateOffered = false
+    @Published private(set) var appleUpdateState: AppleUpdateState = .checking
+    private var appleUpdateRequest: AppleUpdateRequest?
+
     @Published private(set) var macTerminalOffered = false
     @Published private(set) var macTerminal: MacTerminalPanelSession?
     @Published var macTerminalNotice: String?
@@ -1639,6 +1655,8 @@ final class StreamClient: ObservableObject {
 
     private func recheckPairedSessionTrust() {
         guard !pairedMacIsCurrent else { return }
+        appleUpdateOffered = false
+        if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
         invalidateQuitSharedApp()
         fileReceiver.interrupt()
         if macTerminalOffered {
@@ -1667,6 +1685,60 @@ final class StreamClient: ObservableObject {
         return fileWireLock.withLock {
             guard fileWireOwner == ObjectIdentifier(owner) else { return false }
             return link.sendOnCurrent(message.serialized(), connection: owner)
+        }
+    }
+
+    func checkAppleUpdate() {
+        guard appleUpdateOffered, let owner = connection, canReceiveFile(on: owner) else {
+            appleUpdateState = .note("Connect to your paired Mac to check for an AppShare update.")
+            return
+        }
+        guard let buildText = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let build = Int(buildText) else {
+            appleUpdateState = .note("Could not read this AppShare build number.")
+            return
+        }
+        let id = UUID().uuidString.lowercased()
+        appleUpdateRequest = AppleUpdateRequest(id: id, owner: owner)
+        appleUpdateState = .checking
+        guard sendFileControl(.appleUpdateCheck(.init(id: id, build: build)), on: owner) else {
+            endAppleUpdate("The connection ended. Reconnect and check again.")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.appleUpdateRequest?.id == id, case .checking = self.appleUpdateState else { return }
+            self.endAppleUpdate("The Mac didn’t answer. Check for an update again.")
+        }
+    }
+
+    func installAppleUpdate(_ offer: FileTransfer.AppleUpdateOffer) {
+        guard case .offered(let current) = appleUpdateState, current == offer,
+              let request = appleUpdateRequest else { return }
+        guard appleUpdateOffered, canReceiveFile(on: request.owner),
+              sendFileControl(.appleUpdateInstall(.init(id: request.id, ticket: offer.ticket)), on: request.owner) else {
+            endAppleUpdate("The connection ended. Reconnect and check again.")
+            return
+        }
+        appleUpdateState = .installing
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(300)) { [weak self] in
+            guard let self, self.appleUpdateRequest?.id == request.id, case .installing = self.appleUpdateState else { return }
+            self.endAppleUpdate("The Mac hasn’t reported an install result. Check iPhone & iPad in AppShare Settings on the Mac.")
+        }
+    }
+
+    func dismissAppleUpdate() { appleUpdateRequest = nil }
+
+    private func endAppleUpdate(_ note: String) {
+        dismissAppleUpdate()
+        appleUpdateState = .note(note)
+    }
+
+    private func receiveAppleUpdate(_ info: FileTransfer.AppleUpdateInfo, on owner: NWConnection) {
+        guard let request = appleUpdateRequest, request.owner === owner, request.id == info.id else { return }
+        if let offer = info.offer {
+            if case .checking = appleUpdateState { appleUpdateState = .offered(offer) }
+        } else if let note = info.note {
+            endAppleUpdate(note)
         }
     }
 
@@ -1725,6 +1797,8 @@ final class StreamClient: ObservableObject {
         set {
             if link.connection !== newValue {
                 invalidateQuitSharedApp()
+                appleUpdateOffered = false
+                if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
                 clearMacSignIn()
                 usedMacSignInTokens.removeAll()
                 closeMacTerminal()
@@ -1855,6 +1929,7 @@ final class StreamClient: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.dismissAppleUpdate()
             self?.invalidateQuitSharedApp()
             self?.closeMacTerminal()
             self?.fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
@@ -3555,6 +3630,8 @@ final class StreamClient: ObservableObject {
         guard connected, let old = connection, connectedDirectly == (kind == .fromDirect),
               !hostScopedWindow, kind != .fromRemote || session?.route.isRemote == true else { c.cancel(); return }
         clearMacSignIn()
+        appleUpdateOffered = false
+        if appleUpdateRequest != nil { endAppleUpdate("The update connection changed.") }
         fileReceiver.interrupt()
         fileWireLock.withLock {
             fileWireOwner = nil
@@ -5717,7 +5794,8 @@ final class StreamClient: ObservableObject {
         case .offer(let offer): id = offer.id
         case .chunk(let chunk): id = chunk.id
         case .cancel(let cancel): id = cancel.id
-        case .accept, .ack, .complete, .updateCheck, .updateInfo, .updateDownload: return
+        case .appleUpdateInfo(let info): id = info.id
+        case .accept, .ack, .complete, .updateCheck, .updateInfo, .updateDownload, .appleUpdateCheck, .appleUpdateInstall: return
         }
 
         let slots = fileDeliverySlots
@@ -5733,7 +5811,12 @@ final class StreamClient: ObservableObject {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.canReceiveFile(on: owner) else { slots.signal(); return }
-            self.fileReceiver.receive(message, on: owner) { slots.signal() }
+            if case .appleUpdateInfo(let info) = message {
+                self.receiveAppleUpdate(info, on: owner)
+                slots.signal()
+            } else {
+                self.fileReceiver.receive(message, on: owner) { slots.signal() }
+            }
         }
     }
 
@@ -5899,6 +5982,12 @@ final class StreamClient: ObservableObject {
                 let terminalAvailable = terminalOffered && self.pairedMacIsCurrent
                 if self.macTerminalOffered != terminalAvailable { self.macTerminalOffered = terminalAvailable }
                 if !terminalAvailable { self.closeMacTerminal() }
+                let appleUpdates = pairedConnection && why == nil && self.pairedMacIsCurrent
+                    && list.appleUpdate == FileTransfer.appleUpdateGeneration
+                if self.appleUpdateOffered != appleUpdates { self.appleUpdateOffered = appleUpdates }
+                if !appleUpdates, self.appleUpdateRequest != nil {
+                    self.endAppleUpdate("The update connection ended.")
+                }
                 if why != nil { self.fileReceiver.interrupt(reason: FileTransfer.CancelReason.locked) }
                 if let fileUnlockRevision {
                     // Rearm on main so any preceding lock has already invalidated its receipt.
@@ -6232,6 +6321,8 @@ final class StreamClient: ObservableObject {
                 self.macTerminalOffered = false
                 self.closeMacTerminal(sendClose: false)
                 self.goodbye = goodbye
+                self.appleUpdateOffered = false
+                if self.appleUpdateRequest != nil { self.endAppleUpdate("The update connection ended.") }
                 self.fileReceiver.interrupt()
             }
         case .clipboard:
@@ -6717,6 +6808,42 @@ extension StreamClient {
         return scope
     }
 
+    var showsSharedWindowActions: Bool { quitSharedAppScope != nil }
+
+    /// Resolve the command from the Mac’s current shared-window controls. The captured session,
+    /// window and menu epoch must still agree when the asynchronous reply returns.
+    func requestSharedWindowAction(quit: Bool) {
+        guard let owner = connection, let scope = quitSharedAppScope else { return }
+        let source = active
+        let epoch = quitSharedAppEpoch
+        guard let version = menus.version,
+              let top = menus.menus.first(where: { $0.id == "1000" && $0.title == "Shared Window" }),
+              let id = top.id else {
+            subscribeToMenus()
+            windowPickerProblem = "The Mac hasn’t offered controls for this window. Check Accessibility on the Mac and open Session controls again."
+            return
+        }
+        let current: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.connection === owner && self.active == source && self.quitSharedAppScope == scope
+                && self.quitSharedAppEpoch == epoch && self.menus.version == version && !self.menus.stale
+        }
+        fetchTopMenu(id: id, title: top.title, builtVersion: version) { [weak self] content in
+            guard let self, current() else { return }
+            guard case .sections(let sections, _) = content,
+                  let action = sections.lazy.flatMap({ $0 }).first(where: {
+                      $0.kind == .item && $0.enabled
+                          && (quit ? self.canRequestQuitSharedApp($0) : ($0.action == nil && $0.title == "Close Shared Window"))
+                  }) else {
+                if case .message(let note) = content { self.windowPickerProblem = note }
+                else { self.windowPickerProblem = "That action isn’t available for the current window." }
+                return
+            }
+            if quit { self.pressMenuItem(action) }
+            else { self.sendScopedMenuPress(action, owner: owner, scope: scope, stillCurrent: current) }
+        }
+    }
+
     func canRequestQuitSharedApp(_ row: MacMenuState.Row) -> Bool {
         row.action == .quitSharedApp(epoch: quitSharedAppEpoch) && row.enabled
             && row.version == menus.version && !menus.stale && quitSharedAppScope != nil
@@ -6735,18 +6862,24 @@ extension StreamClient {
         guard let confirmation = quitSharedAppConfirmation, confirmation.id == id else { return }
         dismissQuitSharedApp()
         guard ownsQuitSharedApp(confirmation) else { return }
+        sendScopedMenuPress(confirmation.row, owner: confirmation.owner, scope: confirmation.scope) { [weak self] in
+            self?.ownsQuitSharedApp(confirmation) == true
+        }
+    }
+
+    private func sendScopedMenuPress(_ row: MacMenuState.Row, owner: NWConnection, scope: String,
+                                     stillCurrent: @escaping () -> Bool) {
         onCaretMayMove?()
-        // Order the press after any composed input, then recheck on the main queue where the
-        // window, menu and foreground state are updated. The message must never follow a move.
+        // Order the press after any composed input. Never move a window command to another connection.
         queue.async { [weak self] in
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.ownsQuitSharedApp(confirmation),
-                      case .send(let request)? = self.menus.press(confirmation.row, token: self.menuToken) else { return }
+                guard let self, stillCurrent(),
+                      case .send(let request)? = self.menus.press(row, token: self.menuToken) else { return }
                 self.menuToken += 1
-                let payload = ScopedWindowSwitch.encode(Wire.encode(request), scope: confirmation.scope)
+                let payload = ScopedWindowSwitch.encode(Wire.encode(request), scope: scope)
                 let message = StreamMessage(kind: .pressMenuItem, timestamp: Date().timeIntervalSince1970,
                                             isKeyframe: false, payload: payload)
-                _ = self.link.sendOnCurrent(message.serialized(), connection: confirmation.owner)
+                _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
             }
         }
     }

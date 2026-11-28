@@ -57,13 +57,14 @@ public enum DeviceList {
 
     /// `devicectl device info apps`: how many apps have exactly the bundle ID, whether any has it with
     /// a suffix (another App ID that a free team would count), and the exact one's URL.
-    public static func apps(_ json: Data, bundleID: String) -> (exact: Int, suffixed: [String], url: String?)? {
+    public static func apps(_ json: Data, bundleID: String) -> (exact: Int, suffixed: [String], url: String?, build: Int?)? {
         guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
               let result = root["result"] as? [String: Any], let apps = result["apps"] as? [[String: Any]] else { return nil }
-        let ids = apps.map { ($0["bundleIdentifier"] as? String ?? "", $0["url"] as? String) }
-        let exact = ids.filter { $0.0 == bundleID }
-        let suffixed = ids.map(\.0).filter { $0 != bundleID && $0.hasPrefix(bundleID) }
-        return (exact.count, suffixed, exact.first?.1)
+        let ids = apps.compactMap { $0["bundleIdentifier"] as? String }
+        let exact = apps.filter { ($0["bundleIdentifier"] as? String) == bundleID }
+        let suffixed = ids.filter { $0 != bundleID && $0.hasPrefix(bundleID) }
+        let build = (exact.first?["bundleVersion"] as? String).flatMap(Int.init)
+        return (exact.count, suffixed, exact.first?["url"] as? String, build)
     }
 
     /// The error's domain in devicectl's JSON, or "CoreDeviceError" in its text.
@@ -103,6 +104,7 @@ public struct DeviceControl {
         case install(String)
         case unconfirmed(String)
         case inventory(String)
+        case cancelled
 
         public var description: String {
             switch self {
@@ -112,6 +114,7 @@ public struct DeviceControl {
             case .install(let why): "The device did not install AppShare: \(why)"
             case .unconfirmed(let why): "The device did not confirm the install: \(why)"
             case .inventory(let why): why
+            case .cancelled: "The update request ended before installation."
             }
         }
     }
@@ -142,7 +145,7 @@ public struct DeviceControl {
     }
 
     /// The app's facts on the device (exact count, suffixed IDs, install URL).
-    public func apps(_ device: PairedDevice, bundleID: String) throws -> (exact: Int, suffixed: [String], url: String?) {
+    public func apps(_ device: PairedDevice, bundleID: String) throws -> (exact: Int, suffixed: [String], url: String?, build: Int?) {
         let (r, json) = try core(["device", "info", "apps", "--device", device.udid], seconds: 20)
         guard r.status == 0, let found = DeviceList.apps(json, bundleID: bundleID) else {
             throw Failure.inventory("Could not read the apps on the \(device.type)")
@@ -153,9 +156,11 @@ public struct DeviceControl {
     /// Installs over the existing app (same bundle ID, so its data stays; never an uninstall). One
     /// retry on a CoreDeviceError, none on anything else; when both fail and the device says a
     /// passcode is required, "Unlock the iPad, then Refresh now". Never polls or loops.
-    public func install(_ app: URL, on device: PairedDevice, bundleID: String) throws -> String? {
+    public func install(_ app: URL, on device: PairedDevice, bundleID: String,
+                        canInstall: () -> Bool = { true }) throws -> String? {
         var last: CommandResult?
         for attempt in 1...2 {
+            guard canInstall() else { throw Failure.cancelled }
             let (r, json) = try core(["device", "install", "app", "--device", device.udid, app.path], seconds: 180)
             if r.status == 0 {
                 let answer = DeviceList.installed(json, bundleID: bundleID)

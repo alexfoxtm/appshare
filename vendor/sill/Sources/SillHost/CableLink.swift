@@ -87,6 +87,18 @@ enum CableLink {
         return Base64URL.encode(Data(SHA256.hash(data: input).prefix(16)))
     }
 
+    /// CoreDevice uses an upper-case UDID. Registry serials may omit its dash or use lower case.
+    static func matchesAppleUDID(_ udid: String, cableDevice: String) -> Bool {
+        let upper = udid.uppercased()
+        let compact = upper.replacingOccurrences(of: "-", with: "")
+        guard compact.count == 24 || compact.count == 40, compact.utf8.allSatisfy({
+            (0x30...0x39).contains($0) || (0x41...0x46).contains($0)
+        }) else { return false }
+        return [upper, upper.lowercased(), compact, compact.lowercased()].contains {
+            deviceID(serial: $0) == cableDevice
+        }
+    }
+
     // MARK: Test hooks
 
     /// The stand-in's device: an "iPad" with serial "TEST", plug-in 1.

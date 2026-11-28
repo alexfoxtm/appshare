@@ -88,7 +88,38 @@ package final class StreamCoordinator {
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
-    private var galaxyUpdateChecks: [ObjectIdentifier: TimeInterval] = [:]
+    private var viewerUpdateChecks: [ObjectIdentifier: TimeInterval] = [:]
+    private var appleUpdateOffers: [ObjectIdentifier: PendingAppleUpdate] = [:]
+
+    package struct AppleUpdateCandidate {
+        let udid: String
+        let version: String
+        let build: Int
+        let install: @MainActor (@escaping @MainActor () -> Bool, @escaping @MainActor (Bool) -> Void) -> Bool
+
+        package init(udid: String, version: String, build: Int,
+                     install: @escaping @MainActor (@escaping @MainActor () -> Bool, @escaping @MainActor (Bool) -> Void) -> Bool) {
+            self.udid = udid
+            self.version = version
+            self.build = build
+            self.install = install
+        }
+    }
+
+    private struct PendingAppleUpdate {
+        let id: String
+        let ticket: String
+        let target: AppleUpdateCandidate
+        let pairedAt: Double
+        let cableDevice: String
+        let lock: LockGate.Snapshot
+        let foreground: UUID
+        let expires: TimeInterval
+    }
+
+    /// Installed by the Mac app. The CLI and synthetic hosts have no Apple installation service.
+    package var stagedAppleUpdate: (@MainActor () -> AppleUpdateCandidate?)?
+
     private lazy var fileTransfer = HostFileTransfer(server: server)
     private var macTerminalHellos: [ObjectIdentifier: NWConnection] = [:]
     private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
@@ -860,7 +891,8 @@ package final class StreamCoordinator {
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
-                self.galaxyUpdateChecks[id] = nil
+                self.viewerUpdateChecks[id] = nil
+                self.appleUpdateOffers[id] = nil
                 self.fileTransfer.peerDisconnected(id)
                 self.macTerminalHellos[id] = nil
                 self.macTerminal.stop(id, reason: .disconnected)
@@ -3248,7 +3280,8 @@ package final class StreamCoordinator {
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
         fileReceiveHellos[id] = nil
-        galaxyUpdateChecks[id] = nil
+        viewerUpdateChecks[id] = nil
+        appleUpdateOffers[id] = nil
         fileTransfer.peerRevoked(id)
         macTerminalHellos[id] = nil
         macTerminal.stop(id, reason: .unavailable)
@@ -4716,8 +4749,8 @@ extension StreamCoordinator {
             switch control {
             case .updateCheck(let check):
                 let now = ProcessInfo.processInfo.systemUptime
-                guard now - (galaxyUpdateChecks[id] ?? -.infinity) >= 0.75 else { return }
-                galaxyUpdateChecks[id] = now
+                guard now - (viewerUpdateChecks[id] ?? -.infinity) >= 0.75 else { return }
+                viewerUpdateChecks[id] = now
                 let artifact = GalaxyUpdateDepot.staged()?.artifact
                 server.sendFileTransfer(.updateInfo(.init(id: check.id, artifact: artifact)), to: connection)
                 return
@@ -4725,9 +4758,16 @@ extension StreamCoordinator {
                 guard let recipient = fileTransferRecipients.first(where: { $0.connection === connection }) else { return }
                 startGalaxyUpdate(download, to: recipient)
                 return
+            case .appleUpdateCheck(let check):
+                guard let recipient = fileTransferRecipients.first(where: { $0.connection === connection }) else { return }
+                offerAppleUpdate(check, to: recipient)
+            case .appleUpdateInstall(let request):
+                guard let recipient = fileTransferRecipients.first(where: { $0.connection === connection }) else { return }
+                installAppleUpdate(request, for: recipient)
             default:
                 return
             }
+            return
         }
         fileTransfer.receive(message, from: connection)
     }
@@ -4747,6 +4787,60 @@ extension StreamCoordinator {
             error = "The Mac’s staged update changed. Check for an update again."
         }
         server.sendFileTransfer(.updateInfo(.init(id: download.id, error: error)), to: recipient.connection)
+    }
+
+    private func offerAppleUpdate(_ check: FileTransfer.AppleUpdateCheck, to recipient: ScopedRecipientChoice) {
+        guard let stagedAppleUpdate,
+              let foreground = server.viewerUpdateForeground(on: recipient.connection) else { return }
+        let id = recipient.id
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - (viewerUpdateChecks[id] ?? -.infinity) >= 0.75 else { return }
+        viewerUpdateChecks[id] = now
+        appleUpdateOffers[id] = nil
+        guard let config = stagedAppleUpdate() else {
+            replyAppleUpdate(check.id, to: recipient, note: "Choose this device in the Mac’s AppShare Settings under iPhone & iPad and stage an AppShare build.")
+            return
+        }
+        guard let paired = remote?.pairedDevice(for: recipient.fingerprint), let cable = paired.cableDevice,
+              CableLink.matchesAppleUDID(config.udid, cableDevice: cable) else {
+            replyAppleUpdate(check.id, to: recipient, note: "Connect to this Mac with a cable once and select this iPhone or iPad in the Mac’s AppShare Settings.")
+            return
+        }
+        guard config.build > check.build else {
+            replyAppleUpdate(check.id, to: recipient, note: "This Mac has no newer AppShare build for this device.")
+            return
+        }
+        let ticket = UUID().uuidString.lowercased()
+        appleUpdateOffers[id] = PendingAppleUpdate(id: check.id, ticket: ticket, target: config,
+                                                    pairedAt: paired.pairedAt, cableDevice: cable,
+                                                    lock: lockGate.snapshot, foreground: foreground,
+                                                    expires: now + 90)
+        let offer = FileTransfer.AppleUpdateOffer(ticket: ticket, version: config.version, build: config.build)
+        server.sendFileTransfer(.appleUpdateInfo(.init(id: check.id, offer: offer)), to: recipient.connection)
+    }
+
+    private func installAppleUpdate(_ request: FileTransfer.AppleUpdateInstall, for recipient: ScopedRecipientChoice) {
+        guard let offer = appleUpdateOffers[recipient.id], offer.id == request.id, offer.ticket == request.ticket else { return }
+        appleUpdateOffers[recipient.id] = nil
+        let allowed: @MainActor () -> Bool = { [weak self] in
+            guard let self, self.fileTransferRecipientIsCurrent(recipient), self.lockGate.snapshot == offer.lock,
+                  self.server.viewerUpdateForeground(on: recipient.connection) == offer.foreground,
+                  let paired = self.remote?.pairedDevice(for: recipient.fingerprint) else { return false }
+            return paired.pairedAt == offer.pairedAt && paired.cableDevice == offer.cableDevice
+        }
+        guard ProcessInfo.processInfo.systemUptime < offer.expires, allowed(),
+              offer.target.install(allowed, { [weak self] ok in
+                  self?.replyAppleUpdate(request.id, to: recipient, note: ok
+                      ? "AppShare was installed. Open the app again if it closes."
+                      : "The Mac couldn’t install the update. Check iPhone & iPad in AppShare Settings on the Mac.")
+              }) else {
+            replyAppleUpdate(request.id, to: recipient, note: "The update could not start. Check for an update again when the device is ready.")
+            return
+        }
+    }
+
+    private func replyAppleUpdate(_ id: String, to recipient: ScopedRecipientChoice, note: String) {
+        server.sendFileTransfer(.appleUpdateInfo(.init(id: id, note: note)), to: recipient.connection)
     }
 
     /// Kind 205 from the live grant's recipient: one step of a drag of the published divider. Anything that does not
@@ -6071,6 +6165,7 @@ extension StreamCoordinator {
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
             list.galaxyUpdate = FileTransfer.updateGeneration
+            if stagedAppleUpdate != nil { list.appleUpdate = FileTransfer.appleUpdateGeneration }
         }
         if let connection = connections[id], offersMacTerminal(to: id, connection) {
             list.macTerminal = MacTerminal.generation
