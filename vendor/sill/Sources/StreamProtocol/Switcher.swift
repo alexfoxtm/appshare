@@ -144,6 +144,8 @@ public struct WindowList: Codable {
     /// 1 grants literal terminal input for this approved window. 0 reports an unavailable iTerm2
     /// keyboard when requested, and only to a viewer that advertised `Hello.terminalInputFeedback` 1.
     public var terminalInput: Int?
+    /// The paired peer can open a session in the Mac’s Terminal panel.
+    public var macTerminal: Int?
     /// 1 on the live iTerm2 grant for the recipient whose hello carried `terminalKeyExtras` 1.
     public var terminalKeyExtras: Int?
     /// One exact editable field selected by the viewer through a scoped click. Omission revokes the token.

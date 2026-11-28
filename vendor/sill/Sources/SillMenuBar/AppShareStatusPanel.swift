@@ -127,6 +127,7 @@ struct AppShareStatusPanel: View {
     let networkState: String?
     var fileTransferRecipients: [String] = []
     var fileTransfer = FileTransferStatus()
+    var activeTerminalCount = 0
     let perform: (MenuEntry.Action) -> Void
     let dismiss: () -> Void
     let showTools: () -> Void
@@ -154,6 +155,16 @@ struct AppShareStatusPanel: View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             header
             shareSection
+            if activeTerminalCount > 0 {
+                HStack {
+                    Label(activeTerminalCount == 1 ? "Terminal active" : "\(activeTerminalCount) terminals active",
+                          systemImage: "terminal")
+                        .font(.callout)
+                    Spacer()
+                    Button("End Sessions") { perform(.stopMacTerminals) }
+                        .appShareSecondaryAction()
+                }
+            }
             if !fileTransferRecipients.isEmpty || fileTransfer.phase != .idle {
                 fileTransferSection
             }
@@ -520,6 +531,7 @@ struct LiveAppShareStatusPanel: View {
                                 canPair: model.presentation.canPair, networkState: networkState,
                                 fileTransferRecipients: recipients,
                                 fileTransfer: model.coordinator?.fileTransferStatus ?? .init(),
+                                activeTerminalCount: model.coordinator?.status.snapshot.activeTerminalCount ?? 0,
                                 perform: perform, dismiss: dismiss, showTools: showTools,
                                 checkAccess: model.permissions.checkCaptureAccess,
                                 dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus() })

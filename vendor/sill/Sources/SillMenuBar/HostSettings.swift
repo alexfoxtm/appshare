@@ -57,6 +57,7 @@ final class HostSettings {
         static let deviceMicrophone = "deviceMicrophone"
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
+        static let allowMacTerminal = "allowMacTerminal"
     }
 
     var config: HostConfig {
@@ -131,6 +132,15 @@ final class HostSettings {
     }
     @ObservationIgnored var onPickerPolicyChange: (@MainActor () -> Void)?
 
+    var allowMacTerminal: Bool {
+        didSet {
+            guard allowMacTerminal != oldValue else { return }
+            defaults.set(allowMacTerminal, forKey: Key.allowMacTerminal)
+            onMacTerminalChange?()
+        }
+    }
+    @ObservationIgnored var onMacTerminalChange: (@MainActor () -> Void)?
+
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, base: HostConfig = .app) {
@@ -200,6 +210,7 @@ final class HostSettings {
         updateCheck = defaults.bool(forKey: Key.updateCheck)
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
         pickerDefaultInput = defaults.bool(forKey: Key.pickerDefaultInput)
+        allowMacTerminal = defaults.bool(forKey: Key.allowMacTerminal)
         settingsTab = defaults.string(forKey: Key.settingsTab).flatMap(SettingsTab.init(rawValue:)) ?? .general
         if let steps = defaults.stringArray(forKey: Key.dismissedPermissionSteps) {
             dismissedPermissionSteps = Set(steps.compactMap(PermissionStep.init(rawValue:)))

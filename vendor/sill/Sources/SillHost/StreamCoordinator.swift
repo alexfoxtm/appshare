@@ -89,6 +89,18 @@ package final class StreamCoordinator {
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
     private lazy var fileTransfer = HostFileTransfer(server: server)
+    private var macTerminalHellos: [ObjectIdentifier: NWConnection] = [:]
+    private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
+        self?.status.update { $0.activeTerminalCount = count }
+    }
+    private let macTerminalEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
+    package var allowsMacTerminal = false {
+        didSet {
+            guard oldValue != allowsMacTerminal else { return }
+            endMacTerminals(reason: .unavailable)
+            republishPickers()
+        }
+    }
     private var scopedMicSetupHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
@@ -848,6 +860,8 @@ package final class StreamCoordinator {
                 self.scopedAudioHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
                 self.fileTransfer.peerDisconnected(id)
+                self.macTerminalHellos[id] = nil
+                self.macTerminal.stop(id, reason: .disconnected)
                 self.scopedMicSetupHellos[id] = nil
                 self.scopedSiblingFollowHellos.remove(id)
                 self.scopedWindowSwitchHellos[id] = nil
@@ -1032,6 +1046,23 @@ package final class StreamCoordinator {
         // A device's hello names it before its first stats (a second later): the card shows
         // "iPad (iPad14,1)" from the first moment instead of an address. Its stats replace it, as
         // they always did; a remote device keeps its paired name meanwhile.
+        let terminalEpoch = macTerminalEpoch
+        let terminalLock = lockGate
+        server.onMacTerminalFrame = { [weak self] frame, connection, arrived, isForeground, done in
+            let epoch = terminalEpoch.withLock { $0 }
+            let live: @Sendable () -> Bool = {
+                terminalEpoch.withLock { $0 == epoch } && terminalLock.snapshot == arrived && isForeground()
+            }
+            DispatchQueue.main.async { [weak self] in
+                defer { done() }
+                guard let self else { return }
+                let id = ObjectIdentifier(connection)
+                self.macTerminal.receive(frame, from: connection, live: live) { [weak self] in
+                    guard let self else { return false }
+                    return self.offersMacTerminal(to: id, connection)
+                }
+            }
+        }
         server.onClientHello = { [weak self] connection, hello in
             let id = ObjectIdentifier(connection)
             if hello.scopedMicSetup == ScopedMicrophoneSetup.generation {
@@ -1046,6 +1077,14 @@ package final class StreamCoordinator {
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedAudioHellos[id] = connection
                     if self.scopedShare?.connection === connection { self.sendScopedCatalog() }
+                }
+            }
+            if hello.macTerminal == MacTerminal.generation {
+                Task { @MainActor in
+                    guard let self, self.scopedWindowMode, self.connections[id] === connection,
+                          self.routes[id]?.encrypted == true, self.sessionPaired(id) else { return }
+                    self.macTerminalHellos[id] = connection
+                    if self.allowsMacTerminal { self.publishPicker(id) }
                 }
             }
             if hello.fileReceive == FileTransfer.generation {
@@ -1303,9 +1342,11 @@ package final class StreamCoordinator {
         if appKitLoop && scanExternalApps { catalog.watchVolumes() }
         if scopedWindowMode {
             let publication = self.publication
+            let terminalEpoch = macTerminalEpoch
             scopedSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
             ) { [weak self] _ in
+                terminalEpoch.withLock { $0 &+= 1 }
                 publication.revokeCurrent()
                 publication.setOffers([:])   // no list with titles leaves from here on, before the main actor runs
                 Task { @MainActor in self?.stopScopedShareAtMac() }
@@ -2034,6 +2075,7 @@ package final class StreamCoordinator {
             // same user to unlock. If the console went away, its previous recipient is cut off.
             if now.locked || change?.to.locked == true {
                 fileTransfer.macLocked()
+                endMacTerminals(reason: .locked)
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
                 cancelBackgroundHold(restore: true)
@@ -3204,6 +3246,8 @@ package final class StreamCoordinator {
         guard revoked.insert(id).inserted else { return }
         fileReceiveHellos[id] = nil
         fileTransfer.peerRevoked(id)
+        macTerminalHellos[id] = nil
+        macTerminal.stop(id, reason: .unavailable)
         if let connection = scopedLockedRecipient, ObjectIdentifier(connection) == id { scopedLockedRecipient = nil }
         screenSignInGone(id)
         forgetPicker(id)
@@ -5421,6 +5465,7 @@ extension StreamCoordinator {
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac() {
+        endMacTerminals(reason: .exited)
         cancelBackgroundHold(restore: true)
         screenSignInStopAll()
         closeScopedLockedRecipient()
@@ -5961,6 +6006,22 @@ extension StreamCoordinator {
         }
     }
 
+    package func stopMacTerminals() {
+        endMacTerminals(reason: .exited)
+    }
+
+    private func endMacTerminals(reason: MacTerminal.EndReason) {
+        macTerminalEpoch.withLock { $0 &+= 1 }
+        macTerminal.stopAll(reason: reason)
+    }
+
+    private func offersMacTerminal(to id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
+        allowsMacTerminal && scopedWindowMode && !synthetic && !shuttingDown
+            && lockGate.established && lockReading == .unlocked && !revoked.contains(id)
+            && sessionPaired(id) && routes[id]?.encrypted == true && routes[id]?.fingerprint != nil
+            && connections[id] === connection && macTerminalHellos[id] === connection && connection.state == .ready
+    }
+
     private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
         let share = reading.locked ? nil : share
         var list = WindowList(macName: macName, windows: share.map { [$0.info] + $0.siblings } ?? [], active: share?.source ?? .none,
@@ -5968,6 +6029,9 @@ extension StreamCoordinator {
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
         if reading.locked { return LockPolicy.list(list, reading: reading) }
+        if let connection = connections[id], offersMacTerminal(to: id, connection) {
+            list.macTerminal = MacTerminal.generation
+        }
         if let share {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)

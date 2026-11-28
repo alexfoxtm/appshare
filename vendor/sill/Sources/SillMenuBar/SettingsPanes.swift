@@ -211,6 +211,13 @@ private struct GeneralPane: View {
             } footer: {
                 Footnote("Select AppShare Microphone in the shared app, or use the temporary Mac input for apps that use the default. AppShare restores your previous input when sharing ends and leaves it alone during a call.")
             }
+            if AppModel.isAppShare {
+                Section {
+                    Toggle("Allow Terminal on paired devices", isOn: $settings.allowMacTerminal)
+                } footer: {
+                    Footnote("Any paired device can open a terminal and run commands as your Mac user while this Mac is unlocked. Turning this off ends open terminals.")
+                }
+            }
             if let preview = previewUpdates {
                 UpdatesSection(pane: preview, automatic: .constant(true))
             } else if !AppModel.isAppShare {

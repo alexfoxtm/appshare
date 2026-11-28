@@ -46,7 +46,8 @@ let package = Package(
         .target(name: "SignInVerifierCore"),
         .executableTarget(name: "SignInVerifierHelper", dependencies: ["SignInVerifierCore"]),
         .target(name: "ScopedKeyboardBridge", linkerSettings: [.linkedFramework("ApplicationServices", .when(platforms: [.macOS]))]),
-        .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge"], path: "Sources/SillHost"),
+        .target(name: "MacTerminalBridge"),
+        .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge", "MacTerminalBridge"], path: "Sources/SillHost"),
         // The command-line host: flags, the run loop, the Terminal permission hint.
         .executableTarget(name: "SillHostCLI", dependencies: ["SillHostCore", "StreamProtocol"]),
         // Installing and refreshing AppShare for iPad from this Mac with the developer certificate

@@ -21,7 +21,7 @@ struct MenuEntry: Equatable {
         case toggleLaunchAtLogin
         case showLog, showSettings, quit
         case shareOneWindow, stopWindowShare
-        case sendFile, cancelFileTransfer
+        case sendFile, cancelFileTransfer, stopMacTerminals
         /// Settings on one tab (Remote Access…); the plain `showSettings` stays for ⌘,. (Swift
         /// allows no second case named `showSettings`.)
         case showSettingsTab(SettingsTab)
@@ -217,6 +217,9 @@ enum MenuBuilder {
                     menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: 2)
                 } else if !coordinator.fileTransferRecipients.isEmpty {
                     menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: 2)
+                }
+                if coordinator.status.snapshot.activeTerminalCount > 0 {
+                    menu.insert(MenuEntry(kind: .item, title: "End Terminal Sessions", action: .stopMacTerminals), at: 2)
                 }
             } else {
                 menu.insert(MenuEntry(kind: .item, title: "Full Desktop Access Enabled",
@@ -494,6 +497,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .stopWindowShare:
             shareWindow?.close()
             model.coordinator?.stopScopedShareAtMac()
+        case .stopMacTerminals:
+            model.coordinator?.stopMacTerminals()
         case .sendFile:
             guard let coordinator = model.coordinator else { return }
             sendFileController.present(coordinator: coordinator) { [weak self] in

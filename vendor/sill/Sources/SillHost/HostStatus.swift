@@ -103,6 +103,7 @@ package struct HostStatusSnapshot: Equatable {
 
     package var network: Network = .starting
     package var devices: [Device] = []
+    package var activeTerminalCount = 0
     package var stream: Stream?
     /// Frames the encoder put out in the last stats second (the stats line's `enc.out`).
     package var encodedFPS = 0

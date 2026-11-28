@@ -217,6 +217,8 @@ final class AppModel {
             c.onLastSharedAppsChanged = { [settings] data in
                 settings.saveLastSharedAppsData(data)
             }
+            c.allowsMacTerminal = settings.allowMacTerminal
+            settings.onMacTerminalChange = { [settings, weak c] in c?.allowsMacTerminal = settings.allowMacTerminal }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             settings.onPickerPolicyChange = { [settings, weak c] in
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)

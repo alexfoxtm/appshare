@@ -186,6 +186,9 @@ final class StreamServer {
         var scopedAudioSent: (stamp: ScopedAudioStamp, epoch: Int)?
         /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
         var fileReceive = 0
+        var macTerminal = false
+        let terminalForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
+        var terminalDisconnected = false
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
         /// it is sent the view's window list (`broadcastList`), every other device the plain one.
         var viewsOffConsole = false
@@ -221,6 +224,8 @@ final class StreamServer {
     /// A message from a client (selectSource, launchApp), with the lock's reading as it arrived (the
     /// gate's, LockPolicy.restrictive). Called on the network queue.
     var onMessage: ((StreamMessage, NWConnection, LockGate.Snapshot) -> Void)?
+    var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
+                              @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
     /// the moment it reads locked, the server sends no picture of the Mac but its placeholder, no thumbnail,
     /// icon, app list, sound, clipboard, pointer or cursor shape (`LockPolicy.withheld`), whatever the main
@@ -1266,6 +1271,7 @@ final class StreamServer {
             let list = clients.values.filter { matching($0.route) }
             for client in list {
                 client.revoked = true
+                client.terminalForeground.withLock { $0 = nil }
                 failPendingFileTransfers(for: client, result: .revoked)
                 onClientRevoked?(client.connection)
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
@@ -1288,6 +1294,7 @@ final class StreamServer {
                 return
             }
             client.revoked = true
+            client.terminalForeground.withLock { $0 = nil }
             failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
             let reason = followingSibling
@@ -1497,6 +1504,8 @@ final class StreamServer {
         client.scopedAudio = hello.scopedAudio ?? 0
         client.fileReceive = (client.route.fingerprint != nil && client.route.encrypted && hello.fileReceive == FileTransfer.generation)
             ? FileTransfer.generation : 0
+        client.macTerminal = client.route.fingerprint != nil && client.route.encrypted
+            && hello.macTerminal == MacTerminal.generation
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello)
@@ -1632,6 +1641,7 @@ final class StreamServer {
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
+        client.terminalForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
@@ -1724,6 +1734,58 @@ final class StreamServer {
             if lockGate.withholds(kind) { withheld(kind, for: ObjectIdentifier(connection)); return }   // a locked Mac (LockPolicy)
             sendCatalogAware(data, kind: kind, to: client)
         }
+    }
+
+    enum TerminalSend { case sent, deferred, closed }
+
+    /// The pump holds one chunk at a time. Leave it in the PTY under network pressure so the
+    /// terminal cannot queue behind stalled video or consume the connection's whole credit window.
+    func sendMacTerminal(_ frame: MacTerminal.Frame, to connection: NWConnection,
+                         live: @escaping @Sendable () -> Bool) async -> TerminalSend {
+        guard let payload = frame.encoded() else { return .closed }
+        let data = StreamMessage(kind: .terminalSession, timestamp: Date().timeIntervalSince1970,
+                                 isKeyframe: false, payload: payload).serialized()
+        return await withCheckedContinuation { continuation in
+            queue.async(execute: DispatchWorkItem { [self] in
+                guard let client = clients[ObjectIdentifier(connection)], terminalClientIsCurrent(client),
+                      !lockGate.locked, !client.backgroundPaused, live() else {
+                    continuation.resume(returning: .closed)
+                    return
+                }
+                if case .output = frame.command {
+                    let hasQueuedVideo = streaming && !client.waitingFrames.isEmpty
+                    let fitsCredit = client.credit?.fits(data.count, bitrate: creditBitrate(client),
+                                                         reservingAudio: true) ?? true
+                    if hasQueuedVideo || !fitsCredit || client.pendingBytes + data.count > 64 * 1024 {
+                        continuation.resume(returning: .deferred)
+                        return
+                    }
+                }
+                let now = Date().timeIntervalSince1970
+                guard live(), !exceedsPacingLimits(client, now: now, adding: data.count) else {
+                    continuation.resume(returning: .closed)
+                    return
+                }
+                send(data, to: client)
+                continuation.resume(returning: .sent)
+            })
+        }
+    }
+
+    /// An end reason contains no terminal contents and can follow a lock or a foreground change.
+    func sendMacTerminalEnded(_ reason: MacTerminal.EndReason, id: UUID, to connection: NWConnection) {
+        guard let payload = MacTerminal.Frame(id: id, command: .ended(reason)).encoded() else { return }
+        let data = StreamMessage(kind: .terminalSession, timestamp: Date().timeIntervalSince1970,
+                                 isKeyframe: false, payload: payload).serialized()
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], terminalClientIsCurrent(client) else { return }
+            send(data, to: client)
+        }
+    }
+
+    private func terminalClientIsCurrent(_ client: Client) -> Bool {
+        client.connection.state == .ready && !client.revoked && !client.evicted
+            && client.macTerminal && client.route.fingerprint != nil && client.route.encrypted
     }
 
     /// AppShare's screen sign-in (kind 206) to one session, fenced here on the network queue: `ready`, `data`,
@@ -2033,7 +2095,8 @@ final class StreamServer {
                 : header.kind == .scopedAudioListen ? ScopedAudioListen.maxPayloadBytes
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
-                : header.kind == .fileTransfer ? FileTransfer.maxDevicePayloadBytes : StreamMessage.maxClientPayload
+                : header.kind == .fileTransfer ? FileTransfer.maxDevicePayloadBytes
+                : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
                 c.cancel()
@@ -2055,6 +2118,46 @@ final class StreamServer {
                         Stats.shared.bump("in.revoked")
                     }
                     self.receiveLoop(client)
+                    return
+                }
+                if header.kind == .goodbye, client.macTerminal, payload.count <= 1024,
+                   let goodbye = Wire.decode(Goodbye.self, from: payload) {
+                    switch goodbye.reason {
+                    case "disconnect":
+                        client.terminalDisconnected = true
+                        client.terminalForeground.withLock { $0 = nil }
+                    case "background":
+                        client.terminalForeground.withLock { $0 = nil }
+                    case "foreground" where !client.terminalDisconnected:
+                        client.terminalForeground.withLock { if $0 == nil { $0 = UUID() } }
+                    default:
+                        break
+                    }
+                }
+                if header.kind == .terminalSession {
+                    guard self.terminalClientIsCurrent(client), !client.backgroundPaused,
+                          arrived == .unlocked, self.clients[ObjectIdentifier(c)] === client,
+                          let frame = MacTerminal.Frame.decode(payload, from: .viewer),
+                          let callback = self.onMacTerminalFrame else {
+                        self.receiveLoop(client)
+                        return
+                    }
+                    let foreground = client.terminalForeground
+                    guard let stamp = foreground.withLock({ $0 }) else {
+                        self.receiveLoop(client)
+                        return
+                    }
+                    // Read the next message only after this terminal operation is handled. This
+                    // bounds and orders each peer's input without delaying other connections.
+                    let resumeQueue = self.queue
+                    let resumeRead = DispatchWorkItem {
+                        guard client.connection.state == .ready,
+                              self.clients[ObjectIdentifier(client.connection)] === client else { return }
+                        self.receiveLoop(client)
+                    }
+                    callback(frame, c, lockAtArrival, { foreground.withLock { $0 == stamp } }, {
+                        resumeQueue.async(execute: resumeRead)
+                    })
                     return
                 }
                 if header.kind == .viewerCredit {
@@ -2663,6 +2766,7 @@ final class StreamServer {
     private func evict(_ client: Client, reason: String) {
         guard !client.evicted else { return }
         client.evicted = true
+        client.terminalForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: .disconnected)
         print("\(reason), dropping: \(client.connection.endpoint)")
         client.connection.cancel()

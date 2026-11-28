@@ -682,5 +682,21 @@ check("text scale: not while the Desktop streams", !TextScale.selectable(streami
 check("text scale: not while nothing streams", !TextScale.selectable(streaming: .none))
 check("text scale: VoiceOver hears a dimmed Aa is for a window", TextScale.unavailableHint == "Available for a window.")
 
+let terminalID = UUID(uuidString: "31d00000-1010-4d9a-9b11-bc6ef0c8e7a0")!
+let terminalOpen = MacTerminal.Frame(id: terminalID, command: .open(columns: 300, rows: 80))
+let terminalOutput = MacTerminal.Frame(id: terminalID, command: .output(Data([0x1b, 0x00, 0xff])))
+let terminalInput = MacTerminal.Frame(id: terminalID, command: .input(Data(repeating: 1, count: 4096)))
+check("Mac terminal: host and viewer frames round-trip with a canonical header and big-endian grid",
+      terminalOpen.encoded() == Data([1]) + Data(terminalID.uuidString.lowercased().utf8) + Data([1, 44, 0, 80])
+      && terminalOpen.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == terminalOpen
+      && terminalInput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == terminalInput
+      && terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .host) } == terminalOutput)
+let terminalBad = Data([5]) + Data(terminalID.uuidString.lowercased().utf8) + Data([0, 1, 0, 80])
+check("Mac terminal: wrong direction, invalid resize and oversize payload fail closed",
+      terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == nil
+      && MacTerminal.Frame.decode(terminalBad, from: .viewer) == nil
+      && MacTerminal.Frame(id: terminalID, command: .input(Data(count: 4097))).encoded() == nil
+      && MacTerminal.Frame.decode(Data(count: 4134), from: .host) == nil)
+
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))
