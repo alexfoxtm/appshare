@@ -1,0 +1,181 @@
+import Foundation
+
+/// Paces complete capture frames before encoding. One capture owns one gate and its timer.
+/// The caller supplies monotonic seconds, the effective stream ceiling and conservative damage
+/// fractions in 0...1. Missing damage preserves the ceiling. No capture or encoder is restarted.
+struct AdaptiveFrameGate<Frame> {
+    enum Delivery {
+        case submit(Frame)
+        /// Schedule one wake at this absolute monotonic instant. A newer offer replaces the frame
+        /// waiting for that wake, so the final picture is delivered even if capture then goes idle.
+        case wait(until: TimeInterval)
+        case none
+    }
+
+    private enum Profile {
+        case text
+        case browser
+        case fullRate
+
+        init(bundleID: String?) {
+            switch bundleID {
+            case "com.apple.TextEdit", "com.apple.Terminal", "com.googlecode.iterm2",
+                 "com.anthropic.claudefordesktop", "com.microsoft.VSCode":
+                self = .text
+            case "com.apple.Safari", "com.google.Chrome", "com.google.Chrome.beta",
+                 "com.google.Chrome.canary", "org.mozilla.firefox":
+                self = .browser
+            default:
+                self = .fullRate
+            }
+        }
+
+        var quietRate: Int {
+            switch self {
+            case .text: 12
+            case .browser: 24
+            case .fullRate: Int.max
+            }
+        }
+    }
+
+    private let profile: Profile
+    private(set) var ceiling: Int
+    /// Current admission rate. It stays within the ceiling supplied by capture, hardware,
+    /// viewer and network policy. This is not a request to change the encoder's configured FPS.
+    private(set) var rate: Int
+    private var active = true
+    private var pending: Frame?
+    private var lastEventAt: TimeInterval
+    private var lastFrameAt: TimeInterval?
+    private var lastSubmittedAt: TimeInterval?
+    private var burstUntil: TimeInterval
+    private var lowerRate: Int?
+    private var lowerRateSince: TimeInterval?
+    private var motionSince: TimeInterval?
+    private var previousMotion = false
+
+    init(bundleID: String?, ceiling: Int, now: TimeInterval) {
+        profile = Profile(bundleID: bundleID)
+        self.ceiling = max(1, ceiling)
+        rate = self.ceiling
+        let start = now.isFinite ? now : 0
+        lastEventAt = start
+        burstUntil = start + 0.75
+    }
+
+    /// A fresh complete frame. The newest offer supersedes any pending frame. Repeated or
+    /// backwards capture instants are discarded so a delayed callback cannot replace new pixels.
+    mutating func offer(_ frame: Frame, damage: Double?, now: TimeInterval) -> Delivery {
+        guard accepts(now), lastFrameAt.map({ now > $0 }) ?? true else { return .none }
+        let gap = lastFrameAt.map { now - $0 }
+        lastFrameAt = now
+        updateRate(damage: damage, gap: gap, now: now)
+        pending = frame
+        return delivery(now: now)
+    }
+
+    /// A timer wake may be early or stale. It can submit only the frame still pending at its
+    /// current cadence deadline, and never replays a frame that was already handed to the encoder.
+    mutating func wake(now: TimeInterval) -> Delivery {
+        guard accepts(now) else { return .none }
+        return delivery(now: now)
+    }
+
+    /// Authorized input, playback or an upward network probe restores full permitted cadence.
+    /// Recovery passes forcePending to flush the newest complete picture before requesting IDR.
+    mutating func boost(now: TimeInterval, forcePending: Bool = false) -> Delivery {
+        guard accepts(now) else { return .none }
+        promote(now: now)
+        return delivery(now: now, force: forcePending)
+    }
+
+    /// The caller already combined capture, hardware, viewer and network limits. A changed limit
+    /// begins at that ceiling, just as a new or resumed stream does, without changing its session.
+    mutating func setCeiling(_ ceiling: Int, now: TimeInterval) -> Delivery {
+        guard accepts(now) else { return .none }
+        let next = max(1, ceiling)
+        guard next != self.ceiling else { return delivery(now: now) }
+        self.ceiling = next
+        promote(now: now)
+        return delivery(now: now)
+    }
+
+    /// Retire the gate before replacing its capture or scope. Even a late timer or boost is inert.
+    mutating func cancel() {
+        active = false
+        pending = nil
+        lowerRate = nil
+        lowerRateSince = nil
+        motionSince = nil
+    }
+
+    private mutating func accepts(_ now: TimeInterval) -> Bool {
+        guard active, now.isFinite, now >= lastEventAt else { return false }
+        lastEventAt = now
+        return true
+    }
+
+    private mutating func updateRate(damage: Double?, gap: TimeInterval?, now: TimeInterval) {
+        guard profile != .fullRate, let damage, damage.isFinite, (0...1).contains(damage) else {
+            previousMotion = false
+            motionSince = nil
+            promote(now: now)
+            return
+        }
+
+        // Repeated moderate damage can be small embedded video or a moving canvas. Promote it
+        // after 150 ms of at least 22 captured frames per second, even in a text/browser app.
+        if damage >= 0.05 {
+            if !previousMotion || gap.map({ $0 > 1.0 / 22.0 }) ?? true { motionSince = now }
+            previousMotion = true
+        } else {
+            previousMotion = false
+            motionSince = nil
+        }
+        if damage >= 0.15 || motionSince.map({ now - $0 >= 0.15 }) == true {
+            promote(now: now)
+            return
+        }
+
+        guard now >= burstUntil else { return }
+        let wanted = min(ceiling, damage <= 0.03 ? profile.quietRate : 30)
+        if wanted >= rate {
+            rate = wanted
+            lowerRate = nil
+            lowerRateSince = nil
+            return
+        }
+        // A transient quiet interval does not immediately lower cadence. Alternating damage
+        // bands must settle for 750 ms before a slower rate is chosen.
+        guard lowerRate == wanted, let since = lowerRateSince else {
+            lowerRate = wanted
+            lowerRateSince = now
+            return
+        }
+        guard now - since >= 0.75 else { return }
+        rate = wanted
+        lowerRate = nil
+        lowerRateSince = nil
+    }
+
+    private mutating func promote(now: TimeInterval) {
+        rate = ceiling
+        burstUntil = max(burstUntil, now + 0.5)
+        lowerRate = nil
+        lowerRateSince = nil
+    }
+
+    private mutating func delivery(now: TimeInterval, force: Bool = false) -> Delivery {
+        guard let frame = pending else { return .none }
+        if let last = lastSubmittedAt {
+            let due = last + 1.0 / Double(rate)
+            if now < due && !force { return .wait(until: due) }
+            // A force flush is still a fresh hand-over, never a second one at the same instant.
+            if now <= last { return .wait(until: due) }
+        }
+        pending = nil
+        lastSubmittedAt = now
+        return .submit(frame)
+    }
+}
