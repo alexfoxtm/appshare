@@ -25,6 +25,14 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
    On Galaxy, tap the shared terminal to open the native keyboard. AppShare fits that window above the keyboard and places Tab, Shift+Tab, Ctrl, navigation and symbol keys in a row above it. Swipe sideways on the row to reveal more keys. Supported Macs also offer tmux pane shortcuts. Committed typing and dictation go to the selected terminal. Use **Go** or **Return** to send Return. Clipboard sharing requires separate consent. Use **Stop Sharing** in the Mac menu to end a share.
 
+## Close a shared window or quit its app
+
+During a controlled app share on Galaxy, iPhone Duo, or iPad, open **Menus → Shared Window**.
+Choose **Close Shared Window** to close the window, or **Quit Shared App…** and confirm to request
+a normal quit of that app. Quitting can close every window of the app. macOS can ask you to save
+changes, and AppShare exposes the controls of a dialog attached to the shared window. A prompt
+on a different window may need to be answered on the Mac.
+
 ## Send a file from the Mac
 
 Connect a paired Galaxy, iPhone Duo, or iPad in AppShare. In the Mac menu, choose **Send File…**
