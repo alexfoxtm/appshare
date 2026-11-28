@@ -217,7 +217,7 @@ internal class GalaxyUpdate(
 
     /** Run the final foreground and connection check beside the commit, after staging off-main. */
     private fun commitInstall(installer: PackageInstaller, id: Int, r: Request) {
-        if (!installAllowed(r) || !UpdateInstallReceiver.begin(id)) {
+        if (!installAllowed(r) || !UpdateInstallReceiver.begin(activity, id)) {
             abandon(installer, id)
             failInstall(r)
             return
@@ -229,7 +229,7 @@ internal class GalaxyUpdate(
             installer.openSession(id).use { it.commit(result.intentSender) }
             retire()
         } catch (_: Exception) {
-            UpdateInstallReceiver.finish(id)
+            UpdateInstallReceiver.finish(activity, id)
             abandon(installer, id)
             failInstall(r)
         }
@@ -253,6 +253,9 @@ internal class GalaxyUpdate(
 
     fun onResume() {
         foreground = true
+        if (UpdateInstallReceiver.recoverInterrupted(activity)) {
+            tell("The previous update was interrupted. Check for an update again.")
+        }
         UpdateInstallReceiver.attach(presentConsent)
         if (!awaitingPermission) return
         awaitingPermission = false
