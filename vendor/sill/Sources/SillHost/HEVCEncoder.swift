@@ -289,7 +289,19 @@ final class HEVCEncoder {
     /// before it (the older picture would then go into VideoToolbox last and stay on the device
     /// until the next repaint, and `lastFrame` fall back to it).
     func requestKeyframe() {
+        requestKeyframe(retrying: nil)
+    }
+
+    private func requestKeyframe(retrying sessionGeneration: UInt64?) {
         lock.lock()
+        if let sessionGeneration {
+            // Check the generation and set the request under the same lock as session swaps.
+            guard !mailbox.dead, sessionGeneration == mailbox.sessionGeneration, forcedRetries < 3 else {
+                lock.unlock()
+                return
+            }
+            forcedRetries += 1
+        }
         mailbox.keyframeRequested = true
         let now = CACurrentMediaTime()
         var admission: Admission?
@@ -392,7 +404,7 @@ final class HEVCEncoder {
         guard let handOver else { return }   // a frame queued just before the watchdog gave up
         if let retired {
             // The old session's last output may not have reached `onEncoded` yet: its handler let
-            // this frame in (`frameReturned`) before handing its own frame on (`handle`), and the new
+            // this frame in (`frameReturned`) before handing its own frame on (`onEncoded`), and the new
             // session calls back on a thread of its own. Should that handler be descheduled for longer
             // than the new keyframe takes (22–30 ms at 3024×1964), the device would get the old
             // delta after the keyframe that flushed its references, and show nothing new until the
@@ -423,62 +435,75 @@ final class HEVCEncoder {
             guard let self else { return }
             // A session the watchdog gave up on may still cough up late output. Its clients have
             // moved on to a new session (new size, new parameter sets): never forward it.
-            let bytes = status == noErr ? sampleBuffer.map { CMSampleBufferGetTotalSampleSize($0) } : nil
-            guard self.frameReturned(id, bytes: bytes) else { return }
-            guard status == noErr, let sampleBuffer else {
+            let returnedAt = CACurrentMediaTime()
+            let sample = status == noErr ? sampleBuffer : nil
+            let bytes = sample.map { CMSampleBufferGetTotalSampleSize($0) }
+            // Validate and copy the first usable keyframe before admitting a successor.
+            // Ordinary frames still free their slot before copying the payload.
+            let initialOutput = needsUsableKeyframe ? sample.flatMap(Self.extractOutput) : nil
+            let usableKeyframeGeneration = initialOutput?.isUsableKeyframe == true ? sessionGeneration : nil
+            let completion = self.frameReturned(id, bytes: bytes, returnedAt: returnedAt,
+                                                usableKeyframeGeneration: usableKeyframeGeneration)
+            guard completion.forward else { return }
+            guard let sample else {
                 self.bump("enc.error")
                 // VideoToolbox dropped the frame (real-time mode over its data-rate cap). A forced
                 // keyframe must not go with it: on a static window nothing would ask again and a
                 // client waiting for a keyframe would wait for good.
-                if forced { self.retryKeyframe(for: sessionGeneration) }
+                if forced { self.requestKeyframe(retrying: sessionGeneration) }
                 return
             }
             self.bump("enc.out")
-            let deliveredUsableKeyframe = self.handle(sampleBuffer, sessionGeneration: sessionGeneration)
+            let output = needsUsableKeyframe ? initialOutput : Self.extractOutput(from: sample)
+            var deliveredUsableKeyframe = completion.usableKeyframe
+            if let output {
+                if !needsUsableKeyframe, output.isUsableKeyframe {
+                    self.lock.lock()
+                    deliveredUsableKeyframe = self.mailbox.noteEncodedOutput(
+                        isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: sessionGeneration)
+                    if deliveredUsableKeyframe { self.forcedRetries = 0 }
+                    self.lock.unlock()
+                }
+                self.onEncoded?(output.data, output.isKeyframe, output.parameterSets)
+            }
             if forced, !deliveredUsableKeyframe {
-                self.retryKeyframe(for: sessionGeneration)
+                self.requestKeyframe(retrying: sessionGeneration)
             }
         }
         if status != noErr {
             // Refused outright; the handler may never run. Free the slot ourselves, or the watchdog
             // would call a transient error a hang and drop the stream to the software encoder.
             bump("enc.refused")
-            if forced { retryKeyframe(for: sessionGeneration) }
+            if forced { requestKeyframe(retrying: sessionGeneration) }
             frameReturned(id, bytes: nil)
         }
     }
 
-    /// The forced keyframe was dropped or came back unusable: ask again for the live session,
-    /// a bounded number of times per request.
-    private func retryKeyframe(for sessionGeneration: UInt64) {
-        lock.lock()
-        let again = !mailbox.dead && sessionGeneration == mailbox.sessionGeneration && forcedRetries < 3
-        if again { forcedRetries += 1 }
-        lock.unlock()
-        if again { requestKeyframe() }
-    }
-
     /// VT callback thread (or `submit` on a refusal): the frame's place is free; the waiting frame,
-    /// if there is one, takes it. Returns false when the session is dead, so late output is not
-    /// forwarded. A duplicate notice for a frame already back (an error status *and* a handler
-    /// call) frees nothing. `bytes`: it came back encoded, this long (nil: refused or dropped).
+    /// if there is one, takes it. A dead session or duplicate output cannot publish a picture.
+    /// `bytes`: it came back encoded, this long (nil: refused or dropped).
     @discardableResult
-    private func frameReturned(_ id: Int, bytes: Int?) -> Bool {
+    private func frameReturned(_ id: Int, bytes: Int?, returnedAt: CFTimeInterval = CACurrentMediaTime(),
+                               usableKeyframeGeneration: UInt64? = nil) -> (forward: Bool, usableKeyframe: Bool) {
         lock.lock()
         let now = CACurrentMediaTime()
         // The slow state is judged on frames that came back encoded, timed from their hand-over.
         var event: EncoderSlowState.Event?
         if let bytes, !mailbox.dead, let inside = mailbox.inside, inside.id == id, inside.handed {
-            event = slowState?.returned(turnaround: now - inside.since, bytes: bytes, at: now)
+            event = slowState?.returned(turnaround: returnedAt - inside.since, bytes: bytes, at: returnedAt)
         }
-        let outcome = mailbox.returned(id, now: now)
+        let wasPending = mailbox.needsUsableKeyframe
+        let outcome = mailbox.returned(id, now: now, usableKeyframeGeneration: usableKeyframeGeneration)
+        let usableKeyframe = wasPending && !mailbox.needsUsableKeyframe
+        if usableKeyframe { forcedRetries = 0 }
         // Queued before the lock is released, like every frame let in (`admitLocked`).
         if case .next(let (pb, pts), let next) = outcome { encodeQueue.async { [weak self] in self?.submit(pb, pts: pts, id: next) } }
         lock.unlock()
         if let event { slowStateSays(event) }
         switch outcome {
-        case .late: return false
-        case .duplicate, .freed, .next: return true
+        case .late: return (false, false)
+        case .duplicate: return (bytes == nil, false)
+        case .freed, .next: return (true, usableKeyframe)
         }
     }
 
@@ -567,8 +592,15 @@ final class HEVCEncoder {
         if !quiet { Stats.shared.bump(key) }
     }
 
-    @discardableResult
-    private func handle(_ sb: CMSampleBuffer, sessionGeneration: UInt64) -> Bool {
+    private struct EncodedOutput {
+        let data: Data
+        let isKeyframe: Bool
+        let parameterSets: ParameterSets?
+
+        var isUsableKeyframe: Bool { isKeyframe && parameterSets != nil }
+    }
+
+    private static func extractOutput(from sb: CMSampleBuffer) -> EncodedOutput? {
         var isKey = true
         if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]],
            let first = arr.first, let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
@@ -578,22 +610,15 @@ final class HEVCEncoder {
         if isKey, let desc = CMSampleBufferGetFormatDescription(sb) {
             ps = Self.parameterSets(from: desc)
         }
-        guard let block = CMSampleBufferGetDataBuffer(sb) else { return false }
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { return nil }
         let length = CMBlockBufferGetDataLength(block)
-        guard length > 0 else { return false }
+        guard length > 0 else { return nil }
         var data = Data(count: length)
         let copied = data.withUnsafeMutableBytes { raw -> OSStatus in
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
         }
-        guard copied == noErr else { return false }
-        lock.lock()
-        let usableKeyframe = mailbox.noteEncodedOutput(isKeyframe: isKey, hasParameterSets: ps != nil,
-                                                       deliveredPayload: true,
-                                                       sessionGeneration: sessionGeneration)
-        if usableKeyframe { forcedRetries = 0 }
-        lock.unlock()
-        onEncoded?(data, isKey, ps)
-        return usableKeyframe
+        guard copied == noErr else { return nil }
+        return EncodedOutput(data: data, isKeyframe: isKey, parameterSets: ps)
     }
 
     static func parameterSets(from desc: CMFormatDescription) -> ParameterSets? {

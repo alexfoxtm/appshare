@@ -112,9 +112,14 @@ struct EncoderMailbox<Frame> {
     }
 
     /// VideoToolbox let go of frame `id`: its output came, or the encode call refused it.
-    mutating func returned(_ id: Int, now: CFTimeInterval) -> Return {
+    /// A usable startup keyframe satisfies the requirement before the waiting frame takes over.
+    mutating func returned(_ id: Int, now: CFTimeInterval, usableKeyframeGeneration: UInt64? = nil) -> Return {
         guard !dead else { return .late }
         guard inside?.id == id else { return .duplicate }
+        if let usableKeyframeGeneration {
+            noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true,
+                              sessionGeneration: usableKeyframeGeneration)
+        }
         inside = nil
         guard let frame = waiting else { return .freed }
         waiting = nil

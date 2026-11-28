@@ -1084,5 +1084,53 @@ do {
            "gen1 usable IDR clears needsUsableKeyframe and resets forcedRetries")
 }
 
+// Exercise the return-to-hand-over transition with no opportunity to clear the startup requirement
+// after the successor is admitted. A request made while the first frame is in flight still counts.
+do {
+    scenarioName = "usable first output before the waiting frame's hand-over"
+    for swapped in [false, true] {
+        for explicitlyRequested in [false, true] {
+            var box = EncoderMailbox<Int>()
+            if swapped { box.noteSessionSwapped() }
+            let gen = box.sessionGeneration
+            _ = box.admit(1, now: 0)
+            _ = box.handOver(1, pts: cm(0), now: 0)
+            _ = box.admit(2, now: 0.01)
+            box.keyframeRequested = explicitlyRequested
+            if case .next(2, let id) = box.returned(1, now: 0.02, usableKeyframeGeneration: gen),
+               let successor = box.handOver(id, pts: cm(0.01), now: 0.02) {
+                let forces = EncoderMailbox<Int>.forcesKeyframe(
+                    requested: successor.keyframe, swappedSession: false, needsUsableKeyframe: box.needsUsableKeyframe)
+                expect(forces == explicitlyRequested, "only an explicit request forces the waiting frame")
+            } else {
+                expect(false, "the waiting frame did not take over")
+            }
+        }
+    }
+}
+
+do {
+    scenarioName = "unusable current and stale usable outputs leave keyframe pending"
+    for useOldGeneration in [false, true] {
+        var box = EncoderMailbox<Int>()
+        let retiredGeneration = box.sessionGeneration
+        box.noteSessionSwapped()
+        _ = box.admit(1, now: 0)
+        _ = box.handOver(1, pts: cm(0), now: 0)
+        _ = box.admit(2, now: 0.01)
+        let generation = useOldGeneration ? retiredGeneration : nil
+        if case .next(2, let id) = box.returned(1, now: 0.02, usableKeyframeGeneration: generation),
+           let successor = box.handOver(id, pts: cm(0.01), now: 0.02) {
+            _ = box.returned(1, now: 0.03, usableKeyframeGeneration: box.sessionGeneration)
+            expect(box.inside?.id == id, "a duplicate output retired the successor")
+            expect(EncoderMailbox<Int>.forcesKeyframe(
+                requested: successor.keyframe, swappedSession: false, needsUsableKeyframe: box.needsUsableKeyframe),
+                "the replacement still needs its own usable keyframe")
+        } else {
+            expect(false, "the waiting frame did not take over")
+        }
+    }
+}
+
 print(failures == 0 ? "PASS: \(checks) checks" : "FAIL: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

@@ -67,6 +67,11 @@ mutants = [
      "var frameOnItsWay: Bool { waiting != nil || inside?.handed == false }", "var frameOnItsWay: Bool { true }"),
     ("initial usable keyframe not forced",
      "requested || swappedSession || needsUsableKeyframe", "requested || swappedSession"),
+    ("return promotes the waiting frame without recording its predecessor's usable keyframe",
+     "        if let usableKeyframeGeneration {\n"
+     "            noteEncodedOutput(isKeyframe: true, hasParameterSets: true, deliveredPayload: true,\n"
+     "                              sessionGeneration: usableKeyframeGeneration)\n"
+     "        }\n", ""),
     ("every frame forced as keyframe",
      "requested || swappedSession || needsUsableKeyframe", "true"),
     ("dead session clears needsUsableKeyframe",
