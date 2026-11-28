@@ -96,12 +96,15 @@ final class HostMacTerminal {
             return
         }
         var pendingOutput: Data?
+        var filter = MacTerminal.OutputFilter()
         while sessions[owner] === session, !Task.isCancelled, stillLive(), allowed() {
             guard session.process.drainInput() else { stop(owner, reason: .failed); return }
             if pendingOutput == nil {
                 switch session.process.readOutput() {
                 case .idle: break
-                case let .bytes(data): pendingOutput = data
+                case let .bytes(data):
+                    let output = filter.filter(data)
+                    if !output.isEmpty { pendingOutput = Data(output) }
                 case .ended: stop(owner, reason: .exited); return
                 }
             }

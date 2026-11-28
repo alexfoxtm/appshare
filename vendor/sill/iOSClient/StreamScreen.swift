@@ -503,7 +503,7 @@ struct StreamScreen: View {
                     if client.scopedFieldInsertion?.target != editing {
                         AccessibilityNotification.Announcement("The selected Mac field changed.").post()
                     }
-                } else if let target, !client.scopedSecureFocused {
+                } else if let target, !client.scopedSecureFocused, client.macTerminal == nil {
                     if case .terminal = composerTarget {
                         composerTarget = nil
                     } else if old == nil, composerTarget == nil, !windowPickerPresented,
@@ -810,6 +810,9 @@ struct StreamScreen: View {
             hardwareKeyboardAttached = $0
         }
         .onChange(of: keyboardTakers, initial: true) { _, takers in overlay.update(takers: takers) }
+        .onChange(of: terminalInputBlocked, initial: true) { _, blocked in
+            client.macTerminal?.suspendInput(blocked)
+        }
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in if !usesScopedViewer { sendViewport(after: 0.25) } }
         .onChange(of: scopedFitSize) { old, _ in sendViewport(after: old == .zero ? 0 : 0.25) }
@@ -1270,6 +1273,12 @@ struct StreamScreen: View {
     /// Pair This iPad…, or an outside link waiting for its confirmation.
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
 
+    private var terminalInputBlocked: Bool {
+        scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
+            || windowPickerPresented || windowPickerSheetShowing || composerTarget != nil || confirmDisconnect
+            || client.windowPickerProblem != nil || client.macTerminalNotice != nil || client.switchingWindow
+    }
+
     private var canFocusInlineField: Bool {
         client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
             && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
@@ -1387,6 +1396,7 @@ struct StreamScreen: View {
     }
 
     private func putAwayForOverlay() {
+        client.macTerminal?.suspendInput(true)
         closeSettings(.overlay)
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
         windowMenu = nil
@@ -1406,6 +1416,7 @@ struct StreamScreen: View {
             return
         }
         guard !settingsOpen else { return }
+        client.macTerminal?.suspendInput(true)
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
         windowMenu = nil
         scaleOpen = false
@@ -2250,6 +2261,7 @@ struct StreamScreen: View {
     private func showWindowPicker() {
         guard client.windowPicker != nil, !client.showsInlineAppPicker,
               !client.switchingWindow, scenePhase == .active else { return }
+        client.macTerminal?.suspendInput(true)
         setSettings(false, restoreKeyboard: false)
         overlay.setKeyboard(shown: false)
         windowPickerPresented = true
@@ -2285,6 +2297,7 @@ struct StreamScreen: View {
         if client.macTerminal != nil {
             client.closeMacTerminal()
         } else {
+            guard !terminalInputBlocked else { return }
             overlay.setKeyboard(shown: false)
             overlay.update(takers: keyboardTakers.union([.terminalComposer]))
             inlineFieldKeyboard = false

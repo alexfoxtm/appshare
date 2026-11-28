@@ -1638,6 +1638,7 @@ final class StreamClient: ObservableObject {
         if case .close = command {
             return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
         }
+        if case .input = command, terminal.inputSuspended { return false }
         guard connected, macTerminalOffered, macTerminalPairingCurrent, !appInBackground,
               lockWhy == nil, sceneInFront else { return false }
         return macTerminalOfferLock.withLock {
@@ -5074,7 +5075,7 @@ final class StreamClient: ObservableObject {
 
     @discardableResult
     func insertScopedFieldText(_ text: String, into target: ScopedFieldTarget) -> Bool {
-        guard !scopedSecureFocused, scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
+        guard macTerminal == nil, !scopedSecureFocused, scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
               !inputPaused, ScopedFieldEdit.isValidText(text) else { return false }
         noteAction()
         scopedFieldInsertion = ScopedFieldInsertion(target: target)

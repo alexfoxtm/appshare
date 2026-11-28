@@ -96,3 +96,100 @@ public enum MacTerminal {
         (2...360).contains(columns) && (2...120).contains(rows)
     }
 }
+
+extension MacTerminal {
+    /// Remote text terminal profile. Allow ordinary VT control sequences and UTF-8 while
+    /// dropping control strings that can load images, request local files or change the clipboard.
+    /// A discarded string owns no buffer and can span any number of network frames.
+    public struct OutputFilter: Sendable {
+        private enum Mode: Sendable { case text, escape, controlString, stringEscape }
+
+        private var mode: Mode = .text
+        private var utf8: [UInt8] = []
+        private var utf8Length = 0
+
+        public init() {}
+
+        public mutating func filter(_ bytes: Data) -> [UInt8] {
+            var output: [UInt8] = []
+            output.reserveCapacity(bytes.count)
+            for byte in bytes {
+                if !utf8.isEmpty {
+                    if validContinuation(byte) {
+                        utf8.append(byte)
+                        if utf8.count == utf8Length {
+                            let scalar = utf8
+                            utf8.removeAll(keepingCapacity: true)
+                            if scalar[0] == 0xc2, (0x80...0x9f).contains(scalar[1]) {
+                                appendControl(scalar[1], to: &output)
+                            } else {
+                                appendScalar(scalar, to: &output)
+                            }
+                        }
+                        continue
+                    }
+                    utf8.removeAll(keepingCapacity: true)
+                }
+                switch byte {
+                case 0xc2...0xdf: utf8Length = 2
+                case 0xe0...0xef: utf8Length = 3
+                case 0xf0...0xf4: utf8Length = 4
+                case 0...0x9f:
+                    appendControl(byte, to: &output)
+                    continue
+                default:
+                    continue
+                }
+                utf8.append(byte)
+            }
+            return output
+        }
+
+        private func validContinuation(_ byte: UInt8) -> Bool {
+            guard (0x80...0xbf).contains(byte) else { return false }
+            if utf8.count != 1 { return true }
+            switch utf8[0] {
+            case 0xe0: return byte >= 0xa0
+            case 0xed: return byte <= 0x9f
+            case 0xf0: return byte >= 0x90
+            case 0xf4: return byte <= 0x8f
+            default: return true
+            }
+        }
+
+        private mutating func appendScalar(_ bytes: [UInt8], to output: inout [UInt8]) {
+            switch mode {
+            case .text, .escape:
+                mode = .text
+                output.append(contentsOf: bytes)
+            case .controlString, .stringEscape:
+                mode = .controlString
+            }
+        }
+
+        private mutating func appendControl(_ byte: UInt8, to output: inout [UInt8]) {
+            switch mode {
+            case .controlString, .stringEscape:
+                if byte == 0x9c || byte == 0x07 || byte == 0x18 || byte == 0x1a
+                    || (mode == .stringEscape && byte == 0x5c) {
+                    mode = .text
+                } else {
+                    mode = byte == 0x1b ? .stringEscape : .controlString
+                }
+            case .text, .escape:
+                if byte == 0x1b {
+                    mode = .escape
+                } else if [0x90, 0x98, 0x9d, 0x9e, 0x9f].contains(byte)
+                    || (mode == .escape && [0x50, 0x58, 0x5d, 0x5e, 0x5f].contains(byte)) {
+                    mode = .controlString
+                } else {
+                    if byte < 0x80 {
+                        if mode == .escape { output.append(0x1b) }
+                        output.append(byte)
+                    }
+                    mode = .text
+                }
+            }
+        }
+    }
+}

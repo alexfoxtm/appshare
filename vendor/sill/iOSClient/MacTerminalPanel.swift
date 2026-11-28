@@ -9,6 +9,8 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     let id = UUID()
     let owner: NWConnection
     @Published private(set) var ready = false
+    @Published private(set) var inputSuspended = false
+    private var outputFilter = MacTerminal.OutputFilter()
     let view = AppShareTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
     private var grid: Grid?
     private var sentGrid: Grid?
@@ -74,11 +76,12 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
             deadline?.cancel()
             deadline = nil
             ready = true
-            view.keyboardReady = true
+            view.keyboardReady = !inputSuspended
             sendResize()
             _ = view.becomeFirstResponder()
         case .output(let bytes) where ready:
-            view.feed(byteArray: Array(bytes)[...])
+            let text = outputFilter.filter(bytes)
+            if !text.isEmpty { view.feed(byteArray: text[...]) }
         case .ended(let reason):
             let notice: String?
             switch reason {
@@ -92,6 +95,13 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         default:
             break
         }
+    }
+
+    func suspendInput(_ suspend: Bool) {
+        guard inputSuspended != suspend else { return }
+        inputSuspended = suspend
+        view.keyboardReady = ready && !suspend
+        if suspend { _ = view.resignFirstResponder() }
     }
 
     func close(sendClose: Bool) {
@@ -109,7 +119,12 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     }
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard ready, source === view else { return }
+        guard ready, !inputSuspended, source === view else { return }
+        guard data.count <= 4 * MacTerminal.maxChunkBytes else {
+            client?.macTerminalNotice = "Paste up to 16 KB at a time in Terminal."
+            suspendInput(true)
+            return
+        }
         var remaining = data
         while !remaining.isEmpty {
             let chunk = remaining.prefix(MacTerminal.maxChunkBytes)
@@ -181,7 +196,7 @@ struct MacTerminalPanel: View {
                 } label: {
                     icon("keyboard")
                 }
-                .disabled(!session.ready)
+                .disabled(!session.ready || session.inputSuspended)
                 .accessibilityLabel("Show Terminal keyboard")
                 Button(action: close) { icon("xmark") }
                     .accessibilityLabel("Close Terminal")

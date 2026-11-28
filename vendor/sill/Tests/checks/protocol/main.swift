@@ -686,17 +686,25 @@ let terminalID = UUID(uuidString: "31d00000-1010-4d9a-9b11-bc6ef0c8e7a0")!
 let terminalOpen = MacTerminal.Frame(id: terminalID, command: .open(columns: 300, rows: 80))
 let terminalOutput = MacTerminal.Frame(id: terminalID, command: .output(Data([0x1b, 0x00, 0xff])))
 let terminalInput = MacTerminal.Frame(id: terminalID, command: .input(Data(repeating: 1, count: 4096)))
+var outputFilter = MacTerminal.OutputFilter()
+let terminalANSI = Array("\u{1b}[32mHello 🍏".utf8)
+let filteredANSI = terminalANSI.flatMap { outputFilter.filter(Data([$0])) }
 check("Mac terminal: host and viewer frames round-trip with a canonical header and big-endian grid",
       terminalOpen.encoded() == Data([1]) + Data(terminalID.uuidString.lowercased().utf8) + Data([1, 44, 0, 80])
       && terminalOpen.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == terminalOpen
       && terminalInput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == terminalInput
-      && terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .host) } == terminalOutput)
+      && terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .host) } == terminalOutput
+      && filteredANSI == terminalANSI)
 let terminalBad = Data([5]) + Data(terminalID.uuidString.lowercased().utf8) + Data([0, 1, 0, 80])
+let controlStrings = Array("A\u{1b}_Gf=file\u{1b}\\B\u{1b}]52;private\u{7}C".utf8)
+    + [0x90, 0x31, 0x9c, 0x44, 0xc2, 0x9f, 0x47, 0x9c, 0x45]
+let filteredStrings = controlStrings.flatMap { outputFilter.filter(Data([$0])) }
 check("Mac terminal: wrong direction, invalid resize and oversize payload fail closed",
       terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == nil
       && MacTerminal.Frame.decode(terminalBad, from: .viewer) == nil
       && MacTerminal.Frame(id: terminalID, command: .input(Data(count: 4097))).encoded() == nil
-      && MacTerminal.Frame.decode(Data(count: 4134), from: .host) == nil)
+      && MacTerminal.Frame.decode(Data(count: 4134), from: .host) == nil
+      && filteredStrings == Array("ABCDE".utf8))
 
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))
