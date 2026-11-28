@@ -3019,7 +3019,7 @@ private struct ScopedWindowPicker: View {
                 }
             }
             if !rest.isEmpty {
-                Section(suggested == nil ? "" : "Other Running Apps") {
+                Section(suggested == nil ? "" : "Running Apps") {
                     ForEach(rest) { app in
                         appButton(app, offer: offer, names: names)
                     }

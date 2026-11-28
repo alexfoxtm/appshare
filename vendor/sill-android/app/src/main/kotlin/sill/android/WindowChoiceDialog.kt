@@ -22,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
 import sill.protocol.RecentSharedApp
+import sill.protocol.Surfaces
 import sill.protocol.WindowPicker
 
 /**
@@ -257,16 +258,15 @@ internal class WindowChoiceDialog(private val activity: Activity) {
                 cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
             }
         }
-        track.addView(
-            tabButton("Running", selected = !installed, enabled = !loading) { onCatalog(false) },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f),
-        )
-        track.addView(
-            tabButton("All Apps", selected = installed, enabled = !loading) { onCatalog(true) },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                marginStart = dp(DesignTokens.Space.XS_DP)
-            },
-        )
+        for (slot in Surfaces.SESSION_APP_CATALOG.take(2)) {
+            val allApps = slot.id == "allApps"
+            track.addView(
+                tabButton(slot.label, selected = installed == allApps, enabled = !loading) { onCatalog(allApps) },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (allApps) marginStart = dp(DesignTokens.Space.XS_DP)
+                },
+            )
+        }
         return track
     }
 
