@@ -209,10 +209,10 @@ enum MenuBuilder {
                 let title: String
                 if sharing { title = "Stop Sharing" }
                 else if coordinator.screenSignInHandoffHeld { title = "End Screen Sharing" }
-                else { title = choosing ? "Cancel Window Choice" : "Share One Window…" }
+                else { title = choosing ? "Cancel Window Choice" : "Share Window…" }
                 menu.insert(MenuEntry(kind: .item, title: title,
                                       subtitle: coordinator.scopedWindowNote,
-                                      action: sharing || choosing ? .stopWindowShare : .shareOneWindow), at: 1)
+                                      action: sharing || choosing || coordinator.screenSignInHandoffHeld ? .stopWindowShare : .shareOneWindow), at: 1)
                 if coordinator.fileTransferStatus.isActive {
                     menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: 2)
                 } else if !coordinator.fileTransferRecipients.isEmpty {
@@ -236,6 +236,43 @@ enum MenuBuilder {
             menu.insert(MenuEntry(kind: .item, title: "AppShare Network…", subtitle: model.tailscale.state.title,
                                   action: .showSettingsTab(.remoteAccess)), at: index)
         }
+        return AppModel.isAppShare ? compactEntries(menu, canPair: model.presentation.canPair) : menu
+    }
+
+    /// AppShare's context menu follows the same tasks as its panel. Detailed preferences live in
+    /// Settings so a right click does not expose a second, competing hierarchy.
+    static func compactEntries(_ entries: [MenuEntry], canPair: Bool) -> [MenuEntry] {
+        var menu: [MenuEntry] = []
+        if let heading = entries.first(where: { $0.kind == .card }) {
+            menu.append(MenuEntry(kind: .item, title: heading.title, enabled: false))
+            menu.append(.separator)
+        }
+        menu += entries.filter { entry in
+            guard entry.kind == .item else { return false }
+            if entry.attention { return true }
+            switch entry.action {
+            case .shareOneWindow, .stopWindowShare, .sendFile, .cancelFileTransfer, .stopMacTerminals,
+                 .showPairing, .showPairingRequest:
+                return true
+            default:
+                return false
+            }
+        }
+        if let pair = menu.firstIndex(where: { $0.action == .showPairing }) {
+            menu[pair].title = "Pair Device…"
+        } else {
+            menu.append(MenuEntry(kind: .item, title: "Pair Device…", enabled: canPair, action: .showPairing))
+        }
+        if menu.last?.kind != .separator { menu.append(.separator) }
+        if let network = entries.first(where: { $0.action == .showSettingsTab(.remoteAccess) }) {
+            menu.append(network)
+        }
+        menu.append(MenuEntry(kind: .item, title: "Streaming Settings…", action: .showSettingsTab(.streaming)))
+        menu.append(MenuEntry(kind: .item, title: "Permissions…", action: .showSettingsTab(.permissions)))
+        menu.append(MenuEntry(kind: .item, title: "Settings…", key: ",", action: .showSettings))
+        menu.append(MenuEntry(kind: .item, title: "Show Log…", action: .showLog))
+        menu.append(.separator)
+        menu.append(MenuEntry(kind: .item, title: "Quit AppShare", key: "q", action: .quit))
         return menu
     }
 
