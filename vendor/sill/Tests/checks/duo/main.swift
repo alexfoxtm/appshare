@@ -38,6 +38,32 @@ for (p, s, pose, info) in postures {
     check(p.pose(s) == pose, "\(s): the pose \(p.pose(s)), expected \(pose)")
     check(p.info(in: s) == info, "\(pose): \(p.info(in: s)), expected \(info)")
 }
+
+// The scoped viewer's pane starts below the 56 pt toolbar. Test the positions arranged by
+// MacTerminalSplit and the leading page used by the standalone app picker.
+for (size, fold, foldable, picture, terminal) in [
+    (size(951, 613), FoldInfo.known(rect(455.5, 0, 40, 613)), true, rect(0, 0, 455.5, 613), rect(495.5, 0, 455.5, 613)),
+    (size(669, 895), .known(rect(0, 399.5, 669, 40)), true, rect(0, 0, 669, 399.5), rect(0, 439.5, 669, 455.5)),
+    (size(951, 613), .known(nil), true, rect(0, 0, 522, 613), rect(523, 0, 428, 613)),
+    (size(669, 895), .known(nil), true, rect(0, 0, 669, 402), rect(0, 403, 669, 492)),
+    (size(382, 622), .known(nil), true, rect(0, 0, 382, 279), rect(0, 280, 382, 342)),
+    (size(594, 410), .known(nil), true, rect(0, 0, 326, 410), rect(327, 0, 267, 410)),
+    (size(594, 410), .inferred, false, rect(0, 0, 594, 184), rect(0, 185, 594, 225)),
+] {
+    let bounds = CGRect(origin: .zero, size: size)
+    let split = fold.terminalPanes(in: bounds, divider: 1, foldable: foldable, minimumTerminalHeight: 100)
+    let picker = fold.pages(in: bounds)?.leading ?? bounds
+    check(split.picture == picture && split.terminal == terminal && picker == (fold.band == nil ? bounds : picture),
+          "scoped picture, terminal and picker positions at \(size), fold \(String(describing: fold.band))")
+}
+
+// The keyboard covers all but 45.5 pt of the lower page. Both panes still have usable height.
+let keyboardFold = FoldInfo.known(rect(0, 399.5, 669, 40))
+let keyboardSplit = keyboardFold.terminalPanes(in: rect(0, 0, 669, 485), divider: 1,
+                                              foldable: true, minimumTerminalHeight: 100)
+check(keyboardSplit.picture == rect(0, 0, 367, 399.5) &&
+      keyboardSplit.terminal == rect(368, 0, 301, 399.5), "both panes stay visible above a covered laptop fold")
+
 check(DuoPosture.unknown.hinge == .unknown && DuoPosture.unknown.fold == nil && !DuoPosture.unknown.foldActive, "unknown is nothing")
 check(DuoPosture(hinge: .partiallyOpen, fold: bookFold).foldActive, "half-folded: the fold in the way")
 check(!DuoPosture(hinge: .fullyOpen, fold: bookFold).foldActive, "open flat: the fold reported, not in the way")

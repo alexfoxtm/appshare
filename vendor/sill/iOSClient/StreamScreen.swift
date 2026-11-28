@@ -561,10 +561,8 @@ struct StreamScreen: View {
                 Group {
                     if usesScopedViewer {
                         let fold = posture.info(in: geo.size)
-                        if fold.horizontalBand != nil && !client.showsInlineAppPicker {
-                            alongsideMacTerminal {
-                                portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
-                            }
+                        if fold.horizontalBand != nil && !client.showsInlineAppPicker && client.macTerminal == nil {
+                            portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
                         } else {
                             scopedViewer(size: geo.size, hidden: hidden, room: room, fold: fold)
                         }
@@ -2310,14 +2308,23 @@ struct StreamScreen: View {
     }
 
     private func alongsideMacTerminal<Picture: View>(@ViewBuilder picture: () -> Picture) -> some View {
-        MacTerminalSplit {
-            picture()
-            if let terminal = client.macTerminal {
-                MacTerminalPanel(session: terminal) { client.closeMacTerminal() }
+        let pictureView = picture()
+        return GeometryReader { geometry in
+            let posture = DuoPosture.read(geometry, duoEnvironment)
+            let fold = posture.info(in: geometry.size)
+            let origin = geometry.frame(in: .global).origin
+            MacTerminalSplit(fold: fold, foldable: posture.hinge != .unknown) {
+                pictureView
+                if let terminal = client.macTerminal {
+                    MacTerminalPanel(session: terminal,
+                                     bookFold: fold.verticalBand?.offsetBy(dx: origin.x, dy: origin.y)) {
+                        client.closeMacTerminal()
+                    }
                     .id(terminal.id)
+                }
             }
+            .background(client.macTerminal == nil || fold.band != nil ? Color.black : Palette.controlOpen)
         }
-        .background(client.macTerminal == nil ? Color.black : Palette.controlOpen)
     }
 
     private func scopedViewer(size: CGSize, hidden: Bool, room: CGRect, fold: FoldInfo) -> some View {
@@ -2683,18 +2690,14 @@ struct ScopedWindowHeader: View {
         let identityLimit = min(220, barWidth * 0.35)
         HStack(spacing: 6) {
             if client.showsInlineAppPicker {
-                Button(action: disconnect) { icon("chevron.left") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Back to Macs")
-                VStack(spacing: 2) {
-                    Text(hostName).font(.headline).lineLimit(1)
-                    Text("Connected").font(.caption).foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+                if let leadingPageWidth, let trailingPageWidth {
+                    pickerIdentity.frame(width: max(0, leadingPageWidth - leadingInset))
+                    Spacer(minLength: 0)
+                    pickerActions.frame(width: max(0, trailingPageWidth - 12), alignment: .trailing)
+                } else {
+                    pickerIdentity
+                    pickerActions
                 }
-                .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-                terminalButton
-                sessionControls(label: "Session controls")
             } else if let leadingPageWidth, let trailingPageWidth {
                 splitHeader(tabs: tabs, leadingWidth: max(0, leadingPageWidth - leadingInset),
                             trailingWidth: max(0, trailingPageWidth - 12))
@@ -2720,6 +2723,28 @@ struct ScopedWindowHeader: View {
         .padding(.vertical, 6)
         .background(Palette.bar)
         .tint(Palette.accent)
+    }
+
+    private var pickerIdentity: some View {
+        HStack(spacing: 6) {
+            Button(action: disconnect) { icon("chevron.left") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Back to Macs")
+            VStack(spacing: 2) {
+                Text(hostName).font(.headline).lineLimit(1)
+                Text("Connected").font(.caption).foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var pickerActions: some View {
+        HStack(spacing: 6) {
+            terminalButton
+            sessionControls(label: "Session controls")
+        }
     }
 
     @ViewBuilder
@@ -2924,6 +2949,7 @@ private struct ScopedWindowPicker: View {
     let close: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var path: [String] = []
     @State private var requestID = UUID()
     @State private var loading = true
@@ -2964,6 +2990,19 @@ private struct ScopedWindowPicker: View {
     }
 
     var body: some View {
+        GeometryReader { geometry in
+            let bounds = CGRect(origin: .zero, size: geometry.size)
+            let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
+            let page = fold.pages(in: bounds)?.leading ?? bounds
+            navigation
+                .frame(width: page.width, height: page.height)
+                .clipped()
+                .position(x: page.midX, y: page.midY)
+        }
+        .background(Palette.panel.ignoresSafeArea())
+    }
+
+    private var navigation: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 if scenePhase == .active, let picker = client.windowPicker {
@@ -3257,25 +3296,35 @@ private struct ScopedWindowPicker: View {
 struct ScopedWindowWaiting: View {
     @ObservedObject var client: StreamClient
     var choose: () -> Void
+    @Environment(\.duoEnvironment) private var duoEnvironment
 
     var body: some View {
         if client.hostScopedWindow && client.active == .none && client.lockWhy == nil && !client.switchingWindow {
-            if client.windowPicker != nil {
-                ContentUnavailableView {
-                    Label("No App Shared", systemImage: "macwindow")
-                } description: {
-                    Text("Choose an app here or share a window from the Mac.")
-                } actions: {
-                    Button("Choose App", action: choose)
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(Palette.panel)
-                        .controlSize(.large)
-                }
-            } else {
-                ContentUnavailableView("Waiting for the Mac", systemImage: "macwindow",
-                                       description: Text("Choose a window on the Mac to begin sharing."))
-                    .allowsHitTesting(false)
+            GeometryReader { geometry in
+                let fold = DuoPosture.read(geometry, duoEnvironment).info(in: geometry.size)
+                content
+                    .frame(width: DuoPosture.leadingPage(fold) ?? geometry.size.width, height: geometry.size.height)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if client.windowPicker != nil {
+            ContentUnavailableView {
+                Label("No App Shared", systemImage: "macwindow")
+            } description: {
+                Text("Choose an app here or share a window from the Mac.")
+            } actions: {
+                Button("Choose App", action: choose)
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Palette.panel)
+                    .controlSize(.large)
+            }
+        } else {
+            ContentUnavailableView("Waiting for the Mac", systemImage: "macwindow",
+                                   description: Text("Choose a window on the Mac to begin sharing."))
+                .allowsHitTesting(false)
         }
     }
 }

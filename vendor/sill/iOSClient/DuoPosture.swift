@@ -42,6 +42,45 @@ enum FoldInfo: Equatable {
         guard let band, band.width >= band.height else { return nil }
         return band
     }
+
+    /// The two usable pages of a view intersected by the active fold.
+    func pages(in bounds: CGRect) -> (leading: CGRect, trailing: CGRect)? {
+        guard let band else { return nil }
+        if verticalBand != nil {
+            return (CGRect(x: bounds.minX, y: bounds.minY, width: band.minX - bounds.minX, height: bounds.height),
+                    CGRect(x: band.maxX, y: bounds.minY, width: bounds.maxX - band.maxX, height: bounds.height))
+        }
+        return (CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: band.minY - bounds.minY),
+                CGRect(x: bounds.minX, y: band.maxY, width: bounds.width, height: bounds.maxY - band.maxY))
+    }
+
+    /// Give the picture and terminal their own pages when the fold leaves usable room on both.
+    func terminalPanes(in bounds: CGRect, divider: CGFloat, foldable: Bool,
+                       minimumTerminalHeight: CGFloat) -> (picture: CGRect, terminal: CGRect) {
+        var available = bounds
+        if let pages = pages(in: bounds) {
+            if verticalBand != nil || pages.trailing.height >= minimumTerminalHeight {
+                return (pages.leading, pages.trailing)
+            }
+            // A docked keyboard in the laptop pose can cover almost the whole lower page.
+            available = pages.leading
+        }
+
+        let wide = available.width >= 720
+            || (foldable && available.width >= 480 && available.width > available.height)
+        if wide {
+            let width = floor(max(0, available.width - divider) * 0.55)
+            let terminalStart = min(available.maxX, available.minX + width + divider)
+            return (CGRect(x: available.minX, y: available.minY, width: width, height: available.height),
+                    CGRect(x: terminalStart, y: available.minY, width: available.maxX - terminalStart, height: available.height))
+        }
+        let remaining = max(0, available.height - divider)
+        let minimum = foldable ? minimumTerminalHeight : 0
+        let height = floor(min(remaining * 0.45, max(0, remaining - minimum)))
+        let terminalStart = min(available.maxY, available.minY + height + divider)
+        return (CGRect(x: available.minX, y: available.minY, width: available.width, height: height),
+                CGRect(x: available.minX, y: terminalStart, width: available.width, height: available.maxY - terminalStart))
+    }
 }
 
 /// The posture as one screen of Sill sees it: the hinge, and the fold in that screen's own space.

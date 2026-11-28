@@ -159,6 +159,12 @@ final class AppShareTerminalView: TerminalView {
     private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
     private var reportedSize: CGSize?
     private var reportScheduled = false
+    /// The vertical fold in the terminal's window coordinates.
+    var bookFold: CGRect? {
+        didSet {
+            if bookFold != oldValue { extendedKeyRow.setNeedsLayout() }
+        }
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -222,6 +228,8 @@ private final class MacTerminalKeyRow: UIInputView {
     private static let padding = CGFloat(AppShareDesign.Space.xs)
     private weak var terminal: AppShareTerminalView?
     private var controlKey: UIButton?
+    private var rowLeading: NSLayoutConstraint!
+    private var hideTrailing: NSLayoutConstraint!
 
     init(terminal: AppShareTerminalView) {
         self.terminal = terminal
@@ -278,10 +286,12 @@ private final class MacTerminalKeyRow: UIInputView {
         row.addArrangedSubview(mouse)
 
         let hide = key("", name: "Hide keyboard") { _ = $0.resignFirstResponder() }
-        hide.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        hide.configuration?.image = UIImage(systemName: "keyboard.chevron.compact.down")
         addSubview(hide)
+        rowLeading = scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor)
+        hideTrailing = hide.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Self.padding)
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            rowLeading,
             scroll.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -Self.padding),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -291,7 +301,7 @@ private final class MacTerminalKeyRow: UIInputView {
             row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: Self.padding),
             row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -Self.padding),
             row.heightAnchor.constraint(equalToConstant: Self.target),
-            hide.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Self.padding),
+            hideTrailing,
             hide.centerYAnchor.constraint(equalTo: centerYAnchor),
             hide.heightAnchor.constraint(equalToConstant: Self.target),
         ])
@@ -304,6 +314,32 @@ private final class MacTerminalKeyRow: UIInputView {
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: Self.target + 2 * Self.padding)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        var leading: CGFloat = 0
+        var trailing = Self.padding
+        if let terminal, let bookFold = terminal.bookFold,
+           let terminalWindow = terminal.window, let scene = terminalWindow.windowScene, window != nil {
+            // UIKit can host the accessory in a separate window. Convert through the scene's
+            // screen so the row also works when the system keyboard already fits on one page.
+            let screen = scene.screen.coordinateSpace
+            let band = convert(terminalWindow.convert(bookFold, to: screen), from: screen)
+            let safe = safeAreaLayoutGuide.layoutFrame
+            if band.minX < safe.maxX, band.maxX > safe.minX {
+                let rightWidth = safe.maxX - band.maxX
+                let leftWidth = band.minX - safe.minX
+                let minimumWidth = 2 * Self.target + 4 * Self.padding
+                if rightWidth >= minimumWidth || rightWidth >= leftWidth {
+                    leading = band.maxX - safe.minX
+                } else {
+                    trailing += safe.maxX - band.minX
+                }
+            }
+        }
+        if rowLeading.constant != leading { rowLeading.constant = leading }
+        if hideTrailing.constant != -trailing { hideTrailing.constant = -trailing }
     }
 
     private func key(_ label: String, name: String?, _ action: @escaping (AppShareTerminalView) -> Void) -> UIButton {
@@ -378,6 +414,7 @@ private final class MacTerminalKeyRow: UIInputView {
 
 struct MacTerminalPanel: View {
     @ObservedObject var session: MacTerminalPanelSession
+    let bookFold: CGRect?
     let close: () -> Void
 
     var body: some View {
@@ -406,7 +443,7 @@ struct MacTerminalPanel: View {
             .padding(.leading, CGFloat(AppShareDesign.Layout.gutter))
             .padding(.trailing, CGFloat(AppShareDesign.Space.xs))
             .background(Palette.bar)
-            TerminalSurface(view: session.view)
+            TerminalSurface(view: session.view, bookFold: bookFold)
                 .padding(CGFloat(AppShareDesign.Space.sm))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -424,15 +461,22 @@ struct MacTerminalPanel: View {
 
     private struct TerminalSurface: UIViewRepresentable {
         let view: AppShareTerminalView
-        func makeUIView(context: Context) -> AppShareTerminalView { view }
-        func updateUIView(_ view: AppShareTerminalView, context: Context) {}
+        let bookFold: CGRect?
+        func makeUIView(context: Context) -> AppShareTerminalView {
+            view.bookFold = bookFold
+            return view
+        }
+        func updateUIView(_ view: AppShareTerminalView, context: Context) { view.bookFold = bookFold }
     }
 }
 
 /// Keeps the video and terminal views in the same hierarchy when resizing or rotating.
 struct MacTerminalSplit: Layout {
+    let fold: FoldInfo
+    let foldable: Bool
     private let divider = CGFloat(AppShareDesign.Layout.hairline)
-    private let horizontalThreshold: CGFloat = 720
+    // The header, vertical content padding and room to lay out two lines above a docked keyboard.
+    private let minimumTerminalHeight = CGFloat(AppShareDesign.MinTarget.ios + 2 * AppShareDesign.Space.sm + 40)
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -444,14 +488,12 @@ struct MacTerminalSplit: Layout {
             subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: picture)
             return
         }
-        let wide = bounds.width >= horizontalThreshold
-        let video = wide
-            ? CGRect(x: bounds.minX, y: bounds.minY, width: floor((bounds.width - divider) * 0.55), height: bounds.height)
-            : CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: floor((bounds.height - divider) * 0.45))
-        let terminal = wide
-            ? CGRect(x: video.maxX + divider, y: bounds.minY, width: bounds.maxX - video.maxX - divider, height: bounds.height)
-            : CGRect(x: bounds.minX, y: video.maxY + divider, width: bounds.width, height: bounds.maxY - video.maxY - divider)
-        subviews[0].place(at: video.origin, anchor: .topLeading, proposal: ProposedViewSize(video.size))
-        subviews[1].place(at: terminal.origin, anchor: .topLeading, proposal: ProposedViewSize(terminal.size))
+        let localBounds = CGRect(origin: .zero, size: bounds.size)
+        let (video, terminal) = fold.terminalPanes(in: localBounds, divider: divider, foldable: foldable,
+                                                 minimumTerminalHeight: minimumTerminalHeight)
+        subviews[0].place(at: video.offsetBy(dx: bounds.minX, dy: bounds.minY).origin,
+                          anchor: .topLeading, proposal: ProposedViewSize(video.size))
+        subviews[1].place(at: terminal.offsetBy(dx: bounds.minX, dy: bounds.minY).origin,
+                          anchor: .topLeading, proposal: ProposedViewSize(terminal.size))
     }
 }
