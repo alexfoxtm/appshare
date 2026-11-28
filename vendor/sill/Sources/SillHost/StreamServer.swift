@@ -1834,7 +1834,7 @@ final class StreamServer {
         }
     }
 
-    /// AppShare's explicit Mac → Galaxy file transfer (kind 209) to one paired, capable connection.
+    /// AppShare's explicit Mac → device file transfer (kind 209) to one paired, capable connection.
     /// Fenced on the network queue: requires the exact registered, unrevoked, ready, encrypted,
     /// paired connection that advertised `Hello.fileReceive == 1`. Non-cancel messages also require
     /// an unlocked Mac (`!lockGate.locked`), no background pause, and `live() == true`.
@@ -2237,7 +2237,7 @@ final class StreamServer {
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                     } else if header.kind == .fileTransfer {
-                        // Explicit Mac → Galaxy file transfer control messages (accept, ack, complete, cancel):
+                        // Explicit Mac → device file transfer control messages (accept, ack, complete, cancel):
                         // only from a paired, encrypted, unrevoked session that advertised Hello.fileReceive == 1,
                         // never while the Mac reads locked.
                         if client.route.fingerprint != nil, client.route.encrypted,

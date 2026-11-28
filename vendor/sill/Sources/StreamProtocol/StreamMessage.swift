@@ -124,7 +124,7 @@ public enum StreamMessageKind: UInt8 {
     case scopedFieldFocus = 207 // host → device: focus metadata for the current scoped window
     case viewerCredit = 208 // paired viewer byte acknowledgements, negotiated by Hello.viewerCredit
     case terminalSession = 210 // both ways, negotiated by macTerminal on the authenticated connection
-    case fileTransfer = 209 // both ways: explicit Mac → Galaxy one-file transfer, negotiated by Hello.fileReceive
+    case fileTransfer = 209 // both ways: explicit Mac → device one-file transfer, negotiated by Hello.fileReceive
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -149,6 +149,8 @@ public struct StreamMessage {
     public static let maxFramePayload = 32 << 20
     /// Any other host → device message (window lists, icons, thumbnails, the app list).
     public static let maxOtherHostPayload = 4 << 20
+    /// File chunk header (45 bytes) plus the largest 64 KiB chunk.
+    public static let maxHostFilePayload = 45 + (64 << 10)
 
     public var kind: StreamMessageKind
     public var timestamp: Double

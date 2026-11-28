@@ -202,6 +202,7 @@ final class DeviceIdleTimer {
 
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
+    @ObservedObject private var fileReceiver: AppleFileReceiver
     @State private var drawerOpen = false
     @State private var keyboardShown = false
     @State private var inlineFieldKeyboard = false
@@ -352,6 +353,7 @@ struct StreamScreen: View {
          scaleOpen: Bool = false, textScale: Double? = nil, settingsOpen: Bool = false,
          pairingOverlay: Bool = false, scannerOverride: CodeScanner.Mode? = nil) {
         self.client = client
+        self.fileReceiver = client.fileReceiver
         _drawerOpen = State(initialValue: drawerOpen)
         _keyboardShown = State(initialValue: keyboardShown)
         _scaleOpen = State(initialValue: scaleOpen)
@@ -373,6 +375,11 @@ struct StreamScreen: View {
         _chrome = State(initialValue: debug.startHidden ? .hidden : .shown)
         _reveal = State(initialValue: debug.startHidden ? debug.reveal : nil)
         _hintShown = State(initialValue: debug.startHidden && debug.hint != .off)
+    }
+    #else
+    init(client: StreamClient) {
+        self.client = client
+        self.fileReceiver = client.fileReceiver
     }
     #endif
 
@@ -431,6 +438,7 @@ struct StreamScreen: View {
                     .padding()
                 }
             }
+            .overlay { incomingFileNotice }
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
             }
@@ -503,7 +511,7 @@ struct StreamScreen: View {
                     if client.scopedFieldInsertion?.target != editing {
                         AccessibilityNotification.Announcement("The selected Mac field changed.").post()
                     }
-                } else if let target, !client.scopedSecureFocused, client.macTerminal == nil {
+                } else if let target, !client.scopedSecureFocused, client.macTerminal == nil, fileReceiver.export == nil {
                     if case .terminal = composerTarget {
                         composerTarget = nil
                     } else if old == nil, composerTarget == nil, !windowPickerPresented,
@@ -1271,20 +1279,41 @@ struct StreamScreen: View {
     /// Pair This iPad…, or an outside link waiting for its confirmation.
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
 
+    @ViewBuilder private var incomingFileNotice: some View {
+        if fileReceiver.state != .idle, !terminalInputBlocked, client.lockWhy == nil {
+            GeometryReader { geometry in
+                let bounds = CGRect(origin: .zero, size: geometry.size)
+                let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
+                let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
+                IncomingFileCard(receiver: fileReceiver, sender: client.macName.isEmpty ? "the Mac" : client.macName) {
+                    _ = fileReceiver.beginExport {
+                        // Resign while the old input grant can still send held-key releases.
+                        overlay.update(takers: keyboardTakers.union([.settings]))
+                        overlay.setKeyboard(shown: false)
+                        client.macTerminal?.suspendInput(true)
+                    }
+                }
+                .padding(AppShareDesign.Layout.gutter)
+                .frame(width: page.width, height: page.height, alignment: .bottom)
+                .position(x: page.midX, y: page.midY)
+            }
+        }
+    }
+
     private var terminalInputBlocked: Bool {
-        scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
+        fileReceiver.export != nil || scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
             || windowPickerPresented || windowPickerSheetShowing || composerTarget != nil || confirmDisconnect
             || client.windowPickerProblem != nil || client.macTerminalNotice != nil || client.switchingWindow
     }
 
     private var canFocusInlineField: Bool {
-        client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
+        fileReceiver.export == nil && client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
             && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
 
     private var canFocusScopedField: Bool {
-        client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
+        fileReceiver.export == nil && client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
             && !overlayShown && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
@@ -1294,7 +1323,7 @@ struct StreamScreen: View {
     /// back when the last closes.
     private var keyboardTakers: Set<HardwareKeyboardPolicy.Taker> {
         var takers: Set<HardwareKeyboardPolicy.Taker> = []
-        if settingsOpen { takers.insert(.settings) }
+        if settingsOpen || fileReceiver.export != nil { takers.insert(.settings) }
         if overlayShown { takers.insert(.pairing) }
         if tour != nil { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }

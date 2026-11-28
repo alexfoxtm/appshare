@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **iPhone Duo and iPad:** Receive a file from a paired Mac and save it through the system Files picker.
+
 - **Galaxy and iPad:** Terminal opens an interactive Mac shell beside the shared app. The Mac's
   **Allow Terminal on paired devices** setting enables access for paired devices. The Mac menu
   can end active terminal sessions.

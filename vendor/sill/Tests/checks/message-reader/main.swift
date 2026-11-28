@@ -499,7 +499,7 @@ func viewerCreditClock() {
 
 let cases: [(String, () -> Void)] = [
     ("random", random), ("burst", burst), ("slow", slow), ("eof", eof), ("eofheader", eofAfterHeader), ("eofbetween", eofBetween), ("eoflater", eofLater),
-    ("toobig", { tooBigCase(.frame, 40 << 20, "a frame announcing 40 MB"); tooBigCase(.windowList, (4 << 20) + 1, "a window list announcing 4 MB + 1") }),
+    ("toobig", { tooBigCase(.frame, 40 << 20, "a frame announcing 40 MB"); tooBigCase(.windowList, (4 << 20) + 1, "a window list announcing 4 MB + 1"); tooBigCase(.fileTransfer, StreamMessage.maxHostFilePayload + 1, "a file chunk above the maximum") }),
     ("viewer-credit", viewerCreditClock), ("caps", caps), ("stop", stop), ("stopend", stopAtEnd), ("stopmid", stopMid),
 ]
 let wanted = Set(CommandLine.arguments.dropFirst())

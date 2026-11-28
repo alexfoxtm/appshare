@@ -11,6 +11,7 @@ struct ContentView: View {
 
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
+            .modifier(AppleFileExportSheet(receiver: client.fileReceiver))
             .fullScreenCover(item: Binding(get: { client.macSignIn }, set: { value in
                 if value == nil { client.closeMacSignIn() }
             })) { signIn in
@@ -22,7 +23,10 @@ struct ContentView: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 client.sound.setSceneForeground(phase != .background, active: phase == .active)
                 if phase != .active { client.suspendMacSignIn() }
-                if phase == .background { client.revokeScopedVoice() }
+                if phase == .background {
+                    client.fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
+                    client.revokeScopedVoice()
+                }
             }
     }
 

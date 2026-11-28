@@ -1,6 +1,6 @@
 import Foundation
 
-/// Explicit Mac → Galaxy single-file transfer over the authenticated AppShare session (kind 209).
+/// Explicit Mac → device single-file transfer over the authenticated AppShare session (kind 209).
 ///
 /// Capability negotiation: a paired viewer advertises `Hello.fileReceive = 1`. The Mac never sends
 /// kind 209 to an older viewer, an unpaired session, or a viewer that omitted `fileReceive = 1`.
@@ -27,7 +27,7 @@ public enum FileTransfer {
     public static let maxDevicePayloadBytes = 2_048
     public static let tokenLength = 36
     public static let chunkHeaderBytes = 1 + tokenLength + 8
-    public static let maxHostPayloadBytes = chunkHeaderBytes + chunkSize
+    public static let maxHostPayloadBytes = StreamMessage.maxHostFilePayload
     public static let maxFileNameBytes = 255
     public static let maxMimeTypeBytes = 128
     public static let offerTimeout: TimeInterval = 60

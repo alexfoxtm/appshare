@@ -87,6 +87,9 @@
 		F6758E39EEA04C6D9B5D28A7 /* EmbeddedBridgeFramer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */; };
 		DC8FA9FF491A490CA4D4FF8F /* EmbeddedNetworkSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42862EB1CB8477C893281CA /* EmbeddedNetworkSection.swift */; };
 		399A437884144B6A87D9D2DD /* AppShareNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = 349BD344E23747839D7E9943 /* AppShareNetwork */; };
+		E57B5B1938724045B71EBDBD /* AppleFileReceipt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 603EF9AD831E4B92B96B6CAF /* AppleFileReceipt.swift */; };
+		F4DEC36801864C4C8CC32E19 /* AppleFileReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */; };
+		69CF0B01CA744195BD00CA25 /* AppleFileReceiveViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */; };
 		D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */; };
 		D02711785DB943D0A26E1803 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = D02711785DB943D0A26E1804 /* SwiftTerm */; };
 		D02711785DB943D0A26E1805 /* SwiftTerm-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */; };
@@ -173,6 +176,9 @@
 		E29EAA8F6CB64D5A87D0498D /* EmbeddedNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedNetwork.swift; sourceTree = "<group>"; };
 		DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedBridgeFramer.swift; sourceTree = "<group>"; };
 		D42862EB1CB8477C893281CA /* EmbeddedNetworkSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedNetworkSection.swift; sourceTree = "<group>"; };
+		603EF9AD831E4B92B96B6CAF /* AppleFileReceipt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleFileReceipt.swift; sourceTree = "<group>"; };
+		0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleFileReceiver.swift; sourceTree = "<group>"; };
+		891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleFileReceiveViews.swift; sourceTree = "<group>"; };
 		D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTerminalPanel.swift; sourceTree = "<group>"; };
 		D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SwiftTerm-LICENSE.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -253,6 +259,9 @@
 				A1000001000000000000F01A /* CodeScanner.swift */,
 				A1000001000000000000F019 /* StreamClient+Remote.swift */,
 				A1000001000000000000F601 /* StreamClient+Home.swift */,
+				603EF9AD831E4B92B96B6CAF /* AppleFileReceipt.swift */,
+				0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */,
+				891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */,
 				D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */,
 				D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */,
 				E29EAA8F6CB64D5A87D0498D /* EmbeddedNetwork.swift */,
@@ -439,6 +448,9 @@
 				A1000001000000000000A01A /* CodeScanner.swift in Sources */,
 				A1000001000000000000A019 /* StreamClient+Remote.swift in Sources */,
 				A1000001000000000000A601 /* StreamClient+Home.swift in Sources */,
+				E57B5B1938724045B71EBDBD /* AppleFileReceipt.swift in Sources */,
+				F4DEC36801864C4C8CC32E19 /* AppleFileReceiver.swift in Sources */,
+				69CF0B01CA744195BD00CA25 /* AppleFileReceiveViews.swift in Sources */,
 				D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */,
 				A7637D8EE8904749BA90DC99 /* EmbeddedNetwork.swift in Sources */,
 				F6758E39EEA04C6D9B5D28A7 /* EmbeddedBridgeFramer.swift in Sources */,

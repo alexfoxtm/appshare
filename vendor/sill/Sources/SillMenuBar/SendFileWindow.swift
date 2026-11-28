@@ -130,7 +130,7 @@ private struct SendFileRecipientPicker: View {
             .controlSize(.large)
 
             if recipients.isEmpty {
-                Text("Connect a paired Galaxy device in AppShare, then click Refresh.")
+                Text("Connect a paired device that supports file receiving, then click Refresh.")
                     .font(.callout)
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)

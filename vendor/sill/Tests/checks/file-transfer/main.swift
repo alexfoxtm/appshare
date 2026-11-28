@@ -368,7 +368,7 @@ func checkReceiptRejectsBadOffsetAndHash() {
 
     let blocked = root.appendingPathComponent("not-a-directory")
     fm.createFile(atPath: blocked.path, contents: Data("root".utf8))
-    expectFault(.invalid, "a file root is refused") {
+    expectFault(.storage, "a file root reports a storage failure") {
         _ = try AppleFileReceipt(offer: receiptOffer(name: "child.txt", data: Data("no".utf8)), root: blocked)
     }
     check((try? Data(contentsOf: blocked)) == Data("root".utf8), "a refused root is left untouched")

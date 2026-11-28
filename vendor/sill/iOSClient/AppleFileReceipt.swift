@@ -16,6 +16,7 @@ final class AppleFileReceipt {
     enum Fault: Error, Equatable {
         case invalid
         case hashMismatch
+        case storage
     }
 
     let offer: FileTransfer.Offer
@@ -63,7 +64,7 @@ final class AppleFileReceipt {
         guard chunk.isValid, chunk.id == offer.id, chunk.offset == received else { throw invalidate(.invalid) }
         let count = UInt64(chunk.data.count)
         guard received <= offer.size, count <= offer.size - received else { throw invalidate(.invalid) }
-        guard writeAll(chunk.data, at: received) else { throw invalidate(.invalid) }
+        guard writeAll(chunk.data, at: received) else { throw invalidate(.storage) }
         var st = stat()
         let fd = handle?.fileDescriptor ?? -1
         guard fd >= 0, fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0,
@@ -80,7 +81,7 @@ final class AppleFileReceipt {
         guard received == offer.size, fileStillOurs() else { throw invalidate(.invalid) }
         let digest = Self.hex(hasher.finalize())
         guard digest == offer.sha256 else { throw invalidate(.hashMismatch) }
-        guard syncHandle() else { throw invalidate(.invalid) }
+        guard syncHandle() else { throw invalidate(.storage) }
         closeHandle()
         phase = .verified
     }
@@ -101,7 +102,7 @@ final class AppleFileReceipt {
             throw Fault.invalid
         }
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        guard let made = makeDirectory(directory) else { throw Fault.invalid }
+        guard let made = makeDirectory(directory) else { throw Fault.storage }
         let fd = name.withCString { openat(made.fd, $0, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600) }
         if fd < 0 || fchmod(fd, 0o600) != 0 || !isEmptyRegular(fd) {
             if fd >= 0 {
@@ -110,7 +111,7 @@ final class AppleFileReceipt {
             }
             close(made.fd)
             removeEmptyDirectory(directory, device: made.device, inode: made.inode)
-            throw Fault.invalid
+            throw Fault.storage
         }
         close(made.fd)
         return Prepared(directory: directory, url: directory.appendingPathComponent(name, isDirectory: false),

@@ -176,7 +176,7 @@ final class StreamClient: ObservableObject {
     @Published var savedMacs: [SavedMac] = [] {
         didSet {
             recheckMacSignInTrust()
-            recheckMacTerminalTrust()
+            recheckPairedSessionTrust()
         }
     }
     /// Custom group names assigned to saved Macs (ConnectionList), persisted in `ConnectionList.groupsKey`.
@@ -895,7 +895,7 @@ final class StreamClient: ObservableObject {
     var session: Session? {
         didSet {
             recheckMacSignInTrust()
-            recheckMacTerminalTrust()
+            recheckPairedSessionTrust()
         }
     }
 
@@ -1601,21 +1601,54 @@ final class StreamClient: ObservableObject {
     private let macTerminalDeliverySlots = DispatchSemaphore(value: 256)
     private let macTerminalOverflowSlot = DispatchSemaphore(value: 1)
 
-    private var macTerminalPairingCurrent: Bool {
+    private(set) lazy var fileReceiver = AppleFileReceiver(client: self)
+    private let fileDeliverySlots = DispatchSemaphore(value: 16)
+    private let fileOverflowSlot = DispatchSemaphore(value: 1)
+    private let fileWireLock = NSLock()
+    private var fileWireOwner: ObjectIdentifier?
+    private var fileWireEnded: ObjectIdentifier?
+    private var fileWireRevision: UInt64 = 0
+
+    private var pairedMacIsCurrent: Bool {
         guard let session, let id = session.macID, let mac = savedMac(id),
               mac.revoked != true, mac.newKey != true, let pin = mac.fingerprintData else { return false }
         return session.route.isRemote ? session.remotePin == pin : session.home == .saved(pin: pin)
     }
 
-    private func recheckMacTerminalTrust() {
-        if macTerminalOffered, !macTerminalPairingCurrent {
+    private func recheckPairedSessionTrust() {
+        guard !pairedMacIsCurrent else { return }
+        fileReceiver.interrupt()
+        if macTerminalOffered {
             macTerminalOffered = false
             closeMacTerminal()
         }
     }
 
+    private func fileSessionEligible(on owner: NWConnection, requireForeground: Bool) -> Bool {
+        connected && connection === owner && pairedMacIsCurrent && goodbye == nil
+            && lockWhy == nil && lockShade == nil && macSignIn == nil
+            && (!requireForeground || (sceneInFront && !appInBackground))
+    }
+
+    func canReceiveFile(on owner: NWConnection, requireForeground: Bool = true) -> Bool {
+        fileSessionEligible(on: owner, requireForeground: requireForeground)
+            && fileWireLock.withLock { fileWireOwner == ObjectIdentifier(owner) }
+    }
+
+    func sendFileControl(_ control: FileTransfer.Message, on owner: NWConnection) -> Bool {
+        guard connection === owner, let payload = control.encoded() else { return false }
+        let message = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: payload)
+        if case .cancel = control { return link.sendOnCurrent(message.serialized(), connection: owner) }
+        guard fileSessionEligible(on: owner, requireForeground: true) else { return false }
+        return fileWireLock.withLock {
+            guard fileWireOwner == ObjectIdentifier(owner) else { return false }
+            return link.sendOnCurrent(message.serialized(), connection: owner)
+        }
+    }
+
     func openMacTerminal() {
-        guard macTerminal == nil, macTerminalOffered, macTerminalPairingCurrent,
+        guard macTerminal == nil, macTerminalOffered, pairedMacIsCurrent,
               connected, sceneInFront, !appInBackground, lockWhy == nil, let connection,
               macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(connection) }) else { return }
         macTerminalNotice = nil
@@ -1638,8 +1671,8 @@ final class StreamClient: ObservableObject {
         if case .close = command {
             return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
         }
-        if case .input = command, terminal.inputSuspended { return false }
-        guard connected, macTerminalOffered, macTerminalPairingCurrent, !appInBackground,
+        if case .input = command, terminal.inputSuspended || fileReceiver.export != nil { return false }
+        guard connected, macTerminalOffered, pairedMacIsCurrent, !appInBackground,
               lockWhy == nil, sceneInFront else { return false }
         return macTerminalOfferLock.withLock {
             guard macTerminalOfferOwner == ObjectIdentifier(terminal.owner) else { return false }
@@ -1656,7 +1689,7 @@ final class StreamClient: ObservableObject {
 
     private func receiveMacTerminal(_ frame: MacTerminal.Frame, on owner: NWConnection) {
         guard let terminal = macTerminal, terminal.id == frame.id, terminal.owner === owner,
-              connection === owner, connected, macTerminalOffered, macTerminalPairingCurrent,
+              connection === owner, connected, macTerminalOffered, pairedMacIsCurrent,
               !appInBackground, lockWhy == nil,
               macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(owner) }) else { return }
         terminal.receive(frame.command)
@@ -1671,11 +1704,16 @@ final class StreamClient: ObservableObject {
                 clearMacSignIn()
                 usedMacSignInTokens.removeAll()
                 closeMacTerminal()
+                fileReceiver.interrupt()
                 macTerminalOffered = false
                 macTerminalNotice = nil
-                macTerminalOfferLock.withLock {
-                    macTerminalOfferOwner = nil
-                    link.connection = newValue
+                fileWireLock.withLock {
+                    fileWireOwner = nil
+                    fileWireEnded = nil
+                    macTerminalOfferLock.withLock {
+                        macTerminalOfferOwner = nil
+                        link.connection = newValue
+                    }
                 }
             } else {
                 link.connection = newValue
@@ -1794,6 +1832,7 @@ final class StreamClient: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
             self?.closeMacTerminal()
+            self?.fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
             self?.suspendMacSignIn()
             self?.revokeScopedVoice()
             self?.runningChanged()
@@ -2920,6 +2959,7 @@ final class StreamClient: ObservableObject {
             hello.viewerCredit = 1
             hello.terminalInputFeedback = 1
             hello.macTerminal = MacTerminal.generation
+            hello.fileReceive = FileTransfer.generation
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration
@@ -3320,13 +3360,22 @@ final class StreamClient: ObservableObject {
             // The session reader's caps (docs/remote-access-plan.md §3.7): nothing a Sill host sends
             // is bigger, and waiting for what such a header announces would hold whatever follows
             // until the move's 5 s run out.
-            let cap = header.kind == .frame ? StreamMessage.maxFramePayload : StreamMessage.maxOtherHostPayload
+            let cap: Int
+            switch header.kind {
+            case .frame: cap = StreamMessage.maxFramePayload
+            case .fileTransfer: cap = StreamMessage.maxHostFilePayload
+            default: cap = StreamMessage.maxOtherHostPayload
+            }
             guard header.payloadLength <= cap else {
                 print("move to the network: closing, the host announced a \(header.payloadLength)-byte message (kind \(header.kind.rawValue))")
                 c.cancel()
                 return
             }
             let next = { (payload: Data) in
+                if header.kind == .fileTransfer {
+                    self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed)
+                    return
+                }
                 let kept = kept + [(header, payload)]
                 if header.kind == .goodbye {
                     // Queued on main before the `.cancelled` that the Mac's close brings (read on
@@ -3480,6 +3529,11 @@ final class StreamClient: ObservableObject {
         guard connected, let old = connection, connectedDirectly == (kind == .fromDirect),
               !hostScopedWindow, kind != .fromRemote || session?.route.isRemote == true else { c.cancel(); return }
         clearMacSignIn()
+        fileReceiver.interrupt()
+        fileWireLock.withLock {
+            fileWireOwner = nil
+            fileWireEnded = nil
+        }
         // From here `c` is the session's: the old connection's pings and one-second windows stop at
         // their next turn, since each checks that it is still `connection`, and its read loop goes on
         // only until the fence's pong (`deliver`), or stops at once without a fence.
@@ -4299,6 +4353,7 @@ final class StreamClient: ObservableObject {
     /// disconnects cleanly after 5 minutes if the user does not return.
     func enterScopedBackgroundHold() {
         closeMacTerminal()
+        fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
         guard hostScopedWindow, connected || connection != nil else { return }
         queue.async { [weak self] in self?.backgroundLivenessPaused = true }
         if connected {
@@ -4936,7 +4991,7 @@ final class StreamClient: ObservableObject {
     }
 
     func sendFocusedFieldInput(_ event: InputEvent, hint: ScopedFieldFocus, manual: Bool) {
-        guard scopedFieldFocusReady, scopedFieldFocus == hint, sceneInFront, !inputPaused,
+        guard fileReceiver.export == nil, scopedFieldFocusReady, scopedFieldFocus == hint, sceneInFront, !inputPaused,
               let owner = connection, let payload = hint.encodeInput(event, manual: manual) else { return }
         lastInputAt = ProcessInfo.processInfo.systemUptime
         lastPersonInputAt = lastInputAt
@@ -5075,7 +5130,7 @@ final class StreamClient: ObservableObject {
 
     @discardableResult
     func insertScopedFieldText(_ text: String, into target: ScopedFieldTarget) -> Bool {
-        guard macTerminal == nil, !scopedSecureFocused, scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
+        guard fileReceiver.export == nil, macTerminal == nil, !scopedSecureFocused, scopedFieldTarget == target, scopedFieldInsertion?.target != target, sceneInFront,
               !inputPaused, ScopedFieldEdit.isValidText(text) else { return false }
         noteAction()
         scopedFieldInsertion = ScopedFieldInsertion(target: target)
@@ -5133,7 +5188,7 @@ final class StreamClient: ObservableObject {
 
     func commitInlineFieldText(_ text: String, into target: ScopedFieldTarget, deletingBeforeSegment: Bool,
                                submitting: Bool = false) {
-        guard !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
+        guard fileReceiver.export == nil, !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
               !deletingBeforeSegment || inlineFieldBackspaceEnabled,
               !submitting || inlineFieldSubmitEnabled else { return }
         let text = InlineFieldEdit.normalized(text)
@@ -5148,7 +5203,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func sendInlineFieldEdit(to target: ScopedFieldTarget) {
-        guard !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
+        guard fileReceiver.export == nil, !scopedSecureFocused, inlineFieldCanEdit, inlineFieldTarget == target, sceneInFront, !inputPaused,
               let edit = inlineFieldDraft?.nextEdit(token: target.token) else { return }
         noteAction()
         let message = StreamMessage(kind: .inlineFieldEdit, timestamp: Date().timeIntervalSince1970,
@@ -5192,6 +5247,7 @@ final class StreamClient: ObservableObject {
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
+        guard fileReceiver.export == nil else { return }
         if macTerminal != nil {
             switch event {
             case .key, .text, .terminalShortcut: return
@@ -5627,9 +5683,39 @@ final class StreamClient: ObservableObject {
         }
     }
 
+    /// On the network queue. Control frames from the host have only these three directions.
+    private func deliverFileMessage(_ data: Data, on owner: NWConnection) {
+        guard let message = FileTransfer.Message.parse(data) else { return }
+        let id: String
+        switch message {
+        case .offer(let offer): id = offer.id
+        case .chunk(let chunk): id = chunk.id
+        case .cancel(let cancel): id = cancel.id
+        case .accept, .ack, .complete: return
+        }
+
+        let slots = fileDeliverySlots
+        guard slots.wait(timeout: .now()) == .success else {
+            // Stop only the affected transfer. Keep video and input on the same connection.
+            let overflow = fileOverflowSlot
+            guard overflow.wait(timeout: .now()) == .success else { return }
+            DispatchQueue.main.async { [weak self] in
+                defer { overflow.signal() }
+                self?.fileReceiver.overloaded(id: id, on: owner)
+            }
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.canReceiveFile(on: owner) else { slots.signal(); return }
+            self.fileReceiver.receive(message, on: owner) { slots.signal() }
+        }
+    }
+
     /// On the network queue.
     private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool) {
         switch header.kind {
+        case .fileTransfer:
+            if pairedConnection { deliverFileMessage(data, on: receivedOn) }
         case .terminalSession:
             guard pairedConnection, let frame = MacTerminal.Frame.decode(data, from: .host),
                   macTerminalOfferLock.withLock({
@@ -5749,6 +5835,16 @@ final class StreamClient: ObservableObject {
             // The off-console view (docs/off-console-plan.md): the Mac shows this session anyway, so its picture
             // stays and nothing covers it (LockedMac.covers).
             let why = LockedMac.why(list)
+            let fileUnlockRevision: UInt64? = fileWireLock.withLock {
+                guard connection === from else { return nil }
+                if why != nil {
+                    fileWireOwner = nil
+                    fileWireRevision &+= 1
+                    return nil
+                }
+                guard pairedConnection, fileWireEnded != ObjectIdentifier(from) else { return nil }
+                return fileWireRevision
+            }
             let terminalOffered = pairedConnection && why == nil && list.macTerminal == MacTerminal.generation
             macTerminalOfferLock.withLock {
                 guard connection === from else { return }
@@ -5774,9 +5870,20 @@ final class StreamClient: ObservableObject {
                 // describe the next session.
                 guard self.connection === from else { return }
                 self.macSignInListChanged(signInList, from: from, why: why)
-                let terminalAvailable = terminalOffered && self.macTerminalPairingCurrent
+                let terminalAvailable = terminalOffered && self.pairedMacIsCurrent
                 if self.macTerminalOffered != terminalAvailable { self.macTerminalOffered = terminalAvailable }
                 if !terminalAvailable { self.closeMacTerminal() }
+                if why != nil { self.fileReceiver.interrupt(reason: FileTransfer.CancelReason.locked) }
+                if let fileUnlockRevision {
+                    // Rearm on main so any preceding lock has already invalidated its receipt.
+                    // A later lock or goodbye may already have arrived on the read queue.
+                    self.fileWireLock.withLock {
+                        let owner = ObjectIdentifier(from)
+                        if self.fileWireRevision == fileUnlockRevision, self.fileWireEnded != owner {
+                            self.fileWireOwner = owner
+                        }
+                    }
+                }
                 if let selection = self.windowSelection, selection.reconnecting {
                     guard .now() < selection.deadline, let macID = selection.macID, self.session?.macID == macID,
                           let saved = self.savedMac(macID), saved.fingerprintData == selection.pin,
@@ -6086,6 +6193,11 @@ final class StreamClient: ObservableObject {
             // build does not know: its own words, and no reconnect.
             let goodbye = Wire.decode(Goodbye.self, from: data) ?? Goodbye(reason: "")
             let from = receivedOn
+            fileWireLock.withLock {
+                guard connection === from else { return }
+                fileWireOwner = nil
+                fileWireEnded = ObjectIdentifier(from)
+            }
             macTerminalOfferLock.withLock {
                 if connection === from { macTerminalOfferOwner = nil }
             }
@@ -6094,6 +6206,7 @@ final class StreamClient: ObservableObject {
                 self.macTerminalOffered = false
                 self.closeMacTerminal(sendClose: false)
                 self.goodbye = goodbye
+                self.fileReceiver.interrupt()
             }
         case .clipboard:
             // Text copied on the Mac (StreamClient+Clipboard): written to this device's clipboard while

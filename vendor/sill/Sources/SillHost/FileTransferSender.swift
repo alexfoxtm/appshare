@@ -5,7 +5,7 @@ import os
 import StreamProtocol
 import UniformTypeIdentifiers
 
-/// Observable state of the Mac host's single active or most recent Mac → Galaxy file transfer.
+/// Observable state of the Mac host's single active or most recent Mac → device file transfer.
 package struct FileTransferStatus: Equatable {
     package enum Phase: Equatable {
         case idle
@@ -30,7 +30,7 @@ package struct FileTransferStatus: Equatable {
     }
 }
 
-/// Bounded local file inspection, streaming SHA-256, and stateless chunk reading for Mac → Galaxy transfer.
+/// Bounded local file inspection, streaming SHA-256, and stateless chunk reading for Mac → device transfer.
 /// Keeps the opened file descriptor alive from hashing through chunk transmission to prevent path/TOCTOU swaps.
 enum FileTransferIO {
     struct PreparedFile: @unchecked Sendable {

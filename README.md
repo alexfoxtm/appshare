@@ -25,6 +25,14 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
    On Galaxy, tap the shared terminal to open the native keyboard. AppShare fits that window above the keyboard and places Tab, Shift+Tab, Ctrl, navigation and symbol keys in a row above it. Swipe sideways on the row to reveal more keys. Supported Macs also offer tmux pane shortcuts. Committed typing and dictation go to the selected terminal. Use **Go** or **Return** to send Return. Clipboard sharing requires separate consent. Use **Stop Sharing** in the Mac menu to end a share.
 
+## Send a file from the Mac
+
+Connect a paired Galaxy, iPhone Duo, or iPad in AppShare. In the Mac menu, choose **Send File…**
+and select a file up to 100 MiB. Tap **Accept** on the receiving device. When AppShare finishes
+receiving and verifies the file, choose **Save to Files…** on the Apple viewer or select a location
+with Android’s system picker. Cancelling the picker on an Apple viewer keeps the verified file
+available to save again while the session stays connected.
+
 ## Use the Terminal panel
 
 On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal on paired devices**.
