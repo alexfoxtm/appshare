@@ -2,7 +2,7 @@
 
 <img src="assets/appshare-logo.svg" width="276" height="78" alt="AppShare logo">
 
-Use a window from your Mac on a Galaxy Fold or iPad Pro. Tap controls directly. The device keyboard opens when a supported text or password field gains focus in a shared window with control enabled. Use the keyboard button in the stream header to type into the focused control when the keyboard does not open automatically. The Passwords unlock field takes characters available with one key or Shift on the Mac’s active layout when its window is shared. AppShare fits a controllable window to the available space as you rotate, fold or change the size of the viewer. The Mac app’s own minimum window size still applies. A trackpad is available in **Session controls**.
+Use a window from your Mac on a Galaxy Fold, iPhone Duo, or iPad Pro. Tap controls directly. The device keyboard opens when a supported text or password field gains focus in a shared window with control enabled. Use the keyboard button in the stream header to type into the focused control when the keyboard does not open automatically. The Passwords unlock field takes characters available with one key or Shift on the Mac’s active layout when its window is shared. AppShare fits a controllable window to the available space as you rotate, fold or change the size of the viewer. The Mac app’s own minimum window size still applies. A trackpad is available in **Session controls**.
 
 After you connect, **Running** shows the Mac’s open apps. Switch to **All Apps** to browse apps in the Mac’s Applications folders. Tap an app marked **Open & share** to start it on the Mac and share its window.
 
@@ -14,7 +14,7 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
 ## Using AppShare
 
-1. On the Mac open **AppShare → Pair Device…**. On the Galaxy or iPad choose **Add a Mac… → Scan the code** and scan the QR on the Mac display. You can also tap the Mac in the nearby list and enter its 12-digit code. Once connected, pick an app from **Running** or **All Apps**. During a share, open **Session controls → Choose App** to switch. Pairing authorizes these choices. AppShare checks the selected app’s windows before sharing. The Mac must be awake and unlocked.
+1. On the Mac open **AppShare → Pair Device…**. On the Galaxy, iPhone Duo, or iPad choose **Add a Mac… → Scan the code** and scan the QR on the Mac display. You can also tap the Mac in the nearby list and enter its 12-digit code. Once connected, pick an app from **Running** or **All Apps**. During a share, open **Session controls → Choose App** to switch. Pairing authorizes these choices. AppShare checks the selected app’s windows before sharing. The Mac must be awake and unlocked.
 2. You can also start a share from the menu-bar panel on the Mac. Select **Share Window…**, choose the receiving device and a window. View and control are on by default. Clear **Click, scroll, and edit text** for a view-only share. **Ready to Share** means capture and Accessibility are available. **View Only** means the Mac can stream, but Accessibility is unavailable for control. Tap a supported editable field in the shared window to open your device keyboard. On Galaxy, text goes into the Mac field as you type or when your keyboard commits a word, depending on the field. Keep the shared window in front on the unlocked Mac. Some Chromium and Electron editors accept only characters available with one key or Shift on the Mac’s keyboard layout. In Claude Desktop, use a fresh prompt and tap its own **Send** when ready. [Desktop editing checks](docs/QUALIFICATION.md#desktop-app-compatibility)
 3. For live microphone input, install **AppShare Microphone** and turn on **Use device microphones** in **AppShare Settings → General** on the Mac. If you start from **Share Window…** on the Mac, enable **Use the device’s mic as AppShare Microphone**. Select **AppShare Microphone** in the shared app or enable the temporary default-input option if the app uses the Mac’s default mic. [Microphone setup](mic/README.md)
 
@@ -28,11 +28,11 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 ## Use the Terminal panel
 
 On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal on paired devices**.
-Open the Mac or share an app from a paired iPad or Galaxy, then tap **Terminal** in the viewer toolbar.
+Open the Mac or share an app from a paired iPad, iPhone Duo, or Galaxy, then tap **Terminal** in the viewer toolbar.
 The shell runs as your Mac user and the shared app stays visible. Terminal supports colored output,
 scrollback, interactive programs, and live sizing. With Terminal open, the keyboard goes to the shell.
 Swipe the key row above the keyboard for shell symbols, Ctrl‑C, Shift‑Tab, navigation, and F1–F12.
-On iPad, touch and hold the Terminal keyboard button to switch between AppShare Extended Keys and SwiftTerm Keys.
+On iPad and iPhone Duo, touch and hold the Terminal keyboard button to switch between AppShare Extended Keys and SwiftTerm Keys.
 
 Close the pane to end its session. From the Mac menu, use **End Terminal Sessions** to stop them all.
 Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends
