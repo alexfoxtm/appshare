@@ -37,6 +37,7 @@ import sill.protocol.DesignTokens
 import sill.protocol.MacTerminal
 import sill.protocol.Session
 import java.util.UUID
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** One pane, one request on one exact connection. All view and emulator work runs on the main thread. */
@@ -92,12 +93,15 @@ internal class MacTerminalPane(
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(DesignTokens.Neutral.SURFACE)
         }
+        val headerActionInset = dp(DesignTokens.Space.SM_DP)
         val close = Button(context).apply {
             text = "Close"
             isAllCaps = false
+            isSingleLine = true
             contentDescription = "Close Terminal and return to AppShare"
             setTextColor(DesignTokens.Neutral.TEXT)
             background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+            setPadding(headerActionInset, 0, headerActionInset, 0)
             setOnClickListener { onFinished(this@MacTerminalPane, null) }
         }
         val title = TextView(context).apply {
@@ -108,7 +112,8 @@ internal class MacTerminalPane(
             setTextColor(DesignTokens.Neutral.TEXT)
             isAccessibilityHeading = true
         }
-        val headerActionWidth = target + 2 * dp(DesignTokens.Space.SM_DP)
+        val closeTextWidth = ceil(close.paint.measureText(close.text.toString())).toInt()
+        val headerActionWidth = maxOf(target, closeTextWidth) + 2 * headerActionInset
         header.addView(close, LayoutParams(headerActionWidth, target))
         header.addView(title, LayoutParams(0, target, 1f))
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target + 2 * dp(DesignTokens.Space.XS_DP)))
