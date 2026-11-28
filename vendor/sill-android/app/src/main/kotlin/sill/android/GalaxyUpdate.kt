@@ -1,0 +1,275 @@
+package sill.android
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Handler
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.format.Formatter
+import sill.protocol.AppUpdate
+import sill.protocol.FileTransfer
+import sill.protocol.Session
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** An update is requested on the existing paired session and installed only after a second tap. */
+internal class GalaxyUpdate(
+    private val activity: Activity,
+    private val main: Handler,
+    private val current: () -> Session?,
+    private val ready: () -> Boolean,
+    private val tell: (String) -> Unit,
+    private val discard: (String) -> Unit,
+) {
+    private data class Request(val owner: Session, val id: String, val expires: Long, val artifact: AppUpdate.Artifact?)
+    @Volatile private var request: Request? = null
+    private var dialog: AlertDialog? = null
+    @Volatile private var verified: Pair<Request, File>? = null
+    private var systemInstall = false
+    private var acceptedId: String? = null
+    @Volatile private var closed = false
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "appshare-update").apply { isDaemon = true } }
+    private val timeout = Runnable {
+        if (request != null && verified == null) {
+            request = null
+            dialog?.dismiss()
+            tell("The Mac didn’t answer the update request. Check that both apps support updates.")
+        }
+    }
+
+    val holdsConnection: Boolean get() = systemInstall && request != null
+
+    fun owns(id: String): Boolean = request?.id == id
+
+    fun check() {
+        if (systemInstall) { tell("Finish the Android update confirmation first."); return }
+        if (!ready()) { tell("Connect to your paired Mac to check for updates."); return }
+        val owner = current() ?: return
+        retire()
+        val r = Request(owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, null)
+        request = r
+        val payload = AppUpdate.check(r.id) ?: return
+        if (!owner.sendFileTransfer(payload) { request === r && current() === owner && ready() }) {
+            clear()
+            tell("The Mac is no longer connected.")
+            return
+        }
+        dialog = AlertDialog.Builder(activity).setTitle("Update from your Mac")
+            .setMessage("Checking for an AppShare update…")
+            .setNegativeButton("Cancel") { _, _ -> cancel(r) }.setOnCancelListener { cancel(r) }.show()
+        main.postDelayed(timeout, AppUpdate.TIMEOUT_MS)
+    }
+
+    fun onWire(owner: Session, payload: ByteArray): Boolean {
+        if (payload.firstOrNull()?.toInt() != AppUpdate.INFO) return false
+        val info = AppUpdate.parseInfo(payload) ?: return true
+        val r = request ?: return true
+        if (acceptedId == r.id || r.owner !== owner || current() !== owner || info.id != r.id || !ready() || SystemClock.uptimeMillis() > r.expires) return true
+        main.removeCallbacks(timeout)
+        dialog?.dismiss()
+        val artifact = info.artifact
+        val installed = ownPackage()
+        if (artifact == null || artifact.packageName != activity.packageName || artifact.build <= installed.longVersionCode) {
+            clear()
+            tell(info.error ?: if (artifact != null && artifact.packageName != activity.packageName)
+                "The Mac has an update for a different AppShare package." else "No newer AppShare build is available on this Mac.")
+            return true
+        }
+        request = r.copy(artifact = artifact)
+        val shown = request!!
+        dialog = AlertDialog.Builder(activity).setTitle("AppShare ${artifact.versionName} (${artifact.build})")
+            .setMessage("${Formatter.formatShortFileSize(activity, artifact.size)} from your paired Mac.")
+            .setPositiveButton("Download") { _, _ -> download(shown) }
+            .setNegativeButton("Cancel") { _, _ -> cancel(shown) }.setOnCancelListener { cancel(shown) }.show()
+        return true
+    }
+
+    private fun download(shown: Request) {
+        if (request !== shown || current() !== shown.owner || !ready()) { clear(); return }
+        val artifact = shown.artifact ?: return
+        val r = Request(shown.owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, artifact)
+        request = r
+        val payload = AppUpdate.download(r.id, artifact.sha256) ?: return
+        if (!r.owner.sendFileTransfer(payload) { request === r && current() === r.owner && ready() }) {
+            clear()
+            tell("The Mac is no longer connected.")
+            return
+        }
+        main.postDelayed(timeout, AppUpdate.TIMEOUT_MS)
+    }
+
+    /** Only the exact requested update bypasses the generic incoming-file consent prompt. */
+    fun accepts(owner: Session, offer: FileTransfer.Offer): Boolean {
+        val r = request ?: return false
+        if (r.id != offer.id || r.owner !== owner) return false
+        if (current() !== owner || !ready() || owner.windowList?.locked == true || owner.windowList?.offConsole == true ||
+            SystemClock.uptimeMillis() > r.expires || r.artifact?.matches(offer) != true) {
+            clear()
+            return false
+        }
+        main.removeCallbacks(timeout)
+        acceptedId = r.id
+        return true
+    }
+
+    fun received(owner: Session, offer: FileTransfer.Offer, file: File): Boolean {
+        val r = request ?: return false
+        if (r.owner !== owner || r.id != offer.id) return false
+        if (current() !== owner || !ready() || r.artifact?.matches(offer) != true) {
+            retire()
+            return true
+        }
+        verified = r to file
+        io.execute {
+            val valid = validArchive(r, file)
+            main.post {
+                if (closed || verified?.first !== r) return@post
+                if (!valid || current() !== owner || !ready()) {
+                    retire()
+                    tell("This file is not a newer, correctly signed AppShare update.")
+                } else {
+                    showInstall(r, file)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun showInstall(r: Request, file: File) {
+        val artifact = r.artifact ?: return
+        dialog = AlertDialog.Builder(activity).setTitle("AppShare update ready")
+            .setMessage("Install AppShare ${artifact.versionName} (${artifact.build})? Android will ask you to confirm.")
+            .setPositiveButton("Install Update") { _, _ -> install(r, file) }
+            .setNegativeButton("Discard") { _, _ -> cancel(r) }
+            .setOnCancelListener { cancel(r) }.show()
+    }
+
+    private fun install(r: Request, file: File) {
+        if (verified?.first !== r || current() !== r.owner || !ready()) { retire(); return }
+        if (!activity.packageManager.canRequestPackageInstalls()) {
+            systemInstall = true
+            try {
+                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+            } catch (_: Exception) {
+                systemInstall = false
+                tell("Android couldn’t open the app installation settings.")
+            }
+            return
+        }
+        systemInstall = true
+        dialog?.dismiss()
+        io.execute {
+            var id: Int? = null
+            try {
+                check(validArchive(r, file)) { "The update no longer matches this AppShare installation." }
+                val installer = activity.packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setAppPackageName(activity.packageName)
+                    setSize(file.length())
+                    if (android.os.Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                }
+                id = installer.createSession(params)
+                installer.openSession(id).use { session ->
+                    session.openWrite("AppShare.apk", 0, file.length()).use { output ->
+                        file.inputStream().use { it.copyTo(output, FileTransfer.CHUNK_SIZE) }
+                        session.fsync(output)
+                    }
+                    check(!closed && current() === r.owner && !r.owner.isEnded &&
+                        r.owner.windowList?.locked != true && r.owner.windowList?.offConsole != true &&
+                        verified?.first === r) { "The original update connection ended." }
+                    val intent = Intent(activity, UpdateInstallReceiver::class.java)
+                    val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+                    val result = android.app.PendingIntent.getBroadcast(activity, id, intent, flags)
+                    session.commit(result.intentSender)
+                }
+                main.post { retire() }
+            } catch (_: Exception) {
+                id?.let { try { activity.packageManager.packageInstaller.abandonSession(it) } catch (_: Exception) {} }
+                main.post { systemInstall = false; retire(); tell("Android couldn’t prepare this AppShare update.") }
+            }
+        }
+    }
+
+    fun onResume() {
+        if (!systemInstall) return
+        systemInstall = false
+        val (r, file) = verified ?: return
+        if (current() !== r.owner || !ready()) {
+            retire()
+            tell("Connect to your Mac and download the update again.")
+        } else if (activity.packageManager.canRequestPackageInstalls()) install(r, file)
+        else showInstall(r, file)
+    }
+
+    fun onBackground() {
+        if (systemInstall) return
+        if (request != null) { retire() }
+    }
+
+    fun onSessionChanged(owner: Session?) {
+        if (request?.owner?.let { it !== owner } == true) retire()
+    }
+
+    fun onLocked() {
+        retire()
+    }
+
+    fun shutdown() {
+        closed = true
+        retire()
+        io.shutdown()
+    }
+
+    private fun cancel(r: Request) {
+        if (request === r) retire()
+    }
+
+    private fun retire() {
+        val id = request?.id
+        clear()
+        if (id != null) discard(id)
+    }
+
+    private fun clear() {
+        request = null
+        acceptedId = null
+        verified = null
+        main.removeCallbacks(timeout)
+        dialog?.setOnCancelListener(null)
+        dialog?.dismiss()
+        dialog = null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ownPackage() = activity.packageManager.getPackageInfo(activity.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+
+    @Suppress("DEPRECATION")
+    private fun validArchive(r: Request, file: File): Boolean = try {
+        val a = r.artifact ?: return false
+        if (!file.isFile || file.length() != a.size) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val bytes = ByteArray(FileTransfer.CHUNK_SIZE)
+            while (true) {
+                val count = input.read(bytes)
+                if (count < 0) break
+                digest.update(bytes, 0, count)
+            }
+        }
+        if (hex(digest.digest()) != a.sha256) return false
+        val actual = activity.packageManager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES) ?: return false
+        val installed = ownPackage()
+        if (actual.packageName != activity.packageName) return false
+        val ours = installed.signingInfo?.apkContentsSigners?.map { hex(it.toByteArray()) }?.toSet() ?: emptySet()
+        val theirs = actual.signingInfo?.apkContentsSigners?.map { hex(it.toByteArray()) }?.toSet() ?: emptySet()
+        a.canInstall(activity.packageName, installed.longVersionCode, actual.versionName, actual.longVersionCode, ours, theirs)
+    } catch (_: Exception) { false }
+
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+}

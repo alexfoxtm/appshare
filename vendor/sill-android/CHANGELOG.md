@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add Update from your Mac over the paired AppShare session, with verified APKs and Android installation confirmation.
+
 - Relative trackpad (Pad), including the trackpad on the free pane of a half-open Galaxy Fold.
   The picture stays off the hinge. A phone, the cover, and a flat fold keep the whole window.
 - The streamed app's menus. Quit Shared App, in Menus › Shared Window, asks before it

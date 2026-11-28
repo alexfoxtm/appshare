@@ -1866,6 +1866,8 @@ class StreamView(
         else appIcon.setImageDrawable(viewerIcon(ViewerGlyph.WINDOW))
     }
 
+    var onUpdateFromMac: () -> Unit = {}
+
     private fun showAppControls() {
         val popup = PopupMenu(context, sessionButton, Gravity.END)
         popup.setForceShowIcon(true)
@@ -1906,6 +1908,7 @@ class StreamView(
                 "disconnect" -> item(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
             }
         }
+        item("Update from your Mac", ViewerGlyph.SETTINGS, onUpdateFromMac)
         controlsMenu = popup
         popup.setOnDismissListener { if (controlsMenu === popup) controlsMenu = null }
         popup.show()

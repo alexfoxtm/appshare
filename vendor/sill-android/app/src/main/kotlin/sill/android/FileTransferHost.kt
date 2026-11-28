@@ -43,6 +43,9 @@ internal class FileTransferHost(
     private val isForeground: () -> Boolean,
     private val isLocked: () -> Boolean,
     private val tell: (String) -> Unit,
+    private val acceptsUpdate: (Session, FileTransfer.Offer) -> Boolean = { _, _ -> false },
+    private val receivedUpdate: (Session, FileTransfer.Offer, File) -> Boolean = { _, _, _ -> false },
+    private val updateOwns: (String) -> Boolean = { false },
 ) {
     private class StagingWriter(val id: String, val file: File) {
         val stream = BufferedOutputStream(FileOutputStream(file), FileTransfer.CHUNK_SIZE)
@@ -108,6 +111,7 @@ internal class FileTransferHost(
 
     fun onResume() {
         val verified = state.phase as? FileReceiveSession.Phase.Verified ?: return
+        if (updateOwns(verified.offer.id)) return
         if (isForeground() && !activity.isFinishing && !activity.isDestroyed && savePromptDialog?.isShowing != true) {
             showSavePromptDialog(verified.offer)
         }
@@ -282,7 +286,7 @@ internal class FileTransferHost(
         if (offered != null && offered.offer.id == offer.id) {
             transferSession = session
             scheduleTimeout()
-            showOfferDialog(offer)
+            if (acceptsUpdate(session, offer)) acceptOffer(offer) else showOfferDialog(offer)
         }
     }
 
@@ -358,7 +362,7 @@ internal class FileTransferHost(
                     is FileReceiveSession.Phase.Verified -> {
                         cancelTimeout()
                         dismissProgressDialog()
-                        launchSavePickerOrPrompt(next.offer)
+                        finishVerified(session, next.offer)
                     }
                     else -> Unit
                 }
@@ -452,7 +456,7 @@ internal class FileTransferHost(
                         }
                         sendMessages(session, effect.outgoing)
                         cancelTimeout()
-                        launchSavePickerOrPrompt(offer)
+                        finishVerified(session, offer)
                     }
                 }
             }
@@ -476,6 +480,17 @@ internal class FileTransferHost(
         }
     }
 
+    fun cancelUpdate(id: String) {
+        val activeId = when (val phase = state.phase) {
+            is FileReceiveSession.Phase.Offered -> phase.offer.id
+            is FileReceiveSession.Phase.Receiving -> phase.offer.id
+            is FileReceiveSession.Phase.Verified -> phase.offer.id
+            is FileReceiveSession.Phase.Saving -> phase.offer.id
+            FileReceiveSession.Phase.Idle -> null
+        }
+        if (id == activeId) cancelActiveByUser()
+    }
+
     private fun cancelActiveByUser() {
         dismissOfferDialog()
         dismissProgressDialog()
@@ -488,6 +503,12 @@ internal class FileTransferHost(
         if (effect.deleteStaging) discardStaging()
         transferSession = null
         cancelTimeout()
+    }
+
+    private fun finishVerified(session: Session, offer: FileTransfer.Offer) {
+        val file = stagedFile
+        if (file != null && receivedUpdate(session, offer, file)) return
+        launchSavePickerOrPrompt(offer)
     }
 
     private fun launchSavePickerOrPrompt(offer: FileTransfer.Offer) {

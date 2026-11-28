@@ -125,6 +125,7 @@ class MainActivity : Activity() {
     private var signIn: ScreenSignInHost? = null
     private var signInForeground = false
     private lateinit var fileTransfer: FileTransferHost
+    private lateinit var galaxyUpdate: GalaxyUpdate
     private val decoder = VideoDecoder(main) { w, h -> streamView?.setVideoSize(w, h) }
 
     // The session and what it has said.
@@ -264,6 +265,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
+        galaxyUpdate = GalaxyUpdate(this, main, current = { session },
+            ready = {
+                val bound = session
+                bound != null && !bound.isEnded && bound.target.pin != null && !bound.target.plain &&
+                    inForeground && !stopped && listedSession === bound && windowList?.locked != true &&
+                    windowList?.offConsole != true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+            }, tell = ::tell, discard = { id -> if (::fileTransfer.isInitialized) fileTransfer.cancelUpdate(id) })
         fileTransfer = FileTransferHost(
             this,
             main,
@@ -276,6 +284,9 @@ class MainActivity : Activity() {
                     getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
             },
             tell = ::tell,
+            acceptsUpdate = galaxyUpdate::accepts,
+            receivedUpdate = galaxyUpdate::received,
+            updateOwns = galaxyUpdate::owns,
         )
         hub = EmbeddedHub.get(this)
         hub.attach(this, ::onAccount, ::openLogin)
@@ -318,6 +329,7 @@ class MainActivity : Activity() {
         syncSignIn()
         syncMacTerminal()
         inForeground = true
+        galaxyUpdate.onResume()
         fileTransfer.onResume()
         audioForeground = true
         audio?.setForeground(true)
@@ -387,6 +399,7 @@ class MainActivity : Activity() {
         signInForeground = false
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
         syncSignIn()
+        galaxyUpdate.onBackground()
         fileTransfer.onBackground()
         streamView?.stopGestures()
         audioForeground = false
@@ -553,6 +566,8 @@ class MainActivity : Activity() {
         found = emptyList()
         if (isChangingConfigurations) return
         inForeground = false
+        // The verified update is waiting for this app's install-source permission.
+        if (galaxyUpdate.holdsConnection) return
         if (cover == Cover.AUTH) {
             // Browser sign-in only. The QR scanner is a normal stop: Home from it must not leave the node up.
             mic?.setInForeground(false)
@@ -612,6 +627,7 @@ class MainActivity : Activity() {
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
         invalidateConnection()
         detachAudio()
+        if (::galaxyUpdate.isInitialized) galaxyUpdate.shutdown()
         if (::fileTransfer.isInitialized) fileTransfer.shutdown()
         if (!isChangingConfigurations) {
             clearOffer()
@@ -2244,6 +2260,7 @@ class MainActivity : Activity() {
             dismissQuitConfirm()
         }
         session = next
+        if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(next)
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(next, revoked = false)
         decoder.bind(next)
         sessionLive = false
@@ -2439,7 +2456,7 @@ class MainActivity : Activity() {
             val copy = payload.copyOf()
             main.post {
                 if (session !== bound) return@post
-                fileTransfer.onWire(bound, copy)
+                if (!galaxyUpdate.onWire(bound, copy)) fileTransfer.onWire(bound, copy)
             }
         }
         override fun onPong(payload: ByteArray) {
@@ -2473,6 +2490,7 @@ class MainActivity : Activity() {
         releaseBridge()
         val revoked = error is Session.Refused ||
             goodbye?.reason == Goodbye.REMOVED || goodbye?.reason == Goodbye.PAIRING_REQUIRED
+        if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(null)
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(null, revoked = revoked)
         val c = current
         noteSession(null)
@@ -2727,6 +2745,7 @@ class MainActivity : Activity() {
             onVoiceChat = { grant, on -> if (on) startVoiceChat(grant) else stopVoiceChat() },
             iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
         )
+        sv.onUpdateFromMac = galaxyUpdate::check
         sv.onSwitchWindow = { expected, id ->
             val bound = session
             inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
@@ -3413,7 +3432,10 @@ class MainActivity : Activity() {
         val live = signInLive()
         signIn?.onList(list, live, live)
         syncSignIn()
-        if (list.locked == true) fileTransfer.onMacLocked()
+        if (list.locked == true) {
+            galaxyUpdate.onLocked()
+            fileTransfer.onMacLocked()
+        }
         applyTrackpadFor(list)
         applyFold()
         syncPickerChrome()
