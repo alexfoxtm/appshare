@@ -596,6 +596,7 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
+                .opacity(client.macTerminal == nil ? 1 : 0)
                 .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen && client.macTerminal == nil)
                 .accessibilityHidden(while: settingsOpen || client.macTerminal != nil)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
@@ -666,6 +667,8 @@ struct StreamScreen: View {
                         .offset(x: page.minX, y: page.minY)
                     }
                     .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
                     .accessibilityHidden(while: overlayShown || tour != nil || settingsOpen)
                 }
                 if settingsOpen {
