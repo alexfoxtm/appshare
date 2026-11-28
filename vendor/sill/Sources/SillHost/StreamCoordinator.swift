@@ -3862,9 +3862,9 @@ package final class StreamCoordinator {
             }
             let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
             let capture = self.capture
-            let publication = self.publication
+            let audioPublication = self.publication
             let source = AudioCapture(filter: filter, queue: audio.queue) { samples in
-                guard capture.adaptiveIsEnabled, publication.subscription(for: grant) == subscription,
+                guard capture.adaptiveIsEnabled, audioPublication.subscription(for: grant) == subscription,
                       samples.contains(where: { abs($0) >= 0.003 }) else { return }
                 capture.boostAdaptive(scope: grant)
             }

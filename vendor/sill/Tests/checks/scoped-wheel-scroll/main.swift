@@ -491,7 +491,8 @@ final class Rig {
         return io
     }
 
-    func post(_ points: Double, session: inout ScopedWheelSession) {
+    @discardableResult
+    func post(_ points: Double, session: inout ScopedWheelSession) -> Bool {
         session.horizontal(points: points, anchor: anchor, windowID: windowID, io: io())
     }
 }
@@ -508,7 +509,7 @@ expect(!ScopedWheelScroll.wheelWanted(dx: 0, dy: 1), "vertical-only stays off th
 rig.post(0, session: &session)
 expect(rig.measures == 0 && rig.warps.isEmpty && rig.posts.isEmpty, "a zero delta does not gate")
 
-rig.post(40, session: &session)
+expect(rig.post(40, session: &session), "a posted wheel reports input activity")
 expect(rig.posts.count == 1 && rig.posts[0].wheel2 == 40 && rig.posts[0].wheel1 == 0, "the first post is 40 horizontal pixels")
 expect(rig.postedAt == [anchor], "the first post is at the anchor")
 expect(rig.warps == [anchor], "the first post warps to the anchor")
@@ -1225,7 +1226,7 @@ expect(rig.logs.contains { $0.contains("ended (quiet)") }, "the due lease logs q
 var rejected = Rig()
 var rejectedSession = ScopedWheelSession()
 rejected.postFails = true
-rejected.post(20, session: &rejectedSession)
+expect(!rejected.post(20, session: &rejectedSession), "a refused wheel post does not report input activity")
 expect(rejected.posts.isEmpty && rejected.warps == [anchor, home], "a failed first post warps home")
 expect(isIdle(rejectedSession), "a failed first post does not lease")
 expect(rejected.logs == [ScopedWheelScroll.failureLine("post")], "a failed first post is logged")

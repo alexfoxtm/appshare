@@ -424,17 +424,18 @@ struct ScopedWheelSession {
         return .sleep(delay)
     }
 
-    mutating func horizontal(points: Double, anchor: CGPoint, windowID: UInt32, io: ScopedWheelIO) {
+    @discardableResult
+    mutating func horizontal(points: Double, anchor: CGPoint, windowID: UInt32, io: ScopedWheelIO) -> Bool {
         if case .leased(let lease) = state, ScopedWheelScroll.deadlineDue(restoreAt: lease.restoreAt, now: io.now()) {
             restore(why: "quiet", io: io)
         }
-        if blocksWheel { return }
+        if blocksWheel { return false }
         let saved = remainder
-        guard let pixels = wholePixels(points) else { return }
+        guard let pixels = wholePixels(points) else { return false }
         if current != nil, !stillParked(io) {
             remainder = saved
             drop(why: "moved", io: io)
-            return
+            return false
         }
         let target = current?.anchor ?? ScopedWheelScroll.wholePoint(anchor)
         var decision: Decision = .skip
@@ -452,7 +453,7 @@ struct ScopedWheelSession {
             if !opening, !stillParked(io) {
                 remainder = saved
                 drop(why: "moved", io: io)
-                return
+                return false
             }
             switch placeAndPost(pixels: pixels, anchor: target, opening: opening, windowID: windowID, io: io) {
             case .failed(let reason):
@@ -471,6 +472,7 @@ struct ScopedWheelSession {
                                        restoreAt: now + ScopedWheelScroll.restoreQuiet))
                 verifiedHitAt = nil
                 io.log(ScopedWheelScroll.leaseStartedLine)
+                return true
             case .continued:
                 samples.append(elapsed)
                 let now = io.now()
@@ -480,8 +482,10 @@ struct ScopedWheelSession {
                     state = .leased(lease)
                 }
                 verifiedHitAt = nil
+                return true
             }
         }
+        return false
     }
 
     mutating func release(why: String, io: ScopedWheelIO) {

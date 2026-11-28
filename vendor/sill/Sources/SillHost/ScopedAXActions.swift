@@ -204,7 +204,6 @@ final class ScopedAXActions {
         }
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement]) {
             guard allowsAction() else { return }
-            onAccepted()
             var control = access.popupControl(target, along: chain)
             if press, control.inWebTree, !ScopedPopupClick.prefersPointer(control) {
                 control.inOpenPopup = evaluateOpenPopup(using: access)
@@ -213,11 +212,13 @@ final class ScopedAXActions {
             }
             if press, ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
+                    onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true)
                     return
                 }
                 let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
                 if refusal == nil {
+                    onAccepted()
                     notePopupClickOutcome(target: target, control: control)
                     return
                 }
@@ -225,6 +226,7 @@ final class ScopedAXActions {
                     if let process = NSRunningApplication(processIdentifier: pid) {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
+                    onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true)
                     return
                 }
@@ -235,6 +237,7 @@ final class ScopedAXActions {
                 let trail = access.ancestorSummary(target, along: chain, limit: 6)
                 popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) open=\(control.inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y))) ancestors=\(trail, privacy: .public)")
             }
+            if status == .success { onAccepted() }
             if selectsField, status == .success {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
@@ -248,6 +251,7 @@ final class ScopedAXActions {
             guard ScopedPopupClick.pressWasNoOp(after) else { return }
             let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
             if refusal == nil {
+                if status != .success { onAccepted() }
                 notePopupClickOutcome(target: target, control: control)
                 return
             }
@@ -255,6 +259,7 @@ final class ScopedAXActions {
                 if let process = NSRunningApplication(processIdentifier: pid) {
                     WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                 }
+                if status != .success { onAccepted() }
                 schedulePointerRetry(for: target, control: control, activatedNow: true)
             }
         }
@@ -689,10 +694,10 @@ final class ScopedAXActions {
         }
         guard postWheelEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
                                                               native: wheel.blocksWheel), allowsAction() else { return }
-        if !hasScrollTarget { onAccepted() }
         let anchor = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
         wheelAllows = allowsAction
-        wheel.horizontal(points: dx * frame.width, anchor: anchor, windowID: windowID, io: makeWheelIO())
+        let posted = wheel.horizontal(points: dx * frame.width, anchor: anchor, windowID: windowID, io: makeWheelIO())
+        if posted && !hasScrollTarget { onAccepted() }
         armWheel()
     }
 
