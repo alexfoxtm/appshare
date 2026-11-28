@@ -4,7 +4,8 @@
 
 - Relative trackpad (Pad), including the trackpad on the free pane of a half-open Galaxy Fold.
   The picture stays off the hinge. A phone, the cover, and a flat fold keep the whole window.
-- The streamed app's menus.
+- The streamed app's menus. Quit Shared App, in Menus › Shared Window, asks before it
+  closes every window of that app. macOS may still ask to save.
 - Clipboard sharing, off until you turn it on. The clipboard text is not stored.
 - A normal text field for the software keyboard and dictation. Send types the text. Enter is the
   Return key and does not submit the field. A line break or a draft past 8192 UTF-8 bytes is

@@ -16,6 +16,12 @@ data class MenuRow(
     val separator: Boolean,
     val mark: String?,
     val version: Int?,
+    /**
+     * [QuitSharedApp.ACTION] when the host marked this row. Any other value is ignored.
+     * [quitEpoch] is set only when this row answered the opted-in fetch that asked for it.
+     */
+    val action: String? = null,
+    val quitEpoch: Long? = null,
 )
 
 data class MacMenuMessage(
@@ -72,6 +78,7 @@ object MacMenus {
                     separator = sep,
                     mark = m.str("mark")?.take(4),
                     version = version,
+                    action = m.str("action")?.takeIf { it == QuitSharedApp.ACTION },
                 )
             )
         }
@@ -80,8 +87,11 @@ object MacMenus {
 
     fun subscribe(token: Int): Map<String, Any?> = linkedMapOf("token" to token)
 
-    fun fetch(version: Int, id: String, title: String, token: Int): Map<String, Any?> =
-        linkedMapOf("version" to version, "id" to id, "title" to title, "token" to token)
+    fun fetch(version: Int, id: String, title: String, token: Int, quitSharedApp: Boolean = false): Map<String, Any?> {
+        val body = linkedMapOf<String, Any?>("version" to version, "id" to id, "title" to title, "token" to token)
+        if (quitSharedApp) body["quitSharedApp"] = true
+        return body
+    }
 
     fun press(version: Int, id: String, title: String, token: Int): Map<String, Any?> =
         linkedMapOf("version" to version, "id" to id, "title" to title, "token" to token)
@@ -119,6 +129,9 @@ class MacMenuModel {
     private var waitingId: String? = null
     private var waitingVersion: Int? = null
     private var waitingToken: Int? = null
+    /** Epoch of the opted-in fetch waiting for items. Null means that answer cannot show Quit. */
+    private var waitingQuitEpoch: Long? = null
+    private var nextQuitEpoch = 1L
     private val choices = HashMap<Int, Pair<String, String>>()
 
     fun reset() {
@@ -140,7 +153,7 @@ class MacMenuModel {
         return MacMenus.subscribe(++nextToken)
     }
 
-    fun open(row: MenuRow): Map<String, Any?>? {
+    fun open(row: MenuRow, quitSharedApp: Boolean = false): Map<String, Any?>? {
         val id = row.id ?: return null
         if (!row.submenu || stale) return null
         val v = row.version ?: version ?: return null
@@ -149,7 +162,9 @@ class MacMenuModel {
         waitingId = id
         waitingVersion = v
         waitingToken = token
-        return MacMenus.fetch(v, id, row.title, token)
+        val opted = quitSharedApp && QuitSharedApp.isWindowMenu(row)
+        waitingQuitEpoch = if (opted) nextQuitEpoch++ else null
+        return MacMenus.fetch(v, id, row.title, token, quitSharedApp = opted)
     }
 
     fun choose(row: MenuRow): MenuPress {
@@ -181,7 +196,10 @@ class MacMenuModel {
         app = msg.app
         stale = msg.stale
         note = msg.note
-        rows = (msg.menus ?: emptyList()).take(MacMenus.MAX_MENUS).map { it.copy(enabled = it.enabled && !msg.stale) }
+        rows = (msg.menus ?: emptyList())
+            .filter { it.action != QuitSharedApp.ACTION }
+            .take(MacMenus.MAX_MENUS)
+            .map { it.copy(enabled = it.enabled && !msg.stale) }
         if (changed && waitingToken != null) {
             clearWait()
             return MenuUpdate.Message(MacMenus.CHANGED)
@@ -196,10 +214,13 @@ class MacMenuModel {
             clearWait()
             return MenuUpdate.Message(MacMenus.CHANGED)
         }
+        val quitEpoch = waitingQuitEpoch
         clearWait()
         if (msg.stale) stale = true
-        val shown = (msg.items ?: emptyList()).map { row ->
-            if (msg.stale) row.copy(enabled = false) else row
+        val shown = ArrayList<MenuRow>()
+        for (row in msg.items ?: emptyList()) {
+            val kept = acceptFetched(row, quitEpoch) ?: continue
+            shown.add(if (msg.stale) kept.copy(enabled = false) else kept)
         }
         val more = (msg.more ?: 0).coerceAtLeast(0)
         return MenuUpdate.Items(id, shown, more, msg.note ?: note, msg.stale || stale)
@@ -210,9 +231,17 @@ class MacMenuModel {
         return MenuUpdate.Pressed(msg.pressed == true, msg.note)
     }
 
+    /** A quit row is kept only for the opted-in fetch that is being answered, with that fetch's epoch. */
+    private fun acceptFetched(row: MenuRow, quitEpoch: Long?): MenuRow? {
+        if (row.separator || row.action != QuitSharedApp.ACTION) return row
+        if (row.submenu || quitEpoch == null) return null
+        return row.copy(quitEpoch = quitEpoch)
+    }
+
     private fun clearWait() {
         waitingId = null
         waitingVersion = null
         waitingToken = null
+        waitingQuitEpoch = null
     }
 }

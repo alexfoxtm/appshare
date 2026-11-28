@@ -63,6 +63,7 @@ import sill.protocol.NetAddress
 import sill.protocol.NetPeer
 import sill.protocol.OfficialLogin
 import sill.protocol.Plan
+import sill.protocol.QuitSharedApp
 import sill.protocol.Kind
 import sill.protocol.MacMenuModel
 import sill.protocol.MacMenus
@@ -152,6 +153,12 @@ class MainActivity : Activity() {
     private val clipboard = ClipboardClient()
     private val menus = MacMenuModel()
     private var menuDialog: AlertDialog? = null
+    private var quitDialog: AlertDialog? = null
+    private var quitCapture: QuitSharedApp.Capture? = null
+    private var quitRow: MenuRow? = null
+    /** Bumped when the confirmation is retired, so its button cannot act on a later one. */
+    private var quitRequest = 0
+    @Volatile private var quitForegroundEpoch = 0
     private var pasteV: Runnable? = null
     @Volatile private var mic: MicUplink? = null
     private var micRow: MicConsentRow? = null
@@ -372,6 +379,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        quitForegroundEpoch++
+        dismissQuitConfirm()
         closeMacTerminal()
         decoder.setForeground(false)
         pausePicker()
@@ -2232,6 +2241,7 @@ class MainActivity : Activity() {
         if (session !== next) {
             closeMacTerminal()
             signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
+            dismissQuitConfirm()
         }
         session = next
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(next, revoked = false)
@@ -2331,6 +2341,7 @@ class MainActivity : Activity() {
                     menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
+                retireQuitIfStale()
                 reconnectAttempt = 0
                 onList(list)
                 if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")
@@ -2777,6 +2788,7 @@ class MainActivity : Activity() {
         clipboard.share = store.shareClipboard
         clipboard.pasteRightAway = store.pasteRightAway
         menus.reset()
+        dismissQuitConfirm()
         sv.addSurfaceCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 if (streamView === sv) decoder.setSurface(holder.surface)
@@ -2914,6 +2926,7 @@ class MainActivity : Activity() {
         foldFeature = null
         menuDialog?.dismiss()
         menuDialog = null
+        dismissQuitConfirm()
         pasteV?.let { main.removeCallbacks(it) }
         pasteV = null
         sv.clearEphemeral()
@@ -3013,6 +3026,7 @@ class MainActivity : Activity() {
         stopMic()
         detachAudio()
         menus.reset()
+        dismissQuitConfirm()
         clipboard.disconnect()
         thumbnails.clear()
         decoder.reset()
@@ -3807,6 +3821,8 @@ class MainActivity : Activity() {
     }
 
     private fun presentMenu(update: MenuUpdate) {
+        if (update is MenuUpdate.Items || update is MenuUpdate.Message) dismissQuitConfirm()
+        else retireQuitIfStale()
         when (update) {
             is MenuUpdate.Top -> {
                 streamView?.setRemoteMenusAvailable(menus.rows.isNotEmpty())
@@ -3823,7 +3839,8 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu(title: String, rows: List<MenuRow>, top: Boolean) {
-        val menuScope = windowList?.scopedWindowSwitch
+        val renderedSession = session
+        val renderedScope = if (listedSession === renderedSession) windowList?.scopedWindowSwitch else null
         menuDialog?.dismiss()
         val listView = LinearLayout(this)
         listView.orientation = LinearLayout.VERTICAL
@@ -3859,13 +3876,27 @@ class MainActivity : Activity() {
                 t.background = DiscoveryStyle.rowChrome(false, resources.displayMetrics.density)
                 t.setOnClickListener {
                     dialog.dismiss()
+                    val scopeNow = if (listedSession === renderedSession) windowList?.scopedWindowSwitch else null
+                    if (session !== renderedSession || scopeNow != renderedScope) {
+                        dismissQuitConfirm()
+                        tell(MacMenus.CHANGED)
+                        return@setOnClickListener
+                    }
+                    if (QuitSharedApp.isQuit(row)) {
+                        confirmQuit(row, renderedSession, renderedScope)
+                        return@setOnClickListener
+                    }
+                    dismissQuitConfirm()
                     if (row.submenu) {
-                        val fetch = menus.open(row)
+                        val live = liveQuit()
+                        val opted = QuitSharedApp.optIn(row, live) &&
+                            live.session === renderedSession && live.scope == renderedScope
+                        val fetch = menus.open(row, quitSharedApp = opted)
                         if (fetch == null) tell(menus.note ?: MacMenus.CHANGED)
-                        else session?.sendJson(Kind.FETCH_MENU, WindowPicker.scopedPayload(fetch, menuScope))
+                        else session?.sendJson(Kind.FETCH_MENU, WindowPicker.scopedPayload(fetch, renderedScope))
                     } else {
                         when (val press = menus.choose(row)) {
-                            is MenuPress.Send -> session?.sendJson(Kind.PRESS_MENU_ITEM, WindowPicker.scopedPayload(press.body, menuScope))
+                            is MenuPress.Send -> session?.sendJson(Kind.PRESS_MENU_ITEM, WindowPicker.scopedPayload(press.body, renderedScope))
                             is MenuPress.Refused -> tell(press.note)
                         }
                     }
@@ -3881,6 +3912,114 @@ class MainActivity : Activity() {
                 openMenus()
             }
         }
+    }
+
+    private fun confirmQuit(row: MenuRow, renderedSession: Session?, renderedScope: String?) {
+        val live = liveQuit()
+        if (live.session !== renderedSession || live.scope != renderedScope) {
+            tell(MacMenus.CHANGED)
+            return
+        }
+        val captured = QuitSharedApp.capture(row, live)
+        if (captured == null) {
+            tell(MacMenus.CHANGED)
+            return
+        }
+        dismissQuitConfirm()
+        val request = quitRequest
+        val shownAt = quitForegroundEpoch
+        quitCapture = captured
+        quitRow = row
+        if (isFinishing || isDestroyed) {
+            dismissQuitConfirm()
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(QuitSharedApp.CONFIRM_TITLE)
+            .setMessage(QuitSharedApp.confirmMessage(captured.menuApp))
+            .setPositiveButton(QuitSharedApp.CONFIRM_BUTTON) { _, _ ->
+                if (request != quitRequest) return@setPositiveButton
+                if (shownAt != quitForegroundEpoch || !QuitSharedApp.stillCurrent(captured, liveQuit(), row)) {
+                    tell(MacMenus.CHANGED)
+                    if (request == quitRequest) dismissQuitConfirm()
+                    return@setPositiveButton
+                }
+                when (val press = menus.choose(row)) {
+                    is MenuPress.Send -> {
+                        if (request != quitRequest) return@setPositiveButton
+                        dismissQuitConfirm()
+                        sendQuitPress(captured, row, press.body)
+                    }
+                    is MenuPress.Refused -> {
+                        tell(press.note)
+                        if (request == quitRequest) dismissQuitConfirm()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                if (request == quitRequest) dismissQuitConfirm()
+            }
+            .setOnCancelListener {
+                if (request == quitRequest) dismissQuitConfirm()
+            }
+            .create()
+        quitDialog = dialog
+        dialog.show()
+    }
+
+    private fun sendQuitPress(captured: QuitSharedApp.Capture, row: MenuRow, body: Map<String, Any?>) {
+        val bound = session
+        val paired = bound != null && bound.target.pin != null && !bound.target.plain
+        if (bound == null || bound !== captured.session || bound.isEnded ||
+            !QuitSharedApp.stillCurrent(captured, liveQuit(), row) ||
+            !QuitSharedApp.wireStill(captured, bound.windowList, paired)) {
+            tell(MacMenus.CHANGED)
+            return
+        }
+        val epoch = quitForegroundEpoch
+        val payload = Json.bytes(WindowPicker.scopedPayload(body, captured.scope))
+        bound.send(Kind.PRESS_MENU_ITEM, payload) {
+            epoch == quitForegroundEpoch && session === bound && !bound.isEnded &&
+                QuitSharedApp.wireStill(captured, bound.windowList, paired = bound.target.pin != null && !bound.target.plain)
+        }
+    }
+
+    private fun liveQuit(): QuitSharedApp.Live {
+        val bound = session
+        val list = if (bound != null && listedSession === bound) windowList else null
+        val paired = bound != null && bound.target.pin != null && !bound.target.plain
+        val keyguard = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        return QuitSharedApp.Live(
+            session = bound,
+            ended = bound == null || bound.isEnded || !sessionLive,
+            paired = paired,
+            foreground = inForeground && !isFinishing && !isDestroyed,
+            locked = list?.locked == true || list?.offConsole == true || keyguard,
+            scope = list?.scopedWindowSwitch,
+            launchID = list?.launchID,
+            windowId = (list?.active as? Source.Window)?.id,
+            app = QuitSharedApp.appKey(list),
+            menuApp = menus.app,
+            menuVersion = menus.version,
+            stale = menus.stale,
+            authorized = QuitSharedApp.authorized(list, paired && !bound.isEnded),
+        )
+    }
+
+    private fun retireQuitIfStale() {
+        val captured = quitCapture ?: return
+        val row = quitRow ?: return dismissQuitConfirm()
+        if (!QuitSharedApp.stillCurrent(captured, liveQuit(), row)) dismissQuitConfirm()
+    }
+
+    private fun dismissQuitConfirm() {
+        quitRequest++
+        quitCapture = null
+        quitRow = null
+        val dialog = quitDialog ?: return
+        quitDialog = null
+        dialog.setOnCancelListener(null)
+        dialog.dismiss()
     }
 
     private fun tell(message: String) {
