@@ -123,7 +123,7 @@ class MainActivity : Activity() {
     private var signIn: ScreenSignInHost? = null
     private var signInForeground = false
     private lateinit var fileTransfer: FileTransferHost
-    private val decoder = VideoDecoder(main) { w, h -> main.post { streamView?.setVideoSize(w, h) } }
+    private val decoder = VideoDecoder(main) { w, h -> streamView?.setVideoSize(w, h) }
 
     // The session and what it has said.
     @Volatile private var session: Session? = null

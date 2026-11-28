@@ -592,11 +592,13 @@ final class StreamClient: ObservableObject {
         onParameterSets = { ps in view.apply(ps) }
         onFrame = { data, isKey in view.enqueue(data, isKeyframe: isKey) }
         onBlank = { view.blank() }
+        onScopedPictureChange = { view.beginScopedPictureChange() }
         return view
     }()
     /// On `queue`: the picture removed until the next keyframe (a locked Mac, docs/locked-mac-plan.md).
     /// Nil until the display view exists: then there is no picture to remove.
     var onBlank: (() -> Void)?
+    private var onScopedPictureChange: (() -> Void)?
 
     var onParameterSets: ((ParameterSets) -> Void)? {
         didSet {
@@ -605,12 +607,13 @@ final class StreamClient: ObservableObject {
             // so a stream that is already running is not stuck waiting for the next set.
             let callback = onParameterSets
             queue.async { [weak self] in
-                guard let self, let ps = self.lastParameterSets else { return }
-                callback?(ps)
+                guard let self, let callback else { return }
+                if let ps = self.lastParameterSets { callback(ps) }
+                if self.incomingPictureScope != nil { self.send(.keyframeRequest, Data()) }
             }
         }
     }
-    var onFrame: ((_ data: Data, _ isKeyframe: Bool) -> Void)?
+    private var onFrame: ((_ data: Data, _ isKeyframe: Bool) -> Bool)?
 
     // Discovery (main thread). Two browsers: the network one always runs and never uses
     // peer-to-peer; the nearby one runs only when DiscoveryPolicy says, never while connected.
@@ -986,7 +989,7 @@ final class StreamClient: ObservableObject {
         }
     }
     @Published private(set) var scopedWindowSwitch: String?
-    @Published private var scopedPictureScope: String?
+    @Published private(set) var scopedPictureScope: String?
     @Published private(set) var scopedFieldFocusOffered = false
     @Published private(set) var scopedFieldFocus: ScopedFieldFocus?
 
@@ -4613,12 +4616,14 @@ final class StreamClient: ObservableObject {
         icons = [:]
         apps = []
         videoSize = .zero
-        displayView.clear()
         hostScopedWindow = false
         // Never frozen for the next session (its end stopped Picture in Picture, paused or not): on the
         // render queue, after a pause's freeze still queued there (#291).
         let view = displayView
-        queue.async { view.setFrozen(false) }
+        queue.async {
+            view.clear()
+            view.setFrozen(false)
+        }
         // Nor an interruption of its picture: the next session's starts afresh.
         keyframeRecovery = KeyframeRecovery()
         keyframeAskWork?.cancel()
@@ -4920,7 +4925,8 @@ final class StreamClient: ObservableObject {
     }
 
     func makeScopedDividerInput(_ divider: ScopedDivider) -> ((ScopedDividerDrag) -> Bool)? {
-        guard acceptsScopedScroll, case .window = active, let owner = scopedDividerConnection,
+        guard acceptsScopedScroll, scopedWindowSwitch == scopedPictureScope,
+              case .window = active, let owner = scopedDividerConnection,
               connection === owner, scopedDivider == divider, let startedAt = connectedAt else { return nil }
         let source = active
         let epoch = scopedDividerEpoch
@@ -4933,7 +4939,7 @@ final class StreamClient: ObservableObject {
                 self.cancelScopedDivider()
                 return true
             }
-            guard self.acceptsScopedScroll else {
+            guard self.acceptsScopedScroll, self.scopedWindowSwitch == self.scopedPictureScope else {
                 if self.scopedDividerStroke?.stroke == drag.stroke { self.cancelScopedDivider() }
                 return false
             }
@@ -5570,8 +5576,9 @@ final class StreamClient: ObservableObject {
                 DispatchQueue.main.async { self.lockShadeChanged(LockedMac.shade(self.lockShade, frameIsKeyframe: true)) }
             }
             frameForSound(header)
-            onFrame?(data, header.isKeyframe)
-            if header.isKeyframe, lastParameterSets != nil, let scope = incomingPictureScope {
+            let hasCurrentFormat = incomingPictureScope == nil || lastParameterSets != nil
+            let enqueued = hasCurrentFormat && onFrame?(data, header.isKeyframe) == true
+            if enqueued, header.isKeyframe, lastParameterSets != nil, let scope = incomingPictureScope {
                 incomingPictureScope = nil
                 DispatchQueue.main.async {
                     guard self.connection === receivedOn, self.scopedWindowSwitch == scope else { return }
@@ -5591,6 +5598,7 @@ final class StreamClient: ObservableObject {
             let from = receivedOn
             let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
             if switchScope != listedPictureScope {
+                if listedPictureScope != nil, switchScope != nil { onScopedPictureChange?() }
                 listedPictureScope = switchScope
                 incomingPictureScope = switchScope
                 lastParameterSets = nil

@@ -91,7 +91,6 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         sets = new
         lastKeyframe = null
         size = new.sps()?.let { Hevc.spsSize(it) }
-        size?.let { onVideoSize(it.width, it.height) }
         release()
         configure(expectKeyframe = true)
     }
@@ -167,7 +166,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
                 if (latest != null) queue.addLast(latest)
                 else loseSync(if (expectKeyframe) FIRST_FRAME_GRACE_MS else 0L)
                 generation++
-                startThreads(c, generation)
+                startThreads(c, generation, size)
                 Log.i(TAG, "decoder $name for ${w}x$h")
                 return
             } catch (e: Exception) {
@@ -240,7 +239,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         cancelRecoveryCheck()
     }
 
-    private fun startThreads(c: MediaCodec, gen: Int) {
+    private fun startThreads(c: MediaCodec, gen: Int, expectedSize: Hevc.Size?) {
         // The feeder: frames from the queue into the codec, in order, waiting as long as it takes.
         Thread({
             while (true) {
@@ -275,15 +274,31 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         // The drain: each decoded frame rendered at once.
         Thread({
             val info = MediaCodec.BufferInfo()
+            var outputSize = expectedSize?.let { it.width to it.height }
+            var reportedSize: Pair<Int, Int>? = null
             while (alive(gen)) {
                 try {
                     val i = c.dequeueOutputBuffer(info, 10_000)
                     when {
-                        i >= 0 -> c.releaseOutputBuffer(i, true)
+                        i >= 0 -> {
+                            c.releaseOutputBuffer(i, true)
+                            val renderedSize = outputSize
+                            if (renderedSize != null && renderedSize != reportedSize) {
+                                reportedSize = renderedSize
+                                // Keep the existing picture fitted until this codec submits a replacement frame.
+                                main.post {
+                                    synchronized(lock) {
+                                        if (generation == gen && codec === c) {
+                                            onVideoSize(renderedSize.first, renderedSize.second)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             val f = c.outputFormat
                             val cw = cropWidth(f); val ch = cropHeight(f)
-                            if (cw > 0 && ch > 0) onVideoSize(cw, ch)
+                            if (cw > 0 && ch > 0) outputSize = cw to ch
                         }
                     }
                 } catch (_: Exception) {

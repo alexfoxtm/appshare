@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Switching between windows of the shared Mac app keeps the previous picture visible on iPad while
+  the new stream starts. Galaxy waits for decoded video before changing the picture size. The Mac
+  skips the resize settle delay when the shared window already fits.
+
 - **Mac:** Builds and deployments verify the required Apple Development signature, including the
   sign-in verifier, so updates keep the app's Keychain and macOS permission identity.
 - **Mac:** The LAN listener starts while AppShare waits for Keychain approval. Pairing stays closed

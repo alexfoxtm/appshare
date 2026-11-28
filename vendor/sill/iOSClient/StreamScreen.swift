@@ -259,6 +259,7 @@ struct StreamScreen: View {
     /// would redraw this whole screen at every step of a pinch): only the picture's own view watches it
     /// (ZoomedStreamView).
     @State private var zoom = StreamZoomModel()
+    @State private var resetZoomOnScopedPicture = false
     /// The viewport send waiting out its debounce, if any.
     @State private var pendingViewport: Task<Void, Never>? = nil
     /// The line over the stream while the link cannot carry the quality (docs/remote-bundle-plan.md
@@ -746,7 +747,13 @@ struct StreamScreen: View {
             keyboardAfterMenus = false
             menusClosed()
         }
-        .onChange(of: client.active) { _, source in
+        .onChange(of: client.scopedPictureScope) { _, scope in
+            if resetZoomOnScopedPicture, let scope, scope == client.scopedWindowSwitch {
+                resetZoomOnScopedPicture = false
+                zoom.reset()
+            }
+        }
+        .onChange(of: client.active) { previous, source in
             overlay.view?.cancelHold()
             if client.scopedWindowSwitch != nil, menusOpen {
                 keyboardAfterMenus = false
@@ -765,9 +772,12 @@ struct StreamScreen: View {
                 confirmDisconnect = false
                 latched = []
             }
-            // Another source, whoever picked it: the whole picture again (a new frame size of the same
-            // source keeps the zoom where it is on the pane).
-            zoom.reset()
+            // Keep the outgoing window's zoom while its replacement is still on the wire.
+            resetZoomOnScopedPicture = false
+            if case .window = previous, case .window = source, let scope = client.scopedWindowSwitch {
+                resetZoomOnScopedPicture = scope != client.scopedPictureScope
+            }
+            if !resetZoomOnScopedPicture { zoom.reset() }
             if source != .none { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
             // Another source, whoever picked it: the Mac's caret is in another window (#138). A pick or a
             // launch from this device has let go of what was typed already, before it went out.

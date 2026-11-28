@@ -6608,9 +6608,11 @@ extension StreamCoordinator {
                 return await restoreITermStyleDuringFit(share, element: element, allowed: allowed)
             }
             if fits.entries[windowID] != nil { restoreFits(keeping: nil) }
-        } else if share.iTermFitFrame != nil {
-            // A viewport that requires no write cannot provide a new owned frame.
-            return allowed() && share.liveBounds() == current ? current : nil
+        } else {
+            // No geometry write: the exact bounds are already known and there is nothing to settle.
+            guard allowed(), share.liveBounds() == current else { return nil }
+            if share.iTermFitFrame == nil { fits.updateSettled(windowID, to: current) }
+            return current
         }
         var last = share.liveBounds()
         for _ in 0..<8 {
