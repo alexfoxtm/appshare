@@ -470,12 +470,14 @@ struct StreamScreen: View {
             }
             .alert("Quit Shared App?", isPresented: Binding(
                 get: { client.quitSharedAppConfirmationID != nil },
-                set: { if !$0 { client.dismissQuitSharedApp() } }
+                // SwiftUI can write false before invoking the selected button. The button or a
+                // session invalidation owns dismissal of the captured confirmation.
+                set: { _ in }
             ), presenting: client.quitSharedAppConfirmationID) { id in
                 Button("Quit App", role: .destructive) { client.confirmQuitSharedApp(id: id) }
                 Button("Cancel", role: .cancel) { client.dismissQuitSharedApp() }
             } message: { _ in
-                Text("Quitting will close all windows of the shared app. macOS may ask you to save changes.")
+                Text("Quitting can close all windows of the shared app. You may need to answer a save prompt on the Mac.")
             }
             .alert("Terminal", isPresented: Binding(
                 get: { client.macTerminalNotice != nil },
