@@ -2393,8 +2393,11 @@ class MainActivity : Activity() {
             main.post { writeIncomingClipboard(copy) }
         }
         override fun onMacMenu(payload: ByteArray) {
+            val bound = self()
             val copy = payload.copyOf()
-            main.post { presentMenu(menus.receive(copy)) }
+            main.post {
+                if (session === bound) presentMenu(menus.receive(copy))
+            }
         }
         override fun onScopedFieldEdit(payload: ByteArray) {
             val copy = payload.copyOf()
