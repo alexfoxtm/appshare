@@ -225,6 +225,11 @@ class MainActivity : Activity() {
     private val choiceDialog by lazy { WindowChoiceDialog(this) }
     private var chooserOpen = false
     private var queuedPickerRefresh: Pair<Session, String?>? = null
+    /** All Apps tab. A new session starts on Running. */
+    private var catalogInstalled = false
+    private var catalogSession: Session? = null
+    /** Background pauses fresh lookups so a late list cannot land as a tap. */
+    private var pickerPaused = false
     /** Offer already opened on its own because it was the only target. */
     private var switchRetry: Runnable? = null
     private val pickerClock = Runnable { onPickerClock() }
@@ -317,6 +322,13 @@ class MainActivity : Activity() {
         tryRedeem()
         resumeEmbeddedIfReady()
         considerAuto()
+        pickerPaused = false
+        if (streamView != null) {
+            val now = SystemClock.uptimeMillis()
+            syncPickerChrome()
+            syncPickerSurface(now)
+            maybeRequestCatalog(now)
+        }
     }
 
     @Deprecated("Scanner result")
@@ -355,7 +367,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         decoder.setForeground(false)
-        queuedPickerRefresh = null
+        pausePicker()
         signInForeground = false
         signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
         syncSignIn()
@@ -3008,18 +3020,20 @@ class MainActivity : Activity() {
         if (streamView == null) return
         val now = SystemClock.uptimeMillis()
         if (chooserOpen && windowChoice.phase(now) == null) closeChooser()
-        if (windowChoice.grantExpired(now)) chooserOpen = true
+        if (windowChoice.grantExpired(now) && !inlinePickerWanted()) chooserOpen = true
         queuedPickerRefresh?.let { (owner, launch) ->
             val phase = windowChoice.phase(now)
+            val listening = (chooserOpen || inlinePickerWanted()) && !pickerPaused
             when {
-                !chooserOpen || !inForeground || session !== owner || windowList?.launchID != launch ||
+                !listening || !inForeground || session !== owner || windowList?.launchID != launch ||
                     windowList?.locked == true -> queuedPickerRefresh = null
                 phase == WindowPicker.Phase.AVAILABLE -> onChoiceRequest()
                 phase != WindowPicker.Phase.DENIED -> queuedPickerRefresh = null
             }
         }
         syncPickerChrome()
-        if (chooserOpen) refreshChooser(now)
+        syncPickerSurface(now)
+        maybeRequestCatalog(now)
         if (windowChoice.handoffExpired(now)) finishSwitchOverlay()
         if (streamView != null) main.postDelayed(pickerClock, 500)
     }
@@ -3044,58 +3058,154 @@ class MainActivity : Activity() {
         if (windowChoice.phase(now) == null) return
         windowChoice.acknowledgeNotice()
         syncPickerChrome()
+        if (inlinePickerWanted()) {
+            chooserOpen = false
+            syncPickerSurface(now)
+            maybeRequestCatalog(now)
+            return
+        }
         chooserOpen = true
         if (windowChoice.phase(now) == WindowPicker.Phase.AVAILABLE) onChoiceRequest()
         else refreshChooser(now)
     }
 
+    /** Running on a new session. The All Apps tab stays for the rest of that session. */
+    private fun rememberCatalogSession() {
+        val live = session
+        if (live === catalogSession) return
+        catalogSession = live
+        catalogInstalled = false
+    }
+
+    /**
+     * The inline list replaces Choose App only on a capable, unlocked, waiting Mac.
+     * An active share, a lock, and an older host keep the dialog or the button.
+     */
+    private fun inlinePickerWanted(): Boolean {
+        if (!inForeground || stopped || pickerPaused) return false
+        if (session == null || streamView == null || listedSession !== session) return false
+        if (!windowChoice.supportsAllApps || windowChoice.handoffPin != null || windowChoice.opening) return false
+        val list = windowList ?: return false
+        return list.scopedWindow == true && list.active == Source.None && list.locked != true
+    }
+
+    private fun wantedInstalled(): Boolean = catalogInstalled && windowChoice.supportsAllApps
+
+    private fun syncPickerSurface(now: Long) {
+        rememberCatalogSession()
+        val inline = inlinePickerWanted()
+        streamView?.setInlinePicker(inline)
+        if (inline && chooserOpen) {
+            chooserOpen = false
+            choiceDialog.dismiss()
+        }
+        if (!inline) choiceDialog.clearInline()
+        when {
+            inline -> renderChooser(now, inline = true)
+            chooserOpen -> refreshChooser(now)
+        }
+    }
+
     private fun refreshChooser(now: Long) {
-        val phase = windowChoice.phase(now)
-        if (!chooserOpen || phase == null || session == null || streamView == null) {
+        if (!chooserOpen) {
             closeChooser()
             return
         }
-        val choices = if (phase == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
-        choiceDialog.show(
-            if (queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED) WindowPicker.Phase.PENDING else phase,
-            choices,
-            windowChoice.page(now),
-            windowChoice.pageCount(now),
-            windowChoice.requestedPage,
-            windowChoice.offer(now),
-            windowChoice.denialNote ?: windowChoice.localNote,
-            onChoose = { id, offer -> onChoicePicked(id, offer) },
-            onRequest = { onChoiceRequest() },
-            onPage = { page, offer -> onChoicePage(page, offer) },
-            onCancel = ::closeChooser,
-            recentBundleID = sessionMac?.takeIf {
-                session?.target?.pin != null && session?.target?.plain == false &&
-                    listedSession === session && RecentSharedApp.canSuggest(windowList)
-            }?.let(store::lastSharedApp),
-            supportsReopenLast = windowChoice.supportsReopenLast &&
-                session?.target?.pin != null && session?.target?.plain == false &&
-                listedSession === session && RecentSharedApp.canSuggest(windowList),
-        )
+        renderChooser(now, inline = false)
     }
 
-    private fun onChoiceRequest() {
+    private fun renderChooser(now: Long, inline: Boolean) {
+        val phase = windowChoice.phase(now)
+        if (phase == null || session == null || streamView == null) {
+            if (inline) choiceDialog.clearInline() else closeChooser()
+            return
+        }
+        val wanted = wantedInstalled()
+        val listed = windowChoice.showsInstalled(now)
+        val mismatch = wanted != listed &&
+            (phase == WindowPicker.Phase.READY || phase == WindowPicker.Phase.PENDING)
+        val shown = when {
+            queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED -> WindowPicker.Phase.PENDING
+            mismatch || (inline && phase == WindowPicker.Phase.AVAILABLE) -> WindowPicker.Phase.PENDING
+            else -> phase
+        }
+        val choices = if (!mismatch && shown == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
+        val canSuggest = !wanted && session?.target?.pin != null && session?.target?.plain == false &&
+            listedSession === session && RecentSharedApp.canSuggest(windowList)
+        val recent = if (canSuggest) sessionMac?.let(store::lastSharedApp) else null
+        val reopen = windowChoice.supportsReopenLast && canSuggest
+        val onChoose = { id: String, offer: String -> onChoicePicked(id, offer) }
+        val onRequest = { onChoiceRequest() }
+        val onPage = { page: Int, offer: String -> onChoicePage(page, offer) }
+        val onCatalog = { installed: Boolean ->
+            if (installed != catalogInstalled) {
+                catalogInstalled = installed
+                onChoiceRequest(installed)
+            }
+        }
+        if (inline) {
+            val host = streamView?.inlinePickerHost ?: return
+            choiceDialog.showInline(
+                host, shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
+                windowChoice.requestedPage, windowChoice.offer(now),
+                windowChoice.denialNote ?: windowChoice.localNote,
+                onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
+            )
+        } else {
+            choiceDialog.show(
+                shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
+                windowChoice.requestedPage, windowChoice.offer(now),
+                windowChoice.denialNote ?: windowChoice.localNote,
+                onChoose, onRequest, onPage, { dismissPickerInput() },
+                recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
+            )
+        }
+    }
+
+    private fun onChoiceRequest(installed: Boolean = wantedInstalled()) {
         val now = SystemClock.uptimeMillis()
         val bound = session ?: return
-        if (windowChoice.handoffPin != null) return
-        val phase = windowChoice.phase(now)
-        if (phase == WindowPicker.Phase.DENIED && chooserOpen) {
+        if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null) return
+        val phase = windowChoice.phase(now) ?: return
+        val inline = inlinePickerWanted()
+        if (phase == WindowPicker.Phase.DENIED && (chooserOpen || inline)) {
             // The user asked for a fresh list. Keep that request on this session while the Mac's cooldown runs.
             queuedPickerRefresh = bound to windowList?.launchID
-            refreshChooser(now)
+            refreshOpenChooser(now)
             return
         }
         if (phase != WindowPicker.Phase.AVAILABLE && phase != WindowPicker.Phase.READY) return
-        val body = windowChoice.request(now) ?: return
+        val body = windowChoice.request(now, installed && windowChoice.supportsAllApps) ?: run {
+            refreshOpenChooser(now)
+            return
+        }
         queuedPickerRefresh = null
         if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
         refreshPickerOffer()
-        chooserOpen = true
-        refreshChooser(SystemClock.uptimeMillis())
+        if (inline) {
+            chooserOpen = false
+            renderChooser(SystemClock.uptimeMillis(), inline = true)
+        } else {
+            chooserOpen = true
+            refreshChooser(SystemClock.uptimeMillis())
+        }
+    }
+
+    private fun refreshOpenChooser(now: Long) {
+        if (inlinePickerWanted()) renderChooser(now, inline = true)
+        else if (chooserOpen) refreshChooser(now)
+    }
+
+    /** Asks again when the list is missing or still shows the other catalog. A denial waits for Refresh List. */
+    private fun maybeRequestCatalog(now: Long) {
+        if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null || windowChoice.opening) return
+        val inline = inlinePickerWanted()
+        if (!inline && !chooserOpen) return
+        val phase = windowChoice.phase(now) ?: return
+        if (phase == WindowPicker.Phase.PENDING || phase == WindowPicker.Phase.DENIED) return
+        val wanted = wantedInstalled()
+        val mismatch = phase == WindowPicker.Phase.READY && windowChoice.showsInstalled(now) != wanted
+        if (phase == WindowPicker.Phase.AVAILABLE || mismatch) onChoiceRequest(wanted)
     }
 
     private fun onChoicePage(page: Int, offer: String) {
@@ -3103,12 +3213,12 @@ class MainActivity : Activity() {
         val bound = session ?: return
         if (windowChoice.handoffPin != null) return
         if (windowChoice.offer(now) != offer) {
-            refreshChooser(now)
+            refreshOpenChooser(now)
             return
         }
         val body = windowChoice.requestPage(page, offer, now) ?: return
         if (!bound.sendWindowPicker(body)) windowChoice.abandonPage()
-        refreshChooser(SystemClock.uptimeMillis())
+        refreshOpenChooser(SystemClock.uptimeMillis())
     }
 
     private fun onChoicePicked(id: String, offer: String) {
@@ -3116,7 +3226,7 @@ class MainActivity : Activity() {
         val bound = session ?: return
         if (windowChoice.handoffPin != null) return
         if (windowChoice.offer(now) != offer) {
-            refreshChooser(now)
+            refreshOpenChooser(now)
             return
         }
         if (windowChoice.phase(now) != WindowPicker.Phase.READY) return
@@ -3124,14 +3234,18 @@ class MainActivity : Activity() {
         val body = windowChoice.choose(id, now) ?: return
         if (!bound.sendWindowPicker(body)) {
             windowChoice.releaseUnsent()
-            chooserOpen = true
-            refreshChooser(SystemClock.uptimeMillis())
+            if (inlinePickerWanted()) renderChooser(SystemClock.uptimeMillis(), inline = true)
+            else {
+                chooserOpen = true
+                refreshChooser(SystemClock.uptimeMillis())
+            }
             syncPickerChrome()
             return
         }
         chooserOpen = false
         choiceDialog.dismiss()
         syncPickerChrome()
+        syncPickerSurface(SystemClock.uptimeMillis())
     }
 
     private fun closeChooser() {
@@ -3140,11 +3254,33 @@ class MainActivity : Activity() {
         choiceDialog.dismiss()
     }
 
+    /** Cancel or a covered activity. A choose already on the socket stays until the Mac answers it. */
+    private fun dismissPickerInput() {
+        windowChoice.clearOutstandingInput()
+        queuedPickerRefresh = null
+        chooserOpen = false
+        choiceDialog.dismiss()
+        syncPickerSurface(SystemClock.uptimeMillis())
+    }
+
+    private fun pausePicker() {
+        pickerPaused = true
+        if (chooserOpen || streamView?.inlinePickerVisible == true || windowChoice.opening) {
+            windowChoice.clearOutstandingInput()
+        }
+        queuedPickerRefresh = null
+        chooserOpen = false
+        choiceDialog.dismiss()
+        streamView?.setInlinePicker(false)
+    }
+
     private fun onList(list: WindowList) {
         val now = SystemClock.uptimeMillis()
         val macId = current?.mac?.macID
         val hadLocalFailure = windowChoice.localNote != null
         windowChoice.observe(list, now, current?.mac != null, macId)
+        rememberCatalogSession()
+        streamView?.setInlinePicker(inlinePickerWanted())
         val arrival = windowChoice.noteStream(list, macId, now)
         streamView?.onHostList(list, fieldStamp)
         val live = signInLive()
@@ -3179,13 +3315,12 @@ class MainActivity : Activity() {
         when {
             arrival == WindowChoice.Arrival.CONFIRMED || arrival == WindowChoice.Arrival.FOREIGN -> closeChooser()
             !windowChoice.offered -> closeChooser()
-            arrival == WindowChoice.Arrival.EXPIRED &&
-                (windowChoice.phase(now) == WindowPicker.Phase.DENIED || (!hadLocalFailure && windowChoice.localNote != null)) -> {
+            arrival == WindowChoice.Arrival.EXPIRED && !inlinePickerWanted() &&
+                (windowChoice.phase(now) == WindowPicker.Phase.DENIED || (!hadLocalFailure && windowChoice.localNote != null)) ->
                 chooserOpen = true
-                refreshChooser(now)
-            }
-            chooserOpen -> refreshChooser(now)
         }
+        syncPickerSurface(now)
+        maybeRequestCatalog(now)
         clipboard.streaming = list.active != Source.None
         val wire = clipboard.onList(list.clipboard, nowSeconds())
         if (wire != null) session?.send(Kind.CLIPBOARD, wire)

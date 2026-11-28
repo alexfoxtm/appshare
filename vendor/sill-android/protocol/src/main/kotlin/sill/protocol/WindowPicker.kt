@@ -6,7 +6,9 @@ import java.util.Base64
  * Kind 202, device to host, and the phone's memory of one window choice.
  *
  * The Mac publishes [WindowList.windowPicker] only to a paired session. A paired device asks with
- * `{"action":"request"}` and the host answers `ready` without another approval. A later page is
+ * `{"action":"request"}` and the host answers `ready` without another approval. A fresh request adds
+ * `allApps:true` only when the host advertised `allApps:1` and the body has no offer. Page 0 may be
+ * present; any other page or an offer makes that flag illegal. Running omits it. A later page is
  * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
  * list on screen. A choose is `{"action":"choose","offer":…,"id":…}`. These offers select apps
  * independently of the scoped, same-connection window list below.
@@ -53,6 +55,8 @@ object WindowPicker {
     const val MAX_PAYLOAD = 512
     private const val ICON_VERSION = 1L
     private const val REOPEN_LAST_VERSION = 1L
+    private const val ALL_APPS_VERSION = 1L
+    const val INSTALLED_CATALOG = "installed"
     private const val ICON_PIXELS = 56
     private const val MAX_ICON_BYTES = 13 * 1024
     private const val MAX_ENCODED_ICON_BYTES = ((MAX_ICON_BYTES + 2) / 3) * 4
@@ -64,14 +68,17 @@ object WindowPicker {
     const val APP_KIND = "app"
     const val WINDOW_KIND = "window"
     const val REOPEN_KIND = "reopen"
+    const val INSTALLED_KIND = "installed"
     const val REOPEN_DETAIL = "Closed · Open & share"
+    const val INSTALLED_DETAIL = "Open & share"
     const val PENDING_MS = 60_000L
     const val READY_MS = 120_000L
     const val DENIED_MS = 3_000L
     const val HANDOFF_MS = 20_000L
     /** From the tap until the new window is granted, including any reconnect. */
     const val GRANT_MS = 20_000L
-    const val REQUEST_SPACING_MS = 3_000L
+    /** Fresh lookups, one clock per catalog. The host ignores the same catalog inside this gap. */
+    const val CATALOG_SPACING_MS = 1_000L
 
     const val SWITCHING = "Switching window…"
     /** A waiting choose was queued. The picture is not up yet. */
@@ -83,7 +90,9 @@ object WindowPicker {
     const val PENDING_TEXT = "Loading apps…"
     const val DENIED_TEXT = "The Mac didn’t provide its app list. Try again."
     const val EMPTY_TEXT = "Open an app window on the Mac, then try again."
+    const val EMPTY_INSTALLED_TEXT = "AppShare couldn’t find any apps it can open on this Mac."
     const val BUSY_TEXT = "The connection is busy. Try again."
+    const val RUNNING_SECTION = "Running Apps"
 
     enum class Phase { AVAILABLE, PENDING, READY, DENIED }
 
@@ -114,7 +123,7 @@ object WindowPicker {
          * labels are not documents.
          */
         fun rowTitle(): String = when {
-            kind == REOPEN_KIND -> app.ifEmpty { "Open App" }
+            kind == REOPEN_KIND || kind == INSTALLED_KIND -> app.ifEmpty { "Open App" }
             kind == APP_KIND && (title.isEmpty() || title == NO_WINDOW || title == HIDDEN_LABEL) ->
                 app.ifEmpty { "Open App" }
             title.isEmpty() -> UNTITLED
@@ -131,6 +140,9 @@ object WindowPicker {
         fun controlDetail(appName: String): String? {
             if (kind == REOPEN_KIND) {
                 return detail?.takeIf { it.isNotEmpty() } ?: REOPEN_DETAIL
+            }
+            if (kind == INSTALLED_KIND) {
+                return detail?.takeIf { it.isNotEmpty() } ?: INSTALLED_DETAIL
             }
             if (kind == APP_KIND) {
                 if (detail == HIDDEN_DETAIL || title == HIDDEN_LABEL) {
@@ -163,6 +175,12 @@ object WindowPicker {
         val note: String? = null,
         val supportsIcons: Boolean = false,
         val supportsReopenLast: Boolean = false,
+        /** Host advertised `allApps:1`. Running stays the default until a fresh request opts in. */
+        val supportsAllApps: Boolean = false,
+        /** True only for a pending or ready installed catalog. Missing catalog is Running. */
+        val installedCatalog: Boolean = false,
+        /** A catalog field that is not the installed lookup. The phone keeps the list it already has. */
+        val ignored: Boolean = false,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
@@ -178,19 +196,32 @@ object WindowPicker {
         }
         val supportsIcons = raw["icons"] == ICON_VERSION
         val supportsReopenLast = raw["reopenLast"] == REOPEN_LAST_VERSION
+        val supportsAllApps = raw["allApps"] == ALL_APPS_VERSION
+        val catalog = raw.str("catalog")
+        val installedCatalog = catalog == INSTALLED_CATALOG
+        val catalogLegal = catalog == null || (
+            installedCatalog && supportsAllApps && (phase == Phase.PENDING || phase == Phase.READY)
+            )
+        if (!catalogLegal) {
+            return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
+                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps, ignored = true)
+        }
         if (phase != Phase.READY) {
             val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
             return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast)
+                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+                installedCatalog = installedCatalog && phase == Phase.PENDING)
         }
-        return ready(raw, supportsIcons, supportsReopenLast) ?: Advertised(Phase.AVAILABLE, null, emptyList(),
-            supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast)
+        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog)
+            ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
+                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps)
     }
 
-    fun requestBody(icons: Boolean = false, reopenLast: Boolean = false): ByteArray {
+    fun requestBody(icons: Boolean = false, reopenLast: Boolean = false, allApps: Boolean = false): ByteArray {
         val body = linkedMapOf<String, Any?>("action" to "request")
         if (icons) body["icons"] = true
         if (reopenLast) body["reopenLast"] = true
+        if (allApps) body["allApps"] = true
         return Json.bytes(body)
     }
 
@@ -218,8 +249,14 @@ object WindowPicker {
             "request" -> when {
                 "icons" in m && m.bool("icons") == null -> null
                 "reopenLast" in m && m.bool("reopenLast") == null -> null
+                "allApps" in m && m.bool("allApps") == null -> null
                 "page" !in m && "offer" !in m -> "request"
+                "allApps" in m && "offer" !in m && "page" in m -> {
+                    val page = intField(m, "page") ?: return null
+                    if (page == 0) "request" else null
+                }
                 "page" in m && "offer" in m -> {
+                    if ("allApps" in m) return null
                     val page = intField(m, "page") ?: return null
                     val offer = m.str("offer") ?: return null
                     if (page < 0 || page >= MAX_PAGES || !ScopedField.validToken(offer)) null else "request"
@@ -227,7 +264,7 @@ object WindowPicker {
                 else -> null
             }
             "choose" -> {
-                if ("reopenLast" in m) return null
+                if ("reopenLast" in m || "allApps" in m) return null
                 val offer = m.str("offer") ?: return null
                 val id = m.str("id") ?: return null
                 if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
@@ -236,7 +273,13 @@ object WindowPicker {
         }
     }
 
-    private fun ready(raw: Map<String, Any?>, supportsIcons: Boolean, supportsReopenLast: Boolean): Advertised? {
+    private fun ready(
+        raw: Map<String, Any?>,
+        supportsIcons: Boolean,
+        supportsReopenLast: Boolean,
+        supportsAllApps: Boolean,
+        installedCatalog: Boolean,
+    ): Advertised? {
         val offer = raw.str("offer") ?: return null
         if (!ScopedField.validToken(offer)) return null
         val listed = raw.list("choices") ?: return null
@@ -257,8 +300,9 @@ object WindowPicker {
             val kind = marker(row.str("kind"), 64)
             if (kind == REOPEN_KIND) {
                 reopenCount += 1
-                if (!supportsReopenLast || page != 0 || reopenCount > 1) return null
+                if (installedCatalog || !supportsReopenLast || page != 0 || reopenCount > 1) return null
             }
+            if (kind == INSTALLED_KIND && (!installedCatalog || !supportsAllApps)) return null
             choices.add(Choice(
                 id, cleanApp, cleanTitle,
                 marker(row.str("appID"), 256),
@@ -271,7 +315,8 @@ object WindowPicker {
             ))
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
-            supportsReopenLast = supportsReopenLast)
+            supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+            installedCatalog = installedCatalog)
     }
 
     /** Refuse oversized or differently sized images before handing bytes to the bitmap decoder. */
@@ -298,6 +343,7 @@ object WindowPicker {
         for (choice in choices) {
             val key = when {
                 choice.kind == REOPEN_KIND -> "reopen:${choice.id}"
+                choice.kind == INSTALLED_KIND -> "installed:${choice.bundleID ?: choice.id}"
                 byProcess && !choice.appID.isNullOrEmpty() -> "id:${choice.appID}"
                 else -> "name:${choice.app}"
             }
@@ -416,7 +462,13 @@ class WindowChoice {
     private var activeWindow = false
     private var phaseAt = 0L
     private var deniedUntil = 0L
-    private var requestHoldUntil = 0L
+    private var runningFreshAt = Long.MIN_VALUE
+    private var installedFreshAt = Long.MIN_VALUE
+    /** Catalog of a fresh lookup that has not been answered. Null when no fresh lookup is in flight. */
+    private var pendingFresh: Boolean? = null
+    /** Page turned down by dismiss, lock, or revocation. A late copy of that page is not applied. */
+    private var droppedPage: Pair<String, Int>? = null
+    private var closedInput = false
     private var seenOffer: String? = null
     private var sent: Sent? = null
     private var latched = Arrival.IGNORED
@@ -428,6 +480,16 @@ class WindowChoice {
 
     val supportsReopenLast: Boolean
         get() = offered && advertised?.supportsReopenLast == true
+
+    val supportsAllApps: Boolean
+        get() = offered && advertised?.supportsAllApps == true
+
+    /** The catalog of the list on screen, or of the lookup this phone is waiting on. */
+    fun showsInstalled(now: Long): Boolean {
+        val phase = phase(now)
+        return (phase == WindowPicker.Phase.READY || phase == WindowPicker.Phase.PENDING) &&
+            advertised?.installedCatalog == true
+    }
 
     /** A choice was queued on this socket and the Mac has yet to act on it. */
     val opening: Boolean
@@ -525,6 +587,7 @@ class WindowChoice {
         activeWindow = eligible && list.active is Source.Window
         if (!eligible) {
             val close = advertised != null || locked
+            clearOutstandingInput()
             advertised = null
             seenOffer = null
             return close
@@ -539,21 +602,46 @@ class WindowChoice {
         return applyIncoming(list.windowPicker, now)
     }
 
-    fun request(now: Long): ByteArray? {
+    /**
+     * A fresh list. [installed] is sent only to a host that advertised `allApps:1`, and only as
+     * `allApps:true` with no offer. Running omits that flag and may opt into the closed last-shared row.
+     * The other catalog's in-flight lookup, and a page turn, block this until they settle. Each catalog
+     * waits [WindowPicker.CATALOG_SPACING_MS] after its own fresh request.
+     */
+    fun request(now: Long, installed: Boolean = false): ByteArray? {
+        if (installed && advertised?.supportsAllApps != true) return null
         val current = phase(now) ?: return null
+        if (current == WindowPicker.Phase.PENDING && pendingFresh != null && pendingFresh != installed) return null
+        val switching = (current == WindowPicker.Phase.READY || current == WindowPicker.Phase.PENDING) &&
+            (advertised?.installedCatalog == true) != installed
+        if (requestedPage != null) {
+            if (!switching) return null
+            abandonPage()
+        }
         val reload = current == WindowPicker.Phase.AVAILABLE ||
-            (current == WindowPicker.Phase.READY && choices(now).isEmpty())
-        if (!reload || now < requestHoldUntil) return null
+            (current == WindowPicker.Phase.READY && (choices(now).isEmpty() || switching))
+        if (!reload || current == WindowPicker.Phase.PENDING) return null
+        val last = if (installed) installedFreshAt else runningFreshAt
+        if (last != Long.MIN_VALUE && now - last < WindowPicker.CATALOG_SPACING_MS) return null
         localNote = null
-        requestHoldUntil = now + WindowPicker.REQUEST_SPACING_MS
+        closedInput = false
+        if (installed) installedFreshAt = now else runningFreshAt = now
         val supportsIcons = advertised?.supportsIcons == true
         val supportsReopenLast = advertised?.supportsReopenLast == true
+        val supportsAllApps = advertised?.supportsAllApps == true
+        pendingFresh = installed
+        droppedPage = null
         advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
-            supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast)
+            supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast,
+            supportsAllApps = supportsAllApps, installedCatalog = installed)
         seenOffer = null
         phaseAt = now
         requestedPage = null
-        return WindowPicker.requestBody(icons = supportsIcons, reopenLast = supportsReopenLast)
+        return WindowPicker.requestBody(
+            icons = supportsIcons,
+            reopenLast = supportsReopenLast && !installed,
+            allApps = installed,
+        )
     }
 
     /**
@@ -567,14 +655,18 @@ class WindowChoice {
         val count = advertised?.pageCount ?: return null
         val showing = advertised?.page ?: return null
         if (page < 0 || page >= count || page == showing) return null
-        if (requestedPage != null) return null
+        if (requestedPage != null || pendingFresh != null) return null
         val body = WindowPicker.requestPageBody(page, current) ?: return null
         requestedPage = page
+        droppedPage = null
         return body
     }
 
-    /** The page request never left the phone. The list on screen stays. */
+    /** The page request never left the phone, or the user left that page. The list on screen stays. */
     fun abandonPage() {
+        val page = requestedPage
+        val offer = advertised?.offer
+        if (page != null && offer != null) droppedPage = offer to page
         requestedPage = null
     }
 
@@ -587,22 +679,35 @@ class WindowChoice {
         val body = WindowPicker.chooseBody(offer, id) ?: return null
         localNote = null
         sent = Sent(Pin(mac, launchID), offer, id, waiting = !activeWindow, at = now)
-        advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
-            supportsIcons = advertised?.supportsIcons == true,
-            supportsReopenLast = advertised?.supportsReopenLast == true)
+        advertised = capabilities(WindowPicker.Phase.AVAILABLE)
         seenOffer = null
         requestedPage = null
+        pendingFresh = null
         succeeded = false
         return body
     }
 
-    /** The local pending request never left the phone. The spacing hold stays. */
+    /** The local pending request never left the phone. The catalog spacing hold stays. */
     fun abandonRequest() {
         if (sent != null || advertised?.phase != WindowPicker.Phase.PENDING) return
-        advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
-            supportsIcons = advertised?.supportsIcons == true,
-            supportsReopenLast = advertised?.supportsReopenLast == true)
+        pendingFresh = null
+        advertised = capabilities(WindowPicker.Phase.AVAILABLE)
         phaseAt = 0L
+    }
+
+    /**
+     * Dismiss, revoke, or lock. Drops a page or lookup this phone was waiting on so a late list
+     * cannot land as a choice. A choose already queued on the socket stays until the Mac answers it.
+     */
+    fun clearOutstandingInput() {
+        abandonPage()
+        pendingFresh = null
+        closedInput = true
+        if (sent != null || handoffPin != null) return
+        if (advertised?.phase == WindowPicker.Phase.PENDING || advertised?.phase == WindowPicker.Phase.READY) {
+            advertised = capabilities(WindowPicker.Phase.AVAILABLE)
+            seenOffer = null
+        }
     }
 
     /** The choose never left the phone. The offer stays consumed until the next list. Nothing is sent again. */
@@ -732,10 +837,22 @@ class WindowChoice {
         succeeded = false
         localNote = null
         deniedUntil = 0L
-        requestHoldUntil = 0L
+        runningFreshAt = Long.MIN_VALUE
+        installedFreshAt = Long.MIN_VALUE
+        pendingFresh = null
+        droppedPage = null
+        closedInput = false
         requestedPage = null
         latched = Arrival.IGNORED
     }
+
+    private fun capabilities(phase: WindowPicker.Phase, installed: Boolean = false) = WindowPicker.Advertised(
+        phase, null, emptyList(),
+        supportsIcons = advertised?.supportsIcons == true,
+        supportsReopenLast = advertised?.supportsReopenLast == true,
+        supportsAllApps = advertised?.supportsAllApps == true,
+        installedCatalog = installed && advertised?.supportsAllApps == true,
+    )
 
     /** A missing launch id matches. Two different ids do not. */
     private fun sameStream(list: WindowList, pin: Pin, id: String?): Boolean {
@@ -770,6 +887,47 @@ class WindowChoice {
     }
 
     private fun applyIncoming(incoming: WindowPicker.Advertised?, now: Long): Boolean {
+        if (incoming?.ignored == true) {
+            if (advertised == null) {
+                advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
+                    supportsIcons = incoming.supportsIcons, supportsReopenLast = incoming.supportsReopenLast,
+                    supportsAllApps = incoming.supportsAllApps)
+            } else {
+                advertised = advertised?.copy(
+                    supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
+                    supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
+                    supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
+                )
+            }
+            return false
+        }
+        if (incoming != null && (incoming.phase == WindowPicker.Phase.PENDING || incoming.phase == WindowPicker.Phase.READY)) {
+            val lookup = pendingFresh
+            if (lookup != null && incoming.installedCatalog != lookup) return false
+            if (closedInput && sent == null) {
+                val previousPhase = advertised?.phase
+                val close = previousPhase == WindowPicker.Phase.PENDING || previousPhase == WindowPicker.Phase.READY
+                advertised = WindowPicker.Advertised(
+                    WindowPicker.Phase.AVAILABLE, null, emptyList(),
+                    supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
+                    supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
+                    supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
+                )
+                seenOffer = null
+                pendingFresh = null
+                requestedPage = null
+                return close
+            }
+        }
+        if (incoming?.phase == WindowPicker.Phase.READY) {
+            val dropped = droppedPage
+            if (dropped != null && incoming.offer == dropped.first && incoming.page == dropped.second &&
+                pendingFresh == null) return false
+            val waiting = requestedPage
+            // A new offer replaces the list. Only a late page of the offer still on screen is stale.
+            if (waiting != null && pendingFresh == null && incoming.offer == advertised?.offer &&
+                incoming.page != waiting) return false
+        }
         if (incoming?.phase == WindowPicker.Phase.DENIED && incoming.note != null && localNote != null) {
             localNote = null
             latched = Arrival.EXPIRED
@@ -795,6 +953,16 @@ class WindowChoice {
         advertised = incoming
         seenOffer = nextOffer
         requestedPage = null
+        if (incoming?.phase != WindowPicker.Phase.PENDING || pendingFresh == null ||
+            incoming.installedCatalog != pendingFresh) {
+            if (pendingFresh != null && incoming?.installedCatalog == pendingFresh &&
+                incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
+            else if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
+        }
+        if (incoming?.phase == WindowPicker.Phase.READY && incoming.offer != droppedPage?.first) droppedPage = null
+        if (incoming?.phase == WindowPicker.Phase.READY || incoming?.phase == WindowPicker.Phase.DENIED) {
+            closedInput = false
+        }
         return close
     }
 

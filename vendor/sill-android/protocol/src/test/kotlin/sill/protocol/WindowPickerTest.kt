@@ -587,6 +587,144 @@ class WindowPickerTest {
         assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf("action" to "choose", "offer" to offer, "id" to first, "reopenLast" to true))))
     }
 
+    @Test fun installedCatalogOptsInPerFreshRequestAndDropsStaleOrUnnegotiatedRows() {
+        val available = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"available","icons":1,"reopenLast":1,"allApps":1}""".toByteArray(),
+        )))
+        assertTrue(available.supportsAllApps)
+        assertFalse(available.installedCatalog)
+        assertFalse(available.ignored)
+
+        val plain = WindowChoice()
+        plain.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        assertNull(plain.request(0, installed = true))
+
+        val spaced = WindowChoice()
+        spaced.observe(list(available, active = Source.None), 0, true, mac)
+        assertNotNull(spaced.request(0))
+        val emptyRunning = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","offer":"$offer","page":0,"pageCount":1,"icons":1,"reopenLast":1,"allApps":1,"choices":[]}""".toByteArray(),
+        )))
+        spaced.observe(list(emptyRunning, active = Source.None), 50, true, mac)
+        assertNull(spaced.request(500))
+        val otherCatalog = assertNotNull(spaced.request(500, installed = true))
+        val otherJson = assertNotNull(Json.parseObject(otherCatalog))
+        assertEquals(true, otherJson.bool("allApps"))
+        assertFalse(otherJson.containsKey("reopenLast"))
+        assertFalse(otherJson.containsKey("offer"))
+        assertFalse(otherJson.containsKey("page"))
+
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf(
+            "action" to "request", "allApps" to true, "offer" to offer,
+        ))))
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf(
+            "action" to "request", "allApps" to true, "page" to 1,
+        ))))
+        assertEquals("request", WindowPicker.readCommand(Json.bytes(linkedMapOf(
+            "action" to "request", "allApps" to true, "page" to 0,
+        ))))
+        assertNull(WindowPicker.readCommand(Json.bytes(linkedMapOf(
+            "action" to "choose", "offer" to offer, "id" to first, "allApps" to true,
+        ))))
+
+        val bareInstalled = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","offer":"$offer","choices":[{"id":"$first","app":"Notes","title":"","kind":"installed"}]}""".toByteArray(),
+        )))
+        assertEquals(WindowPicker.Phase.AVAILABLE, bareInstalled.phase)
+        assertTrue(bareInstalled.choices.isEmpty())
+        val reopenOnInstalled = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","catalog":"installed","allApps":1,"offer":"$offer","choices":[{"id":"$first","app":"Notes","title":"","kind":"reopen"}]}""".toByteArray(),
+        )))
+        assertEquals(WindowPicker.Phase.AVAILABLE, reopenOnInstalled.phase)
+        val illegal = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","catalog":"other","allApps":1,"offer":"$offer","choices":[]}""".toByteArray(),
+        )))
+        assertTrue(illegal.ignored)
+        assertEquals(WindowPicker.Phase.AVAILABLE, illegal.phase)
+        assertTrue(illegal.supportsAllApps)
+
+        val choice = WindowChoice()
+        choice.observe(list(available, active = Source.None), 0, true, mac)
+        val running = assertNotNull(choice.request(0))
+        val runningJson = assertNotNull(Json.parseObject(running))
+        assertEquals("request", WindowPicker.readCommand(running))
+        assertFalse(runningJson.containsKey("allApps"))
+        assertEquals(true, runningJson.bool("icons"))
+        assertEquals(true, runningJson.bool("reopenLast"))
+        assertNull(choice.request(0, installed = true))
+
+        val runningReady = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","offer":"$offer","page":0,"pageCount":2,"icons":1,"reopenLast":1,"allApps":1,"choices":[{"id":"$first","app":"Notes","title":"Draft","kind":"window","appID":"$third","bundleID":"com.apple.Notes"}]}""".toByteArray(),
+        )))
+        assertFalse(choice.observe(list(runningReady, active = Source.None), 50, true, mac))
+        assertEquals(WindowPicker.Phase.READY, choice.phase(50))
+        assertFalse(choice.showsInstalled(50))
+        val turned = assertNotNull(choice.requestPage(1, offer, 60))
+        assertFalse(assertNotNull(Json.parseObject(turned)).containsKey("allApps"))
+        assertEquals(1, choice.requestedPage)
+        assertFalse(choice.observe(list(runningReady, active = Source.None), 70, true, mac))
+        assertEquals(1, choice.requestedPage)
+        assertEquals(offer, choice.offer(70))
+        assertTrue(choice.observe(list(runningReady.copy(offer = second), active = Source.None), 80, true, mac))
+        assertNull(choice.requestedPage)
+        assertEquals(second, choice.offer(80))
+
+        assertFalse(choice.observe(list(runningReady.copy(offer = second), active = Source.None), 100, true, mac))
+        val installedBody = assertNotNull(choice.request(100, installed = true))
+        val installedJson = assertNotNull(Json.parseObject(installedBody))
+        assertEquals(true, installedJson.bool("allApps"))
+        assertEquals(true, installedJson.bool("icons"))
+        assertFalse(installedJson.containsKey("reopenLast"))
+        assertFalse(installedJson.containsKey("offer"))
+        assertFalse(installedJson.containsKey("page"))
+        assertFalse(choice.observe(list(runningReady, active = Source.None), 150, true, mac))
+        assertEquals(WindowPicker.Phase.PENDING, choice.phase(150))
+        assertTrue(choice.choices(150).isEmpty())
+        assertTrue(choice.showsInstalled(150))
+
+        val installedReady = assertNotNull(WindowPicker.parse(Json.parseObject(
+            """{"version":1,"state":"ready","catalog":"installed","offer":"$offer","page":0,"pageCount":1,"icons":1,"allApps":1,"choices":[{"id":"$first","app":"Notes","title":"","kind":"installed","bundleID":"com.apple.Notes","detail":"Open & share"}]}""".toByteArray(),
+        )))
+        assertTrue(installedReady.installedCatalog)
+        val installedGroups = WindowPicker.groups(installedReady.choices)
+        assertEquals(WindowPicker.INSTALLED_DETAIL, WindowPicker.rowDetail(installedGroups.single()))
+        assertNull(RecentSharedApp.suggested(installedGroups, null, page = 0, supportsReopenLast = true))
+        assertNull(RecentSharedApp.suggested(installedGroups, null, page = 0, supportsReopenLast = false))
+        val split = WindowPicker.groups(listOf(
+            WindowPicker.Choice(first, "Notes", "Draft", appID = third, kind = WindowPicker.WINDOW_KIND, bundleID = "com.apple.Notes"),
+            WindowPicker.Choice(second, "Notes", "", kind = WindowPicker.INSTALLED_KIND, bundleID = "com.apple.Notes"),
+        ))
+        assertEquals(2, split.size)
+        choice.observe(list(installedReady, active = Source.None), 200, true, mac)
+        assertTrue(choice.showsInstalled(200))
+        assertEquals(first, choice.choices(200).single().id)
+        assertFalse(choice.observe(list(illegal, active = Source.None), 250, true, mac))
+        assertEquals(WindowPicker.Phase.READY, choice.phase(250))
+        assertEquals(first, choice.choices(250).single().id)
+
+        choice.clearOutstandingInput()
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(300))
+        assertTrue(choice.supportsAllApps)
+        assertTrue(choice.choices(300).isEmpty())
+        assertFalse(choice.observe(list(installedReady, active = Source.None), 400, true, mac))
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(400))
+        assertTrue(choice.choices(400).isEmpty())
+        assertTrue(choice.supportsAllApps)
+        assertNotNull(choice.request(1_500, installed = true))
+
+        val locked = WindowChoice()
+        locked.observe(list(available, active = Source.None), 0, true, mac)
+        assertNotNull(locked.request(0, installed = true))
+        locked.observe(list(installedReady, active = Source.None), 50, true, mac)
+        assertTrue(locked.observe(list(installedReady, active = Source.None, locked = true), 100, true, mac))
+        assertFalse(locked.offered)
+        assertFalse(locked.observe(list(installedReady, active = Source.None), 200, true, mac))
+        assertEquals(WindowPicker.Phase.AVAILABLE, locked.phase(200))
+        assertTrue(locked.supportsAllApps)
+        assertTrue(locked.choices(200).isEmpty())
+        assertNotNull(locked.request(1_300, installed = true))
+    }
+
     private fun jsonReady(
         app: String,
         title: String,

@@ -215,6 +215,8 @@ class StreamView(
     private val waitLabel = TextView(context)
     private val signInNotice = TextView(context)
     private val chooseWindowButton = Button(context)
+    private val inlinePicker = FrameLayout(context)
+    private var inlineChooser = false
     private val unlockButton = Button(context)
     private val unlockDisclosure = TextView(context)
     private val signInSlot = FrameLayout(context)
@@ -298,6 +300,38 @@ class StreamView(
             field = value
             refreshChooseWindow()
         }
+    /** The inline Running / All Apps list fills this while a capable Mac is waiting. */
+    internal val inlinePickerHost: FrameLayout get() = inlinePicker
+    internal val inlinePickerVisible: Boolean get() = inlineChooser
+
+    /**
+     * Shows the app list in the waiting picture, under the existing session header.
+     * Hides Choose App until the host is not offering the inline list.
+     */
+    fun setInlinePicker(on: Boolean) {
+        val changed = inlineChooser != on
+        inlineChooser = on
+        if (changed && !on) inlinePicker.removeAllViews()
+        applyInlineFrame()
+        refreshWaitCopy()
+        refreshChooseWindow()
+    }
+
+    /** Lock, opening, and switching keep the wait copy and take the list off screen. */
+    private fun inlineListShowing() =
+        inlineChooser && !switching && !opening && hostList?.locked != true
+
+    private fun applyInlineFrame() {
+        val show = inlineListShowing()
+        val next = if (show) VISIBLE else GONE
+        val changed = inlinePicker.visibility != next
+        inlinePicker.visibility = next
+        val horizontal = dp(if (show) DesignTokens.Layout.GUTTER_DP else DesignTokens.Layout.WINDOW_PADDING_DP)
+        val vertical = dp(if (show) DesignTokens.Space.SM_DP else DesignTokens.Layout.WINDOW_PADDING_DP)
+        waitBox.setPadding(horizontal, vertical, horizontal, vertical)
+        waitBox.gravity = if (show) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        if (changed && isAttachedToWindow) updateAppBar()
+    }
     private var unlockOffered = false
     private var interactiveSignInOffered = false
     private var signInHandoffOffered = false
@@ -383,6 +417,11 @@ class StreamView(
         chooseWindowButton.visibility = GONE
         waitBox.addView(chooseWindowButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(16)
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        inlinePicker.visibility = GONE
+        waitBox.addView(inlinePicker, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(DesignTokens.Space.SM_DP)
         })
         signInNotice.setTextColor(DesignTokens.Neutral.TEXT)
         signInNotice.textSize = 16f
@@ -1494,6 +1533,7 @@ class StreamView(
         if (covered || !scoped) dismissScopedKeyboard()
         surface.visibility = if (scoped && hostList?.locked == true) INVISIBLE else VISIBLE
         waitBox.visibility = if (waiting) VISIBLE else GONE
+        applyInlineFrame()
         refreshWaitCopy()
         refreshChooseWindow()
         refreshUnlock()
@@ -1539,6 +1579,8 @@ class StreamView(
             !pickerNotice.isNullOrBlank() -> pickerNotice
             else -> HostScope.WAITING
         }
+        val hideForList = inlineListShowing() && pickerNotice.isNullOrBlank()
+        waitLabel.visibility = if (hideForList) GONE else VISIBLE
         waitLabel.text = text
         waitLabel.contentDescription = text
     }
@@ -1550,7 +1592,7 @@ class StreamView(
 
     private fun refreshChooseWindow() {
         val slot = chooseWindowSlot()
-        val show = waiting && !switching && !opening && slot != null
+        val show = waiting && !switching && !opening && slot != null && !inlineChooser
         chooseWindowButton.visibility = if (show) VISIBLE else GONE
         if (slot != null) {
             chooseWindowButton.text = slot.label
@@ -1655,8 +1697,9 @@ class StreamView(
         }
         val detail = SafeText.label(if (fromDesktop) list.macName else window?.title.orEmpty(), 96)
         if (appTitle.text.toString() != target) appTitle.text = target
-        if (windowTitle.text.toString() != detail) windowTitle.text = detail
-        windowTitle.visibility = if (detail.isNotEmpty() && detail != target) VISIBLE else GONE
+        val subtitle = if (inlineListShowing()) "Connected" else detail
+        if (windowTitle.text.toString() != subtitle) windowTitle.text = subtitle
+        windowTitle.visibility = if (inlineListShowing() || (detail.isNotEmpty() && detail != target)) VISIBLE else GONE
         if (iconBundle != window?.bundleID) {
             iconBundle = window?.bundleID
             refreshAppIcon(iconBundle)
@@ -1687,7 +1730,7 @@ class StreamView(
         for (slot in slots) {
             when (slot.id) {
                 "identity" -> titleGroup.contentDescription = slot.label.replace("{app}", target)
-                    .replace("{*}", if (windowTitle.visibility == VISIBLE) ", $detail" else "")
+                    .replace("{*}", if (windowTitle.visibility == VISIBLE) ", ${windowTitle.text}" else "")
                 "macMenus" -> menusButton.contentDescription = slot.label.replace("{app}", target)
                 "compose" -> {
                     val composerLabel = when (PhoneText.route(hostList)) {
@@ -1798,7 +1841,7 @@ class StreamView(
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")
-            if (windowPickerOffered && !switching) add("windowPicker")
+            if (windowPickerOffered && !switching && !inlineListShowing()) add("windowPicker")
         }
         val list = hostList
         val windows = WindowPicker.scopedWindows(list)
@@ -1832,7 +1875,7 @@ class StreamView(
     }
 
     fun chooseAppFromSettings() {
-        if (!windowPickerOffered || switching) return
+        if (!windowPickerOffered || switching || inlineListShowing()) return
         settingsDialog?.dismiss()
         onChooseWindow()
     }
