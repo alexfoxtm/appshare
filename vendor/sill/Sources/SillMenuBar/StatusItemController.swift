@@ -9,7 +9,7 @@ struct MenuEntry: Equatable {
     enum Kind: Equatable { case card, item, separator }
     enum Action: Equatable {
         case none
-        case allowScreenRecording, allowAccessibility, openPrivacy
+        case allowScreenRecording, allowAccessibility, openPrivacy, checkCaptureAccess
         /// These two are absolute, like the radio items: each sets what the item offered when the
         /// menu was built (on when it showed unchecked). A device can change the setting while the
         /// menu is open, which does not rebuild it, and a toggle would then do the opposite of what
@@ -182,7 +182,7 @@ enum MenuBuilder {
     /// -SillPrintMenuAfter): its presentation, settings, login item, permissions and any update the
     /// check found.
     @MainActor
-    static func entries(for model: AppModel) -> [MenuEntry] {
+    static func entries(for model: AppModel, chooserOpen: Bool = false) -> [MenuEntry] {
         let login = LoginState(available: model.loginItem.available, on: model.loginItem.isOn,
                                needsApproval: model.loginItem.needsApproval, error: model.loginItem.error)
         let permissions = PermissionState(screenRecording: model.permissions.screenRecording,
@@ -203,27 +203,39 @@ enum MenuBuilder {
                     default: false
                     }
                 }
-                // A device's request, ready list, pick in flight or handoff (or a grant starting) has nothing
-                // streaming yet, but Stop still ends it.
-                let choosing = !sharing && coordinator.windowChoiceInProgress
-                let title: String
-                if sharing { title = "Stop Sharing" }
-                else if coordinator.screenSignInHandoffHeld { title = "End Screen Sharing" }
-                else { title = choosing ? "Cancel Window Choice" : "Share Window…" }
-                menu.insert(MenuEntry(kind: .item, title: title,
-                                      subtitle: coordinator.scopedWindowNote,
-                                      action: sharing || choosing || coordinator.screenSignInHandoffHeld ? .stopWindowShare : .shareOneWindow), at: 1)
+                // Use the same live session and capture state as the SwiftUI panel.
+                let primary: [MenuEntry]
+                if AppModel.isAppShare {
+                    let session = LiveAppShareStatusPanel.session(for: model, chooserOpen: chooserOpen)
+                    primary = compactShareActions(access: session.access,
+                                                  readiness: LiveAppShareStatusPanel.readiness(for: model))
+                    if primary.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
+                        menu.removeAll { $0.action == .allowScreenRecording }
+                    }
+                } else {
+                    let choosing = !sharing && coordinator.windowChoiceInProgress
+                    let title: String
+                    if sharing { title = "Stop Sharing" }
+                    else if coordinator.screenSignInHandoffHeld { title = "End Screen Sharing" }
+                    else { title = choosing ? "Cancel Window Choice" : "Share One Window…" }
+                    primary = [MenuEntry(kind: .item, title: title, subtitle: coordinator.scopedWindowNote,
+                                         action: sharing || choosing || coordinator.screenSignInHandoffHeld
+                                             ? .stopWindowShare : .shareOneWindow)]
+                }
+                menu.insert(contentsOf: primary, at: 1)
+                let next = 1 + primary.count
                 if coordinator.fileTransferStatus.isActive {
-                    menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: 2)
+                    menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: next)
                 } else if !coordinator.fileTransferRecipients.isEmpty {
-                    menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: 2)
+                    menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: next)
                 }
                 if coordinator.status.snapshot.activeTerminalCount > 0 {
-                    menu.insert(MenuEntry(kind: .item, title: "End Terminal Sessions", action: .stopMacTerminals), at: 2)
+                    menu.insert(MenuEntry(kind: .item, title: "End Terminal Sessions", action: .stopMacTerminals), at: next)
                 }
             } else {
                 menu.insert(MenuEntry(kind: .item, title: "Full Desktop Access Enabled",
-                                      subtitle: "Connected devices can view and control this Mac", enabled: false), at: 1)
+                                      subtitle: "Connected devices can view and control this Mac",
+                                      enabled: false, attention: AppModel.isAppShare), at: 1)
             }
         }
         if AppModel.isAppShare {
@@ -239,6 +251,26 @@ enum MenuBuilder {
         return AppModel.isAppShare ? compactEntries(menu, canPair: model.presentation.canPair) : menu
     }
 
+    static func compactShareActions(access: AppShareStatusPanel.Access, readiness: AppShareStatusPanel.Readiness) -> [MenuEntry] {
+        if access.checksCapture {
+            switch readiness {
+            case .denied:
+                return [MenuEntry(kind: .item, title: "Open Permissions…", action: .showSettingsTab(.permissions))]
+            case .unchecked, .unverified:
+                return [MenuEntry(kind: .item, title: "Check Access", action: .checkCaptureAccess)]
+            case .noWindows:
+                return [MenuEntry(kind: .item, title: "Refresh Windows", action: .checkCaptureAccess)]
+            case .checking:
+                return []
+            case .viewOnly, .ready:
+                break
+            }
+        }
+        // Pair Device remains reachable from the context menu’s regular device action.
+        guard let action = access.action, action != .showPairing else { return [] }
+        return [MenuEntry(kind: .item, title: access.buttonTitle, action: action)]
+    }
+
     /// AppShare's context menu follows the same tasks as its panel. Detailed preferences live in
     /// Settings so a right click does not expose a second, competing hierarchy.
     static func compactEntries(_ entries: [MenuEntry], canPair: Bool) -> [MenuEntry] {
@@ -252,7 +284,7 @@ enum MenuBuilder {
             if entry.attention { return true }
             switch entry.action {
             case .shareOneWindow, .stopWindowShare, .sendFile, .cancelFileTransfer, .stopMacTerminals,
-                 .showPairing, .showPairingRequest:
+                 .showPairing, .showPairingRequest, .checkCaptureAccess, .showSettingsTab(.permissions):
                 return true
             default:
                 return false
@@ -268,7 +300,9 @@ enum MenuBuilder {
             menu.append(network)
         }
         menu.append(MenuEntry(kind: .item, title: "Streaming Settings…", action: .showSettingsTab(.streaming)))
-        menu.append(MenuEntry(kind: .item, title: "Permissions…", action: .showSettingsTab(.permissions)))
+        if !menu.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
+            menu.append(MenuEntry(kind: .item, title: "Permissions…", action: .showSettingsTab(.permissions)))
+        }
         menu.append(MenuEntry(kind: .item, title: "Settings…", key: ",", action: .showSettings))
         menu.append(MenuEntry(kind: .item, title: "Show Log…", action: .showLog))
         menu.append(.separator)
@@ -469,7 +503,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func rebuild() {
         menu.removeAllItems()
-        for entry in MenuBuilder.entries(for: model) where !AppModel.isAppShare || entry.kind != .card {
+        let entries = MenuBuilder.entries(for: model, chooserOpen: shareWindow?.isShowing == true)
+        for entry in entries where !AppModel.isAppShare || entry.kind != .card {
             menu.addItem(makeItem(entry))
         }
     }
@@ -514,6 +549,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .allowScreenRecording: model.permissions.requestScreenRecording()
         case .allowAccessibility: model.permissions.requestAccessibility()
         case .openPrivacy: model.permissions.openPrivacyPane()
+        case .checkCaptureAccess:
+            model.permissions.checkCaptureAccess()
+            showPanelIfClosed()
         case .setVirtualDisplay(let on): model.settings.config.virtualDisplay = on
         case .setDirectWireless(let on): model.settings.config.directWireless = on
         case .setSendAudio(let on): model.settings.config.sendAudio = on

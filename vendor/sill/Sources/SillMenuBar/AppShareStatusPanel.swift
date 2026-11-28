@@ -16,6 +16,8 @@ struct AppShareStatusPanel: View {
         case finishing
         case desktop
 
+        var checksCapture: Bool { self == .pair || self == .waiting || self == .ready }
+
         var action: MenuEntry.Action? {
             switch self {
             case .pair: .showPairing
@@ -135,10 +137,7 @@ struct AppShareStatusPanel: View {
     var dismissFileTransfer: () -> Void = {}
 
     private var idleReadiness: Readiness? {
-        switch session.access {
-        case .pair, .waiting, .ready: readiness
-        case .unavailable, .choosing, .signedInRemotely, .sharing, .finishing, .desktop: nil
-        }
+        session.access.checksCapture ? readiness : nil
     }
 
     private var noticesOutsideReadiness: [StatusPresentation.Attention] {
@@ -180,6 +179,8 @@ struct AppShareStatusPanel: View {
                                 .font(.caption)
                                 .lineLimit(1)
                         }
+                        .frame(minWidth: AppShareDesign.MinTarget.mac, minHeight: AppShareDesign.MinTarget.mac)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(AppShareAppearance.secondary)
@@ -188,11 +189,15 @@ struct AppShareStatusPanel: View {
                     .accessibilityIdentifier("appshare-menu-network")
                 }
                 Spacer(minLength: 0)
-                Button("Settings…") { perform(.showSettings) }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .keyboardShortcut(",", modifiers: .command)
-                    .accessibilityIdentifier("appshare-menu-settings")
+                Button { perform(.showSettings) } label: {
+                    Text("Settings…")
+                        .font(.caption)
+                        .frame(minWidth: AppShareDesign.MinTarget.mac, minHeight: AppShareDesign.MinTarget.mac)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(",", modifiers: .command)
+                .accessibilityIdentifier("appshare-menu-settings")
                 iconButton("ellipsis", label: "More Actions", action: showTools)
                     .accessibilityIdentifier("appshare-menu-more")
             }
@@ -527,7 +532,8 @@ struct LiveAppShareStatusPanel: View {
             let recipients = (model.coordinator?.fileTransferRecipients ?? []).map { recipient in
                 StatusText.shortName(recipient.label.components(separatedBy: " · ").first ?? recipient.label)
             }
-            AppShareStatusPanel(session: session, readiness: readiness, attention: model.presentation.attention,
+            AppShareStatusPanel(session: Self.session(for: model, chooserOpen: chooserIsShowing()),
+                                readiness: Self.readiness(for: model), attention: model.presentation.attention,
                                 canPair: model.presentation.canPair, networkState: networkState,
                                 fileTransferRecipients: recipients,
                                 fileTransfer: model.coordinator?.fileTransferStatus ?? .init(),
@@ -538,7 +544,7 @@ struct LiveAppShareStatusPanel: View {
         }
     }
 
-    private var readiness: AppShareStatusPanel.Readiness {
+    @MainActor static func readiness(for model: AppModel) -> AppShareStatusPanel.Readiness {
         // The observable permission model keeps checking visible through the whole explicit
         // request. Sample the coordinator directly otherwise so a verdict aging out also renders.
         let capture = model.permissions.captureReadiness == .checking
@@ -555,7 +561,7 @@ struct LiveAppShareStatusPanel: View {
         }
     }
 
-    private var session: AppShareStatusPanel.Session {
+    @MainActor static func session(for model: AppModel, chooserOpen: Bool) -> AppShareStatusPanel.Session {
         let status = model.presentation
         guard let coordinator = model.coordinator else {
             return .init(access: .unavailable, title: status.header, detail: status.subtitle)
@@ -574,7 +580,7 @@ struct LiveAppShareStatusPanel: View {
                          detail: "Apple Screen Sharing is connected while your device chooses an app.",
                          symbol: "display")
         }
-        if chooserIsShowing() || coordinator.windowChoiceInProgress {
+        if chooserOpen || coordinator.windowChoiceInProgress {
             return .init(access: .choosing, title: "Choosing an App", detail: "The viewer is selecting what to share.",
                          notice: coordinator.scopedWindowNote, symbol: "macwindow")
         }
@@ -596,7 +602,7 @@ struct LiveAppShareStatusPanel: View {
                      notice: coordinator.scopedWindowNote)
     }
 
-    private func viewerName(for id: ObjectIdentifier, coordinator: StreamCoordinator) -> String {
+    private static func viewerName(for id: ObjectIdentifier, coordinator: StreamCoordinator) -> String {
         coordinator.status.snapshot.devices.first(where: { $0.id == id })?.name.map(StatusText.shortName) ?? "Viewer"
     }
 }

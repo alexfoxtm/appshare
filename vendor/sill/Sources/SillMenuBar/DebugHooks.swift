@@ -699,6 +699,15 @@ enum DebugHooks {
         precondition(waiting.contains { $0.action == .allowScreenRecording && $0.attention }
                      && waiting.contains { $0.action == .cancelFileTransfer && !$0.enabled }
                      && waiting.contains { $0.action == .showPairing && !$0.enabled })
+        let denied = MenuBuilder.compactShareActions(access: .ready, readiness: .denied)
+        let choosing = MenuBuilder.compactShareActions(access: .choosing, readiness: .denied)
+        let idle = MenuBuilder.compactShareActions(access: .waiting, readiness: .ready)
+        let fullDesktop = MenuBuilder.compactEntries([
+            MenuEntry(kind: .item, title: "Full Desktop Access Enabled", enabled: false, attention: true),
+        ], canPair: true)
+        precondition(denied.map(\.action) == [.showSettingsTab(.permissions)] && idle.isEmpty)
+        precondition(choosing.map(\.action) == [.stopWindowShare])
+        precondition(fullDesktop.contains { $0.title == "Full Desktop Access Enabled" && !$0.enabled })
         print("Compact menu fixture: task actions, preference destinations and unavailable states passed")
         let permissions = [
             StatusPresentation.Attention(title: "Allow Screen Recording…", subtitle: "Needed to show your windows on your devices.",

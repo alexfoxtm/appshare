@@ -390,7 +390,7 @@ private struct SettingsPaneContent: View {
                             .frame(minHeight: AppShareDesign.MinTarget.mac, alignment: .leading)
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.leftArrow, modifiers: .command)
+                    .keyboardShortcut("[", modifiers: .command)
                     .accessibilityIdentifier("settings-all-sections")
                     Text(tab.title)
                         .font(.system(size: 22, weight: .semibold))
