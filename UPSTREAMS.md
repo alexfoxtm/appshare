@@ -8,6 +8,8 @@ AppShare is developed and shipped under its own product identities. The referenc
 | Android viewer | 20ab07abd0688813456fc7d81286a29957f43bd5 | [aminehmida/sill-android](https://github.com/aminehmida/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
 | Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
+| Apple terminal renderer | 5c83a9d214e7354697624c11deb4e488bdcfabad | [SwiftTerm v1.10.1](https://github.com/migueldeicaza/SwiftTerm/tree/v1.10.1) | [MIT](vendor/sill/iOSClient/SwiftTerm-LICENSE.txt) |
+| Android terminal engine and renderer | e634d8f981f48b6b89202cf0e04533f0889e03b3 | [Termux v0.119.0-beta.3](https://github.com/termux/termux-app/tree/v0.119.0-beta.3) | [Apache-2.0 and retained notices](vendor/sill-android/app/src/main/assets/ThirdPartyNotices) |
 
 The Apple viewer and Android viewer use AppShare's existing scoped focus protocol (kind 207).
 

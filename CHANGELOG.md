@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Galaxy and iPad:** Terminal opens an interactive Mac shell beside the shared app. The Mac's
+  **Allow Terminal on paired devices** setting enables access for paired devices. The Mac menu
+  can end active terminal sessions.
+
 - **Mac:** Permissions now guides you through screen capture, Accessibility, local discovery, clipboard access and iTerm2 Automation. It updates as access changes and offers to reopen AppShare after Screen Recording setup.
 - **Galaxy and iPad:** Camera and microphone setup now explains why AppShare needs access and links to app settings when needed. Galaxy has an app permissions checklist on the Mac chooser. iPad also guides you through Local Network access for discovery.
 

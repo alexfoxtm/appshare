@@ -415,7 +415,7 @@ internal class MacTerminalPane(
             }
 
         fun showKeyboard() {
-            if (closed || session.hasMacTerminalExited(requestId)) return
+            if (closed || !hasWindowFocus() || session.hasMacTerminalExited(requestId)) return
             requestFocus()
             context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         }
@@ -436,9 +436,22 @@ internal class MacTerminalPane(
             clearFocus()
         }
 
-        override fun onCheckIsTextEditor() = !closed && !session.hasMacTerminalExited(requestId)
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            if (hasWindowFocus) {
+                if (hasFocus() && !closed) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+            } else {
+                input?.closeConnection()
+                input = null
+                accent = 0
+                consumeControl()
+            }
+        }
 
-        override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
+        override fun onCheckIsTextEditor() = !closed && hasWindowFocus() && !session.hasMacTerminalExited(requestId)
+
+        override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection? {
+            if (!onCheckIsTextEditor()) return null
             info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
@@ -446,7 +459,8 @@ internal class MacTerminalPane(
             info.initialSelStart = 0
             info.initialSelEnd = 0
             return object : BaseInputConnection(this, true) {
-                private fun current() = input === this && !closed && hasFocus() && !session.hasMacTerminalExited(requestId)
+                private fun current() = input === this && !closed && hasFocus() && hasWindowFocus()
+                    && !session.hasMacTerminalExited(requestId)
 
                 override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                     if (current()) {
@@ -502,7 +516,7 @@ internal class MacTerminalPane(
         }
 
         fun specialKey(code: Int) {
-            if (session.hasMacTerminalExited(requestId)) return
+            if (!hasWindowFocus() || session.hasMacTerminalExited(requestId)) return
             requestFocus()
             val modifiers = if (control) KeyHandler.KEYMOD_CTRL else 0
             sendSpecial(code, modifiers)
@@ -518,7 +532,8 @@ internal class MacTerminalPane(
         }
 
         fun handleKey(event: KeyEvent) {
-            if (!opened || closed || session.hasMacTerminalExited(requestId) || event.action != KeyEvent.ACTION_DOWN) return
+            if (!opened || closed || !hasWindowFocus() || session.hasMacTerminalExited(requestId)
+                || event.action != KeyEvent.ACTION_DOWN) return
             val ctrl = control || event.isCtrlPressed
             val rightAlt = event.metaState and KeyEvent.META_ALT_RIGHT_ON != 0
             val alt = event.isAltPressed

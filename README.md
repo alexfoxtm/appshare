@@ -25,6 +25,17 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
    On Galaxy, tap the shared terminal to open the native keyboard. AppShare fits that window above the keyboard and places Tab, Shift+Tab, Ctrl, navigation and symbol keys in a row above it. Swipe sideways on the row to reveal more keys. Supported Macs also offer tmux pane shortcuts. Committed typing and dictation go to the selected terminal. Use **Go** or **Return** to send Return. Clipboard sharing requires separate consent. Use **Stop Sharing** in the Mac menu to end a share.
 
+## Use the Terminal panel
+
+On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal on paired devices**.
+Open the Mac or share an app from a paired iPad or Galaxy, then tap **Terminal** in the viewer toolbar.
+The shell runs as your Mac user and the shared app stays visible. Terminal supports colored output,
+scrollback, interactive programs, and live sizing. With Terminal open, the keyboard goes to the shell.
+
+Close the pane to end its session. From the Mac menu, use **End Terminal Sessions** to stop them all.
+Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends
+the affected sessions.
+
 ## Use AppShare across networks
 
 Single-window sharing defaults to **Balanced · Retina** on AppShare Network (15 Mbps at 60 fps, up to the source display’s pixel density). A saved away-quality setting takes precedence. When you tap a regular text field on Galaxy, opening the keyboard keeps the shared picture at its current scale and moves the tapped field above the keyboard.

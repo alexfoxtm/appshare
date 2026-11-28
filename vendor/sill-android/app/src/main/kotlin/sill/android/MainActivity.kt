@@ -130,6 +130,7 @@ class MainActivity : Activity() {
     @Volatile private var session: Session? = null
     @Volatile private var macTerminalPane: MacTerminalPane? = null
     private val macTerminalKeys = mutableSetOf<Pair<Int, Int>>()
+    private val sharedKeysRetiredForTerminal = mutableSetOf<Pair<Int, Int>>()
     /** The session a field draft may write, and the stamp baked into that draft. */
     private var fieldSession: Session? = null
     private var fieldStamp = 0L
@@ -675,7 +676,14 @@ class MainActivity : Activity() {
         }
         if (event.keyCode != KeyEvent.KEYCODE_BACK) {
             val key = event.deviceId to event.keyCode
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) macTerminalKeys.remove(key)
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                macTerminalKeys.remove(key)
+                sharedKeysRetiredForTerminal.remove(key)
+            }
+            if (key in sharedKeysRetiredForTerminal) {
+                if (event.action == KeyEvent.ACTION_UP) sharedKeysRetiredForTerminal.remove(key)
+                return true
+            }
             macTerminalPane?.let { pane ->
                 if (event.action == KeyEvent.ACTION_DOWN) macTerminalKeys.add(key)
                 if (event.action == KeyEvent.ACTION_UP) macTerminalKeys.remove(key)
@@ -2842,6 +2850,7 @@ class MainActivity : Activity() {
             }
             if (message != null) tell(message)
         }.also {
+            sharedKeysRetiredForTerminal.addAll(view.releaseSharedKeysForTerminal())
             macTerminalPane = it
             view.setMacTerminalPane(it)
         }

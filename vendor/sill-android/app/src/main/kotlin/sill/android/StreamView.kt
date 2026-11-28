@@ -193,6 +193,7 @@ class StreamView(
     private val trackpadButton = ImageButton(context)
     private val macTerminalButton = ImageButton(context)
     private var macTerminalPane: MacTerminalPane? = null
+    private val heldSharedKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val sessionButton = ImageButton(context)
     private var controlsMenu: PopupMenu? = null
     private var settingsDialog: AlertDialog? = null
@@ -2727,8 +2728,22 @@ class StreamView(
         if (event.action == KeyEvent.ACTION_MULTIPLE) return false
         if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) return true
         val down = event.action == KeyEvent.ACTION_DOWN
-        send(Input.key(HidKeys.swapped(usage, macShortcuts), down, HidKeys.modifiers(event.metaState, macShortcuts)))
+        val key = event.deviceId to event.keyCode
+        val mapped = HidKeys.swapped(usage, macShortcuts)
+        val ownedUsage = if (down) {
+            heldSharedKeys[key] = mapped
+            mapped
+        } else heldSharedKeys.remove(key) ?: mapped
+        send(Input.key(ownedUsage, down, HidKeys.modifiers(event.metaState, macShortcuts)))
         return true
+    }
+
+    /** Release the shared app's keys before keyboard ownership moves to the new shell. */
+    fun releaseSharedKeysForTerminal(): Set<Pair<Int, Int>> {
+        val keys = heldSharedKeys.keys.toSet()
+        heldSharedKeys.values.forEach { send(Input.key(it, down = false, modifiers = 0L)) }
+        heldSharedKeys.clear()
+        return keys
     }
 
     private inner class TouchLayer(context: Context) : View(context) {
