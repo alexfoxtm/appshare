@@ -130,6 +130,7 @@ class MainActivity : Activity() {
     @Volatile private var session: Session? = null
     @Volatile private var macTerminalPane: MacTerminalPane? = null
     private val macTerminalKeys = mutableSetOf<Pair<Int, Int>>()
+    private val keysDownInCurrentTerminal = mutableSetOf<Pair<Int, Int>>()
     private val sharedKeysRetiredForTerminal = mutableSetOf<Pair<Int, Int>>()
     /** The session a field draft may write, and the stamp baked into that draft. */
     private var fieldSession: Session? = null
@@ -685,9 +686,16 @@ class MainActivity : Activity() {
                 return true
             }
             macTerminalPane?.let { pane ->
-                if (event.action == KeyEvent.ACTION_DOWN) macTerminalKeys.add(key)
-                if (event.action == KeyEvent.ACTION_UP) macTerminalKeys.remove(key)
-                pane.hardwareKey(event)
+                if (event.action == KeyEvent.ACTION_UP) {
+                    macTerminalKeys.remove(key)
+                    keysDownInCurrentTerminal.remove(key)
+                    return true
+                }
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    macTerminalKeys.add(key)
+                    keysDownInCurrentTerminal.add(key)
+                }
+                if (key in keysDownInCurrentTerminal) pane.hardwareKey(event)
                 return true
             }
             // Closing the pane does not turn key releases or repeats into shared-app input.
@@ -2859,6 +2867,7 @@ class MainActivity : Activity() {
     private fun closeMacTerminal() {
         val pane = macTerminalPane ?: return
         macTerminalPane = null
+        keysDownInCurrentTerminal.clear()
         pane.retire()
         streamView?.setMacTerminalPane(null)
     }

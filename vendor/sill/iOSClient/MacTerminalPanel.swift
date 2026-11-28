@@ -34,6 +34,10 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         view.contentInsetAdjustmentBehavior = .never
         view.accessibilityLabel = "Mac Terminal"
         view.onLayout = { [weak self] in self?.updateGrid() }
+        view.onPasteTooLarge = { [weak self] in
+            self?.client?.macTerminalNotice = "Paste up to 16 KB at a time in Terminal."
+            self?.suspendInput(true)
+        }
     }
 
     private func send(_ command: MacTerminal.Command) -> Bool {
@@ -111,6 +115,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         client = nil
         view.terminalDelegate = nil
         view.onLayout = nil
+        view.onPasteTooLarge = nil
         view.keyboardReady = false
         _ = view.resignFirstResponder()
         view.isHidden = true
@@ -120,15 +125,14 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard ready, !inputSuspended, source === view else { return }
-        guard data.count <= 4 * MacTerminal.maxChunkBytes else {
-            client?.macTerminalNotice = "Paste up to 16 KB at a time in Terminal."
-            suspendInput(true)
-            return
-        }
+        guard data.count <= AppShareTerminalView.maxPasteBytes else { return }
         var remaining = data
         while !remaining.isEmpty {
             let chunk = remaining.prefix(MacTerminal.maxChunkBytes)
-            guard send(.input(Data(chunk))) else { return }
+            guard send(.input(Data(chunk))) else {
+                client?.closeMacTerminal(notice: "Terminal lost its connection.")
+                return
+            }
             remaining = remaining.dropFirst(chunk.count)
         }
     }
@@ -146,7 +150,9 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
 }
 
 final class AppShareTerminalView: TerminalView {
+    static let maxPasteBytes = 4 * MacTerminal.maxChunkBytes
     var onLayout: (() -> Void)?
+    var onPasteTooLarge: (() -> Void)?
     var keyboardReady = false
     private var reportedSize: CGSize?
     private var reportScheduled = false
@@ -168,6 +174,21 @@ final class AppShareTerminalView: TerminalView {
             self.reportedSize = self.bounds.size
             self.onLayout?()
         }
+    }
+
+    override func paste(_ sender: Any?) {
+        guard keyboardReady, isFirstResponder, let text = UIPasteboard.general.string else { return }
+        let bracketed = getTerminal().bracketedPasteMode
+        let markerBytes = bracketed ? 12 : 0
+        guard text.utf8.count + markerBytes <= Self.maxPasteBytes else {
+            onPasteTooLarge?()
+            return
+        }
+        var bytes = Array(text.utf8)
+        if bracketed {
+            bytes = EscapeSequences.bracketedPasteStart + bytes + EscapeSequences.bracketedPasteEnd
+        }
+        terminalDelegate?.send(source: self, data: bytes[...])
     }
 
     override func becomeFirstResponder() -> Bool {

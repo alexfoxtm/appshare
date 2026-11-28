@@ -102,11 +102,13 @@ extension MacTerminal {
     /// dropping control strings that can load images, request local files or change the clipboard.
     /// A discarded string owns no buffer and can span any number of network frames.
     public struct OutputFilter: Sendable {
-        private enum Mode: Sendable { case text, escape, controlString, stringEscape }
+        private enum Mode: Sendable { case text, escape, charset, csi, skipCSI, controlString, stringEscape }
+        public static let maxSequenceBytes = 68
 
         private var mode: Mode = .text
         private var utf8: [UInt8] = []
         private var utf8Length = 0
+        private var escapeBytes: [UInt8] = []
 
         public init() {}
 
@@ -159,36 +161,88 @@ extension MacTerminal {
 
         private mutating func appendScalar(_ bytes: [UInt8], to output: inout [UInt8]) {
             switch mode {
-            case .text, .escape:
-                mode = .text
-                output.append(contentsOf: bytes)
             case .controlString, .stringEscape:
                 mode = .controlString
+            default:
+                mode = .text
+                escapeBytes.removeAll(keepingCapacity: true)
+                output.append(contentsOf: bytes)
             }
         }
 
         private mutating func appendControl(_ byte: UInt8, to output: inout [UInt8]) {
-            switch mode {
-            case .controlString, .stringEscape:
+            if mode == .controlString || mode == .stringEscape {
                 if byte == 0x9c || byte == 0x07 || byte == 0x18 || byte == 0x1a
                     || (mode == .stringEscape && byte == 0x5c) {
                     mode = .text
                 } else {
                     mode = byte == 0x1b ? .stringEscape : .controlString
                 }
-            case .text, .escape:
-                if byte == 0x1b {
-                    mode = .escape
-                } else if [0x90, 0x98, 0x9d, 0x9e, 0x9f].contains(byte)
-                    || (mode == .escape && [0x50, 0x58, 0x5d, 0x5e, 0x5f].contains(byte)) {
+                return
+            }
+            if byte == 0x1b {
+                mode = .escape
+                escapeBytes.removeAll(keepingCapacity: true)
+                return
+            }
+            if [0x90, 0x98, 0x9d, 0x9e, 0x9f].contains(byte) {
+                mode = .controlString
+                escapeBytes.removeAll(keepingCapacity: true)
+                return
+            }
+            if byte < 0x20 {
+                // Execute ordinary C0 controls outside the pending sequence. The renderer never
+                // receives a partial ESC, so its state cannot disagree with ours after a control.
+                if byte == 0x18 || byte == 0x1a {
+                    mode = .text
+                    escapeBytes.removeAll(keepingCapacity: true)
+                }
+                output.append(byte)
+                return
+            }
+            if byte >= 0x7f { return }
+            switch mode {
+            case .text:
+                output.append(byte)
+            case .escape:
+                switch byte {
+                case 0x50, 0x58, 0x5d, 0x5e, 0x5f:
                     mode = .controlString
-                } else {
-                    if byte < 0x80 {
-                        if mode == .escape { output.append(0x1b) }
-                        output.append(byte)
-                    }
+                case 0x5b:
+                    mode = .csi
+                case 0x28...0x2b, 0x23:
+                    escapeBytes = [byte]
+                    mode = .charset
+                case 0x37, 0x38, 0x3d, 0x3e, 0x44, 0x45, 0x48, 0x4d, 0x63:
+                    output.append(contentsOf: [0x1b, byte])
+                    mode = .text
+                default:
                     mode = .text
                 }
+            case .charset:
+                if (0x30...0x7e).contains(byte), let introducer = escapeBytes.first {
+                    output.append(contentsOf: [0x1b, introducer, byte])
+                }
+                escapeBytes.removeAll(keepingCapacity: true)
+                mode = .text
+            case .csi, .skipCSI:
+                if (0x40...0x7e).contains(byte) {
+                    if mode == .csi {
+                        output.append(contentsOf: [0x1b, 0x5b])
+                        output.append(contentsOf: escapeBytes)
+                        output.append(byte)
+                    }
+                    escapeBytes.removeAll(keepingCapacity: true)
+                    mode = .text
+                } else if mode == .csi {
+                    if escapeBytes.count < Self.maxSequenceBytes - 3 {
+                        escapeBytes.append(byte)
+                    } else {
+                        mode = .skipCSI
+                    }
+                }
+            case .controlString, .stringEscape:
+                break
             }
         }
     }

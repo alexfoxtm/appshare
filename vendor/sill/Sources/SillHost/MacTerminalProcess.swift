@@ -65,8 +65,8 @@ final class MacTerminalProcess {
     }
 
     func readOutput() -> Output {
-        // Leave room for a pending escape or UTF-8 scalar to complete in the output filter.
-        var bytes = Data(count: MacTerminal.maxChunkBytes - 4)
+        // A complete VT sequence can begin in the preceding read.
+        var bytes = Data(count: MacTerminal.maxChunkBytes - MacTerminal.OutputFilter.maxSequenceBytes)
         let count = bytes.withUnsafeMutableBytes { Darwin.read(master, $0.baseAddress, $0.count) }
         if count < 0 && (errno == EAGAIN || errno == EINTR) { return .idle }
         guard count > 0 else { return .ended }

@@ -699,12 +699,16 @@ let terminalBad = Data([5]) + Data(terminalID.uuidString.lowercased().utf8) + Da
 let controlStrings = Array("A\u{1b}_Gf=file\u{1b}\\B\u{1b}]52;private\u{7}C".utf8)
     + [0x90, 0x31, 0x9c, 0x44, 0xc2, 0x9f, 0x47, 0x9c, 0x45]
 let filteredStrings = controlStrings.flatMap { outputFilter.filter(Data([$0])) }
+let bufferedEscape = outputFilter.filter(Data([0x1b, 0x07]))
+let bufferedCSI = outputFilter.filter(Data([0x5b, 0x31]))
+let completedCSI = outputFilter.filter(Data([0x6d]))
 check("Mac terminal: wrong direction, invalid resize and oversize payload fail closed",
       terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == nil
       && MacTerminal.Frame.decode(terminalBad, from: .viewer) == nil
       && MacTerminal.Frame(id: terminalID, command: .input(Data(count: 4097))).encoded() == nil
       && MacTerminal.Frame.decode(Data(count: 4134), from: .host) == nil
-      && filteredStrings == Array("ABCDE".utf8))
+      && filteredStrings == Array("ABCDE".utf8)
+      && bufferedEscape == [0x07] && bufferedCSI.isEmpty && completedCSI == [0x1b, 0x5b, 0x31, 0x6d])
 
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))
