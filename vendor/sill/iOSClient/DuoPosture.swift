@@ -45,13 +45,24 @@ enum FoldInfo: Equatable {
 
     /// The two usable pages of a view intersected by the active fold.
     func pages(in bounds: CGRect) -> (leading: CGRect, trailing: CGRect)? {
-        guard let band else { return nil }
+        guard let band, bounds.intersects(band) else { return nil }
         if verticalBand != nil {
-            return (CGRect(x: bounds.minX, y: bounds.minY, width: band.minX - bounds.minX, height: bounds.height),
-                    CGRect(x: band.maxX, y: bounds.minY, width: bounds.maxX - band.maxX, height: bounds.height))
+            let first = max(bounds.minX, band.minX)
+            let second = min(bounds.maxX, band.maxX)
+            return (CGRect(x: bounds.minX, y: bounds.minY, width: first - bounds.minX, height: bounds.height),
+                    CGRect(x: second, y: bounds.minY, width: bounds.maxX - second, height: bounds.height))
         }
-        return (CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: band.minY - bounds.minY),
-                CGRect(x: bounds.minX, y: band.maxY, width: bounds.width, height: bounds.maxY - band.maxY))
+        let first = max(bounds.minY, band.minY)
+        let second = min(bounds.maxY, band.maxY)
+        return (CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: first - bounds.minY),
+                CGRect(x: bounds.minX, y: second, width: bounds.width, height: bounds.maxY - second))
+    }
+
+    func preferredPage(in bounds: CGRect, minimumLeadingExtent: CGFloat) -> CGRect {
+        guard let pages = pages(in: bounds) else { return bounds }
+        let leading = verticalBand != nil ? pages.leading.width : pages.leading.height
+        let trailing = verticalBand != nil ? pages.trailing.width : pages.trailing.height
+        return leading >= minimumLeadingExtent || leading >= trailing ? pages.leading : pages.trailing
     }
 
     /// Give the picture and terminal their own pages when the fold leaves usable room on both.
@@ -59,11 +70,14 @@ enum FoldInfo: Equatable {
                        minimumTerminalHeight: CGFloat) -> (picture: CGRect, terminal: CGRect) {
         var available = bounds
         if let pages = pages(in: bounds) {
-            if verticalBand != nil || pages.trailing.height >= minimumTerminalHeight {
+            if verticalBand != nil, pages.leading.width > 0, pages.trailing.width > 0 {
+                return (pages.leading, pages.trailing)
+            }
+            if horizontalBand != nil, pages.leading.height > 0, pages.trailing.height >= minimumTerminalHeight {
                 return (pages.leading, pages.trailing)
             }
             // A docked keyboard in the laptop pose can cover almost the whole lower page.
-            available = pages.leading
+            available = preferredPage(in: bounds, minimumLeadingExtent: minimumTerminalHeight)
         }
 
         let wide = available.width >= 720

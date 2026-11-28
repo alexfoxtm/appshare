@@ -35,7 +35,7 @@ cp "$repo_root/scripts/stage-ipad-app.sh" "$repo/scripts/"
 while IFS= read -r input; do
     case "$input" in
         scripts/stage-ipad-app.sh) ;;
-        scripts/next-build-number.py) cp "$repo_root/$input" "$repo/$input" ;;
+        scripts/next-build-number.py|scripts/check-product-artifacts.py) cp "$repo_root/$input" "$repo/$input" ;;
         VERSION) echo 0.6.2 > "$repo/VERSION" ;;
         *.swift|*/LICENSE) mkdir -p "$repo/$(dirname "$input")"; echo "$input" > "$repo/$input" ;;
         *) mkdir -p "$repo/$input"; echo "$input" > "$repo/$input/file" ;;

@@ -2993,7 +2993,7 @@ private struct ScopedWindowPicker: View {
         GeometryReader { geometry in
             let bounds = CGRect(origin: .zero, size: geometry.size)
             let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
-            let page = fold.pages(in: bounds)?.leading ?? bounds
+            let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
             navigation
                 .frame(width: page.width, height: page.height)
                 .clipped()

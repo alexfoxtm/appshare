@@ -156,13 +156,17 @@ final class AppShareTerminalView: TerminalView {
     var onPasteTooLarge: (() -> Void)?
     var keyboardReady = false
     private var swiftTermKeyRow: UIView?
+    private var prefersExtendedKeys = true
     private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
     private var reportedSize: CGSize?
     private var reportScheduled = false
     /// The vertical fold in the terminal's window coordinates.
     var bookFold: CGRect? {
         didSet {
-            if bookFold != oldValue { extendedKeyRow.setNeedsLayout() }
+            if bookFold != oldValue {
+                extendedKeyRow.setNeedsLayout()
+                updateKeyRow()
+            }
         }
     }
 
@@ -207,10 +211,18 @@ final class AppShareTerminalView: TerminalView {
 
     func setExtendedKeys(_ enabled: Bool) {
         if swiftTermKeyRow == nil { swiftTermKeyRow = inputAccessoryView }
+        prefersExtendedKeys = enabled
+        updateKeyRow()
+    }
+
+    private func updateKeyRow() {
+        let useExtended = prefersExtendedKeys || bookFold != nil
+        let accessory = useExtended ? extendedKeyRow : swiftTermKeyRow
+        guard inputAccessoryView !== accessory else { return }
         controlModifier = false
         (swiftTermKeyRow as? TerminalAccessory)?.controlModifier = false
         inputView = nil
-        inputAccessoryView = enabled ? extendedKeyRow : swiftTermKeyRow
+        inputAccessoryView = accessory
         if isFirstResponder { reloadInputViews() }
     }
 
@@ -317,7 +329,6 @@ private final class MacTerminalKeyRow: UIInputView {
     }
 
     override func layoutSubviews() {
-        super.layoutSubviews()
         var leading: CGFloat = 0
         var trailing = Self.padding
         if let terminal, let bookFold = terminal.bookFold,
@@ -326,20 +337,21 @@ private final class MacTerminalKeyRow: UIInputView {
             // screen so the row also works when the system keyboard already fits on one page.
             let screen = scene.screen.coordinateSpace
             let band = convert(terminalWindow.convert(bookFold, to: screen), from: screen)
-            let safe = safeAreaLayoutGuide.layoutFrame
+            let safe = bounds.inset(by: safeAreaInsets)
             if band.minX < safe.maxX, band.maxX > safe.minX {
                 let rightWidth = safe.maxX - band.maxX
                 let leftWidth = band.minX - safe.minX
                 let minimumWidth = 2 * Self.target + 4 * Self.padding
-                if rightWidth >= minimumWidth || rightWidth >= leftWidth {
+                if rightWidth >= minimumWidth {
                     leading = band.maxX - safe.minX
-                } else {
+                } else if leftWidth >= minimumWidth {
                     trailing += safe.maxX - band.minX
                 }
             }
         }
         if rowLeading.constant != leading { rowLeading.constant = leading }
         if hideTrailing.constant != -trailing { hideTrailing.constant = -trailing }
+        super.layoutSubviews()
     }
 
     private func key(_ label: String, name: String?, _ action: @escaping (AppShareTerminalView) -> Void) -> UIButton {
@@ -431,6 +443,7 @@ struct MacTerminalPanel: View {
                 Menu {
                     Button("AppShare Extended Keys") { session.view.setExtendedKeys(true) }
                     Button("SwiftTerm Keys") { session.view.setExtendedKeys(false) }
+                        .disabled(bookFold != nil)
                 } label: {
                     icon("keyboard")
                 } primaryAction: {

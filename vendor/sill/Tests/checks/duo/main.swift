@@ -52,7 +52,7 @@ for (size, fold, foldable, picture, terminal) in [
 ] {
     let bounds = CGRect(origin: .zero, size: size)
     let split = fold.terminalPanes(in: bounds, divider: 1, foldable: foldable, minimumTerminalHeight: 100)
-    let picker = fold.pages(in: bounds)?.leading ?? bounds
+    let picker = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
     check(split.picture == picture && split.terminal == terminal && picker == (fold.band == nil ? bounds : picture),
           "scoped picture, terminal and picker positions at \(size), fold \(String(describing: fold.band))")
 }
@@ -63,6 +63,13 @@ let keyboardSplit = keyboardFold.terminalPanes(in: rect(0, 0, 669, 485), divider
                                               foldable: true, minimumTerminalHeight: 100)
 check(keyboardSplit.picture == rect(0, 0, 367, 399.5) &&
       keyboardSplit.terminal == rect(368, 0, 301, 399.5), "both panes stay visible above a covered laptop fold")
+
+let offsetBook = FoldInfo.known(rect(455.5, 0, 40, 613))
+let offsetBounds = rect(470, 0, 300, 613)
+let offsetPages = offsetBook.pages(in: offsetBounds)
+check(offsetPages?.leading.width == 0 &&
+      offsetBook.preferredPage(in: offsetBounds, minimumLeadingExtent: 200) == rect(495.5, 0, 274.5, 613),
+      "a partially overlapping fold clamps the smaller page and keeps the app chooser in bounds")
 
 check(DuoPosture.unknown.hinge == .unknown && DuoPosture.unknown.fold == nil && !DuoPosture.unknown.foldActive, "unknown is nothing")
 check(DuoPosture(hinge: .partiallyOpen, fold: bookFold).foldActive, "half-folded: the fold in the way")

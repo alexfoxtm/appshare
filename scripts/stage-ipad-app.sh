@@ -32,6 +32,7 @@ inputs=(
     network
     scripts/stage-ipad-app.sh
     scripts/next-build-number.py
+    scripts/check-product-artifacts.py
     vendor/sill/LICENSE
     vendor/sill/Package.swift
     vendor/sill/Sources/AppShareNetwork

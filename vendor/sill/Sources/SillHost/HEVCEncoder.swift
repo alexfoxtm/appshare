@@ -473,9 +473,10 @@ final class HEVCEncoder {
         if status != noErr {
             // Refused outright; the handler may never run. Free the slot ourselves, or the watchdog
             // would call a transient error a hang and drop the stream to the software encoder.
-            bump("enc.refused")
-            if forced { requestKeyframe(retrying: sessionGeneration) }
-            frameReturned(id, bytes: nil)
+            if frameReturned(id, bytes: nil).forward {
+                bump("enc.refused")
+                if forced { requestKeyframe(retrying: sessionGeneration) }
+            }
         }
     }
 
@@ -501,8 +502,7 @@ final class HEVCEncoder {
         lock.unlock()
         if let event { slowStateSays(event) }
         switch outcome {
-        case .late: return (false, false)
-        case .duplicate: return (bytes == nil, false)
+        case .late, .duplicate: return (false, false)
         case .freed, .next: return (true, usableKeyframe)
         }
     }
