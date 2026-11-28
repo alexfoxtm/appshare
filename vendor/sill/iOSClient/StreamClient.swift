@@ -1197,6 +1197,10 @@ final class StreamClient: ObservableObject {
         if pickerOpen && (picker.state == .pending || picker.state == .ready),
            installed != pickerWantsInstalledApps { return }
         if picker.catalog != nil && (!installed || picker.allApps != WindowPickerState.allAppsVersion) { return }
+        if pickerOpen, picker.state == .pending, windowPicker?.state != .pending {
+            // The host has now accepted that request. Count spacing from its reply if the link was delayed.
+            pickerLastRequest[installed] = .now
+        }
         if picker.state != .ready {
             if picker.state == .denied, windowPicker?.state != .denied {
                 // WindowPickerBroker.deniedCooldown, also used by Galaxy.

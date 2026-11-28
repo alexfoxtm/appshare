@@ -211,6 +211,7 @@ struct StreamScreen: View {
     @State private var fieldInsertionMessage: String?
     @State private var scopedTrackpadShown = false
     @State private var windowPickerPresented = false
+    @State private var windowPickerSheetShowing = false
     @State private var confirmDisconnect = false
     /// Modifiers held down by the portrait key row until the next key, character or click uses
     /// them. Lives up here so rotating the iPad does not drop a half-typed shortcut.
@@ -432,12 +433,15 @@ struct StreamScreen: View {
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
             }
-            .sheet(isPresented: $windowPickerPresented) {
+            .sheet(isPresented: $windowPickerPresented, onDismiss: { windowPickerSheetShowing = false }) {
                 ScopedWindowPicker(client: client) { windowPickerPresented = false }
                     .presentationBackground(Palette.panel)
             }
             .onChange(of: client.windowPicker == nil) { _, unavailable in
                 if unavailable { windowPickerPresented = false }
+            }
+            .onChange(of: client.showsInlineAppPicker) { _, showing in
+                if showing { windowPickerPresented = false }
             }
             .alert("App Unavailable", isPresented: Binding(
                 get: { client.windowPickerProblem != nil },
@@ -2219,13 +2223,18 @@ struct StreamScreen: View {
               !client.switchingWindow, scenePhase == .active else { return }
         setSettings(false, restoreKeyboard: false)
         overlay.setKeyboard(shown: false)
+        windowPickerSheetShowing = true
         windowPickerPresented = true
     }
 
     private func connectedAppPicker(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             scopedHeader(width: width)
-            ScopedWindowPicker(client: client, inline: true) {}
+            if !windowPickerSheetShowing {
+                ScopedWindowPicker(client: client, inline: true) {}
+            } else {
+                Color.clear
+            }
         }
         .background(Palette.panel)
     }
@@ -2835,6 +2844,7 @@ private struct ScopedWindowPicker: View {
     @State private var loading = true
     @State private var requestProblem: String?
     @State private var showsInstalledApps = false
+    private var contentWidth: CGFloat { inline ? 560 : .infinity }
 
     private struct AppGroup: Identifiable {
         let id: String
@@ -2887,7 +2897,7 @@ private struct ScopedWindowPicker: View {
                     pickerContents(picker)
                 }
             }
-            .frame(maxWidth: inline ? 640 : .infinity, maxHeight: .infinity)
+            .frame(maxWidth: contentWidth, maxHeight: .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.panel.ignoresSafeArea())
             .foregroundStyle(Palette.text)
@@ -2897,6 +2907,8 @@ private struct ScopedWindowPicker: View {
                 if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
                    let app = apps.first(where: { $0.id == appID }) {
                     windowList(app, offer: offer)
+                        .frame(maxWidth: contentWidth)
+                        .frame(maxWidth: .infinity)
                         .toolbar(.visible, for: .navigationBar)
                 }
             }
@@ -2920,6 +2932,7 @@ private struct ScopedWindowPicker: View {
         .onChange(of: scenePhase) { _, phase in
             guard inline else { return }
             if phase == .active {
+                loading = true
                 requestID = UUID()
             } else {
                 client.closeWindowPicker()
