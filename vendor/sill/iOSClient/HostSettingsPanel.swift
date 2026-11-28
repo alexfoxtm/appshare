@@ -93,8 +93,7 @@ struct HostSettingsPanel: View {
     /// `hold`, to Hold to Show Window Controls, the same for its row and footnote.
     /// `clipboard`, to the clipboard's Paste row, so that photo shows it and the group's footnote under
     /// it (the review of #242: `gestures` shows only the two switches above them there).
-    /// `pip`, to the This iPad group's title, over its first row, the Picture in Picture switch (#291), so a
-    /// photo shows the title, the switch and its footnote (with `-SillPiPSupported 1` on a simulator that
+    /// `pip`, to the Picture in Picture switch, so a photo shows the switch and its footnote (with `-SillPiPSupported 1` on a simulator that
     /// says it has no Picture in Picture).
     /// `keys`, `typing` and `holddrag`, to Keys, Hide Thumbnails While Typing and Hold, Then Drag.
     /// `fullscreen`, to Full Screen's row and its footnote (docs/full-screen-plan.md).
@@ -1647,7 +1646,7 @@ private struct ScrollAreaOutline: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if Self.shown {
             content.overlay {
-                Rectangle().strokeBorder(Color.orange, lineWidth: 2).allowsHitTesting(false).accessibilityHidden(true)
+                Rectangle().strokeBorder(Palette.text, lineWidth: 2).allowsHitTesting(false).accessibilityHidden(true)
             }
         } else {
             content
