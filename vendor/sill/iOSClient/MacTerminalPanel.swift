@@ -356,8 +356,10 @@ private final class MacTerminalKeyRow: UIInputView {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = name ?? label
         button.tintColor = UIColor(Palette.text)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         var configuration = UIButton.Configuration.plain()
         configuration.title = label
+        configuration.titleLineBreakMode = .byClipping
         let inset = CGFloat(AppShareDesign.Space.sm)
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
         button.configuration = configuration
