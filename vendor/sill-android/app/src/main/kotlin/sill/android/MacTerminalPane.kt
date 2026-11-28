@@ -48,7 +48,7 @@ internal class MacTerminalPane(
     private val keys = LinearLayout(context)
     private val rail = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = true
-        isScrollbarFadingEnabled = false
+        isScrollbarFadingEnabled = true
         layoutDirection = View.LAYOUT_DIRECTION_LTR
         addView(keys)
     }
@@ -84,9 +84,31 @@ internal class MacTerminalPane(
     init {
         orientation = VERTICAL
         isClickable = true
-        setBackgroundColor(DesignTokens.Neutral.DIVIDER)
-        val edge = dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)
-        setPadding(edge, edge, edge, edge)
+        setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        accessibilityPaneTitle = "Terminal"
+        val header = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        }
+        val close = Button(context).apply {
+            text = "Close"
+            isAllCaps = false
+            contentDescription = "Close Terminal and return to AppShare"
+            setTextColor(DesignTokens.Neutral.TEXT)
+            background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+            setOnClickListener { onFinished(this@MacTerminalPane, null) }
+        }
+        val title = TextView(context).apply {
+            text = "Terminal"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(DesignTokens.Neutral.TEXT)
+            isAccessibilityHeading = true
+        }
+        header.addView(close, LayoutParams(LayoutParams.WRAP_CONTENT, target))
+        header.addView(title, LayoutParams(0, target, 1f))
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target))
         addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         val bar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -101,14 +123,14 @@ internal class MacTerminalPane(
         }
         addKey("Esc", "Escape") { terminal.specialKey(KeyEvent.KEYCODE_ESCAPE) }
         addKey("Tab", "Tab") { terminal.specialKey(KeyEvent.KEYCODE_TAB) }
-        addKey("Shift+Tab", "Shift Tab") {
-            terminal.specialKey(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT)
-        }
-        addKey("Ctrl-C", "Control C") { terminal.symbolKey("\u0003") }
         addKey("↑", "Up arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_UP) }
         addKey("↓", "Down arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_DOWN) }
         addKey("←", "Left arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_LEFT) }
         addKey("→", "Right arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        addKey("Shift+Tab", "Shift Tab") {
+            terminal.specialKey(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT)
+        }
+        addKey("Ctrl-C", "Control C") { terminal.symbolKey("\u0003") }
         for ((symbol, description) in shellSymbols) {
             addKey(symbol, description) { terminal.symbolKey(symbol) }
         }
@@ -128,11 +150,12 @@ internal class MacTerminalPane(
                 setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
                 setOnClickListener { click() }
             }
-            bar.addView(button, LayoutParams(target, target))
+            header.addView(button, LayoutParams(target, target))
             return button
         }
-        keyboardButton = action(ViewerGlyph.KEYBOARD, "Show Terminal keyboard") { terminal.showKeyboard() }
-        action(ViewerGlyph.CLOSE, "Close Terminal") { onFinished(this, null) }
+        keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
+            if (!terminal.hideKeyboard()) terminal.showKeyboard()
+        }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
         terminal.requestFocus()
     }
@@ -156,7 +179,10 @@ internal class MacTerminalPane(
     private fun updateControl() {
         controlKey.isSelected = control
         controlKey.stateDescription = if (control) "On for next key" else "Off"
-        controlKey.setBackgroundColor(if (control) DesignTokens.Neutral.CONTROL else DesignTokens.Neutral.SURFACE)
+        controlKey.setTextColor(if (control) DesignTokens.Neutral.ON_ACTION else DesignTokens.Neutral.TEXT)
+        val fill = if (control) DesignTokens.Neutral.ACTION else DesignTokens.Neutral.SURFACE
+        controlKey.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+            android.graphics.drawable.ColorDrawable(fill), null)
     }
 
     fun hardwareKey(event: KeyEvent) = terminal.handleKey(event)

@@ -272,12 +272,12 @@ private final class MacTerminalKeyRow: UIInputView {
         row.addArrangedSubview(control)
         add("Esc", name: "Escape") { Self.send(EscapeSequences.cmdEsc, to: $0) }
         add("Tab") { Self.send(EscapeSequences.cmdTab, to: $0) }
-        add("Shift+Tab", name: "Shift Tab") { Self.send(EscapeSequences.cmdBackTab, to: $0) }
-        add("Ctrl-C", name: "Control C") { Self.send([0x03], to: $0) }
         for (label, name, code) in [("↑", "Up arrow", UInt8(0x41)), ("↓", "Down arrow", 0x42),
                                      ("←", "Left arrow", 0x44), ("→", "Right arrow", 0x43)] {
             add(label, name: name) { Self.sendCursorKey(code, to: $0) }
         }
+        add("Shift+Tab", name: "Shift Tab") { Self.send(EscapeSequences.cmdBackTab, to: $0) }
+        add("Ctrl-C", name: "Control C") { Self.send([0x03], to: $0) }
         for (symbol, name) in Self.shellSymbols {
             add(symbol, name: name) { $0.insertText(symbol) }
         }
@@ -429,12 +429,23 @@ private final class MacTerminalKeyRow: UIInputView {
 struct MacTerminalPanel: View {
     @ObservedObject var session: MacTerminalPanelSession
     let bookFold: CGRect?
+    let backLabel: String
+    let leadingInset: CGFloat
     let close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: CGFloat(AppShareDesign.Space.sm)) {
-                Text("Terminal").font(.subheadline.weight(.semibold))
+                Button(action: close) {
+                    Text("Close")
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .frame(minHeight: CGFloat(AppShareDesign.MinTarget.ios))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close Terminal and return to " + backLabel)
+                Spacer(minLength: 0)
+                Text("Terminal").font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 if !session.ready {
                     ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
@@ -451,11 +462,9 @@ struct MacTerminalPanel: View {
                 }
                 .disabled(!session.ready || session.inputSuspended)
                 .accessibilityLabel("Show Terminal keyboard")
-                Button(action: close) { icon("xmark") }
-                    .accessibilityLabel("Close Terminal")
             }
             .buttonStyle(.plain)
-            .padding(.leading, CGFloat(AppShareDesign.Layout.gutter))
+            .padding(.leading, leadingInset)
             .padding(.trailing, CGFloat(AppShareDesign.Space.xs))
             .background(Palette.bar)
             TerminalSurface(view: session.view, bookFold: bookFold)
@@ -482,33 +491,5 @@ struct MacTerminalPanel: View {
             return view
         }
         func updateUIView(_ view: AppShareTerminalView, context: Context) { view.bookFold = bookFold }
-    }
-}
-
-/// Keeps the video and terminal views in the same hierarchy when resizing or rotating.
-struct MacTerminalSplit: Layout {
-    let fold: FoldInfo
-    let foldable: Bool
-    private let divider = CGFloat(AppShareDesign.Layout.hairline)
-    // The header, vertical content padding and room to lay out two lines above a docked keyboard.
-    private let minimumTerminalHeight = CGFloat(AppShareDesign.MinTarget.ios + 2 * AppShareDesign.Space.sm + 40)
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let picture = ProposedViewSize(bounds.size)
-        guard subviews.count == 2 else {
-            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: picture)
-            return
-        }
-        let localBounds = CGRect(origin: .zero, size: bounds.size)
-        let (video, terminal) = fold.terminalPanes(in: localBounds, divider: divider, foldable: foldable,
-                                                 minimumTerminalHeight: minimumTerminalHeight)
-        subviews[0].place(at: video.offsetBy(dx: bounds.minX, dy: bounds.minY).origin,
-                          anchor: .topLeading, proposal: ProposedViewSize(video.size))
-        subviews[1].place(at: terminal.offsetBy(dx: bounds.minX, dy: bounds.minY).origin,
-                          anchor: .topLeading, proposal: ProposedViewSize(terminal.size))
     }
 }

@@ -3505,7 +3505,11 @@ class MainActivity : Activity() {
         val sv = streamView ?: return
         if (sv.width <= 0 || sv.height <= 0) return
         val direct = windowList?.scopedWindow == true && !sv.trackpadMode
-        sv.applyFold(FoldPosture.layout(sv.width, sv.streamWindowHeight, FoldWatch.hingeIn(sv, foldFeature), directTouch = direct))
+        val hinge = FoldWatch.hingeIn(sv, foldFeature)
+        val terminalLayout = FoldPosture.layout(sv.width, sv.streamWindowHeight, hinge, directTouch = false)
+        val pictureLayout = if (direct) FoldPosture.layout(sv.width, sv.streamWindowHeight, hinge, directTouch = true)
+            else terminalLayout
+        sv.applyFold(pictureLayout, terminalLayout)
     }
 
     private fun attachMic(s: Session) {

@@ -585,7 +585,7 @@ struct StreamScreen: View {
                 Group {
                     if usesScopedViewer {
                         let fold = posture.info(in: geo.size)
-                        if fold.horizontalBand != nil && !client.showsInlineAppPicker && client.macTerminal == nil {
+                        if fold.horizontalBand != nil && !client.showsInlineAppPicker {
                             portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
                         } else {
                             scopedViewer(size: geo.size, hidden: hidden, room: room, fold: fold)
@@ -596,8 +596,8 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
-                .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
-                .accessibilityHidden(while: settingsOpen)
+                .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen && client.macTerminal == nil)
+                .accessibilityHidden(while: settingsOpen || client.macTerminal != nil)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
@@ -647,6 +647,26 @@ struct StreamScreen: View {
                                alignment: corner == .topTrailing ? .topTrailing : .bottomTrailing)
                         .position(x: panel.midX, y: panel.midY)
                         .transition(.opacity)
+                }
+                if let terminal = client.macTerminal {
+                    let fold = posture.info(in: geo.size)
+                    let bounds = CGRect(origin: .zero, size: geo.size)
+                    let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
+                    let origin = geo.frame(in: .global).origin
+                    ZStack(alignment: .topLeading) {
+                        Color.black.ignoresSafeArea(.container)
+                        MacTerminalPanel(session: terminal,
+                                         bookFold: fold.verticalBand?.offsetBy(dx: origin.x, dy: origin.y),
+                                         backLabel: scopedWindow == nil ? "Apps" : "Shared App",
+                                         leadingInset: scopedHeaderLeadingInset) {
+                            client.closeMacTerminal()
+                        }
+                        .id(terminal.id)
+                        .frame(width: page.width, height: page.height)
+                        .offset(x: page.minX, y: page.minY)
+                    }
+                    .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
+                    .accessibilityHidden(while: overlayShown || tour != nil || settingsOpen)
                 }
                 if settingsOpen {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, pairThisDevice: openPairingOverlay,
@@ -832,6 +852,10 @@ struct StreamScreen: View {
             hardwareKeyboardAttached = $0
         }
         .onChange(of: keyboardTakers, initial: true) { _, takers in overlay.update(takers: takers) }
+        .onChange(of: client.macTerminal == nil) { _, closed in
+            if closed { sendViewport(after: 0.25) }
+            else { pendingViewport?.cancel() }
+        }
         .onChange(of: terminalInputBlocked, initial: true) { _, blocked in
             client.macTerminal?.suspendInput(blocked)
         }
@@ -961,7 +985,7 @@ struct StreamScreen: View {
         pendingViewport = Task { @MainActor in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             let size = usesScopedViewer ? scopedFitSize : panelSize
-            guard !Task.isCancelled, client.connected, client.connection === connection,
+            guard !Task.isCancelled, client.macTerminal == nil, client.connected, client.connection === connection,
                   size.width > 0, size.height > 0 else { return }
             if usesScopedViewer, scenePhase != .active { return }
             let fps = StreamClient.wantedFPS(remote: client.awayCapsFrameRate)
@@ -2358,43 +2382,21 @@ struct StreamScreen: View {
         }
     }
 
-    private func alongsideMacTerminal<Picture: View>(@ViewBuilder picture: () -> Picture) -> some View {
-        let pictureView = picture()
-        return GeometryReader { geometry in
-            let posture = DuoPosture.read(geometry, duoEnvironment)
-            let fold = posture.info(in: geometry.size)
-            let origin = geometry.frame(in: .global).origin
-            MacTerminalSplit(fold: fold, foldable: posture.hinge != .unknown) {
-                pictureView
-                if let terminal = client.macTerminal {
-                    MacTerminalPanel(session: terminal,
-                                     bookFold: fold.verticalBand?.offsetBy(dx: origin.x, dy: origin.y)) {
-                        client.closeMacTerminal()
-                    }
-                    .id(terminal.id)
-                }
-            }
-            .background(client.macTerminal == nil || fold.band != nil ? Color.black : Palette.controlOpen)
-        }
-    }
-
     private func scopedViewer(size: CGSize, hidden: Bool, room: CGRect, fold: FoldInfo) -> some View {
         let trailingPageWidth = fold.verticalBand.map { max(0, size.width - $0.maxX) } ?? size.width
         return VStack(spacing: 0) {
             if !hidden || client.showsInlineAppPicker { scopedHeader(fold: fold, width: size.width) }
-            alongsideMacTerminal {
-                if client.showsInlineAppPicker {
-                    Group {
-                        if !windowPickerPresented && !windowPickerSheetShowing {
-                            ScopedWindowPicker(client: client, inline: true) {}
-                        } else {
-                            Color.clear
-                        }
+            if client.showsInlineAppPicker {
+                Group {
+                    if !windowPickerPresented && !windowPickerSheetShowing {
+                        ScopedWindowPicker(client: client, inline: true) {}
+                    } else {
+                        Color.clear
                     }
-                    .background(Palette.panel)
-                } else {
-                    scopedPicture(size: size, hidden: hidden, room: room)
                 }
+                .background(Palette.panel)
+            } else {
+                scopedPicture(size: size, hidden: hidden, room: room)
             }
 
             if !hidden && scopedTrackpadShown && scopedWindow != nil {

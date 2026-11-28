@@ -65,36 +65,6 @@ enum FoldInfo: Equatable {
         return leading >= minimumLeadingExtent || leading >= trailing ? pages.leading : pages.trailing
     }
 
-    /// Give the picture and terminal their own pages when the fold leaves usable room on both.
-    func terminalPanes(in bounds: CGRect, divider: CGFloat, foldable: Bool,
-                       minimumTerminalHeight: CGFloat) -> (picture: CGRect, terminal: CGRect) {
-        var available = bounds
-        if let pages = pages(in: bounds) {
-            if verticalBand != nil, pages.leading.width > 0, pages.trailing.width > 0 {
-                return (pages.leading, pages.trailing)
-            }
-            if horizontalBand != nil, pages.leading.height > 0, pages.trailing.height >= minimumTerminalHeight {
-                return (pages.leading, pages.trailing)
-            }
-            // A docked keyboard in the laptop pose can cover almost the whole lower page.
-            available = preferredPage(in: bounds, minimumLeadingExtent: minimumTerminalHeight)
-        }
-
-        let wide = available.width >= 720
-            || (foldable && available.width >= 480 && available.width > available.height)
-        if wide {
-            let width = floor(max(0, available.width - divider) * 0.55)
-            let terminalStart = min(available.maxX, available.minX + width + divider)
-            return (CGRect(x: available.minX, y: available.minY, width: width, height: available.height),
-                    CGRect(x: terminalStart, y: available.minY, width: available.maxX - terminalStart, height: available.height))
-        }
-        let remaining = max(0, available.height - divider)
-        let minimum = foldable ? minimumTerminalHeight : 0
-        let height = floor(min(remaining * 0.45, max(0, remaining - minimum)))
-        let terminalStart = min(available.maxY, available.minY + height + divider)
-        return (CGRect(x: available.minX, y: available.minY, width: available.width, height: height),
-                CGRect(x: available.minX, y: terminalStart, width: available.width, height: available.maxY - terminalStart))
-    }
 }
 
 /// The posture as one screen of Sill sees it: the hinge, and the fold in that screen's own space.

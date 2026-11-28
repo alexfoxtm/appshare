@@ -268,6 +268,7 @@ class StreamView(
     /** A mouse or stylus is using the picture. A finger does not draw the trackpad dot. */
     private var precisePointer = false
     private var foldLayout = FoldLayout(FoldPose.FULL, PixelRect(0, 0, 0, 0), null)
+    private var terminalFoldLayout = foldLayout
 
     private val latched = LinkedHashSet<Long>()
     private val latchButtons = HashMap<Long, Button>()
@@ -600,6 +601,7 @@ class StreamView(
             dismissComposer()
             addView(pane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             pane.requestFocus()
+            pane.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
         }
         updateAppBar()
         requestLayout()
@@ -2013,8 +2015,13 @@ class StreamView(
         send(Input.scroll(point.first, point.second, 0.0, dy))
     }
 
-    fun applyFold(layout: FoldLayout) {
-        if (foldLayout == layout) return
+    fun applyFold(layout: FoldLayout, terminalLayout: FoldLayout) {
+        val terminalChanged = terminalFoldLayout != terminalLayout
+        terminalFoldLayout = terminalLayout
+        if (foldLayout == layout) {
+            if (terminalChanged && macTerminalPane != null) requestLayout()
+            return
+        }
         val before = if (width > 0) panelSizeDp() else null
         controlsMenu?.dismiss()
         foldLayout = layout
@@ -2146,32 +2153,22 @@ class StreamView(
 
     private fun liveBottom() = StreamPicture.liveBottom(height, streamWindowHeight, systemBottom, imeBottom)
 
-    private fun unsplitPictureSlot(): PixelRect {
+    private fun pictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
         val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
         return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
     }
 
-    private fun pictureSlot(): PixelRect = splitForMacTerminal(unsplitPictureSlot()).first
-
-    private fun splitForMacTerminal(slot: PixelRect): Pair<PixelRect, PixelRect?> {
-        if (macTerminalPane == null) return slot to null
-        val gap = dp(DesignTokens.Space.XS_DP)
-        val adjacent = foldLayout.controls?.let { controls ->
-            StreamPicture.usableSlot(controls, PixelRect(safeLeft, safeTop, width - safeRight, liveBottom()),
-                PixelRect(bar.left, bar.top, bar.right, bar.bottom), null, null)
+    private fun terminalWorkspace(): PixelRect {
+        val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
+        val second = terminalFoldLayout.controls ?: return safe
+        val first = terminalFoldLayout.picture
+        val pages = listOf(first, second).map {
+            PixelRect(max(safe.left, it.left), max(safe.top, it.top),
+                min(safe.right, it.right), min(safe.bottom, it.bottom))
         }
-        if (adjacent != null && adjacent.width >= dp(200) && adjacent.height >= dp(132)) {
-            return slot to adjacent
-        }
-        if (slot.width >= dp(580) || (slot.width >= dp(440) && slot.height < dp(220))) {
-            val cut = slot.left + slot.width * 2 / 5
-            return slot.copy(right = cut) to slot.copy(left = (cut + gap).coerceAtMost(slot.right))
-        }
-        // Keep the keyboard and its key strip below the picture on the cover display.
-        val pictureHeight = min(slot.height * 2 / 5, (slot.height - dp(88)).coerceAtLeast(slot.height / 5))
-        val cut = slot.top + pictureHeight
-        return slot.copy(bottom = cut) to slot.copy(top = (cut + gap).coerceAtMost(slot.bottom))
+        return pages.filter { it.width > 0 && it.height > 0 }
+            .maxByOrNull { it.width.toLong() * it.height } ?: safe
     }
 
     private fun PixelRect.toRectF() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
@@ -2181,7 +2178,7 @@ class StreamView(
     private fun keyboardCropsPicture() = !wholeHost &&
         (imeBottom > systemBottom || height < streamWindowHeight - systemBottom)
 
-    private fun pictureFitRoom() = if (macTerminalPane != null || wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
+    private fun pictureFitRoom() = if (wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
 
     private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
         keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
@@ -2221,13 +2218,14 @@ class StreamView(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         positionFoldChrome()
-        val (slot, terminalSlot) = splitForMacTerminal(unsplitPictureSlot())
+        val slot = pictureSlot()
         macTerminalPane?.let { pane ->
-            if (terminalSlot != null) {
-                pane.measure(MeasureSpec.makeMeasureSpec(terminalSlot.width, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(terminalSlot.height, MeasureSpec.EXACTLY))
-                pane.layout(terminalSlot.left, terminalSlot.top, terminalSlot.right, terminalSlot.bottom)
-            }
+            val workspace = terminalWorkspace()
+            pane.setPadding(workspace.left, workspace.top, width - workspace.right, height - workspace.bottom)
+            pane.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            pane.layout(0, 0, width, height)
+            pane.bringToFront()
         }
         if (!keyboardCrop(slot)) resetKeyboardPan()
         clampPan(slot)
@@ -2531,7 +2529,15 @@ class StreamView(
             source and InputDevice.SOURCE_STYLUS == InputDevice.SOURCE_STYLUS
     }
 
+    override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
+        val pane = macTerminalPane
+        if (pane == null) super.addChildrenForAccessibility(outChildren)
+        else outChildren.add(if (signInSlot.visibility == VISIBLE) signInSlot else pane)
+    }
+
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        val pane = macTerminalPane
+        if (pane != null && child !== pane && child !== signInSlot) return false
         if (child !== surface) return super.drawChild(canvas, child, drawingTime)
         // The decoder's SurfaceView is below the opaque window. Clip the hole it punches,
         // including on Android versions where View.clipBounds does not crop the surface layer.
@@ -2545,7 +2551,7 @@ class StreamView(
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (waiting) return
+        if (waiting || macTerminalPane != null) return
         val v = videoRect()
         if (v.width() <= 0f) return
         val clip = displayedPicture.visible
@@ -3805,6 +3811,7 @@ class StreamView(
      * apps keep their keyboard-closed viewport. Local zoom never changes the viewport.
      */
     fun fitPicture(): ScopedFit.Picture? {
+        if (macTerminalPane != null) return null
         val density = resources.displayMetrics.density
         if (density <= 0f || width <= 0 || height <= 0) return null
         if (canOpenTerminalKeyboard()) {
