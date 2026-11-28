@@ -433,9 +433,13 @@ struct StreamScreen: View {
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
             }
-            .sheet(isPresented: $windowPickerPresented, onDismiss: { windowPickerSheetShowing = false }) {
+            .sheet(isPresented: $windowPickerPresented, onDismiss: {
+                if windowPickerSheetShowing { client.closeWindowPicker() }
+                windowPickerSheetShowing = false
+            }) {
                 ScopedWindowPicker(client: client) { windowPickerPresented = false }
                     .presentationBackground(Palette.panel)
+                    .onAppear { windowPickerSheetShowing = true }
             }
             .onChange(of: client.windowPicker == nil) { _, unavailable in
                 if unavailable { windowPickerPresented = false }
@@ -2223,14 +2227,13 @@ struct StreamScreen: View {
               !client.switchingWindow, scenePhase == .active else { return }
         setSettings(false, restoreKeyboard: false)
         overlay.setKeyboard(shown: false)
-        windowPickerSheetShowing = true
         windowPickerPresented = true
     }
 
     private func connectedAppPicker(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             scopedHeader(width: width)
-            if !windowPickerSheetShowing {
+            if !windowPickerPresented && !windowPickerSheetShowing {
                 ScopedWindowPicker(client: client, inline: true) {}
             } else {
                 Color.clear
@@ -2916,7 +2919,6 @@ private struct ScopedWindowPicker: View {
                 ToolbarItem(placement: .cancellationAction) {
                     if !inline {
                         Button("Cancel") {
-                            client.closeWindowPicker()
                             close()
                         }
                     }
@@ -2928,7 +2930,7 @@ private struct ScopedWindowPicker: View {
         }
         .tint(Palette.accent)
         .task(id: requestID) { await loadApps() }
-        .onDisappear { client.closeWindowPicker() }
+        .onDisappear { if inline { client.closeWindowPicker() } }
         .onChange(of: scenePhase) { _, phase in
             guard inline else { return }
             if phase == .active {
