@@ -174,7 +174,10 @@ final class StreamClient: ObservableObject {
     // Remote access (StreamClient+Remote.swift). Published on main; the DEBUG harness seeds them.
     /// The Macs this device paired with (SavedMacs), persisted in `SavedMacs.defaultsKey`.
     @Published var savedMacs: [SavedMac] = [] {
-        didSet { recheckMacSignInTrust() }
+        didSet {
+            recheckMacSignInTrust()
+            recheckMacTerminalTrust()
+        }
     }
     /// Custom group names assigned to saved Macs (ConnectionList), persisted in `ConnectionList.groupsKey`.
     @Published var macGroups: [String: String] = [:]
@@ -890,7 +893,10 @@ final class StreamClient: ObservableObject {
         var embeddedBridge: EmbeddedNetwork.Bridge? = nil
     }
     var session: Session? {
-        didSet { recheckMacSignInTrust() }
+        didSet {
+            recheckMacSignInTrust()
+            recheckMacTerminalTrust()
+        }
     }
 
     /// The row a session at home was dialed from.
@@ -1586,6 +1592,75 @@ final class StreamClient: ObservableObject {
     /// no other pairing started, and nobody cancelled, while it waited.
     var pairingAttempt = 0
 
+    @Published private(set) var macTerminalOffered = false
+    @Published private(set) var macTerminal: MacTerminalPanelSession?
+    @Published var macTerminalNotice: String?
+    private let macTerminalOfferLock = NSLock()
+    private var macTerminalOfferOwner: ObjectIdentifier?
+    private var macTerminalWireID: UUID?
+    private let macTerminalDeliverySlots = DispatchSemaphore(value: 256)
+    private let macTerminalOverflowSlot = DispatchSemaphore(value: 1)
+
+    private var macTerminalPairingCurrent: Bool {
+        guard let session, let id = session.macID, let mac = savedMac(id),
+              mac.revoked != true, mac.newKey != true, let pin = mac.fingerprintData else { return false }
+        return session.route.isRemote ? session.remotePin == pin : session.home == .saved(pin: pin)
+    }
+
+    private func recheckMacTerminalTrust() {
+        if macTerminalOffered, !macTerminalPairingCurrent {
+            macTerminalOffered = false
+            closeMacTerminal()
+        }
+    }
+
+    func openMacTerminal() {
+        guard macTerminal == nil, macTerminalOffered, macTerminalPairingCurrent,
+              connected, sceneInFront, !appInBackground, lockWhy == nil, let connection,
+              macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(connection) }) else { return }
+        macTerminalNotice = nil
+        macTerminal = MacTerminalPanelSession(owner: connection, client: self)
+    }
+
+    func closeMacTerminal(notice: String? = nil, sendClose: Bool = true) {
+        guard let terminal = macTerminal else { return }
+        macTerminalOfferLock.withLock { macTerminalWireID = nil }
+        terminal.close(sendClose: sendClose)
+        macTerminal = nil
+        macTerminalNotice = notice
+    }
+
+    func sendMacTerminal(_ command: MacTerminal.Command, for terminal: MacTerminalPanelSession) -> Bool {
+        guard macTerminal === terminal, connection === terminal.owner,
+              let payload = MacTerminal.Frame(id: terminal.id, command: command).encoded() else { return false }
+        let message = StreamMessage(kind: .terminalSession, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: payload)
+        if case .close = command {
+            return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
+        }
+        guard connected, macTerminalOffered, macTerminalPairingCurrent, !appInBackground,
+              lockWhy == nil, sceneInFront else { return false }
+        return macTerminalOfferLock.withLock {
+            guard macTerminalOfferOwner == ObjectIdentifier(terminal.owner) else { return false }
+            if case .open = command {
+                guard macTerminalWireID == nil,
+                      link.sendOnCurrent(message.serialized(), connection: terminal.owner) else { return false }
+                macTerminalWireID = terminal.id
+                return true
+            }
+            guard macTerminalWireID == terminal.id else { return false }
+            return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
+        }
+    }
+
+    private func receiveMacTerminal(_ frame: MacTerminal.Frame, on owner: NWConnection) {
+        guard let terminal = macTerminal, terminal.id == frame.id, terminal.owner === owner,
+              connection === owner, connected, macTerminalOffered, macTerminalPairingCurrent,
+              !appInBackground, lockWhy == nil,
+              macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(owner) }) else { return }
+        terminal.receive(frame.command)
+    }
+
     /// The session's connection, kept by `link`: read on `queue` (receive loop, sends) and written
     /// on main (connect, disconnect, loss, a move's hand-over), so it is locked there.
     var connection: NWConnection? {
@@ -1594,8 +1669,16 @@ final class StreamClient: ObservableObject {
             if link.connection !== newValue {
                 clearMacSignIn()
                 usedMacSignInTokens.removeAll()
+                closeMacTerminal()
+                macTerminalOffered = false
+                macTerminalNotice = nil
+                macTerminalOfferLock.withLock {
+                    macTerminalOfferOwner = nil
+                    link.connection = newValue
+                }
+            } else {
+                link.connection = newValue
             }
-            link.connection = newValue
         }
     }
     /// Where every message to the Mac goes, in the order sent, also across a move's hand-over from
@@ -1709,6 +1792,7 @@ final class StreamClient: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.closeMacTerminal()
             self?.suspendMacSignIn()
             self?.revokeScopedVoice()
             self?.runningChanged()
@@ -2834,6 +2918,7 @@ final class StreamClient: ObservableObject {
             hello.compactQuality = 1
             hello.viewerCredit = 1
             hello.terminalInputFeedback = 1
+            hello.macTerminal = MacTerminal.generation
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration
@@ -4212,6 +4297,7 @@ final class StreamClient: ObservableObject {
     /// Tells the Mac to pause capture immediately (avoiding the 4 s frame-drain drop), and
     /// disconnects cleanly after 5 minutes if the user does not return.
     func enterScopedBackgroundHold() {
+        closeMacTerminal()
         guard hostScopedWindow, connected || connection != nil else { return }
         queue.async { [weak self] in self?.backgroundLivenessPaused = true }
         if connected {
@@ -5105,6 +5191,12 @@ final class StreamClient: ObservableObject {
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
+        if macTerminal != nil {
+            switch event {
+            case .key, .text, .terminalShortcut: return
+            default: break
+            }
+        }
         if hostScopedWindow {
             guard case .window = active, sceneInFront, lockWhy == nil, !switchingWindow else { return }
         }
@@ -5537,6 +5629,26 @@ final class StreamClient: ObservableObject {
     /// On the network queue.
     private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool) {
         switch header.kind {
+        case .terminalSession:
+            guard pairedConnection, let frame = MacTerminal.Frame.decode(data, from: .host),
+                  macTerminalOfferLock.withLock({
+                      macTerminalOfferOwner == ObjectIdentifier(receivedOn) && macTerminalWireID == frame.id
+                  }) else { return }
+            guard macTerminalDeliverySlots.wait(timeout: .now()) == .success else {
+                // A missing chunk can corrupt terminal state. End the matching panel and keep video playing.
+                guard macTerminalOverflowSlot.wait(timeout: .now()) == .success else { return }
+                DispatchQueue.main.async {
+                    defer { self.macTerminalOverflowSlot.signal() }
+                    if self.macTerminal?.id == frame.id, self.macTerminal?.owner === receivedOn {
+                        self.closeMacTerminal(notice: "Terminal output arrived too quickly.")
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                defer { self.macTerminalDeliverySlots.signal() }
+                self.receiveMacTerminal(frame, on: receivedOn)
+            }
         case .screenSignIn:
             guard macSignInDeliverySlots.wait(timeout: .now()) == .success else {
                 // An authenticated peer exceeded the number of in-flight frames this channel permits.
@@ -5636,6 +5748,11 @@ final class StreamClient: ObservableObject {
             // The off-console view (docs/off-console-plan.md): the Mac shows this session anyway, so its picture
             // stays and nothing covers it (LockedMac.covers).
             let why = LockedMac.why(list)
+            let terminalOffered = pairedConnection && why == nil && list.macTerminal == MacTerminal.generation
+            macTerminalOfferLock.withLock {
+                guard connection === from else { return }
+                macTerminalOfferOwner = terminalOffered ? ObjectIdentifier(from) : nil
+            }
             let view = LockedMac.view(list)
             let wasOffConsole = offConsoleListed
             let covered = LockedMac.covers(why, view: view)
@@ -5656,6 +5773,9 @@ final class StreamClient: ObservableObject {
                 // describe the next session.
                 guard self.connection === from else { return }
                 self.macSignInListChanged(signInList, from: from, why: why)
+                let terminalAvailable = terminalOffered && self.macTerminalPairingCurrent
+                if self.macTerminalOffered != terminalAvailable { self.macTerminalOffered = terminalAvailable }
+                if !terminalAvailable { self.closeMacTerminal() }
                 if let selection = self.windowSelection, selection.reconnecting {
                     guard .now() < selection.deadline, let macID = selection.macID, self.session?.macID == macID,
                           let saved = self.savedMac(macID), saved.fingerprintData == selection.pin,
@@ -5965,8 +6085,13 @@ final class StreamClient: ObservableObject {
             // build does not know: its own words, and no reconnect.
             let goodbye = Wire.decode(Goodbye.self, from: data) ?? Goodbye(reason: "")
             let from = receivedOn
+            macTerminalOfferLock.withLock {
+                if connection === from { macTerminalOfferOwner = nil }
+            }
             DispatchQueue.main.async {
                 guard self.connection === from else { return }
+                self.macTerminalOffered = false
+                self.closeMacTerminal(sendClose: false)
                 self.goodbye = goodbye
             }
         case .clipboard:

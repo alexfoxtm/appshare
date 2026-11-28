@@ -87,6 +87,9 @@
 		F6758E39EEA04C6D9B5D28A7 /* EmbeddedBridgeFramer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */; };
 		DC8FA9FF491A490CA4D4FF8F /* EmbeddedNetworkSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42862EB1CB8477C893281CA /* EmbeddedNetworkSection.swift */; };
 		399A437884144B6A87D9D2DD /* AppShareNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = 349BD344E23747839D7E9943 /* AppShareNetwork */; };
+		D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */; };
+		D02711785DB943D0A26E1803 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = D02711785DB943D0A26E1804 /* SwiftTerm */; };
+		D02711785DB943D0A26E1805 /* SwiftTerm-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -170,6 +173,8 @@
 		E29EAA8F6CB64D5A87D0498D /* EmbeddedNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedNetwork.swift; sourceTree = "<group>"; };
 		DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedBridgeFramer.swift; sourceTree = "<group>"; };
 		D42862EB1CB8477C893281CA /* EmbeddedNetworkSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedNetworkSection.swift; sourceTree = "<group>"; };
+		D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTerminalPanel.swift; sourceTree = "<group>"; };
+		D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SwiftTerm-LICENSE.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -178,6 +183,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				399A437884144B6A87D9D2DD /* AppShareNetwork in Frameworks */,
+				D02711785DB943D0A26E1803 /* SwiftTerm in Frameworks */,
 				A1000001000000000000A006 /* StreamProtocol in Frameworks */,
 				A1000001000000000000AA05 /* SillAudio in Frameworks */,
 			);
@@ -247,6 +253,8 @@
 				A1000001000000000000F01A /* CodeScanner.swift */,
 				A1000001000000000000F019 /* StreamClient+Remote.swift */,
 				A1000001000000000000F601 /* StreamClient+Home.swift */,
+				D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */,
+				D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */,
 				E29EAA8F6CB64D5A87D0498D /* EmbeddedNetwork.swift */,
 				DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */,
 				D42862EB1CB8477C893281CA /* EmbeddedNetworkSection.swift */,
@@ -306,6 +314,7 @@
 			name = Sill;
 			packageProductDependencies = (
 				349BD344E23747839D7E9943 /* AppShareNetwork */,
+				D02711785DB943D0A26E1804 /* SwiftTerm */,
 				A1000001000000000000D001 /* StreamProtocol */,
 				A1000001000000000000DA01 /* SillAudio */,
 			);
@@ -338,6 +347,7 @@
 			);
 			mainGroup = A1000001000000000000C001;
 			packageReferences = (
+				D02711785DB943D0A26E1807 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				A10000010000000000007001 /* XCLocalSwiftPackageReference ".." */,
 			);
 			productRefGroup = A1000001000000000000C003 /* Products */;
@@ -357,6 +367,7 @@
 				A1000001000000000000A005 /* Assets.xcassets in Resources */,
 				1958FC0023BC423DAA010003 /* index.html in Resources */,
 				1958FC0023BC423DAA010005 /* THIRD_PARTY_NOTICES.txt in Resources */,
+				D02711785DB943D0A26E1805 /* SwiftTerm-LICENSE.txt in Resources */,
 				A1000001000000000000A101 /* PrivacyInfo.xcprivacy in Resources */,
 				A1000001000000000000A9B1 /* LICENSE in Resources */,
 			);
@@ -428,6 +439,7 @@
 				A1000001000000000000A01A /* CodeScanner.swift in Sources */,
 				A1000001000000000000A019 /* StreamClient+Remote.swift in Sources */,
 				A1000001000000000000A601 /* StreamClient+Home.swift in Sources */,
+				D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */,
 				A7637D8EE8904749BA90DC99 /* EmbeddedNetwork.swift in Sources */,
 				F6758E39EEA04C6D9B5D28A7 /* EmbeddedBridgeFramer.swift in Sources */,
 				DC8FA9FF491A490CA4D4FF8F /* EmbeddedNetworkSection.swift in Sources */,
@@ -664,6 +676,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		D02711785DB943D0A26E1807 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.10.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		A1000001000000000000D001 /* StreamProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -676,6 +699,11 @@
 		349BD344E23747839D7E9943 /* AppShareNetwork */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AppShareNetwork;
+		};
+		D02711785DB943D0A26E1804 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D02711785DB943D0A26E1807 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

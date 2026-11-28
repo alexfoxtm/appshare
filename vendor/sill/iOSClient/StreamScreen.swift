@@ -460,6 +460,14 @@ struct StreamScreen: View {
                 Button("Disconnect", role: .destructive) { client.disconnect() }
                 Button("Cancel", role: .cancel) {}
             }
+            .alert("Terminal", isPresented: Binding(
+                get: { client.macTerminalNotice != nil },
+                set: { if !$0 { client.macTerminalNotice = nil } }
+            )) {
+                Button("OK") { client.macTerminalNotice = nil }
+            } message: {
+                Text(client.macTerminalNotice ?? "")
+            }
             .onChange(of: client.scopedFieldInsertion) { _, attempt in
                 guard let attempt else { return }
                 guard let outcome = attempt.outcome else { fieldInsertionMessage = nil; return }
@@ -551,12 +559,12 @@ struct StreamScreen: View {
                                              foldTop: posture.info(in: geo.size).horizontalBand?.minY)
             ZStack {
                 Group {
-                    if client.showsInlineAppPicker {
-                        connectedAppPicker(width: geo.size.width)
-                    } else if usesScopedViewer {
+                    if usesScopedViewer {
                         let fold = posture.info(in: geo.size)
-                        if fold.horizontalBand != nil {
-                            portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
+                        if fold.horizontalBand != nil && !client.showsInlineAppPicker {
+                            alongsideMacTerminal {
+                                portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
+                            }
                         } else {
                             scopedViewer(size: geo.size, hidden: hidden, room: room, fold: fold)
                         }
@@ -715,6 +723,7 @@ struct StreamScreen: View {
             if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false }
             if phase == .background {
                 composerTarget = nil
+                client.closeMacTerminal()
             }
             if phase == .active {
                 if usesScopedViewer { sendViewport() }
@@ -725,7 +734,7 @@ struct StreamScreen: View {
         .onChange(of: scaleOpen) { _, open in if open { closeSettings(.bar) } }
         .onChange(of: windowMenu) { _, menu in if menu != nil { closeSettings(.bar) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(edges: chromeHidden ? .all : .bottom)
+        .ignoresSafeArea(client.macTerminal == nil ? .all : .container, edges: chromeHidden ? .all : .bottom)
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -851,6 +860,7 @@ struct StreamScreen: View {
     }
 
     private func streamDisappeared() {
+        client.closeMacTerminal()
         client.clearPendingScopedSwitch()
         pendingViewport?.cancel()
         pendingViewport = nil
@@ -1263,13 +1273,13 @@ struct StreamScreen: View {
     private var canFocusInlineField: Bool {
         client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
             && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
-            && !confirmDisconnect && composerTarget == nil
+            && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
 
     private var canFocusScopedField: Bool {
         client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
             && !overlayShown && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
-            && !confirmDisconnect && composerTarget == nil
+            && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
 
     /// What is open over the stream that takes the keyboard for itself or must keep keys from the Mac
@@ -1282,7 +1292,9 @@ struct StreamScreen: View {
         if tour != nil { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen { takers.insert(.menus) }
-        if composerTarget != nil || windowPickerPresented || client.switchingWindow { takers.insert(.terminalComposer) }
+        if composerTarget != nil || windowPickerPresented || client.switchingWindow || client.macTerminal != nil {
+            takers.insert(.terminalComposer)
+        }
         if client.inlineFieldTarget != nil || (scopedFieldKeyboard && canFocusScopedField) { takers.insert(.inlineField) }
         return takers
     }
@@ -1329,6 +1341,7 @@ struct StreamScreen: View {
     }
 
     private func toggleStreamKeyboard() {
+        guard client.macTerminal == nil else { return }
         if client.scopedSecureFocused {
             if canFocusScopedField { scopedFieldKeyboard.toggle() }
         } else if client.inlineFieldTarget != nil {
@@ -1493,7 +1506,8 @@ struct StreamScreen: View {
     private var fullScreenSituation: FullScreenPolicy.Situation {
         FullScreenPolicy.Situation(coversScreen: coversScreen,
                                    streaming: client.active != .none,
-                                   somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil || scaleOpen,
+                                   somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil || scaleOpen
+                                       || client.macTerminal != nil,
                                    tour: tour != nil,
                                    pairing: overlayShown,
                                    linkLine: linkReportLine != nil,
@@ -2176,6 +2190,7 @@ struct StreamScreen: View {
     private var streamHoldsKeyboard: Bool {
         (inlineFieldKeyboard || scopedFieldKeyboard || keyboardShown || hardwareKeyboardAttached)
             && !settingsOpen && !overlayShown && tour == nil && composerTarget == nil && !windowPickerPresented
+            && client.macTerminal == nil
     }
 
     /// The terminal's key bar sits on the keyboard (the person's keyboard while iTerm2 takes keys).
@@ -2240,18 +2255,6 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func connectedAppPicker(width: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            scopedHeader(width: width)
-            if !windowPickerPresented && !windowPickerSheetShowing {
-                ScopedWindowPicker(client: client, inline: true) {}
-            } else {
-                Color.clear
-            }
-        }
-        .background(Palette.panel)
-    }
-
     private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
         ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
@@ -2263,6 +2266,7 @@ struct StreamScreen: View {
             trackpad: toggleScopedTrackpad, fit: fitScopedWindow, zoomBy: changeScopedZoom,
             chooseWindow: showWindowPicker,
             compose: toggleStreamKeyboard,
+            terminal: toggleMacTerminal,
             menusOpened: menusOpened, menusClosed: menusClosed,
             settings: { setSettings(true) }, disconnect: {
                 setSettings(false, restoreKeyboard: false)
@@ -2277,72 +2281,49 @@ struct StreamScreen: View {
         return 12
     }
 
+    private func toggleMacTerminal() {
+        if client.macTerminal != nil {
+            client.closeMacTerminal()
+        } else {
+            overlay.setKeyboard(shown: false)
+            overlay.update(takers: keyboardTakers.union([.terminalComposer]))
+            inlineFieldKeyboard = false
+            scopedFieldKeyboard = false
+            composerTarget = nil
+            latched = []
+            client.openMacTerminal()
+            if client.macTerminal == nil { overlay.update(takers: keyboardTakers) }
+        }
+    }
+
+    private func alongsideMacTerminal<Picture: View>(@ViewBuilder picture: () -> Picture) -> some View {
+        MacTerminalSplit {
+            picture()
+            if let terminal = client.macTerminal {
+                MacTerminalPanel(session: terminal) { client.closeMacTerminal() }
+                    .id(terminal.id)
+            }
+        }
+        .background(client.macTerminal == nil ? Color.black : Palette.controlOpen)
+    }
+
     private func scopedViewer(size: CGSize, hidden: Bool, room: CGRect, fold: FoldInfo) -> some View {
         let trailingPageWidth = fold.verticalBand.map { max(0, size.width - $0.maxX) } ?? size.width
         return VStack(spacing: 0) {
-            if !hidden { scopedHeader(fold: fold, width: size.width) }
-            ZStack(alignment: .topTrailing) {
-                GeometryReader { picture in
-                    let pictureFrame = picture.frame(in: .global)
-                    let kbInset = scopedKeyboardInset(in: pictureFrame)
-                    // The Mac window takes the shape of the pane left above a docked keyboard, so its
-                    // picture fills that pane whole (TB-21); the whole pane again when the keyboard goes.
-                    let pane = StreamFit.Pane(size: picture.size, inset: kbInset)
-                    let iPadPane = UIDevice.current.userInterfaceIdiom == .pad ? pane : nil
-                    streamSurface(scopedPane: iPadPane)
-                        .clipped()
-                        .padding(.bottom, iPadPane == nil ? kbInset : 0)
-                        .background(Color.black)
-                        .overlay {
+            if !hidden || client.showsInlineAppPicker { scopedHeader(fold: fold, width: size.width) }
+            alongsideMacTerminal {
+                if client.showsInlineAppPicker {
+                    Group {
+                        if !windowPickerPresented && !windowPickerSheetShowing {
+                            ScopedWindowPicker(client: client, inline: true) {}
+                        } else {
                             Color.clear
-                                .overlay { LockedMacShade(client: client) }
-                                .overlay { ScopedWindowWaiting(client: client, choose: showWindowPicker) }
-                                .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
-                                .overlay {
-                                    if hidden {
-                                        HiddenPictureElement(hidden: true, mac: scopedWindow?.appName ?? client.macName,
-                                                             show: { showChrome(by: "an assistive technology") })
-                                    }
-                                }
-                                .onGeometryChange(for: CGSize.self, of: { $0.size }) { panelSize = $0 }
-                                .tourTarget(.stream)
-                                .padding(.bottom, kbInset)
                         }
-                        .clipped()
-                        .onChange(of: kbInset) { _, inset in
-                            revealScopedEditor(in: picture.size, inset: inset, scopedPane: iPadPane)
-                        }
-                        .onChange(of: client.scopedFieldFocus) { _, _ in
-                            revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
-                        }
-                        .onChange(of: client.videoSize) { _, _ in
-                            if iPadPane != nil {
-                                revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
-                            }
-                        }
-                        .onChange(of: pane.requestedFit, initial: true) { _, next in
-                            guard next.width > 0, next.height > 0 else { return }
-                            measureScopedFit(next)
-                        }
-                        .overlay(alignment: .bottom) {
-                            if terminalKeyBarShown {
-                                let kbHeight = max(0, kbInset - StreamFit.terminalKeyBar)
-                                ScopedTerminalKeyBar(
-                                    sendKey: { usage, mods in
-                                        guard let startedAt = client.connectedAt else { return }
-                                        client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
-                                    },
-                                    hideKeyboard: { overlay.setKeyboard(shown: false) }
-                                )
-                                .padding(.bottom, kbHeight)
-                            }
-                        }
+                    }
+                    .background(Palette.panel)
+                } else {
+                    scopedPicture(size: size, hidden: hidden, room: room)
                 }
-                .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
-                                             trailing: max(0, size.width - room.maxX)) : EdgeInsets())
-                .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
-                .accessibilityAction(named: Text("Zoom in")) { changeScopedZoom(1.25) }
-                .accessibilityAction(named: Text("Zoom out")) { changeScopedZoom(0.8) }
             }
 
             if !hidden && scopedTrackpadShown && scopedWindow != nil {
@@ -2359,6 +2340,70 @@ struct StreamScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
+    }
+
+    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect) -> some View {
+        GeometryReader { picture in
+            let pictureFrame = picture.frame(in: .global)
+            let kbInset = scopedKeyboardInset(in: pictureFrame)
+            // The Mac window takes the shape of the pane left above a docked keyboard, so its
+            // picture fills that pane whole (TB-21); the whole pane again when the keyboard goes.
+            let pane = StreamFit.Pane(size: picture.size, inset: kbInset)
+            let iPadPane = UIDevice.current.userInterfaceIdiom == .pad ? pane : nil
+            streamSurface(scopedPane: iPadPane)
+                .clipped()
+                .padding(.bottom, iPadPane == nil ? kbInset : 0)
+                .background(Color.black)
+                .overlay {
+                    Color.clear
+                        .overlay { LockedMacShade(client: client) }
+                        .overlay { ScopedWindowWaiting(client: client, choose: showWindowPicker) }
+                        .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
+                        .overlay {
+                            if hidden {
+                                HiddenPictureElement(hidden: true, mac: scopedWindow?.appName ?? client.macName,
+                                                     show: { showChrome(by: "an assistive technology") })
+                            }
+                        }
+                        .onGeometryChange(for: CGSize.self, of: { $0.size }) { panelSize = $0 }
+                        .tourTarget(.stream)
+                        .padding(.bottom, kbInset)
+                }
+                .clipped()
+                .onChange(of: kbInset) { _, inset in
+                    revealScopedEditor(in: picture.size, inset: inset, scopedPane: iPadPane)
+                }
+                .onChange(of: client.scopedFieldFocus) { _, _ in
+                    revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
+                }
+                .onChange(of: client.videoSize) { _, _ in
+                    if iPadPane != nil {
+                        revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
+                    }
+                }
+                .onChange(of: pane.requestedFit, initial: true) { _, next in
+                    guard next.width > 0, next.height > 0 else { return }
+                    measureScopedFit(next)
+                }
+                .overlay(alignment: .bottom) {
+                    if terminalKeyBarShown {
+                        let kbHeight = max(0, kbInset - StreamFit.terminalKeyBar)
+                        ScopedTerminalKeyBar(
+                            sendKey: { usage, mods in
+                                guard let startedAt = client.connectedAt else { return }
+                                client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
+                            },
+                            hideKeyboard: { overlay.setKeyboard(shown: false) }
+                        )
+                        .padding(.bottom, kbHeight)
+                    }
+                }
+        }
+        .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
+                                     trailing: max(0, size.width - room.maxX)) : EdgeInsets())
+        .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
+        .accessibilityAction(named: Text("Zoom in")) { changeScopedZoom(1.25) }
+        .accessibilityAction(named: Text("Zoom out")) { changeScopedZoom(0.8) }
     }
 
     private func toggleScopedTrackpad() {
@@ -2596,6 +2641,7 @@ struct ScopedWindowHeader: View {
     let zoomBy: (CGFloat) -> Void
     let chooseWindow: () -> Void
     let compose: () -> Void
+    let terminal: () -> Void
     let menusOpened: () -> Void
     let menusClosed: () -> Void
     let settings: () -> Void
@@ -2611,7 +2657,8 @@ struct ScopedWindowHeader: View {
         if window != nil { visible.insert("window") }
         if client.windowPicker != nil && !client.showsInlineAppPicker { visible.insert("windowPicker") }
         if client.menus.hasMenus { visible.insert("menus") }
-        if client.inlineFieldCanEdit || client.scopedComposerLabel != nil || client.scopedFieldFocusOffered {
+        if client.macTerminal == nil &&
+            (client.inlineFieldCanEdit || client.scopedComposerLabel != nil || client.scopedFieldFocusOffered) {
             visible.insert("composer")
         }
         if showTrackpad { visible.insert("trackpadShown") }
@@ -2633,6 +2680,7 @@ struct ScopedWindowHeader: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
+                terminalButton
                 sessionControls(label: "Session controls")
             } else if let leadingPageWidth, let trailingPageWidth {
                 splitHeader(tabs: tabs, leadingWidth: max(0, leadingPageWidth - leadingInset),
@@ -2664,6 +2712,7 @@ struct ScopedWindowHeader: View {
     @ViewBuilder
     private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
         let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
+            + (client.macTerminalOffered ? 1 : 0)
         let target = CGFloat(AppShareDesign.MinTarget.ios)
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
         identity.frame(width: leadingWidth, alignment: .leading)
@@ -2716,6 +2765,7 @@ struct ScopedWindowHeader: View {
     private var actions: some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps)
         return HStack(spacing: 6) {
+            terminalButton
             ForEach(slots, id: \.id) { slot in
                 switch slot.id {
                 case "macMenus":
@@ -2750,6 +2800,15 @@ struct ScopedWindowHeader: View {
                     EmptyView()
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var terminalButton: some View {
+        if client.macTerminalOffered {
+            Button(action: terminal) { icon("terminal") }
+                .buttonStyle(.borderless)
+                .background(client.macTerminal == nil ? .clear : Palette.controlOpen, in: Circle())
+                .accessibilityLabel(client.macTerminal == nil ? "Open Terminal" : "Close Terminal")
         }
     }
 

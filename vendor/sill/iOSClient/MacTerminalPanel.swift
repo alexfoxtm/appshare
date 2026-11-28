@@ -1,0 +1,241 @@
+import Network
+import StreamProtocol
+import SwiftTerm
+import SwiftUI
+import UIKit
+
+/// One terminal and its scrollback, owned by a single stream connection. Used on the main thread.
+final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDelegate {
+    let id = UUID()
+    let owner: NWConnection
+    @Published private(set) var ready = false
+    let view = AppShareTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+    private var grid: Grid?
+    private var sentGrid: Grid?
+    private var deadline: DispatchWorkItem?
+    private weak var client: StreamClient?
+
+    private struct Grid: Equatable {
+        let columns: Int
+        let rows: Int
+    }
+
+    init(owner: NWConnection, client: StreamClient) {
+        self.owner = owner
+        self.client = client
+        super.init()
+        view.terminalDelegate = self
+        view.nativeForegroundColor = UIColor(Palette.text)
+        view.nativeBackgroundColor = .black
+        view.caretColor = UIColor(Palette.accent)
+        view.keyboardAppearance = .dark
+        view.contentInsetAdjustmentBehavior = .never
+        view.accessibilityLabel = "Mac Terminal"
+        view.onLayout = { [weak self] in self?.updateGrid() }
+    }
+
+    private func send(_ command: MacTerminal.Command) -> Bool {
+        client?.sendMacTerminal(command, for: self) == true
+    }
+
+    private func updateGrid() {
+        guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0,
+              let client, client.macTerminal === self else { return }
+        let terminal = view.getTerminal()
+        guard terminal.cols >= 2, terminal.rows >= 2 else { return }
+        let next = Grid(columns: min(terminal.cols, 360), rows: min(terminal.rows, 120))
+        grid = next
+        if sentGrid == nil {
+            guard send(.open(columns: next.columns, rows: next.rows)) else {
+                client.closeMacTerminal(notice: "Couldn’t open Terminal.")
+                return
+            }
+            sentGrid = next
+            let work = DispatchWorkItem { [weak self, weak client] in
+                guard let self, client?.macTerminal === self, !self.ready else { return }
+                client?.closeMacTerminal(notice: "The Mac didn’t respond to Terminal.")
+            }
+            deadline = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+        } else {
+            sendResize()
+        }
+    }
+
+    private func sendResize() {
+        guard ready, let grid, grid != sentGrid else { return }
+        if send(.resize(columns: grid.columns, rows: grid.rows)) { sentGrid = grid }
+    }
+
+    func receive(_ command: MacTerminal.Command) {
+        guard sentGrid != nil else { return }
+        switch command {
+        case .opened where !ready:
+            deadline?.cancel()
+            deadline = nil
+            ready = true
+            view.keyboardReady = true
+            sendResize()
+            _ = view.becomeFirstResponder()
+        case .output(let bytes) where ready:
+            view.feed(byteArray: Array(bytes)[...])
+        case .ended(let reason):
+            let notice: String?
+            switch reason {
+            case .exited: notice = "Terminal session ended."
+            case .unavailable: notice = "Terminal is unavailable on this Mac."
+            case .busy: notice = "The Mac already has a Terminal session."
+            case .failed: notice = "Terminal stopped unexpectedly."
+            case .locked, .disconnected, .paused: notice = nil
+            }
+            client?.closeMacTerminal(notice: notice, sendClose: false)
+        default:
+            break
+        }
+    }
+
+    func close(sendClose: Bool) {
+        if sendClose, sentGrid != nil { _ = send(.close) }
+        deadline?.cancel()
+        deadline = nil
+        client = nil
+        view.terminalDelegate = nil
+        view.onLayout = nil
+        view.keyboardReady = false
+        _ = view.resignFirstResponder()
+        view.isHidden = true
+        // SwiftTerm's display link retains the view until explicitly invalidated.
+        view.updateUiClosed()
+    }
+
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        guard ready, source === view else { return }
+        var remaining = data
+        while !remaining.isEmpty {
+            let chunk = remaining.prefix(MacTerminal.maxChunkBytes)
+            guard send(.input(Data(chunk))) else { return }
+            remaining = remaining.dropFirst(chunk.count)
+        }
+    }
+
+    // Native bounds drive the grid. Escape sequences cannot resize the viewer.
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+final class AppShareTerminalView: TerminalView {
+    var onLayout: (() -> Void)?
+    var keyboardReady = false
+    private var reportedSize: CGSize?
+    private var reportScheduled = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        reportedSize = nil
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.size != reportedSize, !reportScheduled else { return }
+        reportScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reportScheduled = false
+            guard self.window != nil else { return }
+            self.reportedSize = self.bounds.size
+            self.onLayout?()
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard keyboardReady, !isHidden, window?.windowScene?.activationState == .foregroundActive else { return false }
+        return super.becomeFirstResponder()
+    }
+
+    override func windowCommand(source: Terminal, command: Terminal.WindowManipulationCommand) -> [UInt8]? { nil }
+}
+
+struct MacTerminalPanel: View {
+    @ObservedObject var session: MacTerminalPanelSession
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: CGFloat(AppShareDesign.Space.sm)) {
+                Text("Terminal").font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if !session.ready {
+                    ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
+                }
+                Spacer(minLength: 0)
+                Button {
+                    _ = session.view.becomeFirstResponder()
+                } label: {
+                    icon("keyboard")
+                }
+                .disabled(!session.ready)
+                .accessibilityLabel("Show Terminal keyboard")
+                Button(action: close) { icon("xmark") }
+                    .accessibilityLabel("Close Terminal")
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, CGFloat(AppShareDesign.Layout.gutter))
+            .padding(.trailing, CGFloat(AppShareDesign.Space.xs))
+            .background(Palette.bar)
+            TerminalSurface(view: session.view)
+                .padding(CGFloat(AppShareDesign.Space.sm))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(Palette.text)
+        .background(.black)
+        .clipped()
+    }
+
+    private func icon(_ name: String) -> some View {
+        let target = CGFloat(AppShareDesign.MinTarget.ios)
+        return Image(systemName: name)
+            .frame(width: target, height: target)
+            .contentShape(Rectangle())
+    }
+
+    private struct TerminalSurface: UIViewRepresentable {
+        let view: AppShareTerminalView
+        func makeUIView(context: Context) -> AppShareTerminalView { view }
+        func updateUIView(_ view: AppShareTerminalView, context: Context) {}
+    }
+}
+
+/// Keeps the video and terminal views in the same hierarchy when resizing or rotating.
+struct MacTerminalSplit: Layout {
+    private let divider = CGFloat(AppShareDesign.Layout.hairline)
+    private let horizontalThreshold: CGFloat = 720
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let picture = ProposedViewSize(bounds.size)
+        guard subviews.count == 2 else {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: picture)
+            return
+        }
+        let wide = bounds.width >= horizontalThreshold
+        let video = wide
+            ? CGRect(x: bounds.minX, y: bounds.minY, width: floor((bounds.width - divider) * 0.55), height: bounds.height)
+            : CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: floor((bounds.height - divider) * 0.45))
+        let terminal = wide
+            ? CGRect(x: video.maxX + divider, y: bounds.minY, width: bounds.maxX - video.maxX - divider, height: bounds.height)
+            : CGRect(x: bounds.minX, y: video.maxY + divider, width: bounds.width, height: bounds.maxY - video.maxY - divider)
+        subviews[0].place(at: video.origin, anchor: .topLeading, proposal: ProposedViewSize(video.size))
+        subviews[1].place(at: terminal.origin, anchor: .topLeading, proposal: ProposedViewSize(terminal.size))
+    }
+}
