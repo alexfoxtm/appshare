@@ -62,7 +62,7 @@ final class ScopedTaskSurface<Element: Equatable> {
         if !subscribed {
             subscribed = true
             headings = appHeadings(before: Self.deadline())
-            update(attachment: currentAttachment(before: Self.deadline()))
+            update(attachment: readAttachment(before: Self.deadline()).attachment)
         }
         return top()
     }
@@ -72,7 +72,7 @@ final class ScopedTaskSurface<Element: Equatable> {
         if hasSheets(before: deadline) == true { return true }
         // A capped read cannot build a menu, but it can still identify a sheet it includes.
         return children(of: window, before: deadline, allowCapped: true)?.contains { child in
-            isDialog(child, before: deadline) == true
+            readChildDialog(child, before: deadline)?.isDialog == true
                 && attribute(child, kAXParentAttribute, before: deadline) as? Element == window
         } == true
     }
@@ -86,7 +86,7 @@ final class ScopedTaskSurface<Element: Equatable> {
 
     func refresh() -> MacMenu? {
         guard subscribed else { return nil }
-        let current = currentAttachment(before: Self.deadline())
+        let current = readAttachment(before: Self.deadline()).attachment
         guard current != attachment else { return nil }
         update(attachment: current)
         return top()
@@ -128,10 +128,12 @@ final class ScopedTaskSurface<Element: Equatable> {
                            note: "Use the Mac for app-wide commands.")
         }
         let deadline = Self.deadline()
-        guard currentAttachment(before: deadline) == attachment,
+        let reading = readAttachment(before: deadline)
+        guard reading.attachment == attachment,
               let contents = contents(before: deadline) else { return refusal(token: request.token) }
         var controls = contents.controls
-        if id == Self.windowMenu, request.quitSharedApp == true, hasSheets(before: deadline) == false,
+        if id == Self.windowMenu, request.quitSharedApp == true, reading.modalKnown,
+           hasSheets(before: deadline) == false,
            canQuit(), Self.now < deadline {
             controls.append(Control(action: .quitSharedApp, title: "Quit Shared App…", enabled: true))
         }
@@ -155,8 +157,11 @@ final class ScopedTaskSurface<Element: Equatable> {
                        prepareQuit: () -> (() -> Bool)?) -> MacMenu {
         let deadline = Self.deadline()
         guard subscribed, request.version == version, let id = request.id, let control = shown[id], control.enabled,
-              ShownTitle.matches(now: control.title, shown: request.title),
-              currentAttachment(before: deadline) == attachment else { return refusal(token: request.token, pressed: false) }
+              ShownTitle.matches(now: control.title, shown: request.title) else {
+            return refusal(token: request.token, pressed: false)
+        }
+        let reading = readAttachment(before: deadline)
+        guard reading.attachment == attachment else { return refusal(token: request.token, pressed: false) }
 
         let perform: () -> Bool
         switch control.action {
@@ -166,7 +171,7 @@ final class ScopedTaskSurface<Element: Equatable> {
             }
             perform = { self.ax.press(element) }
         case .quitSharedApp:
-            guard attachment == .window, hasSheets(before: deadline) == false,
+            guard attachment == .window, reading.modalKnown, hasSheets(before: deadline) == false,
                   let quit = prepareQuit(), Self.now < deadline else {
                 return refusal(token: request.token, pressed: false)
             }
@@ -211,28 +216,36 @@ final class ScopedTaskSurface<Element: Equatable> {
     }
 
     /// A child from another process is never inspected, even if the root lists it.
-    private func isDialog(_ child: Element, before deadline: TimeInterval) -> Bool? {
+    private func readChildDialog(_ child: Element, before deadline: TimeInterval) -> (isDialog: Bool, known: Bool)? {
         guard let role = attribute(child, kAXRoleAttribute, before: deadline) as? String else { return nil }
-        return role == kAXSheetRole || (role == kAXWindowRole
-            && attribute(child, kAXSubroleAttribute, before: deadline) as? String == kAXDialogSubrole
-            && attribute(child, kAXModalAttribute, before: deadline) as? Bool == true)
+        if role == kAXSheetRole { return (true, true) }
+        guard role == kAXWindowRole else { return (false, true) }
+        guard let subrole = attribute(child, kAXSubroleAttribute, before: deadline) as? String else {
+            return (false, false)
+        }
+        guard subrole == kAXDialogSubrole else { return (false, true) }
+        guard let modal = attribute(child, kAXModalAttribute, before: deadline) as? Bool else { return (false, false) }
+        return (modal, true)
     }
 
-    private func currentAttachment(before deadline: TimeInterval) -> Attachment {
-        guard let children = children(of: window, before: deadline) else { return .unavailable }
+    private func readAttachment(before deadline: TimeInterval) -> (attachment: Attachment, modalKnown: Bool) {
+        guard let children = children(of: window, before: deadline) else { return (.unavailable, false) }
         var dialogs: [Element] = []
+        // An unreadable child window keeps its existing window controls, but cannot authorize an app-wide quit.
+        var modalKnown = true
         for child in children {
-            guard let dialog = isDialog(child, before: deadline) else { return .unavailable }
-            if dialog {
+            guard let reading = readChildDialog(child, before: deadline) else { return (.unavailable, false) }
+            modalKnown = modalKnown && reading.known
+            if reading.isDialog {
                 guard attribute(child, kAXParentAttribute, before: deadline) as? Element == window else {
-                    return .unavailable
+                    return (.unavailable, false)
                 }
                 dialogs.append(child)
             }
         }
-        guard Self.now < deadline else { return .unavailable }
-        if dialogs.count == 1, let dialog = dialogs.first { return .dialog(dialog) }
-        return dialogs.isEmpty ? .window : .unavailable
+        guard Self.now < deadline else { return (.unavailable, false) }
+        if dialogs.count == 1, let dialog = dialogs.first { return (.dialog(dialog), modalKnown) }
+        return (dialogs.isEmpty ? .window : .unavailable, modalKnown)
     }
 
     private func hasSheets(before deadline: TimeInterval) -> Bool? {

@@ -169,14 +169,23 @@ await MainActor.run {
     fixture.hasSheets = nil
     precondition(fetchQuit(8).map(\.action) == [nil])
     fixture.hasSheets = false
-    let oldRow = fetchQuit(9)[1]
-    precondition(fetchQuit(10, optIn: nil).map(\.action) == [nil])
-    precondition(pressQuit(oldRow, token: 11) == false)
-    precondition(fetchQuit(12, stamp: nil).map(\.action) == [nil])
-    let denied = fetchQuit(13)[1]
+    let modalRow = fetchQuit(9)[1]
+    fixture.attributes[fixture.sheet] = [kAXRoleAttribute: kAXWindowRole, kAXSubroleAttribute: kAXDialogSubrole,
+                                         kAXParentAttribute: fixture.root]
+    fixture.children[fixture.root] = [fixture.close, fixture.sheet]
+    precondition(pressQuit(modalRow, token: 10) == false)
+    precondition(fetchQuit(11).map(\.action) == [nil])
+    fixture.attributes[fixture.sheet]?[kAXSubroleAttribute] = nil
+    precondition(fetchQuit(12).map(\.action) == [nil])
+    fixture.children[fixture.root] = [fixture.close]
+    let oldRow = fetchQuit(13)[1]
+    precondition(fetchQuit(14, optIn: nil).map(\.action) == [nil])
+    precondition(pressQuit(oldRow, token: 15) == false)
+    precondition(fetchQuit(16, stamp: nil).map(\.action) == [nil])
+    let denied = fetchQuit(17)[1]
     fixture.liveOwner = 200
-    precondition(pressQuit(denied, token: 14) == false)
-    precondition(fetchQuit(15).map(\.action) == [nil])
+    precondition(pressQuit(denied, token: 18) == false)
+    precondition(fetchQuit(19).map(\.action) == [nil])
     precondition(fixture.quitTargets == [fixture.owner] && fixture.pressed.isEmpty)
-    print("scoped-task-ui: stale scope, unnegotiated fetch, attached sheet and changed owner refused")
+    print("scoped-task-ui: stale scope, unnegotiated fetch, attached or unreadable modal, and changed owner refused")
 }
