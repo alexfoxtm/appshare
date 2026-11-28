@@ -146,31 +146,39 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         val w = size?.codedWidth ?: 1920
         val h = size?.codedHeight ?: 1080
         for (name in candidates(w, h)) {
-            try {
-                val c = MediaCodec.createByCodecName(name)
-                val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, w, h)
-                f.setByteBuffer("csd-0", ByteBuffer.wrap(p.annexB()))
-                f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 2 * 1024 * 1024))
-                f.setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                // Vendor switches for the same thing on older Qualcomm and Exynos decoders.
-                f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
-                f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
-                c.configure(f, s, null, 0)
-                c.start()
-                codec = c
-                decoderName = name
-                needKeyframe = true
-                queue.clear()
-                val latest = lastKeyframe
-                if (latest != null) queue.addLast(latest)
-                else loseSync(if (expectKeyframe) FIRST_FRAME_GRACE_MS else 0L)
-                generation++
-                startThreads(c, generation, size)
-                Log.i(TAG, "decoder $name for ${w}x$h")
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "decoder $name refused ${w}x$h: $e")
+            // create, configure, or start can fail after the codec exists. Release that candidate
+            // before the next name: a leftover handle keeps the Surface and the next stream stays black.
+            when (val opened = openDecoderCandidate(
+                create = { MediaCodec.createByCodecName(name) },
+                configure = { candidate ->
+                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, w, h)
+                    format.setByteBuffer("csd-0", ByteBuffer.wrap(p.annexB()))
+                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 2 * 1024 * 1024))
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    // Vendor switches for the same thing on older Qualcomm and Exynos decoders.
+                    format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+                    format.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+                    candidate.configure(format, s, null, 0)
+                },
+                start = { it.start() },
+                release = { it.release() },
+            )) {
+                is DecoderOpen.Started -> {
+                    val c = opened.codec
+                    codec = c
+                    decoderName = name
+                    needKeyframe = true
+                    queue.clear()
+                    val latest = lastKeyframe
+                    if (latest != null) queue.addLast(latest)
+                    else loseSync(if (expectKeyframe) FIRST_FRAME_GRACE_MS else 0L)
+                    generation++
+                    startThreads(c, generation, size)
+                    Log.i(TAG, "decoder $name for ${w}x$h")
+                    return
+                }
+                is DecoderOpen.Refused -> Log.w(TAG, "decoder $name refused ${w}x$h: ${opened.error}")
             }
         }
         Log.e(TAG, "no HEVC decoder takes ${w}x$h")
@@ -188,7 +196,8 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
             .map { it.name }
     }
 
-    private fun alive(gen: Int) = synchronized(lock) { generation == gen && codec != null }
+    private fun alive(gen: Int, c: MediaCodec) =
+        synchronized(lock) { ownsDecoderOutput(generation, gen, codec, c) }
 
     /** Loss is one interruption, even if more deltas arrive before the replacement keyframe. */
     private fun loseSync(graceMs: Long = 0) {
@@ -244,29 +253,29 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         Thread({
             while (true) {
                 val f = synchronized(lock) {
-                    while (generation == gen && codec != null && queue.isEmpty()) lock.wait(100)
-                    if (generation != gen || codec == null) return@Thread
+                    while (ownsDecoderOutput(generation, gen, codec, c) && queue.isEmpty()) lock.wait(100)
+                    if (!ownsDecoderOutput(generation, gen, codec, c)) return@Thread
                     val next = queue.removeFirst()
                     if (needKeyframe && !next.keyframe) null else next.also { needKeyframe = false }
                 } ?: continue
                 try {
                     var index = -1
-                    while (index < 0 && alive(gen)) index = c.dequeueInputBuffer(20_000)
+                    while (index < 0 && alive(gen, c)) index = c.dequeueInputBuffer(20_000)
                     if (index < 0) break
                     val buf = c.getInputBuffer(index) ?: continue
                     buf.clear()
                     if (f.data.size > buf.capacity()) {
                         c.queueInputBuffer(index, 0, 0, 0, 0)
-                        synchronized(lock) { if (generation == gen) loseSync() }
+                        synchronized(lock) { if (ownsDecoderOutput(generation, gen, codec, c)) loseSync() }
                         continue
                     }
                     buf.put(f.data)
                     c.queueInputBuffer(index, 0, f.data.size, System.nanoTime() / 1000,
                         if (f.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 } catch (e: Exception) {
-                    if (!alive(gen)) break
+                    if (!alive(gen, c)) break
                     Log.w(TAG, "decode: $e")
-                    synchronized(lock) { if (generation == gen) loseSync() }
+                    synchronized(lock) { if (ownsDecoderOutput(generation, gen, codec, c)) loseSync() }
                 }
             }
         }, "sill-decoder-in").apply { isDaemon = true }.start()
@@ -276,9 +285,15 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
             val info = MediaCodec.BufferInfo()
             var outputSize = expectedSize?.let { it.width to it.height }
             var reportedSize: Pair<Int, Int>? = null
-            while (alive(gen)) {
+            while (alive(gen, c)) {
                 try {
                     val i = c.dequeueOutputBuffer(info, 10_000)
+                    // Dequeue can return a buffer from the codec this generation already released.
+                    // Rendering it draws onto the Surface the replacement decoder is using.
+                    if (!alive(gen, c)) {
+                        if (i >= 0) c.releaseOutputBuffer(i, false)
+                        break
+                    }
                     when {
                         i >= 0 -> {
                             c.releaseOutputBuffer(i, true)
@@ -288,7 +303,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
                                 // Keep the existing picture fitted until this codec submits a replacement frame.
                                 main.post {
                                     synchronized(lock) {
-                                        if (generation == gen && codec === c) {
+                                        if (ownsDecoderOutput(generation, gen, codec, c)) {
                                             onVideoSize(renderedSize.first, renderedSize.second)
                                         }
                                     }
@@ -302,7 +317,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
                         }
                     }
                 } catch (_: Exception) {
-                    if (!alive(gen)) break
+                    if (!alive(gen, c)) break
                     Thread.sleep(5)
                 }
             }
@@ -322,6 +337,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         clearRecovery()
         val c = codec ?: return
         codec = null
+        decoderName = null
         generation++
         queue.clear()
         lock.notifyAll()
@@ -342,3 +358,38 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         private const val MAX_RETRY_MS = 32_000L
     }
 }
+
+/** A decoder the caller may publish, or a candidate released because create, configure, or start failed. */
+internal sealed interface DecoderOpen<out T> {
+    class Started<T>(val codec: T) : DecoderOpen<T>
+    class Refused(val error: Exception) : DecoderOpen<Nothing>
+}
+
+/**
+ * Starts one codec candidate. [release] runs only when [create] returned and [configure] or [start]
+ * then failed, so the refused decoder does not keep its handle or the Surface.
+ */
+internal fun <T> openDecoderCandidate(
+    create: () -> T,
+    configure: (T) -> Unit,
+    start: (T) -> Unit,
+    release: (T) -> Unit,
+): DecoderOpen<T> {
+    var created: T? = null
+    return try {
+        val codec = create().also { created = it }
+        configure(codec)
+        start(codec)
+        created = null
+        DecoderOpen.Started(codec)
+    } catch (error: Exception) {
+        created?.let { failed ->
+            try { release(failed) } catch (_: Exception) {}
+        }
+        DecoderOpen.Refused(error)
+    }
+}
+
+/** The output thread may render only the codec this generation published. */
+internal fun ownsDecoderOutput(generation: Int, expected: Int, published: Any?, output: Any?): Boolean =
+    published != null && published === output && generation == expected
