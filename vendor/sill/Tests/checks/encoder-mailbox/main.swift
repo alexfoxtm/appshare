@@ -1132,5 +1132,21 @@ do {
     }
 }
 
+do {
+    scenarioName = "adaptive recovery belongs to the newest pending frame"
+    var box = EncoderMailbox<Int>()
+    _ = box.admit(1, now: 0)
+    _ = box.admit(2, now: 0.010, forceKeyframe: true)
+    _ = box.admit(3, now: 0.015)
+    expect(box.handOver(1, pts: cm(0), now: 0.020)?.keyframe == false,
+           "an older frame already queued to encode cannot consume recovery")
+    if case .next(3, let id) = box.returned(1, now: 0.030),
+       let handOver = box.handOver(id, pts: cm(0.015), now: 0.031) {
+        expect(handOver.keyframe, "the newest replacement inherits recovery")
+    } else {
+        expect(false, "the replacement frame did not take over")
+    }
+}
+
 print(failures == 0 ? "PASS: \(checks) checks" : "FAIL: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

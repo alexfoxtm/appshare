@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Mac:** Opt in to adaptive frame pacing for quiet shared app windows in Streaming settings.
+
 - **Mac:** A compact menu prioritizes sharing and device actions. Settings opens to a directory of all sections.
 - **iPhone Duo and iPad:** Check for and install a newer staged build from Session controls on a configured development device.
 - **Galaxy, iPhone Duo, and iPad:** Close Window and Quit App… are available directly in Session controls during a controlled share.

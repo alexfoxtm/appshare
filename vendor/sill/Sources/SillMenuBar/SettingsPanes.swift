@@ -529,6 +529,13 @@ private struct StreamingPane: View {
                 Footnote("AppShare streams at these while every connected device is away from home \(route), so a slow connection never starts at your home quality. A device away from home changes these, and never your Quality and Resolution above."
                          + (model.coordinator?.status.snapshot.away == true ? " Streaming at these now." : ""))
             }
+            if AppModel.isAppShare {
+                Section {
+                    Toggle("Adaptive frame rate for shared apps", isOn: $settings.adaptiveAppFrames)
+                } footer: {
+                    Footnote("Pilot. Sends fewer frames when a known app repaints a small area repeatedly. Input and motion restore the permitted frame rate.")
+                }
+            }
             Section {
                 Toggle("Prioritize encoding speed", isOn: $settings.config.prioritizeSpeed)
             } footer: {

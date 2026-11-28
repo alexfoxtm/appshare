@@ -37,6 +37,8 @@ struct EncoderMailbox<Frame> {
     private(set) var lastPTS: CMTime = .invalid
     /// The next frame to go in becomes a keyframe.
     var keyframeRequested = false
+    /// A recovery attached to a particular admitted frame. A newer replacement inherits it.
+    private var recoveryFromID: Int?
     /// Whether this session still owes publication a usable IDR keyframe (with parameter sets and
     /// payload). Starts true for a fresh session and resets to true after a slow-state session swap.
     private(set) var needsUsableKeyframe = true
@@ -57,8 +59,9 @@ struct EncoderMailbox<Frame> {
     }
 
     /// A new frame, from the capture or a keyframe's re-encode.
-    mutating func admit(_ frame: Frame, now: CFTimeInterval) -> Admission {
+    mutating func admit(_ frame: Frame, now: CFTimeInterval, forceKeyframe: Bool = false) -> Admission {
         guard !dead else { return .dropped }
+        if forceKeyframe { recoveryFromID = lastID + 1 }
         if inside == nil { return .goesIn(id: letIn(now: now)) }
         let replaced = waiting != nil
         waiting = frame
@@ -93,7 +96,9 @@ struct EncoderMailbox<Frame> {
             fixed = true
         }
         lastPTS = pts
-        let keyframe = keyframeRequested
+        let recovery = recoveryFromID.map { id >= $0 } ?? false
+        if recovery { recoveryFromID = nil }
+        let keyframe = keyframeRequested || recovery
         keyframeRequested = false
         return HandOver(pts: pts, keyframe: keyframe, ptsFixed: fixed)
     }

@@ -45,6 +45,7 @@ struct AdaptiveFrameGate<Frame> {
     /// viewer and network policy. This is not a request to change the encoder's configured FPS.
     private(set) var rate: Int
     private var active = true
+    private var fullCadence = false
     private var pending: Frame?
     private var lastEventAt: TimeInterval
     private var lastFrameAt: TimeInterval?
@@ -101,6 +102,16 @@ struct AdaptiveFrameGate<Frame> {
         return delivery(now: now)
     }
 
+    /// Change the temporary cadence policy without disturbing the pending frame or its clock.
+    mutating func setFullCadence(_ full: Bool, now: TimeInterval) -> Delivery {
+        guard accepts(now) else { return .none }
+        if full != fullCadence {
+            fullCadence = full
+            promote(now: now)
+        }
+        return delivery(now: now)
+    }
+
     /// Retire the gate before replacing its capture or scope. Even a late timer or boost is inert.
     mutating func cancel() {
         active = false
@@ -117,7 +128,7 @@ struct AdaptiveFrameGate<Frame> {
     }
 
     private mutating func updateRate(damage: Double?, gap: TimeInterval?, now: TimeInterval) {
-        guard profile != .fullRate, let damage, damage.isFinite, (0...1).contains(damage) else {
+        guard !fullCadence, profile != .fullRate, let damage, damage.isFinite, (0...1).contains(damage) else {
             previousMotion = false
             motionSince = nil
             promote(now: now)

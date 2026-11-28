@@ -172,6 +172,13 @@ package final class StreamCoordinator {
     /// (`Viewport.fitSharedWindow`), with the connection itself so a reused identifier never inherits one. Only
     /// the share's own recipient's ever sizes its window; another peer's geometry is never used.
     private var scopedViewports: [ObjectIdentifier: (connection: NWConnection, viewport: Viewport)] = [:]
+    private var scopedFrameRates: [ObjectIdentifier: Int] = [:]
+
+    package var adaptiveAppFrames = false {
+        didSet {
+            if adaptiveAppFrames != oldValue, let share = scopedShare { updateAdaptiveFrames(for: share) }
+        }
+    }
     private var stoppedITermRestore: Task<Void, Never>?
     private let publication = ScopedPublication()
     /// AppShare device-side window choice (kind 202): pure state and its expiry tick. Pairing authorizes it
@@ -843,7 +850,7 @@ package final class StreamCoordinator {
                 // Mac's has no windows, icons or apps from the first (the gate's reading now, LockPolicy).
                 self.catalog.thumbnailsWanted = !self.scopedWindowMode
                 self.sendCatalog(to: connection)
-                self.encoder?.requestKeyframe()
+                if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
             }
         }
         // A device the Mac no longer serves: from now on nothing of it lands but what lets go of what it
@@ -865,15 +872,23 @@ package final class StreamCoordinator {
                 guard let self, let share = self.scopedShare, share.connection === connection,
                       share.publication.generation == scope else { return }
                 share.awayVideoTarget = target
+                self.updateAdaptiveFrames(for: share)
                 // A long-path trial's pulse lasts under half a second: a bitrate alone goes to the
                 // encoder now, not at the watch's next 350 ms look.
                 self.applyAwayBitrateOnly(share)
             }
         }
+        server.onAwayProbeCadence = { [weak self] connection, scope, probing in
+            Task { @MainActor in
+                guard let self, let share = self.scopedShare, share.connection === connection,
+                      share.publication.generation == scope else { return }
+                share.awayVideoProbing = probing
+                self.updateAdaptiveFrames(for: share)
+            }
+        }
         server.onKeyframeNeeded = { [weak self] in
-            // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
-            // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
-            self?.encoderBox.current?.requestKeyframe()
+            guard let self, let encoder = self.encoderBox.current else { return }
+            self.capture.recoverKeyframe(using: encoder)
         }
         server.onClientDisconnected = { [weak self] connection in
             Task { @MainActor in
@@ -943,6 +958,7 @@ package final class StreamCoordinator {
                 }
                 self.routes[id] = nil
                 self.scopedViewports[id] = nil
+                self.scopedFrameRates[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.appsAndIconsSent.remove(id)
@@ -1208,7 +1224,7 @@ package final class StreamCoordinator {
                             if self.scopedWindowNote == Self.unidentifiedScopedWindowNote { self.scopedWindowNote = nil }
                         }
                         self.sendScopedCatalog()
-                        self.encoder?.requestKeyframe()
+                        if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     }
                 }
             }
@@ -1901,7 +1917,7 @@ package final class StreamCoordinator {
             }
             guard active != .none, let encoder else { return }     // nothing streams: the next stream starts with one
             print("Keyframe for \(deviceName(connection)): its picture was interrupted.")
-            encoder.requestKeyframe()
+            capture.recoverKeyframe(using: encoder)
         case .viewport:
             // A device's panel and text scale. One outside what a host takes (ViewportBounds), or a
             // payload that does not decode, is refused whole, with a line: the last viewport stands and
@@ -3123,11 +3139,23 @@ package final class StreamCoordinator {
                     }
                 }
             }
+            let adaptive = scopedShare.flatMap { share -> WindowCapture.AdaptiveOptions? in
+                guard !synthetic, share.publication.generation == scopedGeneration else { return nil }
+                let generation = share.publication.generation
+                let gate = lockGate
+                let lock = gate.snapshot
+                return .init(scope: generation, bundleID: share.process.bundleIdentifier,
+                             viewerFPS: adaptiveCeiling(for: share), enabled: adaptiveAppFrames,
+                             fullCadence: share.awayVideoProbing,
+                             encoderID: ObjectIdentifier(enc), isCurrent: {
+                                 !lock.reading.locked && gate.snapshot == lock && publication.contains(generation)
+                             })
+            }
             try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: false, sourceRect: sourceRect,
                                     scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                     waitForFirstFrame: waitsForFirstFrame,
                                     scopedDeadline: scopedDeadline,
-                                    scopedUnavailable: onUnavailable)
+                                    scopedUnavailable: onUnavailable, adaptiveOptions: adaptive)
             if let scopedGeneration {
                 if waitsForFirstFrame, let deadline = scopedDeadline {
                     while !capture.hasCompleteFrame {
@@ -3833,8 +3861,14 @@ package final class StreamCoordinator {
                 return .failed("\(name) is not among the apps ScreenCaptureKit lists")
             }
             let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
-            return .source(AudioCapture(filter: filter, queue: audio.queue),
-                           line: "Audio: capturing \(name)'s sound for the approved device only.")
+            let capture = self.capture
+            let publication = self.publication
+            let source = AudioCapture(filter: filter, queue: audio.queue) { samples in
+                guard capture.adaptiveIsEnabled, publication.subscription(for: grant) == subscription,
+                      samples.contains(where: { abs($0) >= 0.003 }) else { return }
+                capture.boostAdaptive(scope: grant)
+            }
+            return .source(source, line: "Audio: capturing \(name)'s sound for the approved device only.")
         }
     }
 
@@ -4853,10 +4887,12 @@ extension StreamCoordinator {
             divider.abortStroke()
             return
         }
-        divider.receive(request, allowsAction: { [weak self, weak share] in
+        if divider.receive(request, allowsAction: { [weak self, weak share] in
             guard let self, let share else { return false }
             return self.scopedShare === share && self.scopedDividerRecipient(share) && self.allowsScopedAX(share)
-        })
+        }) {
+            capture.boostAdaptive(scope: share.publication.generation)
+        }
     }
 
     /// Kind 204 from the live grant's recipient: listen or stop, for this grant's token only.
@@ -5480,7 +5516,7 @@ extension StreamCoordinator {
         if scopedMenuSubscribers.contains(share.publication.recipient), let taskUI = share.taskUI {
             sendScopedMenu(taskUI.subscribe(), share: share)
         }
-        encoder?.requestKeyframe()
+        if let encoder { capture.recoverKeyframe(using: encoder) }
         scopedWatch = Task { @MainActor [weak self, weak share] in
             var nextWindowLook: TimeInterval = 0
             while !Task.isCancelled {
@@ -6669,6 +6705,11 @@ extension StreamCoordinator {
             return
         }
         let id = ObjectIdentifier(connection)
+        let viewerRate = min(120, max(24, v.fps ?? 60))
+        if scopedFrameRates[id] != viewerRate {
+            scopedFrameRates[id] = viewerRate
+            if let share = scopedShare, share.connection === connection { updateAdaptiveFrames(for: share) }
+        }
         let previous = scopedViewports[id].flatMap { $0.connection === connection ? $0.viewport : nil }
         if v.fitSharedWindow == true {
             guard previous?.width != v.width || previous?.height != v.height else { return }
@@ -6679,6 +6720,18 @@ extension StreamCoordinator {
         }
         guard let share = scopedShare, share.connection === connection, share.publication.recipient == id else { return }
         refitScopedShare(share)
+    }
+
+    private func adaptiveCeiling(for share: ScopedWindowShare) -> Int? {
+        let viewer = scopedFrameRates[share.publication.recipient]
+        let away = share.awayVideoTarget?.fps
+        return [viewer, away].compactMap { $0 }.min()
+    }
+
+    private func updateAdaptiveFrames(for share: ScopedWindowShare) {
+        capture.configureAdaptive(scope: share.publication.generation, enabled: adaptiveAppFrames,
+                                  viewerFPS: adaptiveCeiling(for: share),
+                                  fullCadence: share.awayVideoProbing)
     }
 
     /// Sizes the share's window through `element` (its exact Accessibility match) to its recipient's usable area
@@ -7047,7 +7100,7 @@ extension StreamCoordinator {
         guard current(), share.captureEpoch == epoch else { return false }
         share.appliedAwayVideoTarget = target
         sendScopedCatalog()
-        encoder?.requestKeyframe()
+        if let encoder { capture.recoverKeyframe(using: encoder) }
         return true
     }
 
@@ -7186,13 +7239,14 @@ extension StreamCoordinator {
             switch event {
             case .key, .text, .terminalShortcut:
                 if let terminal = share.terminal {
-                    _ = terminal.apply(event, keyExtras: keyExtras)
-                } else if scopedFocusRecipient(share, id: id) {
-                    share.focusedKeyboard?.apply(event, payload: message.payload)
+                    if terminal.apply(event, keyExtras: keyExtras) { capture.boostAdaptive(scope: share.publication.generation) }
+                } else if scopedFocusRecipient(share, id: id), share.focusedKeyboard?.apply(event, payload: message.payload) == true {
+                    capture.boostAdaptive(scope: share.publication.generation)
                 }
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
                 guard bounds == share.frame else { share.actions?.endStroke(); return }
+                capture.boostAdaptive(scope: share.publication.generation)
                 if share.usesPanelPointer {
                     ScopedAXActions.applyPanelPointer(event, share: share, continuousScroll: true,
                                                       pointerWatch: pointer, allowsAction: scopedActionAllowed(share))
@@ -7222,6 +7276,7 @@ extension StreamCoordinator {
                         }
                     }
                 }
+                capture.boostAdaptive(scope: share.publication.generation)
                 if share.usesPanelPointer {
                     recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
@@ -7246,6 +7301,7 @@ extension StreamCoordinator {
                 guard let reply = await editor.receive(message, offersContinuation: offersContinuation, allowsAction: {
                     self.scopedShare === share && share.connection === connection && self.allowsScopedAX(share)
                 }), self.scopedShare === share, share.connection === connection else { return }
+                if reply.outcome == .inserted { self.capture.boostAdaptive(scope: share.publication.generation) }
                 self.server.sendScoped(StreamMessage(kind: .scopedFieldEdit, timestamp: Date().timeIntervalSince1970,
                                                      isKeyframe: false, payload: Wire.encode(reply)), to: connection,
                                        generation: share.publication.generation)
@@ -7261,6 +7317,7 @@ extension StreamCoordinator {
                                                        allowsSubmit: self.scopedInlineSubmit(share, for: ObjectIdentifier(connection)),
                                                        allowsAction: { self.allowsScopedAX(share) }) else { return }
                 guard self.scopedShare === share, share.connection === connection else { return }
+                if reply.outcome == .applied { self.capture.boostAdaptive(scope: share.publication.generation) }
                 self.server.sendScoped(StreamMessage(kind: .inlineFieldEdit, timestamp: Date().timeIntervalSince1970,
                                                      isKeyframe: false, payload: Wire.encode(reply)), to: connection,
                                        generation: share.publication.generation)
@@ -7288,7 +7345,7 @@ extension StreamCoordinator {
             let now = ProcessInfo.processInfo.systemUptime
             guard now - share.lastKeyframe >= Self.keyframeRequestSpacing else { return }
             share.lastKeyframe = now
-            encoder?.requestKeyframe()
+            if let encoder { capture.recoverKeyframe(using: encoder) }
         default:
             break
         }

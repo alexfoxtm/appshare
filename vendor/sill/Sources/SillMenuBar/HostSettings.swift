@@ -58,6 +58,7 @@ final class HostSettings {
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
         static let allowMacTerminal = "allowMacTerminal"
+        static let adaptiveAppFrames = "adaptiveAppFrames"
     }
 
     var config: HostConfig {
@@ -141,6 +142,15 @@ final class HostSettings {
     }
     @ObservationIgnored var onMacTerminalChange: (@MainActor () -> Void)?
 
+    var adaptiveAppFrames: Bool {
+        didSet {
+            guard adaptiveAppFrames != oldValue else { return }
+            defaults.set(adaptiveAppFrames, forKey: Key.adaptiveAppFrames)
+            onAdaptiveAppFramesChange?()
+        }
+    }
+    @ObservationIgnored var onAdaptiveAppFramesChange: (@MainActor () -> Void)?
+
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, base: HostConfig = .app) {
@@ -211,6 +221,7 @@ final class HostSettings {
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
         pickerDefaultInput = defaults.bool(forKey: Key.pickerDefaultInput)
         allowMacTerminal = defaults.bool(forKey: Key.allowMacTerminal)
+        adaptiveAppFrames = defaults.bool(forKey: Key.adaptiveAppFrames)
         settingsTab = defaults.string(forKey: Key.settingsTab).flatMap(SettingsTab.init(rawValue:)) ?? .general
         if let steps = defaults.stringArray(forKey: Key.dismissedPermissionSteps) {
             dismissedPermissionSteps = Set(steps.compactMap(PermissionStep.init(rawValue:)))

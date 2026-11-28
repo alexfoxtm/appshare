@@ -34,6 +34,7 @@ final class ScopedWindowShare {
     /// Viewer switched to another mobile app: capture, mic, audio and input are paused for up to 5 min.
     var backgroundPaused = false
     var awayVideoTarget: AwayVideoQuality.Target?
+    var awayVideoProbing = false
     var appliedAwayVideoTarget: AwayVideoQuality.Target?
     var captureEpoch: UUID?
 

@@ -30,6 +30,8 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     private let filter: SCContentFilter
     /// The pipeline's `sill.audio`: the buffers, and the thrown-away picture.
     private let queue: DispatchQueue
+    private let playbackSamples: (([Float]) -> Void)?
+    private var nextPlaybackSample: Double = 0     // on queue
     /// The running stream: set and taken on the main actor (start, stop), and taken by the delegate on
     /// ScreenCaptureKit's queue when the system stops it, so always under `streamLock` (`take`): a stop
     /// and the delegate never both think they own it, and a replaced stream's stop is told from this
@@ -46,9 +48,10 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
 
     static let startStopTimeout: TimeInterval = 2
 
-    init(filter: SCContentFilter, queue: DispatchQueue) {
+    init(filter: SCContentFilter, queue: DispatchQueue, playbackSamples: (([Float]) -> Void)? = nil) {
         self.filter = filter
         self.queue = queue
+        self.playbackSamples = playbackSamples
     }
 
     func start() async throws {
@@ -151,6 +154,10 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
                 tallyDone = true
                 print(tally.line)
             }
+        }
+        if let playbackSamples, now >= nextPlaybackSample {
+            nextPlaybackSample = now + 0.125
+            playbackSamples(samples)
         }
         onPCM?(PCMChunk(samples: samples, channels: 2, sampleRate: rate, hostTime: time))
     }

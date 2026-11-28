@@ -335,11 +335,11 @@ final class HEVCEncoder {
     }
 
     /// Capture queue. Returns at once.
-    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
+    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false) {
         lock.lock()
         let now = CACurrentMediaTime()
         if !mailbox.dead { slowState?.captured(at: now) }
-        let admission = admitLocked(pixelBuffer, pts: pts, fromCapture: true, now: now)
+        let admission = admitLocked(pixelBuffer, pts: pts, fromCapture: true, now: now, forceKeyframe: forceKeyframe)
         lock.unlock()
         count(admission)
     }
@@ -351,8 +351,9 @@ final class HEVCEncoder {
     /// frames were let in, whichever thread let each in (the capture queue, the network queue, the
     /// main actor, VideoToolbox's callback thread): `async` never waits, and the capture queue
     /// still never waits on VideoToolbox.
-    private func admitLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, fromCapture: Bool, now: CFTimeInterval) -> Admission {
-        let admission = mailbox.admit((pixelBuffer, pts), now: now)
+    private func admitLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, fromCapture: Bool, now: CFTimeInterval,
+                             forceKeyframe: Bool = false) -> Admission {
+        let admission = mailbox.admit((pixelBuffer, pts), now: now, forceKeyframe: forceKeyframe)
         if admission != .dropped {
             lastFrame = pixelBuffer
             // A re-encode of the last frame is not a repaint: it must not make the window look live

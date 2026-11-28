@@ -229,6 +229,10 @@ final class AppModel {
                     }
                 }
             }
+            c.adaptiveAppFrames = settings.adaptiveAppFrames
+            settings.onAdaptiveAppFramesChange = { [settings, weak c] in
+                c?.adaptiveAppFrames = settings.adaptiveAppFrames
+            }
             c.allowsMacTerminal = settings.allowMacTerminal
             settings.onMacTerminalChange = { [settings, weak c] in c?.allowsMacTerminal = settings.allowMacTerminal }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)

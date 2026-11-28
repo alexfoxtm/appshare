@@ -126,6 +126,17 @@ func failurePath() {
     metadata.offer(363, damage: -.infinity, now: 6.3)
     check(metadata.gate.rate == 60, "malformed damage metadata restores full cadence")
 
+    // An armed link probe preserves the existing viewer cadence clock and the newest picture.
+    var probe = AdaptiveFrameGate<Int>(bundleID: "com.apple.TextEdit", ceiling: 24, now: 0)
+    if case .submit(1) = probe.offer(1, damage: 0, now: 0.01) {} else { check(false, "first probe fixture frame") }
+    _ = probe.offer(2, damage: 0, now: 0.02)
+    if case .wait(let due) = probe.setFullCadence(true, now: 0.025) {
+        check(due >= 0.01 + 1.0 / 24.0, "probe promotion does not bypass the viewer ceiling")
+        if case .submit(2) = probe.wake(now: due) {} else { check(false, "probe promotion retains the newest picture") }
+    } else {
+        check(false, "probe promotion must keep waiting for the allowed frame instant")
+    }
+
     // A cancelled capture retains no frame and all old callbacks become inert.
     final class Picture {}
     var retired = AdaptiveFrameGate<Picture>(bundleID: "com.apple.TextEdit", ceiling: 1, now: 0)

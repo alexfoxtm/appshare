@@ -248,7 +248,8 @@ final class ScopedDividerDriver {
     /// One step from the share's recipient. A `begin` is taken only for the published token, with the divider measured
     /// again now (the anchor within it), the app frontmost, the drag's line uncovered, the splitter itself under the
     /// grab point system-wide, and the Mac's own input idle.
-    func receive(_ drag: ScopedDividerDrag, allowsAction: @escaping () -> Bool) {
+    @discardableResult
+    func receive(_ drag: ScopedDividerDrag, allowsAction: @escaping () -> Bool) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         var fresh: ScopedDividerRules.Geometry?
         // A new finger-down while another stroke is open (its `end` lost): that one is released before anything else.
@@ -275,6 +276,7 @@ final class ScopedDividerDriver {
         }
         perform(steps)
         if stroke.active == nil { endStroke() }
+        return !steps.isEmpty
     }
 
     /// Posts the steps, each only while everything still holds; on the first doubt the button is released and the

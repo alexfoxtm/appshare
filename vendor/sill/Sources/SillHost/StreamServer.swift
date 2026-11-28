@@ -86,6 +86,7 @@ final class StreamServer {
         var waitingFrames: [CreditFrame] = []
         var awayVideo: AwayVideoQuality?
         var awayVideoScope: UUID?
+        var awayProbeNeedsCadence = false
         /// The credit offset where the last video keyframe sent to it ends.
         var videoKeyframeEnd: UInt64 = 0
         var videoKeyframeAt: TimeInterval?
@@ -1222,6 +1223,7 @@ final class StreamServer {
             let quality = AwayVideoQuality(ceiling: ceiling, compact: compact)
             client.awayVideo = quality
             client.awayVideoScope = scope
+            client.awayProbeNeedsCadence = false
             return quality.target
         }
     }
@@ -1231,7 +1233,18 @@ final class StreamServer {
             guard let client = clients[ObjectIdentifier(connection)], client.awayVideoScope == scope else { return }
             client.awayVideo = nil
             client.awayVideoScope = nil
+            client.awayProbeNeedsCadence = false
         }
+    }
+
+    /// A link trial needs full permitted cadence so quiet content cannot starve it.
+    var onAwayProbeCadence: ((NWConnection, UUID?, Bool) -> Void)?
+
+    private func publishAwayProbeCadence(_ client: Client) {
+        let needsFull = client.awayVideo?.armed == true || client.awayVideo?.probingUpward == true
+        guard needsFull != client.awayProbeNeedsCadence else { return }
+        client.awayProbeNeedsCadence = needsFull
+        onAwayProbeCadence?(client.connection, client.awayVideoScope, needsFull)
     }
 
     var onAwayVideoTargets: ((NWConnection, UUID?, AwayVideoQuality.Target) -> Void)?
@@ -1584,6 +1597,7 @@ final class StreamServer {
                                                 rttFloor: credit.minimumRTT, now: now, uptime: uptime,
                                                 keyframeInFlight: probeKeyframeBlocks(client, credit: credit, now: now), sent: credit.sent)
                     client.awayVideo = quality
+                    publishAwayProbeCadence(client)
                     if let target {
                         credit.resetThroughputEstimate()
                         onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
@@ -2635,6 +2649,7 @@ final class StreamServer {
                                                         keyframeInFlight: probeKeyframeBlocks(client, credit: credit, now: now))
         else { return }
         client.credit?.resetThroughputEstimate()
+        publishAwayProbeCadence(client)
         onAwayVideoTargets?(client.connection, client.awayVideoScope, target)
         scheduleAwayProbeCheck(client)
     }
@@ -2656,6 +2671,7 @@ final class StreamServer {
     }
 
     private func applyAwayProbe(_ step: AwayVideoQuality.ProbeStep?, to client: Client) {
+        publishAwayProbeCadence(client)
         guard let step else { return }
         // The pulse's bytes leave no congestion estimate or count behind them (the drain cooldown is
         // AwayVideoQuality's). A failed pulse's waiting frames are sent within the ordinary window.
