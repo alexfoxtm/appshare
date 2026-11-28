@@ -73,7 +73,7 @@ value() { sed -n "s/^$1=//p" "$store/AppShare.ipa.stamp"; }
 sha_ok() { [ "$(shasum -a 256 "$store/AppShare.ipa" | awk '{print $1}')" = "$(value sha256)" ]; }
 clean() { [ -z "$(find "$store" -name '.*' -not -path "$store" | head -n 1)" ]; }
 logged() { grep -q "$1" "$log"; }
-ipa_unzips() { /usr/bin/unzip -l "$store/AppShare.ipa" | grep -q 'Payload/AppShare.app/AppShare'; }
+ipa_unzips() { /usr/bin/unzip -p "$store/AppShare.ipa" Payload/AppShare.app/AppShare >/dev/null; }
 
 check "the first run builds" stage
 check "  once" runs 1

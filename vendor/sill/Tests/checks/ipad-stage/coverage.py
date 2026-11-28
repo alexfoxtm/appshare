@@ -29,7 +29,21 @@ for m in re.finditer(r'\b(path|relativePath) = ("?)(\.\.[^";]*)\2;', pbx):
         sys.exit(1)
     need[target] = "referenced by Sill.xcodeproj"
 
-products = set(re.findall(r'isa = XCSwiftPackageProductDependency;[^}]*?productName = ([A-Za-z0-9_]+);', pbx, re.S))
+remote_refs = set(re.findall(r'\b([A-Fa-f0-9]+)\s*/\*[^\n]*\*/\s*=\s*\{\s*isa = XCRemoteSwiftPackageReference;', pbx))
+products = set()
+for dependency in re.findall(r'isa = XCSwiftPackageProductDependency;([^}]+)', pbx):
+    product = re.search(r'productName = ([A-Za-z0-9_]+);', dependency)
+    package = re.search(r'\bpackage = ([A-Fa-f0-9]+)\b', dependency)
+    if not product:
+        continue
+    if package and package[1] in remote_refs:
+        lockfile = "vendor/sill/iOSClient/Sill.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        if not os.path.isfile(os.path.join(repo, lockfile)):
+            print(f"FAIL: remote product {product[1]} is missing its package lockfile")
+            sys.exit(1)
+        need[lockfile] = "pins remote package products"
+    else:
+        products.add(product[1])
 if not products:
     print("FAIL: Sill.xcodeproj links no package product (the parse is out of date)"); sys.exit(1)
 dump = json.loads(subprocess.run(["swift", "package", "dump-package", "--package-path", sill],
