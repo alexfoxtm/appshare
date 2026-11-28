@@ -296,8 +296,8 @@ fi
 
 app="$derived/Build/Products/Release-iphoneos/AppShare.app"
 [[ -d "$app" ]] || die "build did not produce $app"
-[[ "$(field_raw "$app/Info.plist" CFBundleVersion)" == "$build" ]] ||
-    die "the built app does not have reserved build $build"
+python3 "$root/scripts/check-product-artifacts.py" --ipad "$app" --ipad-build "$build" >&2 ||
+    die "the built app failed verification"
 
 if ! /usr/bin/codesign --verify --deep --strict "$app" 2>"$derived/codesign.log"; then
     cat "$derived/codesign.log" >&2

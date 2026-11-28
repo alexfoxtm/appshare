@@ -33,6 +33,10 @@ def apple(path, expected, expected_build):
     require('sill' not in schemes, 'Legacy pairing scheme registered')
     if expected.endswith('.ipad'):
         require('appshare' in schemes, 'AppShare pairing scheme missing')
+        require(set(info.get('UIDeviceFamily', [])) >= {1, 2}, 'Apple viewer must support iPhone and iPad')
+        sdk = re.fullmatch(r'iphone(?:os|simulator)(\d+)\.(\d+)(?:\.\d+)?', info.get('DTSDKName', ''))
+        require(sdk and (int(sdk[1]), int(sdk[2])) >= (27, 1),
+                'iPhone Duo layout requires an iOS 27.1 or newer SDK')
     else:
         glyph = path / 'Contents/Resources/AppShareNetwork.svg'
         original = Path(__file__).resolve().parent.parent / 'assets/icons/network.svg'

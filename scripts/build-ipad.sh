@@ -17,5 +17,5 @@ xcodebuild -project "$root/vendor/sill/iOSClient/Sill.xcodeproj" -scheme Sill -c
     MARKETING_VERSION="$(cat "$root/VERSION")" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO build >&2
 app="$out/Build/Products/Release-$sdk/AppShare.app"
 test -d "$app"
-test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
+python3 "$root/scripts/check-product-artifacts.py" --ipad "$app" --ipad-build "$build" >&2
 printf '%s\n' "$app"

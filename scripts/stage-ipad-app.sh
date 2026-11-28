@@ -190,6 +190,8 @@ else
             MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$reserved_build" CODE_SIGNING_ALLOWED=NO build >&2
     ) || die "the build failed; the stored iPad app is kept"
     ditto "$work/dd/Build/Products/Release-iphoneos/AppShare.app" "$products/AppShare.app"
+    python3 "$src/scripts/check-product-artifacts.py" --ipad "$products/AppShare.app" --ipad-build "$reserved_build" >&2 ||
+        die "the built app failed verification; the stored iPad app is kept"
 fi
 [[ -d "$products/AppShare.app" ]] || die "the build left no AppShare.app; the stored iPad app is kept"
 
