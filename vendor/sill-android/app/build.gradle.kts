@@ -7,6 +7,9 @@ plugins {
 }
 
 val appVersion = rootProject.file("../../VERSION").readText().trim()
+// Galaxy receives the debug-signed package as an in-place update. Only the distribution
+// builder opts into shrinking; an ordinary Gradle debug build remains a developer build.
+val optimizeGalaxyPackage = providers.gradleProperty("appshareOptimizeGalaxy").orNull == "true"
 require(providers.gradleProperty("versionName").orNull.let { it == null || it == appVersion }) {
     "AppShare versionName must match VERSION ($appVersion). Update VERSION before building another release."
 }
@@ -135,6 +138,10 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            if (optimizeGalaxyPackage) {
+                optimization { enable = true }
+                proguardFiles("proguard-rules.pro")
+            }
         }
     }
 

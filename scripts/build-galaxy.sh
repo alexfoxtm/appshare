@@ -8,5 +8,5 @@ if [[ -z "${ANDROID_HOME:-}" && -d "$HOME/Library/Android/sdk" ]]; then
     export ANDROID_HOME="$HOME/Library/Android/sdk"
 fi
 cd "$root/vendor/sill-android"
-./gradlew :protocol:test :app:assembleDebug >&2
+./gradlew -PappshareOptimizeGalaxy=true :protocol:test :app:assembleDebug >&2
 printf '%s\n' "$PWD/app/build/outputs/apk/debug/app-debug.apk"
