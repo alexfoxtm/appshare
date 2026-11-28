@@ -75,7 +75,7 @@ final class AppleFileReceiver: ObservableObject {
             guard let current = transfer, current.owner === owner, current.offer.id == cancel.id,
                   current.verifiedURL == nil else { return }
             finish(current, notice: "The Mac ended the file transfer.")
-        case .accept, .ack, .complete:
+        case .accept, .ack, .complete, .updateCheck, .updateInfo, .updateDownload:
             handled()
         }
     }

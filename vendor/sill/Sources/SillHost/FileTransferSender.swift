@@ -186,6 +186,7 @@ final class HostFileTransfer {
     }
 
     func start(fileURL: URL, to recipient: ScopedRecipientChoice, recipientName: String,
+               update: (id: String, artifact: FileTransfer.UpdateArtifact)? = nil,
                isCurrent: @escaping (ScopedRecipientChoice) -> Bool) {
         recipientIsCurrent = isCurrent
         guard !status.isActive else { return }
@@ -210,26 +211,43 @@ final class HostFileTransfer {
                 self.preparing = nil
                 switch result {
                 case .failure(let error):
+                    if let update, error != .cancelled {
+                        self.sendUpdateError(error.userMessage, id: update.id, to: recipient.connection)
+                    }
                     if error == .cancelled {
                         if case .preparing = self.status.phase { self.status = .init(phase: .idle) }
                     } else {
                         self.status = .init(phase: .failed(fileName: displayName, message: error.userMessage))
                     }
                 case .success(let prepared):
-                    self.beginPrepared(prepared, to: recipient, recipientName: recipientName, isCurrent: isCurrent)
+                    self.beginPrepared(prepared, to: recipient, recipientName: recipientName, update: update,
+                                       isCurrent: isCurrent)
                 }
             }
         }
     }
 
+    private func sendUpdateError(_ message: String, id: String, to connection: NWConnection) {
+        server.sendFileTransfer(.updateInfo(.init(id: id, error: message)), to: connection)
+    }
+
     private func beginPrepared(_ prepared: FileTransferIO.PreparedFile, to recipient: ScopedRecipientChoice,
-                               recipientName: String, isCurrent: @escaping (ScopedRecipientChoice) -> Bool) {
+                               recipientName: String, update: (id: String, artifact: FileTransfer.UpdateArtifact)?,
+                               isCurrent: @escaping (ScopedRecipientChoice) -> Bool) {
         guard isCurrent(recipient) else {
             try? prepared.handle.close()
             status = .init(phase: .failed(fileName: prepared.name, message: "That device is no longer connected."))
             return
         }
-        let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: prepared.name,
+        if let update, prepared.size != update.artifact.size || prepared.sha256 != update.artifact.sha256 {
+            try? prepared.handle.close()
+            let message = "The staged update changed. Check for an update again."
+            status = .init(phase: .failed(fileName: prepared.name, message: message))
+            sendUpdateError(message, id: update.id, to: recipient.connection)
+            return
+        }
+        let name = update.map { "AppShare-Galaxy-\($0.artifact.versionName)-\($0.artifact.build).apk" } ?? prepared.name
+        let offer = FileTransfer.Offer(id: update?.id ?? UUID().uuidString.lowercased(), name: name,
                                        size: prepared.size, sha256: prepared.sha256, mimeType: prepared.mimeType)
         guard let sendSession = FileSendSession(offer: offer, now: ProcessInfo.processInfo.systemUptime) else {
             try? prepared.handle.close()
@@ -307,7 +325,7 @@ final class HostFileTransfer {
             transfer.invalidate()
             active = nil
             status = .init(phase: .failed(fileName: fileName, message: msg))
-        case .offer, .chunk:
+        case .offer, .chunk, .updateCheck, .updateInfo, .updateDownload:
             break
         }
     }

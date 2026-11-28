@@ -566,8 +566,6 @@ class MainActivity : Activity() {
         found = emptyList()
         if (isChangingConfigurations) return
         inForeground = false
-        // The verified update is waiting for this app's install-source permission.
-        if (galaxyUpdate.holdsConnection) return
         if (cover == Cover.AUTH) {
             // Browser sign-in only. The QR scanner is a normal stop: Home from it must not leave the node up.
             mic?.setInForeground(false)

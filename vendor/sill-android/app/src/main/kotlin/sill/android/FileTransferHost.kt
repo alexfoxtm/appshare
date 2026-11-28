@@ -286,7 +286,11 @@ internal class FileTransferHost(
         if (offered != null && offered.offer.id == offer.id) {
             transferSession = session
             scheduleTimeout()
-            if (acceptsUpdate(session, offer)) acceptOffer(offer) else showOfferDialog(offer)
+            if (updateOwns(offer.id)) {
+                if (acceptsUpdate(session, offer)) acceptOffer(offer) else declineOffer(offer.id)
+            } else {
+                showOfferDialog(offer)
+            }
         }
     }
 

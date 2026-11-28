@@ -88,6 +88,7 @@ package final class StreamCoordinator {
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var galaxyUpdateChecks: [ObjectIdentifier: TimeInterval] = [:]
     private lazy var fileTransfer = HostFileTransfer(server: server)
     private var macTerminalHellos: [ObjectIdentifier: NWConnection] = [:]
     private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
@@ -859,6 +860,7 @@ package final class StreamCoordinator {
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
+                self.galaxyUpdateChecks[id] = nil
                 self.fileTransfer.peerDisconnected(id)
                 self.macTerminalHellos[id] = nil
                 self.macTerminal.stop(id, reason: .disconnected)
@@ -1092,6 +1094,7 @@ package final class StreamCoordinator {
                     guard let self, self.connections[id] === connection, !self.revoked.contains(id),
                           self.sessionPaired(id), self.routes[id]?.encrypted == true else { return }
                     self.fileReceiveHellos[id] = connection
+                    if self.scopedWindowMode { self.publishPicker(id) }
                 }
             }
             if hello.scopedDivider == ScopedDivider.generation {
@@ -3245,6 +3248,7 @@ package final class StreamCoordinator {
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
         fileReceiveHellos[id] = nil
+        galaxyUpdateChecks[id] = nil
         fileTransfer.peerRevoked(id)
         macTerminalHellos[id] = nil
         macTerminal.stop(id, reason: .unavailable)
@@ -4707,7 +4711,42 @@ extension StreamCoordinator {
         guard !shuttingDown, lockReading == .unlocked, !revoked.contains(id),
               sessionPaired(id), connections[id] === connection,
               routes[id]?.encrypted == true, fileReceiveHellos[id] === connection else { return }
+        if let op = message.payload.first, op >= FileTransfer.Op.updateCheck.rawValue {
+            guard scopedWindowMode, !synthetic, let control = FileTransfer.Message.parse(message.payload) else { return }
+            switch control {
+            case .updateCheck(let check):
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - (galaxyUpdateChecks[id] ?? -.infinity) >= 0.75 else { return }
+                galaxyUpdateChecks[id] = now
+                let artifact = GalaxyUpdateDepot.staged()?.artifact
+                server.sendFileTransfer(.updateInfo(.init(id: check.id, artifact: artifact)), to: connection)
+                return
+            case .updateDownload(let download):
+                guard let recipient = fileTransferRecipients.first(where: { $0.connection === connection }) else { return }
+                startGalaxyUpdate(download, to: recipient)
+                return
+            default:
+                return
+            }
+        }
         fileTransfer.receive(message, from: connection)
+    }
+
+    private func startGalaxyUpdate(_ download: FileTransfer.UpdateDownload, to recipient: ScopedRecipientChoice) {
+        let error: String
+        if fileTransfer.status.isActive {
+            error = "A file is already being sent. Try again when it finishes."
+        } else if let staged = GalaxyUpdateDepot.staged(), staged.artifact.sha256 == download.sha256 {
+            let name = routes[recipient.id]?.pairedName ?? deviceName(recipient.connection)
+            fileTransfer.start(fileURL: staged.url, to: recipient, recipientName: name,
+                               update: (download.id, staged.artifact)) { [weak self] target in
+                self?.fileTransferRecipientIsCurrent(target) == true
+            }
+            return
+        } else {
+            error = "The Mac’s staged update changed. Check for an update again."
+        }
+        server.sendFileTransfer(.updateInfo(.init(id: download.id, error: error)), to: recipient.connection)
     }
 
     /// Kind 205 from the live grant's recipient: one step of a drag of the published divider. Anything that does not
@@ -6029,6 +6068,10 @@ extension StreamCoordinator {
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
         if reading.locked { return LockPolicy.list(list, reading: reading) }
+        if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
+           let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
+            list.galaxyUpdate = FileTransfer.updateGeneration
+        }
         if let connection = connections[id], offersMacTerminal(to: id, connection) {
             list.macTerminal = MacTerminal.generation
         }

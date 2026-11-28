@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Galaxy:** Check, download, and install a newer signed AppShare build from your paired Mac over AppShare Network.
+
 - **Galaxy, iPhone Duo, and iPad:** Ask to quit the shared Mac app from the Shared Window menu. macOS handles any save prompts.
 
 - **iPhone Duo and iPad:** Receive a file from a paired Mac and save it through the system Files picker.

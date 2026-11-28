@@ -2,6 +2,7 @@ package sill.protocol
 
 /** Update metadata travels only in response to a viewer request on kind 209. */
 object AppUpdate {
+    const val GENERATION = 1
     const val CHECK = 7
     const val INFO = 8
     const val DOWNLOAD = 9

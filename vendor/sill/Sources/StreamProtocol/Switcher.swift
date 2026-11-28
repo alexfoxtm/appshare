@@ -146,6 +146,8 @@ public struct WindowList: Codable {
     public var terminalInput: Int?
     /// The paired peer can open a session in the Mac’s Terminal panel.
     public var macTerminal: Int?
+    /// File-transfer update controls are accepted on this paired AppShare connection.
+    public var galaxyUpdate: Int?
     /// 1 on the live iTerm2 grant for the recipient whose hello carried `terminalKeyExtras` 1.
     public var terminalKeyExtras: Int?
     /// One exact editable field selected by the viewer through a scoped click. Omission revokes the token.

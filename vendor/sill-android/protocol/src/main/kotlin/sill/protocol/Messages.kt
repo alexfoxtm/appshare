@@ -99,6 +99,7 @@ data class WindowList(
     val scopedWindowSwitchFailed: Boolean = false,
     val scopedFieldFocus: Int? = null,
     val macTerminal: Int? = null,
+    val galaxyUpdate: Int? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -128,6 +129,7 @@ data class WindowList(
             return WindowList(
                 macName = m.str("macName") ?: "Mac",
                 macTerminal = MacTerminal.GENERATION.takeIf { m["macTerminal"] == it.toLong() },
+                galaxyUpdate = AppUpdate.GENERATION.takeIf { m["galaxyUpdate"] == it.toLong() },
                 windows = windows,
                 active = active,
                 launchID = m.str("launchID"),

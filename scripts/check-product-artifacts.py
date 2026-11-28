@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Check public product identity and the presence of embedded networking in built artifacts."""
 import argparse
+import fcntl
+import hashlib
+import json
+import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from zipfile import ZipFile
 
 RELEASE_VERSION = (Path(__file__).resolve().parent.parent / 'VERSION').read_text().strip()
@@ -71,7 +76,8 @@ def apple(path, expected, expected_build):
 
 def android(path, aapt, expected_build):
     badging = subprocess.check_output([aapt, 'dump', 'badging', str(path)], text=True)
-    require(re.search(r"package: name='dev\.appshare\.android(?:\.debug)?'", badging), 'Unexpected APK ID')
+    package = re.search(r"package: name='(dev\.appshare\.android(?:\.debug)?)'", badging)
+    require(package, 'Unexpected APK ID')
     require("application-label:'AppShare'" in badging, 'Unexpected APK display name')
     require(f"versionName='{RELEASE_VERSION}'" in badging, f'APK must report version {RELEASE_VERSION}')
     build = re.search(r"versionCode='([0-9]+)'", badging)
@@ -88,6 +94,52 @@ def android(path, aapt, expected_build):
         for abi in ('arm64-v8a', 'x86_64'):
             require(f'lib/{abi}/libappshare_net.so' in apk.namelist(), f'Embedded network missing for {abi}')
     print(f'Galaxy: AppShare {RELEASE_VERSION}, build {build[1]} and native network libraries verified')
+    return {'packageName': package[1], 'versionName': RELEASE_VERSION, 'build': int(build[1])}
+
+def stage_galaxy(apk, aapt, expected_build):
+    """Validate a private copy and publish its metadata after the matching APK is in place."""
+    signer = Path(aapt).resolve().with_name('apksigner')
+    require(signer.is_file(), 'apksigner is required next to aapt2')
+    require(apk.is_file() and 0 < apk.stat().st_size <= 100 * 1024 * 1024, 'APK must be a file up to 100 MiB')
+    default = Path.home() / 'Library/Application Support/AppShare/android-update'
+    base = Path(os.environ.get('APPSHARE_GALAXY_UPDATE_DIR', default)).expanduser()
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.stage-', dir=base) as stage:
+        work = Path(stage)
+        copy = work / 'AppShare.apk'
+        digest = hashlib.sha256()
+        size = 0
+        with apk.open('rb') as source, copy.open('xb') as target:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                require(size <= 100 * 1024 * 1024, 'APK exceeds 100 MiB')
+                digest.update(chunk)
+                target.write(chunk)
+        copy.chmod(0o600)
+        try:
+            subprocess.run([str(signer), 'verify', str(copy)], check=True)
+        except subprocess.CalledProcessError as error:
+            raise SystemExit('Android APK signature verification failed') from error
+        artifact = android(copy, aapt, expected_build)
+        artifact.update(size=size, sha256=digest.hexdigest())
+        metadata = work / 'update.json'
+        metadata.write_text(json.dumps(artifact, sort_keys=True) + '\n')
+        metadata.chmod(0o600)
+        with (base / '.stage-lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            manifest = base / metadata.name
+            try:
+                previous = json.loads(manifest.read_text()).get('sha256')
+            except (OSError, ValueError, AttributeError):
+                previous = None
+            os.replace(copy, base / (artifact['sha256'] + '.apk'))
+            os.replace(metadata, manifest)
+            if isinstance(previous, str) and re.fullmatch('[0-9a-f]{64}', previous) and previous != artifact['sha256']:
+                (base / (previous + '.apk')).unlink(missing_ok=True)
+    print(f"Staged AppShare {artifact['versionName']} ({artifact['build']}) for Galaxy updates")
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--mac', type=Path); p.add_argument('--ipad', type=Path); p.add_argument('--apk', type=Path)
@@ -95,10 +147,13 @@ p.add_argument('--mac-build')
 p.add_argument('--ipad-build')
 p.add_argument('--android-build')
 p.add_argument('--aapt2', default=shutil.which('aapt2'))
+p.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
 a = p.parse_args()
+if a.stage_galaxy_update and not a.apk: p.error('--stage-galaxy-update requires --apk')
 if not any([a.mac, a.ipad, a.apk]): p.error('supply at least one built artifact')
 if a.mac: apple(a.mac, 'dev.appshare.mac', a.mac_build)
 if a.ipad: apple(a.ipad, 'dev.appshare.ipad', a.ipad_build)
 if a.apk:
     if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
-    android(a.apk, a.aapt2, a.android_build)
+    if a.stage_galaxy_update: stage_galaxy(a.apk, a.aapt2, a.android_build)
+    else: android(a.apk, a.aapt2, a.android_build)

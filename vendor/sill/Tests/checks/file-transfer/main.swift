@@ -384,6 +384,27 @@ func checkReceiptRejectsBadOffsetAndHash() {
     check((try? Data(contentsOf: marker)) == Data("stay".utf8), "failed receipts leave the root's other files")
 }
 
+func checkGalaxyUpdateControls() {
+    let digest = String(repeating: "a", count: 64)
+    let artifact = FileTransfer.UpdateArtifact(packageName: "dev.appshare.android.debug",
+                                               versionName: "0.6.2", build: 145, size: 4096, sha256: digest)
+    let checkMessage = FileTransfer.Message.updateCheck(.init(id: validID))
+    let infoMessage = FileTransfer.Message.updateInfo(.init(id: validID, artifact: artifact))
+    let getMessage = FileTransfer.Message.updateDownload(.init(id: validID, sha256: digest))
+    for (op, message) in [(7, checkMessage), (8, infoMessage), (9, getMessage)] {
+        let bytes = message.encoded()
+        check(bytes?.first == UInt8(op) && bytes.flatMap(FileTransfer.Message.parse) == message,
+              "update op \(op) round-trips on the existing file channel")
+    }
+
+    let badRequest = FileTransfer.Message.updateDownload(.init(id: validID, sha256: "../update"))
+    let badResponse = FileTransfer.Message.updateInfo(.init(id: validID, artifact: artifact, error: "ambiguous"))
+    check(badRequest.encoded() == nil && badResponse.encoded() == nil
+          && FileTransfer.Message.parse(Data([7]) + Data(repeating: 0, count: 2048)) == nil,
+          "refuse unsafe or oversized update controls")
+}
+
+checkGalaxyUpdateControls()
 checkMainCreditBoundedSend()
 checkFailureCreditPressureAndNoMovingDeadlines()
 checkReceiptStoresExactFile()

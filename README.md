@@ -41,6 +41,22 @@ receiving and verifies the file, choose **Save to Files…** on the Apple viewer
 with Android’s system picker. Cancelling the picker on an Apple viewer keeps the verified file
 available to save again while the session stays connected.
 
+## Update Galaxy from the Mac
+
+With Galaxy connected to its paired Mac over AppShare Network or the local network, open
+**Session controls → Update from your Mac**. AppShare checks for a staged build. Tap **Download**
+and then **Install Update**. Android confirms the install and may ask you to allow this app as an
+installation source. The update must match the installed AppShare package and signing certificate
+and have a higher Galaxy build number.
+
+To publish a signed APK on the Mac build host, stage it with the product verifier and the Android
+SDK build tools. AppShare shows the staged build in **Settings → AppShare Network**.
+
+```sh
+python3 scripts/check-product-artifacts.py --apk /path/to/AppShare.apk \
+  --aapt2 /path/to/android-sdk/build-tools/37.0.0/aapt2 --stage-galaxy-update
+```
+
 ## Use the Terminal panel
 
 On the Mac, open **AppShare Settings → General** and turn on **Allow Terminal on paired devices**.

@@ -14,10 +14,12 @@ import Foundation
 /// - `4` `ack`      (device → host): JSON `{id, received}`
 /// - `5` `complete` (device → host): JSON `{id, verified}`
 /// - `6` `cancel`   (both ways):     JSON `{id, reason}`
+/// - `7`–`9` are opt-in Galaxy update controls. Downloads reuse the ordinary offer and chunk flow.
 ///
 /// Pure Foundation only, so checks compile this directly without AppKit or Network.
 public enum FileTransfer {
     public static let generation = 1
+    public static let updateGeneration = 1
     public static let chunkSize = 65_536
     /// Maximum single-file payload supported per transfer: 100 MiB.
     public static let maxFileSize: UInt64 = 100 * 1024 * 1024
@@ -41,6 +43,9 @@ public enum FileTransfer {
         case ack = 4
         case complete = 5
         case cancel = 6
+        case updateCheck = 7
+        case updateInfo = 8
+        case updateDownload = 9
     }
 
     public enum CancelReason {
@@ -158,6 +163,64 @@ public enum FileTransfer {
         }
     }
 
+    public struct UpdateArtifact: Codable, Equatable, Sendable {
+        public let packageName: String
+        public let versionName: String
+        public let build: Int
+        public let size: UInt64
+        public let sha256: String
+
+        public init(packageName: String, versionName: String, build: Int, size: UInt64, sha256: String) {
+            self.packageName = packageName
+            self.versionName = versionName
+            self.build = build
+            self.size = size
+            self.sha256 = sha256
+        }
+
+        public var isValid: Bool {
+            (packageName == "dev.appshare.android" || packageName == "dev.appshare.android.debug")
+                && !versionName.isEmpty && versionName.utf8.count <= 64
+                && versionName.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x41...0x5A).contains($0)
+                    || (0x61...0x7A).contains($0) || [0x2D, 0x2E, 0x2B, 0x5F].contains($0) }
+                && (1...Int(Int32.max)).contains(build)
+                && size > 0 && size <= FileTransfer.maxFileSize && FileTransfer.isValidSHA256(sha256)
+        }
+    }
+
+    public struct UpdateCheck: Codable, Equatable, Sendable {
+        public let id: String
+        public init(id: String) { self.id = id }
+        public var isValid: Bool { FileTransfer.isValidToken(id) }
+    }
+
+    public struct UpdateInfo: Codable, Equatable, Sendable {
+        public let id: String
+        public let artifact: UpdateArtifact?
+        public let error: String?
+
+        public init(id: String, artifact: UpdateArtifact? = nil, error: String? = nil) {
+            self.id = id
+            self.artifact = artifact
+            self.error = error
+        }
+
+        public var isValid: Bool {
+            guard FileTransfer.isValidToken(id), artifact?.isValid != false else { return false }
+            guard let error else { return true }
+            return artifact == nil && !error.isEmpty && error.utf8.count <= 160
+        }
+    }
+
+    public struct UpdateDownload: Codable, Equatable, Sendable {
+        public let id: String
+        public let sha256: String
+
+        public init(id: String, sha256: String) { self.id = id; self.sha256 = sha256 }
+
+        public var isValid: Bool { FileTransfer.isValidToken(id) && FileTransfer.isValidSHA256(sha256) }
+    }
+
     public enum Message: Equatable, Sendable {
         case offer(Offer)
         case chunk(Chunk)
@@ -165,6 +228,9 @@ public enum FileTransfer {
         case ack(Ack)
         case complete(Complete)
         case cancel(Cancel)
+        case updateCheck(UpdateCheck)
+        case updateInfo(UpdateInfo)
+        case updateDownload(UpdateDownload)
 
         public func encoded() -> Data? {
             switch self {
@@ -191,6 +257,15 @@ public enum FileTransfer {
             case .cancel(let c):
                 guard c.isValid else { return nil }
                 return encodeControl(op: .cancel, value: c)
+            case .updateCheck(let check):
+                guard check.isValid else { return nil }
+                return encodeControl(op: .updateCheck, value: check)
+            case .updateInfo(let info):
+                guard info.isValid else { return nil }
+                return encodeControl(op: .updateInfo, value: info)
+            case .updateDownload(let download):
+                guard download.isValid else { return nil }
+                return encodeControl(op: .updateDownload, value: download)
             }
         }
 
@@ -237,6 +312,18 @@ public enum FileTransfer {
                 guard payload.count <= FileTransfer.maxControlPayloadBytes,
                       let c = Wire.decode(Cancel.self, from: Data(payload.dropFirst())), c.isValid else { return nil }
                 return .cancel(c)
+            case .updateCheck:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let check = Wire.decode(UpdateCheck.self, from: Data(payload.dropFirst())), check.isValid else { return nil }
+                return .updateCheck(check)
+            case .updateInfo:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let info = Wire.decode(UpdateInfo.self, from: Data(payload.dropFirst())), info.isValid else { return nil }
+                return .updateInfo(info)
+            case .updateDownload:
+                guard payload.count <= FileTransfer.maxControlPayloadBytes,
+                      let download = Wire.decode(UpdateDownload.self, from: Data(payload.dropFirst())), download.isValid else { return nil }
+                return .updateDownload(download)
             }
         }
     }

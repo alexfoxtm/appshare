@@ -5717,7 +5717,7 @@ final class StreamClient: ObservableObject {
         case .offer(let offer): id = offer.id
         case .chunk(let chunk): id = chunk.id
         case .cancel(let cancel): id = cancel.id
-        case .accept, .ack, .complete: return
+        case .accept, .ack, .complete, .updateCheck, .updateInfo, .updateDownload: return
         }
 
         let slots = fileDeliverySlots

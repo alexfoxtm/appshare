@@ -28,7 +28,8 @@ struct LiveRemoteAccessPane: View {
         return AppShareNetworkSettingsSection(state: network.state, identity: network.identity,
                                               notice: network.signOutNotice, canSignIn: network.canSignIn,
                                               canSignOut: network.canSignOut, signIn: network.signIn,
-                                              signOut: network.signOut, pair: model.pairTailscaleDevice)
+                                              signOut: network.signOut, pair: model.pairTailscaleDevice,
+                                              galaxyUpdate: GalaxyUpdateDepot.staged()?.artifact)
     }
 }
 
@@ -41,6 +42,7 @@ struct AppShareNetworkSettingsSection: View {
     let signIn: () -> Void
     let signOut: () -> Void
     let pair: () -> Void
+    var galaxyUpdate: FileTransfer.UpdateArtifact? = nil
 
     var body: some View {
         Section {
@@ -50,6 +52,9 @@ struct AppShareNetworkSettingsSection: View {
                 if !identity.device.isEmpty { detail("Device name", value: identity.device) }
                 if !identity.account.isEmpty { detail("Account", value: identity.account) }
                 if !identity.tailnet.isEmpty { detail("Tailnet", value: identity.tailnet) }
+            }
+            if let galaxyUpdate {
+                detail("Galaxy update", value: "AppShare \(galaxyUpdate.versionName) (\(galaxyUpdate.build))")
             }
             if let notice { Warning(notice) }
             if canSignIn || state.connected || canSignOut {

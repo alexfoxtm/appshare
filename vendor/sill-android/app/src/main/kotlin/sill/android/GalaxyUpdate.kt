@@ -27,11 +27,23 @@ internal class GalaxyUpdate(
     private val tell: (String) -> Unit,
     private val discard: (String) -> Unit,
 ) {
-    private data class Request(val owner: Session, val id: String, val expires: Long, val artifact: AppUpdate.Artifact?)
+    private data class Request(
+        val owner: Session,
+        val id: String,
+        val expires: Long,
+        val artifact: AppUpdate.Artifact?,
+        val downloading: Boolean = false,
+    )
     @Volatile private var request: Request? = null
     private var dialog: AlertDialog? = null
     @Volatile private var verified: Pair<Request, File>? = null
-    private var systemInstall = false
+    private var awaitingPermission = false
+    private var preparingInstall = false
+    private var foreground = false
+    private val presentConsent: (Intent) -> Boolean = { intent ->
+        if (!foreground || activity.isFinishing || activity.isDestroyed) false
+        else try { activity.startActivity(intent); true } catch (_: Exception) { false }
+    }
     private var acceptedId: String? = null
     @Volatile private var closed = false
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "appshare-update").apply { isDaemon = true } }
@@ -43,19 +55,23 @@ internal class GalaxyUpdate(
         }
     }
 
-    val holdsConnection: Boolean get() = systemInstall && request != null
-
     fun owns(id: String): Boolean = request?.id == id
 
     fun check() {
-        if (systemInstall) { tell("Finish the Android update confirmation first."); return }
+        if (UpdateInstallReceiver.installing) {
+            UpdateInstallReceiver.attach(presentConsent)
+            tell("Finish the Android update confirmation first.")
+            return
+        }
+        if (awaitingPermission || preparingInstall) return
         if (!ready()) { tell("Connect to your paired Mac to check for updates."); return }
         val owner = current() ?: return
+        if (!offered(owner)) { tell("This Mac does not offer Galaxy updates."); return }
         retire()
         val r = Request(owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, null)
         request = r
         val payload = AppUpdate.check(r.id) ?: return
-        if (!owner.sendFileTransfer(payload) { request === r && current() === owner && ready() }) {
+        if (!owner.sendFileTransfer(payload) { request === r && current() === owner && offered(owner) && ready() }) {
             clear()
             tell("The Mac is no longer connected.")
             return
@@ -73,6 +89,12 @@ internal class GalaxyUpdate(
         if (acceptedId == r.id || r.owner !== owner || current() !== owner || info.id != r.id || !ready() || SystemClock.uptimeMillis() > r.expires) return true
         main.removeCallbacks(timeout)
         dialog?.dismiss()
+        if (r.downloading) {
+            retire()
+            tell(info.error ?: "The Mac could not start the download. Check for an update again.")
+            return true
+        }
+        if (r.artifact != null) return true
         val artifact = info.artifact
         val installed = ownPackage()
         if (artifact == null || artifact.packageName != activity.packageName || artifact.build <= installed.longVersionCode) {
@@ -91,12 +113,13 @@ internal class GalaxyUpdate(
     }
 
     private fun download(shown: Request) {
-        if (request !== shown || current() !== shown.owner || !ready()) { clear(); return }
+        if (request !== shown) return
+        if (current() !== shown.owner || !offered(shown.owner) || !ready()) { retire(); return }
         val artifact = shown.artifact ?: return
-        val r = Request(shown.owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, artifact)
+        val r = Request(shown.owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, artifact, downloading = true)
         request = r
         val payload = AppUpdate.download(r.id, artifact.sha256) ?: return
-        if (!r.owner.sendFileTransfer(payload) { request === r && current() === r.owner && ready() }) {
+        if (!r.owner.sendFileTransfer(payload) { request === r && current() === r.owner && offered(r.owner) && ready() }) {
             clear()
             tell("The Mac is no longer connected.")
             return
@@ -107,7 +130,7 @@ internal class GalaxyUpdate(
     /** Only the exact requested update bypasses the generic incoming-file consent prompt. */
     fun accepts(owner: Session, offer: FileTransfer.Offer): Boolean {
         val r = request ?: return false
-        if (r.id != offer.id || r.owner !== owner) return false
+        if (!r.downloading || acceptedId != null || r.id != offer.id || r.owner !== owner) return false
         if (current() !== owner || !ready() || owner.windowList?.locked == true || owner.windowList?.offConsole == true ||
             SystemClock.uptimeMillis() > r.expires || r.artifact?.matches(offer) != true) {
             clear()
@@ -120,7 +143,7 @@ internal class GalaxyUpdate(
 
     fun received(owner: Session, offer: FileTransfer.Offer, file: File): Boolean {
         val r = request ?: return false
-        if (r.owner !== owner || r.id != offer.id) return false
+        if (!r.downloading || acceptedId != r.id || r.owner !== owner || r.id != offer.id) return false
         if (current() !== owner || !ready() || r.artifact?.matches(offer) != true) {
             retire()
             return true
@@ -151,56 +174,90 @@ internal class GalaxyUpdate(
     }
 
     private fun install(r: Request, file: File) {
-        if (verified?.first !== r || current() !== r.owner || !ready()) { retire(); return }
+        if (verified?.first !== r || preparingInstall || UpdateInstallReceiver.installing) return
+        if (!installAllowed(r)) { retire(); return }
         if (!activity.packageManager.canRequestPackageInstalls()) {
-            systemInstall = true
+            awaitingPermission = true
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
             } catch (_: Exception) {
-                systemInstall = false
+                awaitingPermission = false
                 tell("Android couldn’t open the app installation settings.")
+                showInstall(r, file)
             }
             return
         }
-        systemInstall = true
+        preparingInstall = true
         dialog?.dismiss()
+        val installer = activity.packageManager.packageInstaller
         io.execute {
             var id: Int? = null
             try {
-                check(validArchive(r, file)) { "The update no longer matches this AppShare installation." }
-                val installer = activity.packageManager.packageInstaller
+                check(validArchive(r, file))
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                     setAppPackageName(activity.packageName)
                     setSize(file.length())
                     if (android.os.Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
-                id = installer.createSession(params)
-                installer.openSession(id).use { session ->
+                val prepared = installer.createSession(params)
+                id = prepared
+                installer.openSession(prepared).use { session ->
                     session.openWrite("AppShare.apk", 0, file.length()).use { output ->
                         file.inputStream().use { it.copyTo(output, FileTransfer.CHUNK_SIZE) }
                         session.fsync(output)
                     }
-                    check(!closed && current() === r.owner && !r.owner.isEnded &&
-                        r.owner.windowList?.locked != true && r.owner.windowList?.offConsole != true &&
-                        verified?.first === r) { "The original update connection ended." }
-                    val intent = Intent(activity, UpdateInstallReceiver::class.java)
-                    val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
-                    val result = android.app.PendingIntent.getBroadcast(activity, id, intent, flags)
-                    session.commit(result.intentSender)
                 }
-                main.post { retire() }
+                main.post { commitInstall(installer, prepared, r) }
             } catch (_: Exception) {
-                id?.let { try { activity.packageManager.packageInstaller.abandonSession(it) } catch (_: Exception) {} }
-                main.post { systemInstall = false; retire(); tell("Android couldn’t prepare this AppShare update.") }
+                id?.let { abandon(installer, it) }
+                main.post { failInstall(r) }
             }
         }
     }
 
+    /** Run the final foreground and connection check beside the commit, after staging off-main. */
+    private fun commitInstall(installer: PackageInstaller, id: Int, r: Request) {
+        if (!installAllowed(r) || !UpdateInstallReceiver.begin(id)) {
+            abandon(installer, id)
+            failInstall(r)
+            return
+        }
+        try {
+            val intent = Intent(activity, UpdateInstallReceiver::class.java)
+            val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+            val result = android.app.PendingIntent.getBroadcast(activity, id, intent, flags)
+            installer.openSession(id).use { it.commit(result.intentSender) }
+            retire()
+        } catch (_: Exception) {
+            UpdateInstallReceiver.finish(id)
+            abandon(installer, id)
+            failInstall(r)
+        }
+    }
+
+    private fun failInstall(r: Request) {
+        if (request !== r) return
+        retire()
+        tell("Android couldn’t prepare this AppShare update.")
+    }
+
+    private fun installAllowed(r: Request): Boolean =
+        !closed && foreground && verified?.first === r && current() === r.owner && ready() && offered(r.owner) &&
+            r.owner.windowList?.locked != true && r.owner.windowList?.offConsole != true
+
+    private fun offered(owner: Session): Boolean = owner.windowList?.galaxyUpdate == AppUpdate.GENERATION
+
+    private fun abandon(installer: PackageInstaller, id: Int) {
+        try { installer.abandonSession(id) } catch (_: Exception) {}
+    }
+
     fun onResume() {
-        if (!systemInstall) return
-        systemInstall = false
+        foreground = true
+        UpdateInstallReceiver.attach(presentConsent)
+        if (!awaitingPermission) return
+        awaitingPermission = false
         val (r, file) = verified ?: return
-        if (current() !== r.owner || !ready()) {
+        if (!installAllowed(r)) {
             retire()
             tell("Connect to your Mac and download the update again.")
         } else if (activity.packageManager.canRequestPackageInstalls()) install(r, file)
@@ -208,8 +265,9 @@ internal class GalaxyUpdate(
     }
 
     fun onBackground() {
-        if (systemInstall) return
-        if (request != null) { retire() }
+        foreground = false
+        UpdateInstallReceiver.detach(presentConsent)
+        if (!awaitingPermission && request != null) retire()
     }
 
     fun onSessionChanged(owner: Session?) {
@@ -222,6 +280,7 @@ internal class GalaxyUpdate(
 
     fun shutdown() {
         closed = true
+        UpdateInstallReceiver.detach(presentConsent)
         retire()
         io.shutdown()
     }
@@ -238,6 +297,8 @@ internal class GalaxyUpdate(
 
     private fun clear() {
         request = null
+        awaitingPermission = false
+        preparingInstall = false
         acceptedId = null
         verified = null
         main.removeCallbacks(timeout)
