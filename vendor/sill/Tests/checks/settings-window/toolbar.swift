@@ -13,9 +13,45 @@ struct SettingsPane: View {
     let tab: SettingsTab
     let model: AppModel
     var body: some View {
-        Form { Text(tab.title) }
-            .frame(width: 520)
+        Form {
+            if tab == .general {
+                Section("Startup") {
+                    Toggle("Launch at login", isOn: .constant(false))
+                    Toggle("Verify remote screen sign-in", isOn: .constant(true))
+                    Text("Checks that AppShare can reach Apple’s Screen Sharing for remote sign-in.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    LabeledContent("Device name") { Text("AppShare on Mac Studio") }
+                    Toggle("Direct wireless connection", isOn: .constant(false))
+                } header: { Text("Network") } footer: {
+                    Text("Connect a nearby iPhone or iPad without shared Wi-Fi. This can interrupt Wi-Fi streaming.")
+                }
+                Section("Clipboard") { Toggle("Share clipboard with devices", isOn: .constant(true)) }
+                Section("Microphone") {
+                    Toggle("Use device microphones", isOn: .constant(true))
+                    Text("AppShare Microphone is ready.").font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Use as the shared app’s default input", isOn: .constant(true))
+                }
+                Section("Terminal") { Toggle("Allow Terminal on paired devices", isOn: .constant(false)) }
+            } else {
+                Section { Text(tab.title) }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .controlSize(.regular)
+        .tint(AppShareAppearance.control)
+        .frame(width: AppModel.isAppShare ? 624 : 520)
     }
+}
+
+enum AppShareAppearance {
+    static let ink = Color.white
+    static let secondary = Color(white: 0.75)
+    static let canvas = Color.black
+    static let surface = Color(white: 0.125)
+    static let control = Color(white: 0.19)
 }
 
 let app = NSApplication.shared
@@ -25,26 +61,61 @@ MainActor.assumeIsolated {
         AppModel.isAppShare = appShare
         let model = AppModel()
         let tabs = SettingsTabController(model: model)
-        let window = NSWindow(contentViewController: tabs)
+        let window = NSWindow(contentViewController: tabs.windowContentController)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.appearance = NSAppearance(named: .darkAqua)
         for tab in SettingsTab.shown {
             tabs.select(tab)
             window.layoutIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-            let visible = window.toolbar?.visibleItems?.map(\.label) ?? []
-            let expected = SettingsTab.shown.map(\.title)
-            guard visible == expected, tabs.current == tab else {
-                print("FAIL: \(tab.title) toolbar shows \(visible), expected \(expected)")
+            guard tabs.current == tab else {
+                print("FAIL: selected \(tab.title) did not become current")
                 exit(1)
             }
+            if appShare {
+                let item = tabs.tabViewItems[tabs.selectedTabViewItemIndex]
+                guard window.toolbar == nil, let pane = item.viewController,
+                      pane.view.isDescendant(of: tabs.view), pane.parent === tabs else {
+                    print("FAIL: \(tab.title) must replace the sidebar's content pane")
+                    exit(1)
+                }
+            } else {
+                let visible = window.toolbar?.visibleItems?.map(\.label) ?? []
+                guard visible == SettingsTab.shown.map(\.title) else {
+                    print("FAIL: legacy toolbar shows \(visible)")
+                    exit(1)
+                }
+            }
             if let output = ProcessInfo.processInfo.environment["SETTINGS_TOOLBAR_SHOT"],
-               appShare, tab == .remoteAccess, let view = window.contentView?.superview,
+               appShare, tab == .general, let view = window.contentView?.superview,
                let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: output))
             }
         }
-        print("settings-window: \(appShare ? "AppShare" : "Sill") toolbar shows all \(SettingsTab.shown.count) tabs")
+        if appShare {
+            let cap = tabs.view.heightAnchor.constraint(lessThanOrEqualToConstant: 400)
+            cap.priority = .defaultHigh
+            cap.isActive = true
+            window.setContentSize(NSSize(width: 820, height: 400))
+            window.layoutIfNeeded()
+            for tab in SettingsTab.shown {
+                tabs.select(tab)
+                window.layoutIfNeeded()
+                if tab == .general, let output = ProcessInfo.processInfo.environment["SETTINGS_TOOLBAR_SHOT"],
+                   let view = window.contentView?.superview,
+                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    let url = URL(fileURLWithPath: output).deletingPathExtension()
+                        .appendingPathExtension("short.png")
+                    try! rep.representation(using: .png, properties: [:])!.write(to: url)
+                }
+                guard tabs.current == tab, tabs.windowContentController.view.bounds.height <= 400.5 else {
+                    print("FAIL: short Settings must retain a bounded pane and every destination")
+                    exit(1)
+                }
+            }
+        }
+        print("settings-window: \(appShare ? "AppShare sidebar" : "Sill toolbar") shows all \(SettingsTab.shown.count) destinations")
     }
 }

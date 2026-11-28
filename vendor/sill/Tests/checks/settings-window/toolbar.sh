@@ -14,5 +14,5 @@ controller = source[source.index("@MainActor\nfinal class SettingsTabController:
 Path(sys.argv[2]).write_text("import AppKit\nimport SwiftUI\n" + tabs + controller)
 PY
 cp "$here/toolbar.swift" "$out/main.swift"
-swiftc "$out/ToolbarController.swift" "$out/main.swift" -o "$out/toolbar-check"
+swiftc "$out/ToolbarController.swift" "$out/main.swift" "$root/Sources/StreamProtocol/DesignTokens.swift" -o "$out/toolbar-check"
 "$out/toolbar-check"

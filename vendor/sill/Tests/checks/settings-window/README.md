@@ -4,4 +4,4 @@
 
 **Compiles:** `Sources/SillMenuBar/SettingsWindowFit.swift`
 
-`run.sh --toolbar` runs the production `SettingsTabController` with synthetic fixed-width panes in a hidden native AppKit window. It selects every tab and verifies that all seven AppShare tabs, including iPhone & iPad, remain visible in the toolbar. It also checks the six-tab Sill layout. `SETTINGS_TOOLBAR_SHOT` optionally saves the synthetic Network pane and toolbar.
+`run.sh --toolbar` runs the production `SettingsTabController` with synthetic panes in a hidden native AppKit window. It selects all seven AppShare destinations, verifies that the selected pane is mounted beside the persistent sidebar, and repeats selection under a 400-point height cap. It also checks the original six-tab Sill toolbar. `SETTINGS_TOOLBAR_SHOT` optionally saves the AppShare sidebar and synthetic General pane. The fixture uses no host, stored settings, permissions or accounts.

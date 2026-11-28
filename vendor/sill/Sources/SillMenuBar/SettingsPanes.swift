@@ -33,8 +33,8 @@ struct SettingsPane: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .frame(width: 520)
-        .controlSize(.large)
+        .frame(width: AppModel.isAppShare ? 624 : 520)
+        .controlSize(AppModel.isAppShare ? .regular : .large)
         .tint(AppShareAppearance.control)
         .background(AppShareAppearance.canvas)
         .environment(\.colorScheme, .dark)
@@ -110,7 +110,7 @@ private struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("Startup") {
                 Toggle("Launch at login", isOn: Binding(get: { model.loginItem.isOn }, set: { model.loginItem.set($0) }))
                     .disabled(!model.loginItem.available)
                 if !model.loginItem.available {
@@ -124,9 +124,7 @@ private struct GeneralPane: View {
                 if let error = model.loginItem.error {
                     Warning(error).font(.callout)
                 }
-            }
-            Section {
-                Toggle("Verify screen sign-in in the background",
+                Toggle("Verify remote screen sign-in",
                        isOn: Binding(get: { model.signInVerifier.isOn }, set: { model.signInVerifier.set($0) }))
                     .disabled(!model.signInVerifier.available)
                 if !model.signInVerifier.available {
@@ -137,54 +135,29 @@ private struct GeneralPane: View {
                             .appShareSecondaryAction()
                     }
                 } else {
-                    Footnote("Lets AppShare confirm its own connection reaches Apple's Screen Sharing when macOS hides that from apps. It answers yes or no, and nothing else.")
+                    Footnote("Checks that AppShare can reach Apple’s Screen Sharing for remote sign-in. The helper returns only a connection result.")
                 }
                 if let error = model.signInVerifier.error {
                     Warning(error).font(.callout)
                 }
             }
             Section {
-                LabeledContent("Running from") {
-                    Text(Bundle.main.bundlePath)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-                if !Self.runsFromApplications {
-                    Warning("The login item and the permissions follow this copy of AppShare. Keep one copy, in Applications.")
-                }
-            }
-            Section {
-                LabeledContent("Visible on your network as") { Text(networkName) }
-            } footer: {
-                HStack(spacing: 4) {
-                    Text("This is the Mac’s name.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Change It in Sharing Settings…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension") {
-                            NSWorkspace.shared.open(url)
-                        }
+                LabeledContent("Device name") { Text(networkName) }
+                Button("Open Sharing Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension") {
+                        NSWorkspace.shared.open(url)
                     }
-                    .buttonStyle(.link)
-                    .tint(AppShareAppearance.ink)
-                    .foregroundStyle(AppShareAppearance.ink)
-                    .font(.footnote)
-                    Spacer(minLength: 0)
                 }
+                .buttonStyle(.link)
+                .tint(AppShareAppearance.ink)
+                Toggle("Direct wireless connection", isOn: $settings.config.directWireless)
+            } header: {
+                Text("Network")
+            } footer: {
+                Footnote("Connect a nearby iPhone or iPad without shared Wi-Fi. This can interrupt Wi-Fi streaming. Nearby devices can discover this Mac; pairing is required while Require pairing is on.")
             }
-            // Beside the name devices see: the macOS firewall keeping them out (FirewallRule), only
-            // while it does.
             if let firewall = previewFirewall ?? model.coordinator?.status.snapshot.firewall, firewall.blocksDevices {
                 FirewallSection(verdict: firewall)
-            }
-            // How devices reach this Mac, so beside its name on the network. Applies at once without
-            // restarting the stream (the listener is replaced); enabled in test pattern mode too,
-            // where it is saved and changes only the listener.
-            Section {
-                Toggle("Direct wireless connection", isOn: $settings.config.directWireless)
-            } footer: {
-                Footnote("Lets your iPhone and iPad connect when they’re near this Mac, even without a shared Wi\u{2011}Fi network, the way AirDrop does. While it’s on, this Mac’s Wi\u{2011}Fi keeps stepping away from your network, so streaming over Wi\u{2011}Fi can stutter. Anyone nearby with AppShare can find this Mac; only devices you paired can connect, unless Require pairing is off.")
             }
             // The clipboard both ways (HostClipboard): at once, no restart. Each device has its own
             // switch too. macOS's answer is read with the permissions (once a second while this pane
@@ -205,17 +178,21 @@ private struct GeneralPane: View {
                     }
                 }
                 if settings.config.deviceMicrophone && AppModel.isAppShare {
-                    Toggle("Also make it the Mac’s default input for apps chosen on a device", isOn: $settings.pickerDefaultInput)
+                    Toggle("Use as the shared app’s default input", isOn: $settings.pickerDefaultInput)
                         .padding(.leading, AppShareAppearance.checkboxTextInset)
                 }
+            } header: {
+                Text("Microphone")
             } footer: {
-                Footnote("Select AppShare Microphone in the shared app, or use the temporary Mac input for apps that use the default. AppShare restores your previous input when sharing ends and leaves it alone during a call.")
+                Footnote("Choose AppShare Microphone in the shared app. The default-input option restores your previous Mac input when sharing ends and leaves active calls alone.")
             }
             if AppModel.isAppShare {
                 Section {
                     Toggle("Allow Terminal on paired devices", isOn: $settings.allowMacTerminal)
+                } header: {
+                    Text("Terminal")
                 } footer: {
-                    Footnote("Any paired device can open a terminal and run commands as your Mac user while this Mac is unlocked. Turning this off ends open terminals.")
+                    Footnote("Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
                 }
             }
             if let preview = previewUpdates {
@@ -232,7 +209,16 @@ private struct GeneralPane: View {
                                                                confirm: { model.updater.confirm() },
                                                                cancel: { model.updater.cancelUpdate() }))
             }
-            Section {
+            Section("Diagnostics") {
+                LabeledContent("Application") {
+                    Text(Bundle.main.bundlePath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                if !Self.runsFromApplications {
+                    Warning("Keep one copy in Applications so login and permission settings apply to this app.")
+                }
                 HStack {
                     Button("Show Log…") { model.showLog?() }
                         .appShareSecondaryAction()
@@ -347,6 +333,8 @@ struct ClipboardSection: View {
                         .appShareSecondaryAction()
                 }
             }
+        } header: {
+            Text("Clipboard")
         } footer: {
             Footnote(ClipboardPolicy.Copy.macFootnote)
         }

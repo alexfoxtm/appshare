@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SillHostCore
+import StreamProtocol
 
 /// The Settings window's tabs, in the toolbar's order.
 enum SettingsTab: String, CaseIterable {
@@ -35,9 +36,9 @@ enum SettingsTab: String, CaseIterable {
     }
 }
 
-/// Settings, owned by AppKit: toolbar tabs over grouped SwiftUI Forms, so it looks like a SwiftUI
-/// Settings scene but opens from anywhere (the menu, ⌘,, reopening the app, onboarding) and is
-/// kept off Sill's own virtual display. The window is made once and hidden on close.
+/// Settings, owned by AppKit, with AppShare's persistent sidebar and native pane controls.
+/// Opens from the menu, ⌘,, onboarding or reopening the app, and stays off the shared virtual
+/// display. The window is made once and hidden on close.
 ///
 /// Never taller than its screen (issue #59, docs/settings-window-plan.md). AppKit makes the selected
 /// pane's view as tall as its whole Form, the hosting controller's preferredContentSize, at priority
@@ -60,12 +61,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     init(model: AppModel) {
         self.model = model
         tabs = SettingsTabController(model: model)
-        let window = NSWindow(contentViewController: tabs)
+        let window = NSWindow(contentViewController: tabs.windowContentController)
         window.styleMask = [.titled, .closable, .miniaturizable]
         AppShareAppearance.apply(to: window)
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
-        heightCap = tabs.view.heightAnchor.constraint(lessThanOrEqualToConstant: Self.noCap)
+        heightCap = tabs.windowContentController.view.heightAnchor.constraint(lessThanOrEqualToConstant: Self.noCap)
         heightCap.priority = .defaultHigh
         heightCap.identifier = "Sill.settingsScreenCap"
         super.init(window: window)
@@ -243,57 +244,218 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-/// One NSHostingController per tab, sized to its pane, so the window resizes as the tabs change (up to
-/// the screen's height: SettingsWindowController's cap).
+/// AppShare keeps navigation visible beside a stable-height pane. Sill retains its toolbar.
 @MainActor
-final class SettingsTabController: NSTabViewController {
+final class SettingsTabController: NSViewController {
     private let model: AppModel
-    /// Every selection, the window's own included: SettingsWindowController sets the cap again.
+    private let legacy = LegacySettingsTabs()
+    var windowContentController: NSViewController {
+        loadViewIfNeeded()
+        return AppModel.isAppShare ? self : legacy
+    }
+    private var sidebar: NSHostingController<SettingsSidebar>?
+    private var content: NSView?
+    private(set) var tabViewItems: [NSTabViewItem] = []
+    private(set) var selectedTabViewItemIndex = 0
     var onSelect: (() -> Void)?
 
     init(model: AppModel) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
-        tabStyle = .toolbar
         for tab in SettingsTab.shown {
-            // AppShare's seventh tab and longer Network label need room in the native toolbar.
-            // Keep each Form's existing reading width inside the wider window.
-            let host = NSHostingController(rootView: SettingsPane(tab: tab, model: model)
-                .frame(width: AppModel.isAppShare ? 640 : 520))
-            host.sizingOptions = [.preferredContentSize]
+            let pane = SettingsPane(tab: tab, model: model)
+            let host = NSHostingController(rootView: SettingsPaneContent(tab: tab, pane: pane))
+            host.sizingOptions = AppModel.isAppShare ? [] : [.preferredContentSize]
             host.title = tab.title
             let item = NSTabViewItem(viewController: host)
             item.label = tab.title
             item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.title)
             item.identifier = tab.rawValue
-            addTabViewItem(item)
+            tabViewItems.append(item)
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
+    override func loadView() {
+        if !AppModel.isAppShare {
+            legacy.tabStyle = .toolbar
+            for item in tabViewItems { legacy.addTabViewItem(item) }
+            legacy.onSelection = { [weak self] index in
+                guard let self else { return }
+                self.selectedTabViewItemIndex = index
+                self.selectionChanged()
+            }
+            view = NSView()
+            return
+        }
+        view = NSView()
+        let sidebar = NSHostingController(rootView: sidebarView)
+        self.sidebar = sidebar
+        addChild(sidebar)
+        let content = NSView()
+        self.content = content
+        for child in [sidebar.view, content] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+        }
+        let height = view.heightAnchor.constraint(equalToConstant: 660)
+        height.priority = NSLayoutConstraint.Priority(501)
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(equalToConstant: 820),
+            height,
+            sidebar.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            sidebar.view.topAnchor.constraint(equalTo: view.topAnchor),
+            sidebar.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            sidebar.view.widthAnchor.constraint(equalToConstant: 196),
+            content.leadingAnchor.constraint(equalTo: sidebar.view.trailingAnchor),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: view.topAnchor),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        mountSelectedPane()
+    }
+
     var current: SettingsTab {
-        let index = max(0, selectedTabViewItemIndex)
-        return (tabViewItems[index].identifier as? String).flatMap(SettingsTab.init(rawValue:)) ?? .general
+        (tabViewItems[max(0, selectedTabViewItemIndex)].identifier as? String)
+            .flatMap(SettingsTab.init(rawValue:)) ?? .general
+    }
+
+    private var sidebarView: SettingsSidebar {
+        SettingsSidebar(selected: current, select: { [weak self] tab in self?.select(tab) })
     }
 
     func select(_ tab: SettingsTab) {
-        if let index = tabViewItems.firstIndex(where: { ($0.identifier as? String) == tab.rawValue }) {
-            selectedTabViewItemIndex = index
+        guard let index = tabViewItems.firstIndex(where: { ($0.identifier as? String) == tab.rawValue }) else { return }
+        loadViewIfNeeded()
+        selectedTabViewItemIndex = index
+        if AppModel.isAppShare {
+            sidebar?.rootView = sidebarView
+            mountSelectedPane()
+        } else {
+            legacy.selectedTabViewItemIndex = index
         }
+        selectionChanged()
     }
 
-    /// A tab the user picked. Only while the window is on screen: NSTabViewController also
-    /// selects its first tab when `NSWindow(contentViewController:)` loads it, before `show`
-    /// has read the saved tab, and saving that would reopen Settings on General every launch.
+    private func mountSelectedPane() {
+        guard let content, let host = tabViewItems[selectedTabViewItemIndex].viewController else { return }
+        for child in children where child !== sidebar {
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+        }
+        addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: content.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        view.window?.title = "AppShare Settings"
+    }
+
+    private func selectionChanged() {
+        onSelect?()
+        guard windowContentController.view.window?.isVisible == true else { return }
+        model.settings.settingsTab = current
+        model.visibleSettingsTab = current
+    }
+}
+
+@MainActor
+private final class LegacySettingsTabs: NSTabViewController {
+    var onSelection: ((Int) -> Void)?
+
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
-        onSelect?()
-        guard view.window?.isVisible == true else { return }
-        let tab = current
-        model.settings.settingsTab = tab
-        model.visibleSettingsTab = tab
+        onSelection?(selectedTabViewItemIndex)
+    }
+}
+
+private struct SettingsPaneContent: View {
+    let tab: SettingsTab
+    let pane: SettingsPane
+
+    var body: some View {
+        if AppModel.isAppShare {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(tab.title)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(AppShareAppearance.ink)
+                    .padding(.horizontal, AppShareDesign.Layout.windowPadding)
+                    .padding(.top, AppShareDesign.Space.xl)
+                    .padding(.bottom, AppShareDesign.Space.sm)
+                    .accessibilityAddTraits(.isHeader)
+                pane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(AppShareAppearance.canvas)
+            .environment(\.colorScheme, .dark)
+        } else {
+            pane.frame(width: 520)
+        }
+    }
+}
+
+private struct SettingsSidebar: View {
+    let selected: SettingsTab
+    let select: (SettingsTab) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.xl) {
+            Text("AppShare")
+                .font(.system(size: 18, weight: .semibold))
+                .padding(.horizontal, AppShareDesign.Space.md)
+                .padding(.top, AppShareDesign.Space.sm)
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xl) {
+                    group("This Mac", tabs: [.general, .permissions])
+                    group("Sharing", tabs: [.streaming, .virtualDisplay])
+                    group("Connections", tabs: [.devices, .remoteAccess, .iosDevices])
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(AppShareDesign.Space.md)
+        .foregroundStyle(AppShareAppearance.ink)
+        .background(AppShareAppearance.surface)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func group(_ title: String, tabs: [SettingsTab]) -> some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppShareAppearance.secondary)
+                .padding(.horizontal, AppShareDesign.Space.md)
+                .padding(.bottom, AppShareDesign.Space.xs)
+            ForEach(tabs, id: \.rawValue) { tab in
+                Button { select(tab) } label: {
+                    HStack(spacing: AppShareDesign.Space.sm) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: 15))
+                            .frame(width: 20)
+                            .accessibilityHidden(true)
+                        Text(tab.title == "AppShare Network" ? "Network" : tab.title)
+                            .font(.system(size: 13, weight: selected == tab ? .semibold : .regular))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, AppShareDesign.Space.md)
+                    .frame(minHeight: 36)
+                    .background(selected == tab ? AppShareAppearance.control : .clear,
+                                in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selected == tab ? .isSelected : [])
+                .accessibilityIdentifier("settings-navigation-\(tab.rawValue)")
+            }
+        }
     }
 }
 
