@@ -342,10 +342,12 @@ private final class MacTerminalKeyRow: UIInputView {
                 let rightWidth = safe.maxX - band.maxX
                 let leftWidth = band.minX - safe.minX
                 let minimumWidth = 2 * Self.target + 4 * Self.padding
-                if rightWidth >= minimumWidth {
-                    leading = band.maxX - safe.minX
-                } else if leftWidth >= minimumWidth {
+                let center = CGPoint(x: terminal.bounds.midX, y: terminal.bounds.midY)
+                let terminalOnLeft = convert(terminal.convert(center, to: screen), from: screen).x < band.midX
+                if leftWidth >= minimumWidth && (terminalOnLeft || rightWidth < minimumWidth) {
                     trailing += safe.maxX - band.minX
+                } else if rightWidth >= minimumWidth {
+                    leading = band.maxX - safe.minX
                 }
             }
         }
@@ -385,9 +387,9 @@ private final class MacTerminalKeyRow: UIInputView {
 
     private func showControlState() {
         let armed = terminal?.controlModifier == true
-        controlKey?.isSelected = armed
         controlKey?.accessibilityValue = armed ? "On for next key" : "Off"
-        controlKey?.backgroundColor = UIColor(armed ? Palette.controlOpen : Palette.control)
+        controlKey?.tintColor = armed ? .black : UIColor(Palette.text)
+        controlKey?.backgroundColor = armed ? UIColor(Palette.text) : UIColor(Palette.control)
     }
 
     private static func send(_ bytes: [UInt8], to terminal: AppShareTerminalView) {
@@ -435,37 +437,44 @@ struct MacTerminalPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: CGFloat(AppShareDesign.Space.sm)) {
-                Button(action: close) {
-                    Text("Close")
-                        .font(.subheadline)
-                        .lineLimit(1)
-                        .frame(minHeight: CGFloat(AppShareDesign.MinTarget.ios))
-                        .contentShape(Rectangle())
+            ZStack {
+                HStack(spacing: CGFloat(AppShareDesign.Space.sm)) {
+                    Text("Terminal").font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    if !session.ready {
+                        ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
+                    }
                 }
-                .accessibilityLabel("Close Terminal and return to " + backLabel)
-                Spacer(minLength: 0)
-                Text("Terminal").font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                if !session.ready {
-                    ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
+                HStack {
+                    Button(action: close) {
+                        Text("Close").font(.subheadline)
+                            .frame(minWidth: CGFloat(AppShareDesign.MinTarget.ios),
+                                   minHeight: CGFloat(AppShareDesign.MinTarget.ios))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close Terminal and return to " + backLabel)
+                    Spacer(minLength: 0)
+                    Menu {
+                        Button("AppShare Extended Keys") { session.view.setExtendedKeys(true) }
+                        Button("SwiftTerm Keys") { session.view.setExtendedKeys(false) }
+                            .disabled(bookFold != nil)
+                    } label: {
+                        icon("keyboard")
+                    } primaryAction: {
+                        if session.view.isFirstResponder {
+                            _ = session.view.resignFirstResponder()
+                        } else {
+                            _ = session.view.becomeFirstResponder()
+                        }
+                    }
+                    .disabled(!session.ready || session.inputSuspended)
+                    .accessibilityLabel("Toggle Terminal keyboard")
                 }
-                Spacer(minLength: 0)
-                Menu {
-                    Button("AppShare Extended Keys") { session.view.setExtendedKeys(true) }
-                    Button("SwiftTerm Keys") { session.view.setExtendedKeys(false) }
-                        .disabled(bookFold != nil)
-                } label: {
-                    icon("keyboard")
-                } primaryAction: {
-                    _ = session.view.becomeFirstResponder()
-                }
-                .disabled(!session.ready || session.inputSuspended)
-                .accessibilityLabel("Show Terminal keyboard")
+                .padding(.leading, leadingInset)
+                .padding(.trailing, CGFloat(AppShareDesign.Layout.gutter))
             }
-            .buttonStyle(.plain)
-            .padding(.leading, leadingInset)
-            .padding(.trailing, CGFloat(AppShareDesign.Space.xs))
+            .buttonStyle(.borderless)
+            .padding(.vertical, CGFloat(AppShareDesign.Space.xs))
             .background(Palette.bar)
             TerminalSurface(view: session.view, bookFold: bookFold)
                 .padding(CGFloat(AppShareDesign.Space.sm))

@@ -407,7 +407,7 @@ struct StreamScreen: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let target = client.inlineFieldTarget, client.inlineFieldCanEdit, !client.scopedSecureFocused {
+                if let target = client.inlineFieldTarget, client.inlineFieldCanEdit, !client.scopedSecureFocused, client.macTerminal == nil {
                     InlineFieldInput(wantsKeyboard: inlineFieldKeyboard, canFocus: canFocusInlineField,
                                      multiline: client.inlineFieldMultiline,
                                      backspaceEnabled: client.inlineFieldBackspaceEnabled,
@@ -425,7 +425,7 @@ struct StreamScreen: View {
                 let message = terminalUnavailable
                     ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
                     : fieldInsertionMessage
-                if let message, scenePhase == .active, !settingsOpen {
+                if let message, scenePhase == .active, !settingsOpen, client.macTerminal == nil {
                     HStack(spacing: 12) {
                         Text(message).font(.callout)
                         if !terminalUnavailable {
@@ -596,6 +596,7 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
+                .ignoresSafeArea(.keyboard)
                 .opacity(client.macTerminal == nil ? 1 : 0)
                 .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen && client.macTerminal == nil)
                 .accessibilityHidden(while: settingsOpen || client.macTerminal != nil)
@@ -612,7 +613,7 @@ struct StreamScreen: View {
                 }
                 // The swipe in from the left bezel, while it drags: the interface as it will be, coming in
                 // with the finger over the hidden picture, which shows through its picture's pane.
-                if hidden, let progress = reveal {
+                if hidden, client.macTerminal == nil, let progress = reveal {
                     if usesScopedViewer {
                         scopedHeader(fold: posture.info(in: geo.size), width: geo.size.width)
                             .opacity(min(1, progress))
@@ -624,7 +625,7 @@ struct StreamScreen: View {
                     }
                 }
                 // The hint, the first few times the interface hides: how to bring it back, by the left edge.
-                if hidden, hintShown {
+                if hidden, client.macTerminal == nil, hintShown {
                     FullScreenHint()
                         .padding(.leading, room.minX + 18)
                         .padding(.trailing, 18)
@@ -743,9 +744,9 @@ struct StreamScreen: View {
     private var streamSession: some View {
         streamLayout
         .background(Color.black)
-        .accessibilityHidden(client.switchingWindow)
+        .accessibilityHidden(client.switchingWindow && client.macTerminal == nil)
         .overlay {
-            if client.switchingWindow {
+            if client.switchingWindow && client.macTerminal == nil {
                 WindowSwitchProgress(cancel: client.reconnectingWindow ? client.cancelWindowSelection : client.disconnect)
 
             }
@@ -779,7 +780,7 @@ struct StreamScreen: View {
         .onChange(of: scaleOpen) { _, open in if open { closeSettings(.bar) } }
         .onChange(of: windowMenu) { _, menu in if menu != nil { closeSettings(.bar) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(client.macTerminal == nil ? .all : .container, edges: chromeHidden ? .all : .bottom)
+        .ignoresSafeArea(client.macTerminal == nil ? .all : [], edges: chromeHidden ? .all : .bottom)
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -936,7 +937,7 @@ struct StreamScreen: View {
 
     /// Nothing open over the stream: the Settings panel (which has the callout), the drawer, the
     /// pairing overlay, the first-run tour (its dim and card; VoiceOver is on its card meanwhile).
-    private var linkLineAllowed: Bool { !settingsOpen && !drawerOpen && !overlayShown && !tourOnScreen }
+    private var linkLineAllowed: Bool { !settingsOpen && !drawerOpen && !overlayShown && !tourOnScreen && client.macTerminal == nil }
 
     /// The clipboard's chip shows where the link's line may, and not over a thumbnail's lights or the
     /// Aa ruler either (the Settings panel has its own Paste).

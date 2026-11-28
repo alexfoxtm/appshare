@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -100,15 +102,16 @@ internal class MacTerminalPane(
         }
         val title = TextView(context).apply {
             text = "Terminal"
-            textSize = 18f
+            textSize = 16f
             gravity = Gravity.CENTER
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(DesignTokens.Neutral.TEXT)
             isAccessibilityHeading = true
         }
-        header.addView(close, LayoutParams(LayoutParams.WRAP_CONTENT, target))
+        val headerActionWidth = target + 2 * dp(DesignTokens.Space.SM_DP)
+        header.addView(close, LayoutParams(headerActionWidth, target))
         header.addView(title, LayoutParams(0, target, 1f))
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target))
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target + 2 * dp(DesignTokens.Space.XS_DP)))
         addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         val bar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -150,13 +153,14 @@ internal class MacTerminalPane(
                 setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
                 setOnClickListener { click() }
             }
-            header.addView(button, LayoutParams(target, target))
+            header.addView(button, LayoutParams(headerActionWidth, target))
             return button
         }
         keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
         }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
+        updateControl()
         terminal.requestFocus()
     }
 
@@ -166,7 +170,7 @@ internal class MacTerminalPane(
         isAllCaps = false
         textSize = 13f
         setTextColor(DesignTokens.Neutral.TEXT)
-        background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+        background = keyBackground()
         val inset = dp(DesignTokens.Space.SM_DP)
         setPadding(inset, 0, inset, 0)
         minWidth = target
@@ -180,9 +184,17 @@ internal class MacTerminalPane(
         controlKey.isSelected = control
         controlKey.stateDescription = if (control) "On for next key" else "Off"
         controlKey.setTextColor(if (control) DesignTokens.Neutral.ON_ACTION else DesignTokens.Neutral.TEXT)
-        val fill = if (control) DesignTokens.Neutral.ACTION else DesignTokens.Neutral.SURFACE
-        controlKey.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
-            android.graphics.drawable.ColorDrawable(fill), null)
+        controlKey.background = keyBackground(armed = control)
+    }
+
+    private fun keyBackground(armed: Boolean = false): RippleDrawable {
+        val face = GradientDrawable().apply {
+            setColor(if (armed) DesignTokens.Neutral.ACTION else DesignTokens.Neutral.CONTROL)
+            cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
+        }
+        val press = if (armed) DesignTokens.withAlpha(DesignTokens.Neutral.ON_ACTION, 0.14f)
+            else DesignTokens.State.PRESS_OVERLAY
+        return RippleDrawable(ColorStateList.valueOf(press), InsetDrawable(face, dp(2)), null)
     }
 
     fun hardwareKey(event: KeyEvent) = terminal.handleKey(event)
@@ -224,7 +236,7 @@ internal class MacTerminalPane(
                 if (event.reason == MacTerminal.EndReason.EXITED && opened && isCurrent()) {
                     terminal.hideKeyboard()
                     rail.visibility = GONE
-                    keyboardButton.visibility = GONE
+                    keyboardButton.visibility = INVISIBLE
                     endLabel.visibility = VISIBLE
                 } else onFinished(this, event.reason)
             }
