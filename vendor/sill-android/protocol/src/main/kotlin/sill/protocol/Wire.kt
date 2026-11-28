@@ -75,6 +75,7 @@ object Kind {
     const val VIEWER_CREDIT = 208
     /** Both ways: explicit Mac → Galaxy one-file transfer, negotiated by Hello.fileReceive. */
     const val FILE_TRANSFER = 209
+    const val MAC_TERMINAL = 210
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)
@@ -121,6 +122,7 @@ class MessageReader(input: InputStream, private val onBytes: (Int) -> Unit = {})
             Kind.FRAME -> Wire.MAX_FRAME_PAYLOAD
             Kind.SCREEN_SIGN_IN -> ScreenSignIn.MAX_PAYLOAD
             Kind.FILE_TRANSFER -> FileTransfer.MAX_HOST_PAYLOAD
+            Kind.MAC_TERMINAL -> MacTerminal.MAX_PAYLOAD
             else -> Wire.MAX_OTHER_HOST_PAYLOAD
         }
         if (len > cap) throw Wire.TooLarge(kind, len)

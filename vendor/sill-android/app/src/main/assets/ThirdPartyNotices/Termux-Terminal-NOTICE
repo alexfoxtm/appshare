@@ -1,0 +1,16 @@
+AppShare includes the Termux terminal emulator and TerminalRenderer from
+https://github.com/termux/termux-app at v0.119.0-beta.3
+(e634d8f981f48b6b89202cf0e04533f0889e03b3).
+
+The license exception in LICENSE.md at that revision identifies terminal-emulator
+and terminal-view as the Apache License 2.0 Terminal Emulator for Android code.
+Original project: https://github.com/jackpal/Android-Terminal-Emulator
+Existing upstream source attributions are retained. A copy of the Apache
+License 2.0 is provided in Termux-Terminal-LICENSE.
+
+AppShare adapts the emulator to use remote I/O without a local TerminalSession,
+removes output logging and OSC clipboard access, and specifies per-pane default
+colors. AppShare supplies its own view, IME, and session controls.
+
+The Unicode width tables in WcWidth.java include data from jquast/wcwidth.
+See Termux-wcwidth-LICENSE for the upstream copyright and permission notices.

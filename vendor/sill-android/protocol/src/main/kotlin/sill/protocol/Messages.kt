@@ -98,6 +98,7 @@ data class WindowList(
     val scopedWindowSwitch: String? = null,
     val scopedWindowSwitchFailed: Boolean = false,
     val scopedFieldFocus: Int? = null,
+    val macTerminal: Int? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -126,6 +127,7 @@ data class WindowList(
             val fieldTapScope = m.str("fieldTapScope")?.takeIf { fieldTapGeneration != null && ScopedField.validToken(it) }
             return WindowList(
                 macName = m.str("macName") ?: "Mac",
+                macTerminal = MacTerminal.GENERATION.takeIf { m["macTerminal"] == it.toLong() },
                 windows = windows,
                 active = active,
                 launchID = m.str("launchID"),
@@ -318,7 +320,7 @@ object Payloads {
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
-              compactQuality: Boolean = false, fileReceive: Boolean = false): Map<String, Any?> =
+              compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
@@ -328,6 +330,7 @@ object Payloads {
                 put("viewerCredit", 1)
             }
             if (fileReceive) put("fileReceive", FileTransfer.GENERATION)
+            if (macTerminal) put("macTerminal", MacTerminal.GENERATION)
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)

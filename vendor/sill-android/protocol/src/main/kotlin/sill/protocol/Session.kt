@@ -4,6 +4,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -63,6 +64,7 @@ interface SessionListener {
     fun onScreenSignIn(payload: ByteArray) {}
     /** Kind 209: explicit Mac → Galaxy file transfer message. The payload is only valid for this call. */
     fun onFileTransfer(payload: ByteArray) {}
+    fun onMacTerminal(event: MacTerminal.Event) {}
     /** Once, at the end. [goodbye] when the Mac said why; [error] for anything else. */
     fun onEnded(goodbye: Goodbye?, error: Throwable?) {}
 }
@@ -82,9 +84,11 @@ class Session(
     private val build: String,
     private val listener: SessionListener,
     private val scopedAudio: Boolean = false,
+    macTerminalSupported: Boolean = false,
 ) {
     private val paired = target.pin != null && !target.plain
     private val canListenForAudio = scopedAudio && paired
+    private val supportsMacTerminal = macTerminalSupported && paired
     @Volatile var windowList: WindowList? = null
         private set
     @Volatile private var scopedPictureScope: String? = null
@@ -102,6 +106,14 @@ class Session(
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "sill-writer").apply { isDaemon = true } }
     private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "sill-timers").apply { isDaemon = true } }
     private val ended = AtomicBoolean(false)
+    private val macTerminalLock = Any()
+    private val macTerminalWrites = Semaphore(32)
+    private class TerminalRequest(val id: UUID) {
+        var openSent = false
+        var opened = false
+        var exited = false
+    }
+    private var macTerminal: TerminalRequest? = null
     private val signInInteractions = Semaphore(16)
     private data class SignInGrant(val token: String, val launchID: String?)
     private val interactiveSignInGrant = AtomicReference<SignInGrant?>()
@@ -161,7 +173,7 @@ class Session(
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
-            fileReceive = paired))
+            fileReceive = paired, macTerminal = supportsMacTerminal))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -386,6 +398,114 @@ class Session(
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             false
         }
+    }
+
+    fun canOpenMacTerminal(): Boolean = supportsMacTerminal && !ended.get() && goodbye == null &&
+        !backgroundPaused && MacTerminal.offered(windowList)
+
+    fun openMacTerminal(id: UUID, size: MacTerminal.Size): Boolean = synchronized(macTerminalLock) {
+        if (!canOpenMacTerminal() || macTerminal != null) return false
+        val request = TerminalRequest(id)
+        macTerminal = request
+        val queued = enqueueMacTerminal {
+            val send = synchronized(macTerminalLock) {
+                (macTerminal === request && canOpenMacTerminal()).also { request.openSent = it }
+            }
+            if (send) writeMacTerminal(MacTerminal.open(id, size))
+        }
+        if (!queued) macTerminal = null
+        queued
+    }
+
+    fun isMacTerminalCurrent(id: UUID): Boolean = synchronized(macTerminalLock) {
+        macTerminal?.id == id && canOpenMacTerminal()
+    }
+
+    fun hasMacTerminalExited(id: UUID): Boolean = synchronized(macTerminalLock) {
+        val request = macTerminal
+        request?.id == id && request.exited
+    }
+
+    fun resizeMacTerminal(id: UUID, size: MacTerminal.Size): Boolean =
+        sendToMacTerminal(id) { request ->
+            if (terminalWriteAllowed(request)) writeMacTerminal(MacTerminal.resize(id, size))
+        }
+
+    fun inputMacTerminal(id: UUID, data: ByteArray): Boolean {
+        if (data.isEmpty()) return true
+        if (data.size > 16 * MacTerminal.MAX_DATA) return false
+        return sendToMacTerminal(id) { request ->
+            var offset = 0
+            while (offset < data.size && terminalWriteAllowed(request)) {
+                val limit = minOf(data.size, offset + MacTerminal.MAX_DATA)
+                writeMacTerminal(MacTerminal.input(id, data.copyOfRange(offset, limit)))
+                offset = limit
+            }
+        }
+    }
+
+    fun closeMacTerminal(id: UUID) = synchronized(macTerminalLock) {
+        if (macTerminal?.id == id) revokeMacTerminal()
+    }
+
+    private fun terminalWriteAllowed(request: TerminalRequest) = synchronized(macTerminalLock) {
+        macTerminal === request && request.opened && !request.exited && canOpenMacTerminal()
+    }
+
+    private fun sendToMacTerminal(id: UUID, action: (TerminalRequest) -> Unit): Boolean = synchronized(macTerminalLock) {
+        val request = macTerminal ?: return false
+        if (request.id != id || request.exited || !request.opened || !canOpenMacTerminal() ||
+            !macTerminalWrites.tryAcquire()) return false
+        val queued = enqueueMacTerminal {
+            try { action(request) } finally { macTerminalWrites.release() }
+        }
+        if (!queued) macTerminalWrites.release()
+        queued
+    }
+
+    // Called under macTerminalLock. Queue Close before any later Open on this writer.
+    private fun revokeMacTerminal(sendClose: Boolean = true) {
+        val request = macTerminal ?: return
+        macTerminal = null
+        if (sendClose && request.openSent && !request.exited) enqueueMacTerminal { writeMacTerminal(MacTerminal.close(request.id)) }
+    }
+
+    private fun enqueueMacTerminal(action: () -> Unit): Boolean = try {
+        writer.execute {
+            try { action() } catch (e: IOException) { end(null, e) }
+        }
+        true
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+        false
+    }
+
+    private fun writeMacTerminal(payload: ByteArray) {
+        if (ended.get()) return
+        out?.write(Wire.encode(Kind.MAC_TERMINAL, payload))
+        out?.flush()
+    }
+
+    private fun receiveMacTerminal(payload: ByteArray) {
+        if (!canOpenMacTerminal()) return
+        val event = MacTerminal.readEvent(payload) ?: return
+        val deliver = synchronized(macTerminalLock) {
+            val request = macTerminal ?: return
+            if (request.id != event.id || !request.openSent || request.exited || !canOpenMacTerminal()) return
+            when (event) {
+                is MacTerminal.Event.Opened -> if (request.opened) false else {
+                    request.opened = true
+                    true
+                }
+                is MacTerminal.Event.Output -> request.opened
+                is MacTerminal.Event.Ended -> {
+                    if (event.reason == MacTerminal.EndReason.EXITED && request.opened) {
+                        request.exited = true
+                    } else revokeMacTerminal(sendClose = false)
+                    true
+                }
+            }
+        }
+        if (deliver) listener.onMacTerminal(event)
     }
 
     /** Kind 209 device → host control message (accept, ack, complete, cancel) on a paired session. */
@@ -740,7 +860,10 @@ class Session(
 
     /** Pause liveness timeout while backgrounded so OS cgroup freezing cannot suicide a live socket on return. */
     fun setBackgroundPaused(paused: Boolean) {
-        backgroundPaused = paused
+        synchronized(macTerminalLock) {
+            backgroundPaused = paused
+            if (paused) revokeMacTerminal()
+        }
         if (!paused) lastReceived = System.nanoTime()
     }
 
@@ -921,6 +1044,7 @@ class Session(
                 }
                 listener.onScreenSignIn(m.payload)
             }
+            Kind.MAC_TERMINAL -> receiveMacTerminal(m.payload)
             Kind.FILE_TRANSFER -> {
                 if (paired && goodbye == null) listener.onFileTransfer(m.payload)
             }
@@ -929,7 +1053,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false) else received
+        val list = if (!paired) received.copy(macTerminal = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false) else received
         val previous = windowList
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
@@ -942,7 +1066,10 @@ class Session(
         if (scopeChanged || previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldFocus.scope(list) == null) scopedFieldFocus = null
         if (scopeChanged) scopedPictureScope = null
-        windowList = list
+        synchronized(macTerminalLock) {
+            windowList = list
+            if (!MacTerminal.offered(list) || previous?.launchID != list.launchID) revokeMacTerminal()
+        }
         val scope = list.scopedWindowSwitch
         if (scopeChanged && scope != null) {
             requestKeyframe { windowList?.scopedWindowSwitch == scope && scopedPictureScope != scope }
@@ -1022,6 +1149,7 @@ class Session(
 
     private fun end(bye: Goodbye?, error: Throwable?) {
         if (!ended.compareAndSet(false, true)) return
+        synchronized(macTerminalLock) { revokeMacTerminal(sendClose = false) }
         interactiveSignInGrant.set(null)
         synchronized(signInHandoffLock) { signInHandoff = null }
         timers.shutdownNow()

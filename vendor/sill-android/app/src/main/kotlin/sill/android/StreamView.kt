@@ -191,6 +191,8 @@ class StreamView(
     private val menusButton = ImageButton(context)
     private val keyboardButton = ImageButton(context)
     private val trackpadButton = ImageButton(context)
+    private val macTerminalButton = ImageButton(context)
+    private var macTerminalPane: MacTerminalPane? = null
     private val sessionButton = ImageButton(context)
     private var controlsMenu: PopupMenu? = null
     private var settingsDialog: AlertDialog? = null
@@ -295,6 +297,7 @@ class StreamView(
     var onChooseWindow: () -> Unit = {}
     var onSwitchWindow: (WindowList, Long) -> Boolean = { _, _ -> false }
     var onUnlockMac: () -> Unit = {}
+    var onMacTerminal: () -> Unit = {}
     var windowPickerOffered = false
         set(value) {
             field = value
@@ -565,11 +568,41 @@ class StreamView(
                     headerAction(keyboardButton, ViewerGlyph.KEYBOARD, slot.label, ::toggleKeyboard)
                     headerAction(trackpadButton, ViewerGlyph.POINTER, "Show trackpad and pointer", ::toggleTrackpad)
                 }
-                "sessionControls" -> headerAction(sessionButton, ViewerGlyph.MORE, slot.label, ::showAppControls)
+                "sessionControls" -> {
+                    headerAction(macTerminalButton, ViewerGlyph.TERMINAL, "Terminal") { onMacTerminal() }
+                    macTerminalButton.tooltipText = "Terminal"
+                    macTerminalButton.visibility = GONE
+                    headerAction(sessionButton, ViewerGlyph.MORE, slot.label, ::showAppControls)
+                }
             }
         }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
         updateAppBar()
+    }
+
+    internal fun setMacTerminalAvailable(available: Boolean) {
+        macTerminalButton.visibility = if (available) VISIBLE else GONE
+    }
+
+    internal fun setMacTerminalPane(pane: MacTerminalPane?) {
+        if (macTerminalPane === pane) return
+        macTerminalPane?.let(::removeView)
+        macTerminalPane = pane
+        macTerminalButton.isSelected = pane != null
+        macTerminalButton.contentDescription = if (pane == null) "Terminal" else "Close Terminal"
+        if (pane != null) {
+            stopGestures()
+            cancelFieldOpening()
+            dismissInlineKeyboard()
+            dismissTerminalKeyboard()
+            dismissScopedKeyboard(manual = true)
+            dismissComposer()
+            addView(pane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            pane.requestFocus()
+        }
+        updateAppBar()
+        requestLayout()
+        post { onViewportChanged() }
     }
 
     private fun headerAction(button: ImageButton, icon: ViewerGlyph, label: String, action: () -> Unit) {
@@ -806,7 +839,7 @@ class StreamView(
     }
 
     private fun resumeFieldKeyboards() {
-        if (!fieldForeground || !isAttachedToWindow || !hasWindowFocus() || windowVisibility != VISIBLE || waiting || signInOpen) return
+        if (macTerminalPane != null || !fieldForeground || !isAttachedToWindow || !hasWindowFocus() || windowVisibility != VISIBLE || waiting || signInOpen) return
         if (fieldTapOpenUntil != 0L && SystemClock.uptimeMillis() >= fieldTapOpenUntil) cancelFieldOpening()
         inlineResume?.let { (target, soft) ->
             if (inlineEditor.target != target || inlineEditor.failure != null && fieldTapOpenUntil == 0L) inlineResume = null
@@ -979,6 +1012,7 @@ class StreamView(
     }
 
     private fun openFieldKeyboard(soft: Boolean): Boolean {
+        if (macTerminalPane != null) return false
         if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         if (!fieldForeground || !hasWindowFocus() || PhoneText.route(hostList) != PhoneText.Route.FIELD || !field.acceptsCommit) return false
         dismissScopedKeyboard(hide = !soft)
@@ -1093,6 +1127,7 @@ class StreamView(
     }?.position ?: fieldPosition.takeIf { fieldInput != null }
 
     private fun expectInlineField(position: Pair<Double, Double>, list: WindowList?): InlineTap? {
+        if (macTerminalPane != null) return null
         cancelFieldOpening()
         val source = list?.active as? Source.Window ?: return null
         if (list.scopedWindow != true || list.locked == true) return null
@@ -1185,6 +1220,7 @@ class StreamView(
     }
 
     private fun openInlineKeyboard(soft: Boolean): Boolean {
+        if (macTerminalPane != null) return false
         if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         val existing = inlineInput
         if (!fieldForeground || !hasWindowFocus() || !inlineEditor.reopen(reusingInput = existing != null)) return false
@@ -1263,7 +1299,7 @@ class StreamView(
         requestLayout()
     }
 
-    private fun canOpenScopedKeyboard(): Boolean = !waiting && !signInOpen && hasPicture() &&
+    private fun canOpenScopedKeyboard(): Boolean = macTerminalPane == null && !waiting && !signInOpen && hasPicture() &&
         fieldForeground && hasWindowFocus() && isAttachedToWindow && windowVisibility == VISIBLE &&
         pendingScopedSwitch == null && controlsMenu == null && settingsDialog == null &&
         !composerOpen && inlineInput == null && fieldInput == null &&
@@ -1307,7 +1343,7 @@ class StreamView(
         return true
     }
 
-    private fun canOpenTerminalKeyboard() = !waiting && !signInOpen && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
+    private fun canOpenTerminalKeyboard() = macTerminalPane == null && !waiting && !signInOpen && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
 
     private fun terminalImeShowing() = imeVisible || imeBottom > systemBottom
 
@@ -1712,12 +1748,12 @@ class StreamView(
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
         menusButton.visibility = if (slots.any { it.id == "macMenus" }) VISIBLE else GONE
-        keyboardButton.visibility = if (slots.any { it.id == "compose" }) VISIBLE else GONE
+        keyboardButton.visibility = if (macTerminalPane == null && slots.any { it.id == "compose" }) VISIBLE else GONE
         keyboardButton.isEnabled = ScopedFieldFocus.scope(hostList) == null ||
             (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) || field.acceptsCommit ||
             focusedKeyboard.hint != null
         updateWindowTabs()
-        val showPointerToggle = hasPicture() && !waiting && !signInOpen
+        val showPointerToggle = macTerminalPane == null && hasPicture() && !waiting && !signInOpen
         trackpadButton.visibility = if (showPointerToggle) VISIBLE else GONE
         val padActive = trackpadVisible()
         trackpadButton.contentDescription = if (padActive) "Hide trackpad and pointer" else "Show trackpad and pointer"
@@ -2093,10 +2129,32 @@ class StreamView(
 
     private fun liveBottom() = StreamPicture.liveBottom(height, streamWindowHeight, systemBottom, imeBottom)
 
-    private fun pictureSlot(): PixelRect {
+    private fun unsplitPictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
         val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
         return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
+    }
+
+    private fun pictureSlot(): PixelRect = splitForMacTerminal(unsplitPictureSlot()).first
+
+    private fun splitForMacTerminal(slot: PixelRect): Pair<PixelRect, PixelRect?> {
+        if (macTerminalPane == null) return slot to null
+        val gap = dp(DesignTokens.Space.XS_DP)
+        val adjacent = foldLayout.controls?.let { controls ->
+            StreamPicture.usableSlot(controls, PixelRect(safeLeft, safeTop, width - safeRight, liveBottom()),
+                PixelRect(bar.left, bar.top, bar.right, bar.bottom), null, null)
+        }
+        if (adjacent != null && adjacent.width >= dp(200) && adjacent.height >= dp(132)) {
+            return slot to adjacent
+        }
+        if (slot.width >= dp(580) || (slot.width >= dp(440) && slot.height < dp(220))) {
+            val cut = slot.left + slot.width * 2 / 5
+            return slot.copy(right = cut) to slot.copy(left = (cut + gap).coerceAtMost(slot.right))
+        }
+        // Keep the keyboard and its key strip below the picture on the cover display.
+        val pictureHeight = min(slot.height * 2 / 5, (slot.height - dp(88)).coerceAtLeast(slot.height / 5))
+        val cut = slot.top + pictureHeight
+        return slot.copy(bottom = cut) to slot.copy(top = (cut + gap).coerceAtMost(slot.bottom))
     }
 
     private fun PixelRect.toRectF() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
@@ -2106,7 +2164,7 @@ class StreamView(
     private fun keyboardCropsPicture() = !wholeHost &&
         (imeBottom > systemBottom || height < streamWindowHeight - systemBottom)
 
-    private fun pictureFitRoom() = if (wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
+    private fun pictureFitRoom() = if (macTerminalPane != null || wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
 
     private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
         keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
@@ -2146,7 +2204,14 @@ class StreamView(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         positionFoldChrome()
-        val slot = pictureSlot()
+        val (slot, terminalSlot) = splitForMacTerminal(unsplitPictureSlot())
+        macTerminalPane?.let { pane ->
+            if (terminalSlot != null) {
+                pane.measure(MeasureSpec.makeMeasureSpec(terminalSlot.width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(terminalSlot.height, MeasureSpec.EXACTLY))
+                pane.layout(terminalSlot.left, terminalSlot.top, terminalSlot.right, terminalSlot.bottom)
+            }
+        }
         if (!keyboardCrop(slot)) resetKeyboardPan()
         clampPan(slot)
         if (!wholeHost && slot != displayedSlot) touch.cancelGesture()
@@ -2424,7 +2489,7 @@ class StreamView(
         return x >= band.left && x < band.right && y >= band.top && y < band.bottom
     }
 
-    private fun trackpadVisible() = trackpadMode && hasPicture() && !waiting
+    private fun trackpadVisible() = macTerminalPane == null && trackpadMode && hasPicture() && !waiting
 
     private fun toggleTrackpad() {
         val before = if (width > 0) panelSizeDp() else null
@@ -2597,6 +2662,7 @@ class StreamView(
     }
 
     fun toggleKeyboard() {
+        if (macTerminalPane != null) return
         inlineTap = inlineTap?.retainingGrant(SystemClock.uptimeMillis(), explicitKeyboard = true)
         if (canOpenTerminalKeyboard()) {
             if (!terminalImeShowing() || !dismissTerminalKeyboard()) openTerminalKeyboard(soft = true)

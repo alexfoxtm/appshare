@@ -66,6 +66,7 @@ import sill.protocol.Plan
 import sill.protocol.Kind
 import sill.protocol.MacMenuModel
 import sill.protocol.MacMenus
+import sill.protocol.MacTerminal
 import sill.protocol.MenuPress
 import sill.protocol.MenuRow
 import sill.protocol.MenuUpdate
@@ -127,6 +128,8 @@ class MainActivity : Activity() {
 
     // The session and what it has said.
     @Volatile private var session: Session? = null
+    @Volatile private var macTerminalPane: MacTerminalPane? = null
+    private val macTerminalKeys = mutableSetOf<Pair<Int, Int>>()
     /** The session a field draft may write, and the stamp baked into that draft. */
     private var fieldSession: Session? = null
     private var fieldStamp = 0L
@@ -304,6 +307,7 @@ class MainActivity : Activity() {
         streamView?.setFieldForeground(true)
         signInForeground = true
         syncSignIn()
+        syncMacTerminal()
         inForeground = true
         fileTransfer.onResume()
         audioForeground = true
@@ -366,6 +370,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        closeMacTerminal()
         decoder.setForeground(false)
         pausePicker()
         signInForeground = false
@@ -588,6 +593,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        closeMacTerminal()
         permissionsDialog?.dismiss()
         cancelBackgroundHold()
         decoder.setForeground(false)
@@ -653,6 +659,10 @@ class MainActivity : Activity() {
             syncSignIn()
             return
         }
+        macTerminalPane?.let {
+            if (!it.hideKeyboard()) closeMacTerminal()
+            return
+        }
         if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
             streamView?.dismissScopedKeyboard(manual = true) == true ||
             streamView?.dismissComposer() == true) return
@@ -660,6 +670,24 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (macTerminalPane != null && event.isSystem && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.keyCode != KeyEvent.KEYCODE_BACK) {
+            val key = event.deviceId to event.keyCode
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) macTerminalKeys.remove(key)
+            macTerminalPane?.let { pane ->
+                if (event.action == KeyEvent.ACTION_DOWN) macTerminalKeys.add(key)
+                if (event.action == KeyEvent.ACTION_UP) macTerminalKeys.remove(key)
+                pane.hardwareKey(event)
+                return true
+            }
+            // Closing the pane does not turn key releases or repeats into shared-app input.
+            if (key in macTerminalKeys) {
+                if (event.action == KeyEvent.ACTION_UP) macTerminalKeys.remove(key)
+                return true
+            }
+        }
         // A hardware keyboard while streaming goes to the Mac (Back stays Android's).
         val sv = streamView
         if (signIn?.isOpen == true) return super.dispatchKeyEvent(event)
@@ -1991,7 +2019,7 @@ class MainActivity : Activity() {
                 val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
                 lateinit var s: Session
                 s = Session(connection.target, store.identity, store.deviceName, BuildInfo.VERSION, BuildInfo.BUILD,
-                    listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null)
+                    listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null, macTerminalSupported = true)
                 s.connect(raw)
                 main.post {
                     pendingBridges.remove(bridge.handle)
@@ -2091,7 +2119,7 @@ class MainActivity : Activity() {
         val canFallBack = networkFallback && (!retry || timeout < Tls.DIAL_TIMEOUT_MS)
         lateinit var s: Session
         s = Session(c.target, store.identity, store.deviceName, BuildInfo.VERSION, BuildInfo.BUILD,
-            listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null)
+            listenerFor(ticket) { s }, scopedAudio = audioDecoderName != null, macTerminalSupported = true)
         work.execute {
             try {
                 if (!c.target.plain && !NetAddress.allowsDirect(c.target.host, NetAddress.lookup(c.target.host))) {
@@ -2185,7 +2213,10 @@ class MainActivity : Activity() {
     private fun noteSession(next: Session?) {
         if (next != null && session === next) return
         if (next != null) clearPendingNetwork()
-        if (session !== next) signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
+        if (session !== next) {
+            closeMacTerminal()
+            signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
+        }
         session = next
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(next, revoked = false)
         decoder.bind(next)
@@ -2198,6 +2229,7 @@ class MainActivity : Activity() {
         lastViewportWire = null
         sessionMac = if (next != null) current?.mac?.macID else null
         trackpadExplicit = null
+        syncMacTerminal()
         if (next != null) streamView?.applyTrackpadMode(false)
     }
 
@@ -2271,6 +2303,10 @@ class MainActivity : Activity() {
                 val previous = windowList
                 listedSession = self()
                 windowList = list
+                if (!MacTerminal.offered(list) || (previous != null && previous.launchID != list.launchID)) {
+                    closeMacTerminal()
+                }
+                syncMacTerminal()
                 val previousScope = previous?.scopedWindowSwitch
                 val scope = list.scopedWindowSwitch
                 val scopedRebind = previousScope != null && scope != null && previousScope != scope
@@ -2285,6 +2321,10 @@ class MainActivity : Activity() {
                 renderAudio()
                 publishViewport()
             }
+        }
+        override fun onMacTerminal(event: MacTerminal.Event) {
+            val bound = self()
+            macTerminalPane?.takeIf { it.session === bound && session === bound }?.receive(event)
         }
         override fun onAudio(payload: ByteArray) {
             audio?.takeIf { it.session === self() }?.receive(payload)
@@ -2618,6 +2658,7 @@ class MainActivity : Activity() {
         stopMic()
         detachAudio()
         releaseSignIn(ScreenSignInLink.Cause.CANCEL)
+        closeMacTerminal()
         releaseBridge()
         if (notifyHost) session?.closeWithGoodbye("disconnect") else session?.close()
         noteSession(null)
@@ -2694,6 +2735,7 @@ class MainActivity : Activity() {
             bound != null && stamp == fieldStamp && session === bound && bound.sendInlineField(edit, stillAllowed, onUnsent)
         }
         sv.onChooseWindow = { onChooseWindow() }
+        sv.onMacTerminal = ::toggleMacTerminal
         sv.onUnlockMac = {
             val bound = session
             val live = signInLive()
@@ -2746,6 +2788,7 @@ class MainActivity : Activity() {
         sv.placeAccessory(row)
         streamView = sv
         setContentView(sv)
+        syncMacTerminal()
         val bound = session
         if (bound != null && listedSession === bound) {
             windowList?.let { sv.onHostList(it, fieldStamp) }
@@ -2763,6 +2806,52 @@ class MainActivity : Activity() {
         }
         renderMic()
         ensurePickerClock()
+    }
+
+    private fun syncMacTerminal() {
+        val bound = session
+        val available = signInForeground && bound != null && listedSession === bound &&
+            MacTerminal.offered(windowList) && bound.canOpenMacTerminal()
+        val pane = macTerminalPane
+        if (pane != null && (!available || pane.session !== bound || !pane.isCurrent())) closeMacTerminal()
+        streamView?.setMacTerminalAvailable(available)
+    }
+
+    private fun toggleMacTerminal() {
+        if (macTerminalPane != null) {
+            closeMacTerminal()
+            return
+        }
+        val bound = session ?: return
+        val view = streamView ?: return
+        if (!signInForeground || listedSession !== bound || !MacTerminal.offered(windowList) ||
+            !bound.canOpenMacTerminal()) return
+        MacTerminalPane(this, bound) { pane, reason ->
+            if (macTerminalPane !== pane || session !== bound) return@MacTerminalPane
+            closeMacTerminal()
+            if (!signInForeground) return@MacTerminalPane
+            val message = when (reason) {
+                null -> null
+                MacTerminal.EndReason.EXITED -> "The Terminal session ended."
+                MacTerminal.EndReason.UNAVAILABLE -> "Terminal is unavailable on the Mac."
+                MacTerminal.EndReason.BUSY -> "Terminal is already in use."
+                MacTerminal.EndReason.FAILURE -> "The Terminal session failed."
+                MacTerminal.EndReason.LOCKED -> "The Mac was locked."
+                MacTerminal.EndReason.DISCONNECTED -> "The Mac connection ended."
+                MacTerminal.EndReason.PAUSED -> "The Mac paused Terminal."
+            }
+            if (message != null) tell(message)
+        }.also {
+            macTerminalPane = it
+            view.setMacTerminalPane(it)
+        }
+    }
+
+    private fun closeMacTerminal() {
+        val pane = macTerminalPane ?: return
+        macTerminalPane = null
+        pane.retire()
+        streamView?.setMacTerminalPane(null)
     }
 
     private fun signInLive(): Boolean {
@@ -2795,6 +2884,7 @@ class MainActivity : Activity() {
     }
 
     private fun showConnect() {
+        closeMacTerminal()
         main.removeCallbacks(pickerClock)
         closeChooser()
         releaseSignIn(ScreenSignInLink.Cause.DISCONNECT)

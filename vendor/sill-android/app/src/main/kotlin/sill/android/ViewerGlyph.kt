@@ -10,7 +10,7 @@ import sill.protocol.DesignTokens
 import kotlin.math.min
 
 /** Glyphs for the shared session actions. Their buttons supply the accessible names and hit bounds. */
-internal enum class ViewerGlyph { WINDOW, APP_MENU, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SETTINGS, CLOSE, DISCONNECT }
+internal enum class ViewerGlyph { WINDOW, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SETTINGS, CLOSE, DISCONNECT }
 
 internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -51,6 +51,12 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
                 val arrow = Path().apply { moveTo(16f, 13f); lineTo(17.4f, 20f); lineTo(19f, 17f); lineTo(22f, 16f); close() }
                 paint.style = Paint.Style.FILL
                 canvas.drawPath(arrow, paint)
+            }
+            ViewerGlyph.TERMINAL -> {
+                box(2.5f, 4.5f, 21.5f, 19.5f)
+                line(6.5f, 9f, 9.5f, 12f)
+                line(9.5f, 12f, 6.5f, 15f)
+                line(12.5f, 15f, 17.5f, 15f)
             }
             ViewerGlyph.KEYBOARD -> {
                 box(2.5f, 6f, 21.5f, 18f)

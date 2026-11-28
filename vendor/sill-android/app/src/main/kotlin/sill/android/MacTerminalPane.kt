@@ -1,0 +1,590 @@
+package sill.android
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.termux.terminal.KeyHandler
+import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalOutput
+import com.termux.terminal.TextStyle
+import com.termux.view.TerminalRenderer
+import sill.protocol.DesignTokens
+import sill.protocol.MacTerminal
+import sill.protocol.Session
+import java.util.UUID
+import kotlin.math.roundToInt
+
+/** One pane, one request on one exact connection. All view and emulator work runs on the main thread. */
+internal class MacTerminalPane(
+    context: Context,
+    val session: Session,
+    private val onFinished: (MacTerminalPane, MacTerminal.EndReason?) -> Unit,
+) : LinearLayout(context) {
+    private val requestId = UUID.randomUUID()
+    private val main = Handler(Looper.getMainLooper())
+    private val keys = LinearLayout(context)
+    private val rail = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(keys)
+    }
+    private val endLabel = TextView(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        text = "Session ended"
+        setTextColor(DesignTokens.Neutral.SUPPORTING)
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        setPadding(dp(DesignTokens.Layout.GUTTER_DP), 0, dp(DesignTokens.Layout.GUTTER_DP), 0)
+        visibility = GONE
+    }
+    private val keyboardButton: ImageButton
+    private val terminal = TerminalDisplay(context)
+    private val target = dp(DesignTokens.MinTarget.ANDROID)
+    private var requestedSize: MacTerminal.Size? = null
+    private var sentSize: MacTerminal.Size? = null
+    private var opened = false
+    private var closed = false
+    private var control = false
+    private val controlKey: Button
+    private val outputLock = Any()
+    private val output = ArrayDeque<ByteArray>()
+    private var outputBytes = 0
+    private var outputPosted = false
+    private var outputOverflow = false
+    private var acceptsOutput = true
+
+    private val flushOutput = Runnable { drainOutput() }
+    private val openTimeout = Runnable {
+        if (!opened && !closed) onFinished(this, MacTerminal.EndReason.FAILURE)
+    }
+
+    init {
+        orientation = VERTICAL
+        isClickable = true
+        setBackgroundColor(DesignTokens.Neutral.DIVIDER)
+        val edge = dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)
+        setPadding(edge, edge, edge, edge)
+        addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        val bar = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        }
+        bar.addView(rail, LayoutParams(0, target, 1f))
+        bar.addView(endLabel, LayoutParams(0, target, 1f))
+        controlKey = addKey("Ctrl", "Control") {
+            control = !control
+            updateControl()
+            terminal.requestFocus()
+        }
+        addKey("Esc", "Escape") { terminal.specialKey(KeyEvent.KEYCODE_ESCAPE) }
+        addKey("Tab", "Tab") { terminal.specialKey(KeyEvent.KEYCODE_TAB) }
+        addKey("↑", "Up arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_UP) }
+        addKey("↓", "Down arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_DOWN) }
+        addKey("←", "Left arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_LEFT) }
+        addKey("→", "Right arrow") { terminal.specialKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        fun action(glyph: ViewerGlyph, label: String, click: () -> Unit): ImageButton {
+            val button = ImageButton(context).apply {
+                contentDescription = label
+                tooltipText = label
+                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+                scaleType = android.widget.ImageView.ScaleType.CENTER
+                setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
+                setOnClickListener { click() }
+            }
+            bar.addView(button, LayoutParams(target, target))
+            return button
+        }
+        keyboardButton = action(ViewerGlyph.KEYBOARD, "Show Terminal keyboard") { terminal.showKeyboard() }
+        action(ViewerGlyph.CLOSE, "Close Terminal") { onFinished(this, null) }
+        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
+        terminal.requestFocus()
+    }
+
+    private fun addKey(label: String, description: String, click: () -> Unit) = Button(context).apply {
+        text = label
+        contentDescription = description
+        isAllCaps = false
+        textSize = 13f
+        setTextColor(DesignTokens.Neutral.TEXT)
+        background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+        setPadding(0, 0, 0, 0)
+        minWidth = 0
+        minimumWidth = 0
+        setOnClickListener { click() }
+        keys.addView(this, LayoutParams(target, target))
+    }
+
+    private fun updateControl() {
+        controlKey.isSelected = control
+        controlKey.stateDescription = if (control) "On for next key" else "Off"
+        controlKey.setBackgroundColor(if (control) DesignTokens.Neutral.CONTROL else DesignTokens.Neutral.SURFACE)
+    }
+
+    fun hardwareKey(event: KeyEvent) = terminal.handleKey(event)
+
+    fun hideKeyboard() = terminal.hideKeyboard()
+
+    fun isCurrent() = requestedSize == null || session.isMacTerminalCurrent(requestId)
+
+    /** Called on the reader. Keep a single pending UI drain and cap undrawn terminal bytes. */
+    fun receive(event: MacTerminal.Event) {
+        if (event.id != requestId) return
+        when (event) {
+            is MacTerminal.Event.Opened -> main.post {
+                if (!closed && isCurrent()) {
+                    opened = true
+                    terminal.contentDescription = "Terminal"
+                    terminal.invalidate()
+                    main.removeCallbacks(openTimeout)
+                    flushSize()
+                }
+            }
+            is MacTerminal.Event.Output -> synchronized(outputLock) {
+                if (!acceptsOutput || outputOverflow) return
+                if (outputBytes + event.bytes.size > MAX_QUEUED_OUTPUT) {
+                    outputOverflow = true
+                    output.clear()
+                    outputBytes = 0
+                } else {
+                    output.addLast(event.bytes)
+                    outputBytes += event.bytes.size
+                }
+                if (!outputPosted) {
+                    outputPosted = true
+                    main.postDelayed(flushOutput, FRAME_DELAY_MS)
+                }
+            }
+            is MacTerminal.Event.Ended -> main.post {
+                if (closed) return@post
+                if (event.reason == MacTerminal.EndReason.EXITED && opened && isCurrent()) {
+                    terminal.hideKeyboard()
+                    rail.visibility = GONE
+                    keyboardButton.visibility = GONE
+                    endLabel.visibility = VISIBLE
+                } else onFinished(this, event.reason)
+            }
+        }
+    }
+
+    fun retire() {
+        closed = true
+        opened = false
+        synchronized(outputLock) {
+            acceptsOutput = false
+            output.clear()
+            outputBytes = 0
+            main.removeCallbacks(flushOutput)
+        }
+        main.removeCallbacks(openTimeout)
+        terminal.hideKeyboard()
+        terminal.retireInput()
+        session.closeMacTerminal(requestId)
+    }
+
+    private fun drainOutput() {
+        if (closed || !isCurrent()) return
+        val batch = synchronized(outputLock) {
+            if (outputOverflow) null else buildList<ByteArray> {
+                var total = 0
+                while (output.isNotEmpty() && total < OUTPUT_PER_FRAME) {
+                    val bytes = output.removeFirst()
+                    total += bytes.size
+                    add(bytes)
+                }
+                outputBytes -= total
+                outputPosted = output.isNotEmpty()
+                if (outputPosted) main.postDelayed(flushOutput, FRAME_DELAY_MS)
+            }
+        }
+        if (batch == null) onFinished(this, MacTerminal.EndReason.FAILURE)
+        else if (opened) terminal.append(batch)
+    }
+
+    private fun setSize(size: MacTerminal.Size) {
+        if (closed || size == requestedSize) return
+        requestedSize = size
+        if (sentSize == null) {
+            if (!session.openMacTerminal(requestId, size)) {
+                onFinished(this, MacTerminal.EndReason.UNAVAILABLE)
+                return
+            }
+            sentSize = size
+            main.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
+        } else flushSize()
+    }
+
+    private fun flushSize() {
+        val size = requestedSize ?: return
+        if (!opened || size == sentSize || session.hasMacTerminalExited(requestId)) return
+        if (session.resizeMacTerminal(requestId, size)) sentSize = size
+        else if (!session.hasMacTerminalExited(requestId)) onFinished(this, MacTerminal.EndReason.UNAVAILABLE)
+    }
+
+    private fun write(bytes: ByteArray) {
+        if (opened && !closed && !session.inputMacTerminal(requestId, bytes) && !session.hasMacTerminalExited(requestId)) {
+            onFinished(this, MacTerminal.EndReason.FAILURE)
+        }
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+    private inner class TerminalDisplay(context: Context) : View(context) {
+        private var renderer = terminalRenderer()
+        private val inset get() = dp(DesignTokens.Space.SM_DP)
+        private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = DesignTokens.Neutral.SUPPORTING
+            textSize = dp(14).toFloat()
+        }
+        private var engine: TerminalEmulator? = null
+        private var input: BaseInputConnection? = null
+        private var historyRow = 0
+        private var scrollRemainder = 0f
+        private var touchY = 0f
+        private var dragged = false
+        private var accent = 0
+
+        private val terminalOutput = object : TerminalOutput() {
+            override fun write(data: ByteArray, offset: Int, count: Int) {
+                this@MacTerminalPane.write(data.copyOfRange(offset, offset + count))
+            }
+            override fun titleChanged(oldTitle: String?, newTitle: String?) = Unit
+            override fun onBell() = Unit
+            override fun onColorsChanged() = Unit
+        }
+
+        init {
+            isFocusableInTouchMode = true
+            isClickable = true
+            setBackgroundColor(DesignTokens.Neutral.CANVAS)
+            contentDescription = "Connecting to Terminal"
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+
+        private val updateSize = Runnable {
+            if (closed || width <= 2 * inset || height <= 2 * inset || !isAttachedToWindow) return@Runnable
+            val columns = ((width - 2 * inset) / renderer.fontWidth).toInt().coerceIn(2, 360)
+            val lineHeight = renderer.fontLineSpacing
+            val rows = ((height - 2 * inset) / lineHeight).coerceIn(2, 120)
+            val size = MacTerminal.Size(columns, rows)
+            val cellWidth = renderer.fontWidth.roundToInt().coerceAtLeast(1)
+            val current = engine
+            if (current == null) {
+                engine = TerminalEmulator(terminalOutput, columns, rows, cellWidth, lineHeight, 2000,
+                    DesignTokens.Neutral.TEXT, DesignTokens.Neutral.CANVAS)
+            } else {
+                current.resize(columns, rows, cellWidth, lineHeight)
+                historyRow = historyRow.coerceIn(-current.screen.activeTranscriptRows, 0)
+            }
+            setSize(size)
+            invalidate()
+        }
+
+        private fun terminalRenderer(): TerminalRenderer {
+            val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+            return TerminalRenderer(size.roundToInt().coerceAtLeast(1), Typeface.MONOSPACE)
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            super.onConfigurationChanged(newConfig)
+            renderer = terminalRenderer()
+            statusPaint.textSize = dp(14).toFloat()
+            removeCallbacks(updateSize)
+            post(updateSize)
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            removeCallbacks(updateSize)
+            post(updateSize)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (closed || !isCurrent()) return
+            if (!opened) {
+                canvas.drawText("Connecting…", inset.toFloat(), inset - statusPaint.ascent(), statusPaint)
+                return
+            }
+            val current = engine ?: return
+            canvas.drawColor(current.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND])
+            val save = canvas.save()
+            canvas.clipRect(inset, inset, width - inset, height - inset)
+            canvas.translate(inset.toFloat(), inset.toFloat())
+            renderer.render(current, canvas, historyRow, -1, -2, -1, -1)
+            canvas.restoreToCount(save)
+        }
+
+        fun append(output: List<ByteArray>) {
+            val current = engine ?: return
+            val alt = current.isAlternateBufferActive
+            current.clearScrollCounter()
+            for (data in output) {
+                if (closed || !isCurrent()) return
+                try {
+                    current.append(data, data.size)
+                } catch (_: RuntimeException) {
+                    onFinished(this@MacTerminalPane, MacTerminal.EndReason.FAILURE)
+                    return
+                }
+            }
+            val count = current.scrollCounter
+            historyRow = when {
+                alt != current.isAlternateBufferActive || current.isAlternateBufferActive -> 0
+                historyRow == 0 -> 0
+                else -> (historyRow - count).coerceIn(-current.screen.activeTranscriptRows, 0)
+            }
+            invalidate()
+        }
+
+        private fun scrollHistory(rows: Int): Boolean {
+            val history = engine?.screen?.activeTranscriptRows ?: 0
+            val next = (historyRow + rows).coerceIn(-history, 0)
+            if (historyRow == next) return false
+            historyRow = next
+            invalidate()
+            return true
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchY = event.y
+                    scrollRemainder = 0f
+                    dragged = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragged && kotlin.math.abs(event.y - touchY) <
+                        android.view.ViewConfiguration.get(context).scaledTouchSlop) return true
+                    dragged = true
+                    scrollRemainder += (touchY - event.y) / renderer.fontLineSpacing
+                    touchY = event.y
+                    val lines = scrollRemainder.toInt()
+                    scrollRemainder -= lines
+                    scrollHistory(lines)
+                }
+                MotionEvent.ACTION_UP -> if (!dragged) performClick()
+            }
+            return true
+        }
+
+        override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            if (event.action == MotionEvent.ACTION_SCROLL) {
+                scrollHistory((-3 * event.getAxisValue(MotionEvent.AXIS_VSCROLL)).roundToInt())
+                return true
+            }
+            return super.onGenericMotionEvent(event)
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            showKeyboard()
+            return true
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            info.isScrollable = true
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
+            when (action) {
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> scrollHistory(-(requestedSize?.rows ?: 1))
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> scrollHistory(requestedSize?.rows ?: 1)
+                else -> super.performAccessibilityAction(action, arguments)
+            }
+
+        fun showKeyboard() {
+            if (closed || session.hasMacTerminalExited(requestId)) return
+            requestFocus()
+            context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        }
+
+        fun hideKeyboard(): Boolean {
+            if (rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) != true) return false
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            return true
+        }
+
+        fun retireInput() {
+            input = null
+            engine = null
+            removeCallbacks(updateSize)
+            if (hasFocus() && windowToken != null) {
+                context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            }
+            clearFocus()
+        }
+
+        override fun onCheckIsTextEditor() = !closed && !session.hasMacTerminalExited(requestId)
+
+        override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection {
+            info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            info.initialSelStart = 0
+            info.initialSelEnd = 0
+            return object : BaseInputConnection(this, true) {
+                private fun current() = input === this && !closed && hasFocus() && !session.hasMacTerminalExited(requestId)
+
+                override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                    if (current()) {
+                        editable?.clear()
+                        sendText(text?.toString().orEmpty())
+                    }
+                    return true
+                }
+
+                override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                    !current() || super.setComposingText(text, newCursorPosition)
+
+                override fun finishComposingText(): Boolean {
+                    if (!current()) return true
+                    val text = editable?.toString().orEmpty()
+                    super.finishComposingText()
+                    editable?.clear()
+                    sendText(text)
+                    return true
+                }
+
+                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                    if (!current()) return true
+                    if (editable?.isNotEmpty() == true) return super.deleteSurroundingText(beforeLength, afterLength)
+                    repeat(beforeLength.coerceIn(0, 64)) { specialKey(KeyEvent.KEYCODE_DEL) }
+                    repeat(afterLength.coerceIn(0, 64)) { specialKey(KeyEvent.KEYCODE_FORWARD_DEL) }
+                    return true
+                }
+
+                override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                    if (current() && editable?.isNotEmpty() == true) {
+                        return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                    }
+                    return deleteSurroundingText(beforeLength, afterLength)
+                }
+
+                override fun sendKeyEvent(event: KeyEvent): Boolean {
+                    if (current()) handleKey(event)
+                    return true
+                }
+
+                override fun performEditorAction(actionCode: Int): Boolean {
+                    if (current()) specialKey(KeyEvent.KEYCODE_ENTER)
+                    return true
+                }
+
+                override fun closeConnection() {
+                    if (input === this) input = null
+                    editable?.clear()
+                    super.closeConnection()
+                }
+            }.also { input = it }
+        }
+
+        fun specialKey(code: Int) {
+            if (session.hasMacTerminalExited(requestId)) return
+            requestFocus()
+            val modifiers = if (control) KeyHandler.KEYMOD_CTRL else 0
+            sendSpecial(code, modifiers)
+            consumeControl()
+        }
+
+        private fun sendSpecial(code: Int, modifiers: Int): Boolean {
+            val current = engine ?: return false
+            val sequence = KeyHandler.getCode(code, modifiers,
+                current.isCursorKeysApplicationMode, current.isKeypadApplicationMode) ?: return false
+            writeKey(sequence)
+            return true
+        }
+
+        fun handleKey(event: KeyEvent) {
+            if (!opened || closed || session.hasMacTerminalExited(requestId) || event.action != KeyEvent.ACTION_DOWN) return
+            val ctrl = control || event.isCtrlPressed
+            val rightAlt = event.metaState and KeyEvent.META_ALT_RIGHT_ON != 0
+            val alt = event.isAltPressed
+            var mods = if (ctrl) KeyHandler.KEYMOD_CTRL else 0
+            if (alt) mods = mods or KeyHandler.KEYMOD_ALT
+            if (event.isShiftPressed) mods = mods or KeyHandler.KEYMOD_SHIFT
+            if (event.isNumLockOn) mods = mods or KeyHandler.KEYMOD_NUM_LOCK
+            if (sendSpecial(event.keyCode, mods)) {
+                consumeControl()
+                return
+            }
+            val ignoredMods = KeyEvent.META_CTRL_MASK or if (rightAlt) KeyEvent.META_ALT_LEFT_ON else KeyEvent.META_ALT_MASK
+            var code = event.getUnicodeChar(event.metaState and ignoredMods.inv())
+            if (code == 0) return
+            if (code and KeyCharacterMap.COMBINING_ACCENT != 0) {
+                accent = code and KeyCharacterMap.COMBINING_ACCENT_MASK
+                return
+            }
+            var prefix = if (alt && !rightAlt) "\u001b" else ""
+            if (accent != 0) {
+                val combined = KeyCharacterMap.getDeadChar(accent, code)
+                if (combined != 0) code = combined else prefix += String(Character.toChars(accent))
+                accent = 0
+            }
+            if (ctrl) code = controlCode(code)
+            consumeControl()
+            writeKey(prefix + String(Character.toChars(code)))
+        }
+
+        private fun sendText(text: String) {
+            if (text.isEmpty()) return
+            // The terminal receives Return as CR. Keep the other committed UTF-8 code points intact.
+            val normalized = text.replace("\r\n", "\r").replace('\n', '\r')
+            if (control) {
+                val first = normalized.codePointAt(0)
+                consumeControl()
+                writeKey(String(Character.toChars(controlCode(first))) + normalized.substring(Character.charCount(first)))
+            } else writeKey(normalized)
+        }
+
+        private fun writeKey(text: String) {
+            historyRow = 0
+            write(text.toByteArray(Charsets.UTF_8))
+            invalidate()
+        }
+
+        private fun consumeControl() {
+            if (control) {
+                control = false
+                updateControl()
+            }
+        }
+
+        private fun controlCode(code: Int) = when (code) {
+            in 'a'.code..'z'.code -> code - 'a'.code + 1
+            in '@'.code..'_'.code -> code and 0x1f
+            ' '.code -> 0
+            '?'.code -> 127
+            else -> code
+        }
+    }
+
+    private companion object {
+        const val FRAME_DELAY_MS = 16L
+        const val OPEN_TIMEOUT_MS = 10_000L
+        const val OUTPUT_PER_FRAME = 32 * 1024
+        const val MAX_QUEUED_OUTPUT = 256 * 1024
+    }
+}
