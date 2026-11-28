@@ -5,8 +5,12 @@ import Foundation
 final class Fixture {
     let app = 1, root = 2, close = 3, sheet = 4, save = 5, cancel = 6
     let sibling = 7, foreign = 8, otherSheet = 9, otherSave = 10, menuBar = 11, apple = 12, file = 13
+    let owner: pid_t = 100
+    var liveOwner: pid_t? = 100
+    var quitTargets: [pid_t] = []
     var attributes: [Int: [String: Any]] = [:]
     var children: [Int: [Int]] = [:]
+    var hasSheets: Bool? = false
     var pressed: [Int] = []
     var reads: [Int] = []
 
@@ -30,17 +34,25 @@ final class Fixture {
     }
 
     func surface() -> ScopedTaskSurface<Int> {
-        ScopedTaskSurface(window: root, app: app, owner: 100, appName: "Disposable Editor",
-                          accessibility: .init(owner: { $0 == self.foreign ? 200 : 100 },
+        ScopedTaskSurface(window: root, app: app, owner: owner, appName: "Disposable Editor",
+                          accessibility: .init(owner: { $0 == self.foreign ? 200 : self.owner },
                                                attribute: { id, name in
             self.reads.append(id)
             return self.attributes[id]?[name]
-        }, children: { self.children[$0] }, press: { id in
+        }, children: { self.children[$0] }, hasSheets: { _ in self.hasSheets }, press: { id in
             self.pressed.append(id)
             if id == self.close { self.children[self.root] = [self.close, self.sheet] }
             if id == self.save { self.children[self.root] = [self.close] }
             return true
         }))
+    }
+
+    func prepareQuit(_ pid: pid_t) -> (() -> Bool)? {
+        guard liveOwner == pid else { return nil }
+        return {
+            self.quitTargets.append(pid)
+            return true
+        }
     }
 
     private func button(_ title: String, under parent: Int) -> [String: Any] {
@@ -49,8 +61,8 @@ final class Fixture {
     }
 }
 
-func message(_ kind: StreamMessageKind, _ value: some Encodable) -> StreamMessage {
-    StreamMessage(kind: kind, timestamp: 0, isKeyframe: false, payload: Wire.encode(value))
+func message(_ kind: StreamMessageKind, _ value: some Encodable, scope: String? = nil) -> StreamMessage {
+    StreamMessage(kind: kind, timestamp: 0, isKeyframe: false, payload: ScopedWindowSwitch.encode(Wire.encode(value), scope: scope))
 }
 
 @MainActor
@@ -115,8 +127,56 @@ await MainActor.run {
     precondition(ScopedTaskSurface<Int>.hasAttachedDialog(in: surface, matchingWindow: { nil }))
     precondition(ScopedTaskSurface<Int>.hasAttachedDialog(in: nil, matchingWindow: { fixture.surface() }))
     fixture.children[fixture.root] = nil
-    fixture.attributes[fixture.root]?[ScopedTaskSurface<Int>.sheetsAttribute] = [fixture.sheet]
+    fixture.hasSheets = true
     precondition(surface.hasAttachedDialog)
     precondition(!ScopedTaskSurface<Int>.hasAttachedDialog(in: nil, matchingWindow: { nil }))
     print("scoped-task-ui: sheet detection passed with capped children and without a task surface")
+}
+
+await MainActor.run {
+    let fixture = Fixture()
+    let scope = UUID().uuidString.lowercased()
+    let surface = fixture.surface()
+    let top = surface.subscribe()
+    let menu = top.menus![0]
+    @MainActor
+    func fetchQuit(_ token: Int, optIn: Bool? = true, stamp: String? = scope) -> [MacMenuItem] {
+        let request = FetchMenu(version: top.version, id: menu.id, title: menu.title, token: token, quitSharedApp: optIn)
+        return surface.receive(message(.fetchMenu, request, scope: stamp), now: Double(token),
+                               quitScope: scope, prepareQuit: { fixture.prepareQuit($0) }, allowsAction: { true })!.items!
+    }
+    @MainActor
+    func pressQuit(_ row: MacMenuItem, token: Int, stamp: String? = scope) -> Bool? {
+        let request = PressMenuItem(version: top.version, id: row.id, title: row.title, token: token)
+        return surface.receive(message(.pressMenuItem, request, scope: stamp), now: Double(token),
+                               quitScope: scope, prepareQuit: { fixture.prepareQuit($0) }, allowsAction: { true })?.pressed
+    }
+
+    let items = fetchQuit(1)
+    precondition(items.map(\.title) == ["Close Shared Window", "Quit Shared App…"])
+    precondition(items.map(\.action) == [nil, "quitSharedApp"])
+    precondition(pressQuit(items[1], token: 2) == true)
+    precondition(pressQuit(items[1], token: 2) == nil)
+    precondition(fixture.quitTargets == [fixture.owner] && fixture.pressed.isEmpty)
+    print("scoped-task-ui: negotiated quit targets the exact shared owner once")
+
+    let shown = fetchQuit(3)[1]
+    precondition(pressQuit(shown, token: 4, stamp: nil) == false)
+    precondition(pressQuit(shown, token: 5, stamp: UUID().uuidString.lowercased()) == false)
+    fixture.hasSheets = true
+    precondition(pressQuit(shown, token: 6) == false)
+    precondition(fetchQuit(7).map(\.action) == [nil])
+    fixture.hasSheets = nil
+    precondition(fetchQuit(8).map(\.action) == [nil])
+    fixture.hasSheets = false
+    let oldRow = fetchQuit(9)[1]
+    precondition(fetchQuit(10, optIn: nil).map(\.action) == [nil])
+    precondition(pressQuit(oldRow, token: 11) == false)
+    precondition(fetchQuit(12, stamp: nil).map(\.action) == [nil])
+    let denied = fetchQuit(13)[1]
+    fixture.liveOwner = 200
+    precondition(pressQuit(denied, token: 14) == false)
+    precondition(fetchQuit(15).map(\.action) == [nil])
+    precondition(fixture.quitTargets == [fixture.owner] && fixture.pressed.isEmpty)
+    print("scoped-task-ui: stale scope, unnegotiated fetch, attached sheet and changed owner refused")
 }

@@ -6,13 +6,14 @@ typealias ScopedTaskUI = ScopedTaskSurface<AXUIElement>
 
 /// Presents window-bound controls over Sill's existing menu messages. App menu headings identify
 /// the approved app. Their submenus can contain other windows, recent files, and commands routed
-/// through the app's current responder, so only window-bound actions are offered here.
+/// through the app's current responder. The shared window menu contains the approved actions.
 @MainActor
 final class ScopedTaskSurface<Element: Equatable> {
     struct Accessibility {
         let owner: (Element) -> pid_t?
         let attribute: (Element, String) -> Any?
         let children: (Element) -> [Element]?
+        let hasSheets: (Element) -> Bool?
         let press: (Element) -> Bool
     }
 
@@ -22,8 +23,13 @@ final class ScopedTaskSurface<Element: Equatable> {
         case dialog(Element)
     }
 
+    private enum Action: Equatable {
+        case press(Element)
+        case quitSharedApp
+    }
+
     private struct Control: Equatable {
-        let element: Element
+        let action: Action
         let title: String
         let enabled: Bool
     }
@@ -63,9 +69,7 @@ final class ScopedTaskSurface<Element: Equatable> {
 
     var hasAttachedDialog: Bool {
         let deadline = Self.deadline()
-        if let sheets = attribute(window, Self.sheetsAttribute, before: deadline) as? [Element], !sheets.isEmpty {
-            return true
-        }
+        if hasSheets(before: deadline) == true { return true }
         // A capped read cannot build a menu, but it can still identify a sheet it includes.
         return children(of: window, before: deadline, allowCapped: true)?.contains { child in
             isDialog(child, before: deadline) == true
@@ -73,7 +77,6 @@ final class ScopedTaskSurface<Element: Equatable> {
         } == true
     }
 
-    static var sheetsAttribute: String { "AXSheets" }
     private static var childrenLimit: Int { 32 }
 
     static func hasAttachedDialog(in surface: ScopedTaskSurface<Element>?,
@@ -89,14 +92,19 @@ final class ScopedTaskSurface<Element: Equatable> {
         return top()
     }
 
-    func receive(_ message: StreamMessage, now: TimeInterval, allowsAction: () -> Bool) -> MacMenu? {
+    func receive(_ message: StreamMessage, now: TimeInterval, quitScope: String? = nil,
+                 prepareQuit: (pid_t) -> (() -> Bool)? = { _ in nil },
+                 allowsAction: () -> Bool) -> MacMenu? {
         guard message.payload.count <= 4096 else { return nil }
+        func hasQuitScope() -> Bool {
+            quitScope.map { ScopedWindowSwitch.matches(message.payload, scope: $0) } == true
+        }
         switch message.kind {
         case .fetchMenu:
             guard let request = Wire.decode(FetchMenu.self, from: message.payload) else { return nil }
             guard rate.allowFetch(now: now) else { return refusal(token: request.token, note: MenuRefusal.tooManyNote) }
             guard let id = request.id else { return subscribe() }
-            return fetch(id, request: request)
+            return fetch(id, request: request, canQuit: { hasQuitScope() && prepareQuit(owner) != nil })
         case .pressMenuItem:
             guard let request = Wire.decode(PressMenuItem.self, from: message.payload),
                   let token = request.token, token > lastPressToken else { return nil }
@@ -104,13 +112,13 @@ final class ScopedTaskSurface<Element: Equatable> {
             guard rate.allowPress(now: now) else {
                 return refusal(token: token, pressed: false, note: MenuRefusal.tooManyNote)
             }
-            return press(request, allowsAction: allowsAction)
+            return press(request, allowsAction: allowsAction, prepareQuit: { hasQuitScope() ? prepareQuit(owner) : nil })
         default:
             return nil
         }
     }
 
-    private func fetch(_ id: String, request: FetchMenu) -> MacMenu {
+    private func fetch(_ id: String, request: FetchMenu, canQuit: () -> Bool) -> MacMenu {
         guard subscribed, request.version == version,
               ShownTitle.matches(now: top().menus?.first(where: { $0.id == id })?.title, shown: request.title) else {
             return refusal(token: request.token)
@@ -122,7 +130,12 @@ final class ScopedTaskSurface<Element: Equatable> {
         let deadline = Self.deadline()
         guard currentAttachment(before: deadline) == attachment,
               let contents = contents(before: deadline) else { return refusal(token: request.token) }
-        let items = contents.controls.map { control in
+        var controls = contents.controls
+        if id == Self.windowMenu, request.quitSharedApp == true, hasSheets(before: deadline) == false,
+           canQuit(), Self.now < deadline {
+            controls.append(Control(action: .quitSharedApp, title: "Quit Shared App…", enabled: true))
+        }
+        let items = controls.map { control in
             let controlID: String
             if let previous = shown.first(where: { $0.value == control })?.key {
                 controlID = previous
@@ -130,23 +143,37 @@ final class ScopedTaskSurface<Element: Equatable> {
                 nextControlID += 1
                 controlID = "\(id).\(nextControlID)"
             }
-            return MacMenuItem(id: controlID, title: control.title, enabled: control.enabled)
+            return MacMenuItem(id: controlID, title: control.title, enabled: control.enabled,
+                               action: control.action == .quitSharedApp ? "quitSharedApp" : nil)
         }
-        shown = Dictionary(uniqueKeysWithValues: zip(items.compactMap(\.id), contents.controls))
+        shown = Dictionary(uniqueKeysWithValues: zip(items.compactMap(\.id), controls))
         let note = contents.label ?? (items.isEmpty ? "No controls are available for the shared window." : nil)
         return MacMenu(version: version, answering: request.token, menu: id, items: items, note: note)
     }
 
-    private func press(_ request: PressMenuItem, allowsAction: () -> Bool) -> MacMenu {
+    private func press(_ request: PressMenuItem, allowsAction: () -> Bool,
+                       prepareQuit: () -> (() -> Bool)?) -> MacMenu {
         let deadline = Self.deadline()
         guard subscribed, request.version == version, let id = request.id, let control = shown[id], control.enabled,
               ShownTitle.matches(now: control.title, shown: request.title),
-              currentAttachment(before: deadline) == attachment,
-              contents(before: deadline)?.controls.contains(control) == true,
-              allowsAction(), Self.now < deadline else { return refusal(token: request.token, pressed: false) }
+              currentAttachment(before: deadline) == attachment else { return refusal(token: request.token, pressed: false) }
 
+        let perform: () -> Bool
+        switch control.action {
+        case .press(let element):
+            guard contents(before: deadline)?.controls.contains(control) == true, allowsAction(), Self.now < deadline else {
+                return refusal(token: request.token, pressed: false)
+            }
+            perform = { self.ax.press(element) }
+        case .quitSharedApp:
+            guard attachment == .window, hasSheets(before: deadline) == false,
+                  let quit = prepareQuit(), Self.now < deadline else {
+                return refusal(token: request.token, pressed: false)
+            }
+            perform = quit
+        }
         shown.removeAll()
-        let pressed = ax.press(control.element)
+        let pressed = perform()
         return MacMenu(version: version, answering: request.token, pressed: pressed,
                        note: pressed ? nil : MenuRefusal.unavailableNote)
     }
@@ -208,6 +235,11 @@ final class ScopedTaskSurface<Element: Equatable> {
         return dialogs.isEmpty ? .window : .unavailable
     }
 
+    private func hasSheets(before deadline: TimeInterval) -> Bool? {
+        guard Self.now < deadline, ax.owner(window) == owner else { return nil }
+        return ax.hasSheets(window)
+    }
+
     private func contents(before deadline: TimeInterval) -> (label: String?, controls: [Control])? {
         switch attachment {
         case .unavailable:
@@ -219,7 +251,7 @@ final class ScopedTaskSurface<Element: Equatable> {
                   attribute(button, kAXSubroleAttribute, before: deadline) as? String == kAXCloseButtonSubrole else {
                 return (nil, [])
             }
-            return (nil, [Control(element: button, title: "Close Shared Window",
+            return (nil, [Control(action: .press(button), title: "Close Shared Window",
                                   enabled: attribute(button, kAXEnabledAttribute, before: deadline) as? Bool == true)])
         case .dialog(let dialog):
             guard let children = children(of: dialog, before: deadline) else { return nil }
@@ -240,14 +272,14 @@ final class ScopedTaskSurface<Element: Equatable> {
             }
             var controls: [Control] = []
             for button in buttons where controls.count < 8 {
-                guard !controls.contains(where: { $0.element == button }),
+                guard !controls.contains(where: { $0.action == .press(button) }),
                       belongs(button, to: dialog, before: deadline),
                       attribute(button, kAXRoleAttribute, before: deadline) as? String == kAXButtonRole else { continue }
                 let title = MenuFormat.displayTitle(
                     title: attribute(button, kAXTitleAttribute, before: deadline) as? String,
                     description: attribute(button, kAXDescriptionAttribute, before: deadline) as? String)
                 guard !title.isEmpty else { continue }
-                controls.append(Control(element: button, title: title,
+                controls.append(Control(action: .press(button), title: title,
                                         enabled: attribute(button, kAXEnabledAttribute, before: deadline) as? Bool == true))
             }
             return Self.now < deadline ? (label, controls) : nil
@@ -311,6 +343,14 @@ extension ScopedTaskSurface where Element == AXUIElement {
                   let children = value as? [CFTypeRef],
                   children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
             return children.map { unsafeBitCast($0, to: AXUIElement.self) }
+        }, hasSheets: { element in
+            AXUIElementSetMessagingTimeout(element, 0.05)
+            var count = 0
+            switch AXUIElementGetAttributeValueCount(element, "AXSheets" as CFString, &count) {
+            case .success: return count > 0
+            case .attributeUnsupported, .noValue: return false  // Some apps expose sheets only through AXChildren.
+            default: return nil
+            }
         }, press: { element in
             AXUIElementSetMessagingTimeout(element, 0.12)
             return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success

@@ -82,11 +82,13 @@ public struct MacMenuItem: Codable, Hashable, Sendable {
     public var key: String?
     /// Has items of its own, fetched with kind 27 when the device opens it.
     public var submenu: Bool?
+    /// An optional action the viewer can recognize, such as `quitSharedApp`.
+    public var action: String?
 
     public init(id: String? = nil, title: String? = nil, separator: Bool? = nil, enabled: Bool? = nil,
-                mark: String? = nil, key: String? = nil, submenu: Bool? = nil) {
+                mark: String? = nil, key: String? = nil, submenu: Bool? = nil, action: String? = nil) {
         self.id = id; self.title = title; self.separator = separator; self.enabled = enabled
-        self.mark = mark; self.key = key; self.submenu = submenu
+        self.mark = mark; self.key = key; self.submenu = submenu; self.action = action
     }
 }
 
@@ -102,9 +104,13 @@ public struct FetchMenu: Codable, Hashable, Sendable {
     /// logged. Ignored without an id.
     public var title: String?
     public var token: Int?
+    /// The viewer supports the scoped Quit Shared App action in this menu response.
+    public var quitSharedApp: Bool?
 
-    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil) {
+    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil,
+                quitSharedApp: Bool? = nil) {
         self.version = version; self.id = id; self.title = title; self.token = token
+        self.quitSharedApp = quitSharedApp
     }
 }
 

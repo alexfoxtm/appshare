@@ -6497,6 +6497,15 @@ extension StreamCoordinator {
             && share.connection.state == .ready && !share.refitting && share.liveBounds() == share.frame
     }
 
+    private func scopedQuitTarget(_ share: ScopedWindowShare, from id: ObjectIdentifier, pid: pid_t) -> NSRunningApplication? {
+        guard !synthetic, !switching, !share.backgroundPaused, !share.switchingSibling, !share.refitting,
+              !explicitDisconnects.contains(id), AXIsProcessTrusted(),
+              pid != WindowCatalog.ownPID, pid == share.process.processIdentifier, share.liveBounds() == share.frame,
+              let app = NSRunningApplication(processIdentifier: pid), share.launched.matches(app),
+              ownsScopedControl(share, for: id) else { return nil }
+        return app
+    }
+
     /// The gate a wheel post and its later restore read. The share is captured weakly: a watchdog may run after it
     /// has gone.
     private func scopedActionAllowed(_ share: ScopedWindowShare) -> () -> Bool {
@@ -7124,12 +7133,15 @@ extension StreamCoordinator {
             }
         case .fetchMenu, .pressMenuItem:
             let subscription = message.kind == .fetchMenu && Wire.decode(FetchMenu.self, from: message.payload)?.id == nil
+            let scope = scopedSwitchMode(share).scope(share.publication.generation)
             if !subscription, message.payload.count <= 4096,
-               let scope = scopedSwitchMode(share).scope(share.publication.generation),
-               !ScopedWindowSwitch.matches(message.payload, scope: scope) { return }
-            if let menu = share.taskUI?.receive(message, now: ProcessInfo.processInfo.systemUptime, allowsAction: {
-                self.allowsScopedAX(share)
-            }) {
+               let scope, !ScopedWindowSwitch.matches(message.payload, scope: scope) { return }
+            if let menu = share.taskUI?.receive(message, now: ProcessInfo.processInfo.systemUptime, quitScope: scope,
+                                                prepareQuit: { pid in
+                guard let app = self.scopedQuitTarget(share, from: id, pid: pid) else { return nil }
+                // The share's liveness watch notices when the window actually disappears.
+                return { app.terminate() }
+            }, allowsAction: { self.allowsScopedAX(share) }) {
                 sendScopedMenu(menu, share: share)
             }
         case .clipboard where share.publication.clipboard:
