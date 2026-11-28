@@ -166,6 +166,7 @@ class MainActivity : Activity() {
     }
     @Volatile private var directWindowAction: DirectWindowAction? = null
     private var quitDialog: AlertDialog? = null
+    private var disconnectDialog: AlertDialog? = null
     private var quitCapture: QuitSharedApp.Capture? = null
     private var quitRow: MenuRow? = null
     /** Bumped when the confirmation is retired, so its button cannot act on a later one. */
@@ -2267,6 +2268,7 @@ class MainActivity : Activity() {
             closeMacTerminal()
             signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
             dismissQuitConfirm()
+            disconnectDialog?.dismiss()
         }
         session = next
         if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(next)
@@ -2732,11 +2734,19 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDisconnect() {
-        AlertDialog.Builder(this)
+        if (disconnectDialog != null) return
+        val view = streamView ?: return
+        val owner = session
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Disconnect from ${current?.name ?: "the Mac"}?")
-            .setPositiveButton("Disconnect") { _, _ -> endSession(byUser = true) }
+            .setPositiveButton("Disconnect") { _, _ ->
+                if (streamView === view && session === owner) endSession(byUser = true)
+            }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        disconnectDialog = dialog
+        dialog.setOnDismissListener { if (disconnectDialog === dialog) disconnectDialog = null }
+        dialog.show()
     }
 
     // ---------------------------------------------------------------- Screens

@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import ImageIO
+import Network
 import StreamProtocol
 
 // MARK: - Palette
@@ -214,7 +215,8 @@ struct StreamScreen: View {
     @State private var windowPickerPresented = false
     @State private var appleUpdatePresented = false
     @State private var windowPickerSheetShowing = false
-    @State private var confirmDisconnect = false
+    @State private var disconnectOwner: NWConnection?
+    private var confirmDisconnect: Bool { disconnectOwner != nil }
     /// Modifiers held down by the portrait key row until the next key, character or click uses
     /// them. Lives up here so rotating the iPad does not drop a half-typed shortcut.
     @State private var latched: KeyModifiers = []
@@ -469,8 +471,13 @@ struct StreamScreen: View {
             } message: {
                 Text(client.windowPickerProblem ?? "")
             }
-            .alert("Disconnect from the Mac?", isPresented: $confirmDisconnect) {
-                Button("Disconnect", role: .destructive) { client.disconnect() }
+            .alert("Disconnect from the Mac?", isPresented: Binding(
+                get: { confirmDisconnect },
+                set: { if !$0 { disconnectOwner = nil } }
+            ), presenting: disconnectOwner) { owner in
+                Button("Disconnect", role: .destructive) {
+                    if client.connection === owner { client.disconnect() }
+                }
                 Button("Cancel", role: .cancel) {}
             }
             .alert("Quit Shared App?", isPresented: Binding(
@@ -825,7 +832,7 @@ struct StreamScreen: View {
             }
             if source == .none {
                 scopedTrackpadShown = false
-                confirmDisconnect = false
+                disconnectOwner = nil
                 latched = []
             }
             // Keep the outgoing window's zoom while its replacement is still on the wire.
@@ -2363,8 +2370,9 @@ struct StreamScreen: View {
     }
 
     private func requestDisconnect() {
+        guard let owner = client.connection else { return }
         setSettings(false, restoreKeyboard: false)
-        confirmDisconnect = true
+        disconnectOwner = owner
     }
 
     private var scopedHeaderLeadingInset: CGFloat {
@@ -2993,11 +3001,13 @@ struct ScopedWindowHeader: View {
             Button(slot.label, systemImage: "gearshape", action: settings)
         case "update":
             Button(slot.label, systemImage: "arrow.down.circle", action: updateFromMac)
-        case "closeWindow":
-            Button(slot.label, systemImage: "xmark.app") { client.requestSharedWindowAction(quit: false) }
-        case "quitApp":
-            Button(slot.label, systemImage: "power", role: .destructive) {
-                client.requestSharedWindowAction(quit: true)
+        case "closeWindow", "quitApp":
+            let quit = slot.id == "quitApp"
+            let owner = client.connection
+            let scope = client.scopedWindowSwitch
+            let windowID = window?.id
+            Button(slot.label, systemImage: quit ? "power" : "xmark.app", role: quit ? .destructive : nil) {
+                client.requestSharedWindowAction(quit: quit, owner: owner, scope: scope, windowID: windowID)
             }
         case "disconnect":
             Button(slot.label, systemImage: "xmark.circle", role: .destructive, action: disconnect)

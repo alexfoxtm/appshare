@@ -652,12 +652,7 @@ def self_test():
     case("header behind the open menu is ignored", f == [])
     f = run("session.more.no-window", [("Settings",) + B, ("Disconnect",) + B, ("Disconnect",) + B])
     case("a repeated item is a duplicate", any(x.startswith("duplicate disconnect") for x in f))
-    all_actions = "test.session.more.all-actions"
-    spec["states"][all_actions] = {
-        "surface": "session.more",
-        "caps": {cap: True for cap in ("window", "windowPicker", "windowSwitch", "windowActions", "macUpdate")},
-        "values": {},
-    }
+    all_actions = "session.more.window-actions"
     ordered = [(title,) + B for title in (
         "Choose App", "Switch Window", "Fit Window", "Zoom In", "Zoom Out", "Show Trackpad",
         "Settings", "Update from your Mac", "Close Window", "Quit App…", "Disconnect",
@@ -666,7 +661,6 @@ def self_test():
     wrong = ordered[:7] + ordered[-1:] + ordered[7:-1]
     case("the update and window actions cannot follow Disconnect",
          any(x.startswith("order:") for x in run(all_actions, wrong)))
-    del spec["states"][all_actions]
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         bare = os.path.join(tmp, "galaxy.ax.txt")

@@ -574,16 +574,25 @@ struct HostSettingsPanel: View {
 
     @ViewBuilder private var connectionSettings: some View {
         let state = client.settings.host
-        if state != nil || client.route != nil || remoteRoute != nil {
+        if client.connected {
             settingsHeading("Connection")
             Rows {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                    Text(Self.readout(state?.stream, route: client.route))
-                    if state?.stream?.onVirtualDisplay == true { Text("On the virtual display") }
+                    if let stream = state?.stream {
+                        Text(Self.readout(stream, route: client.route))
+                            .accessibilityLabel(Self.spokenReadout(stream, route: client.route))
+                        if stream.onVirtualDisplay {
+                            Text("On the virtual display").accessibilityHidden(true)
+                        }
+                    } else if remoteRoute == nil {
+                        Text(client.route.map { "Connected · \($0.word)" } ?? "Connected")
+                    }
                     if let route = remoteRoute {
                         Text("Connected \(route.phrase) · \(Self.rttText(client.linkStats))")
                     }
-                    if let line = AwayCopy.headerLine(state?.away) { Text(line.text) }
+                    if let line = AwayCopy.headerLine(state?.away) {
+                        Text(line.text).accessibilityLabel(line.spoken)
+                    }
                 }
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(Palette.muted)
@@ -591,10 +600,6 @@ struct HostSettingsPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, AppShareDesign.Layout.gutter)
                 .padding(.vertical, AppShareDesign.Space.md)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Self.spokenReadout(state?.stream, route: client.route, remote: remoteRoute,
-                                                      rttMs: client.linkStats?.rtt?.median)
-                                    + (AwayCopy.headerLine(state?.away)?.spoken ?? ""))
             }
         }
     }

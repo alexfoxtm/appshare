@@ -6812,9 +6812,10 @@ extension StreamClient {
 
     /// Resolve the command from the Mac’s current shared-window controls. The captured session,
     /// window and menu epoch must still agree when the asynchronous reply returns.
-    func requestSharedWindowAction(quit: Bool) {
-        guard let owner = connection, let scope = quitSharedAppScope else { return }
-        let source = active
+    func requestSharedWindowAction(quit: Bool, owner: NWConnection?, scope: String?, windowID: UInt32?) {
+        guard let owner, connection === owner, let scope, quitSharedAppScope == scope,
+              let windowID, active == .window(windowID) else { return }
+        let source = StreamSource.window(windowID)
         let epoch = quitSharedAppEpoch
         guard let version = menus.version,
               let top = menus.menus.first(where: { $0.id == "1000" && $0.title == "Shared Window" }),

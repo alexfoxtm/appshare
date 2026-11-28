@@ -187,6 +187,12 @@
       "caps": { "window": true },
       "values": { "app": "Parity Notes" }
     },
+    "session.more.window-actions": {
+      "surface": "session.more",
+      "describe": "A controlled shared window, a sibling window, the app picker, and the update action are available.",
+      "caps": { "window": true, "windowPicker": true, "windowSwitch": true, "windowActions": true, "macUpdate": true },
+      "values": { "app": "Code" }
+    },
     "session.more.no-window": {
       "surface": "session.more",
       "describe": "Connected, the Mac has not shown a window yet. The header names the Mac.",

@@ -49,6 +49,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.doOnLayout
+import sill.protocol.AppUpdate
 import sill.protocol.ClipboardWire
 import sill.protocol.DesignTokens
 import sill.protocol.Composer
@@ -937,6 +938,7 @@ class StreamView(
             settingsDialog?.dismiss()
             if (previous != null) dismissComposer()
         } else if (previous.clipboard != list.clipboard || previous.terminalInput != list.terminalInput ||
+            previous.galaxyUpdate != list.galaxyUpdate ||
             previous.microphone != list.microphone ||
             previous.scopedField != list.scopedField) {
             controlsMenu?.dismiss()
@@ -1890,7 +1892,7 @@ class StreamView(
                 list.locked != true && list.offConsole != true && list.scopedWindowSwitch != null) {
                 add("windowActions")
             }
-            add("macUpdate")
+            if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
         }
         for ((order, slot) in Surfaces.visible(Surfaces.SESSION_MORE, caps).withIndex()) {
             fun item(icon: ViewerGlyph, action: () -> Unit) {
