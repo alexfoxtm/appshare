@@ -37,6 +37,7 @@ final class AppModel {
     /// The Settings tab on screen, nil while Settings is closed: the panes that poll run only
     /// while theirs is visible.
     var visibleSettingsTab: SettingsTab?
+    var settingsWindowVisible = false
     /// The last Require pairing change the identity store did not keep, for the Devices pane.
     private(set) var requirePairingProblem: RequirePairingProblem?
 
@@ -566,7 +567,7 @@ final class AppModel {
         let previous = lastMissingCoreGrants ?? []
         lastMissingCoreGrants = checklist.missingCoreGrants
         guard checklist.shouldOnboard(previous: previous, dismissed: settings.dismissedPermissionSteps,
-                                      synthetic: synthetic, settingsVisible: visibleSettingsTab != nil) else { return }
+                                      synthetic: synthetic, settingsVisible: settingsWindowVisible) else { return }
         showSettings?(.permissions)
     }
 }
