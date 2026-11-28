@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 var passed = 0
@@ -185,7 +187,206 @@ func checkFailureCreditPressureAndNoMovingDeadlines() {
     check(distinctResults.count == 7, "all 7 structured FileTransferSendResult outcomes are distinct")
 }
 
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+func receiptOffer(name: String, data: Data, sha: String? = nil) -> FileTransfer.Offer {
+    FileTransfer.Offer(id: validID, name: name, size: UInt64(data.count), sha256: sha ?? sha256Hex(data))
+}
+
+func makeReceiptRoot() -> URL {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("apple-file-receipt-\(UUID().uuidString)", isDirectory: true)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
+}
+
+func sameFile(_ a: URL, _ b: URL) -> Bool {
+    a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path
+}
+
+func isMode(_ url: URL, _ kind: mode_t, _ perms: mode_t) -> Bool {
+    var st = stat()
+    return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == kind && (st.st_mode & 0o777) == perms
+}
+
+func expectFault(_ fault: AppleFileReceipt.Fault, _ what: String, _ body: () throws -> Void) {
+    do {
+        try body()
+        check(false, what)
+    } catch let error as AppleFileReceipt.Fault {
+        check(error == fault, error == fault ? what : "\(what) threw \(error)")
+    } catch {
+        check(false, "\(what) threw \(error)")
+    }
+}
+
+func checkReceiptStoresExactFile() {
+    let fm = FileManager.default
+    let root = makeReceiptRoot()
+    defer { try? fm.removeItem(at: root) }
+    let marker = root.appendingPathComponent("keep-me")
+    fm.createFile(atPath: marker.path, contents: Data("stay".utf8))
+
+    let head = Data((0..<FileTransfer.chunkSize).map { UInt8($0 % 251) })
+    let tail = Data("end-of-file".utf8)
+    let payload = head + tail
+    let offer = receiptOffer(name: "Photo (1).bin", data: payload)
+    guard let receipt = try? AppleFileReceipt(offer: offer, root: root) else {
+        check(false, "multi-chunk offer creates a receipt")
+        return
+    }
+    let directory = receipt.url.deletingLastPathComponent()
+    check(receipt.received == 0 && isMode(receipt.url, S_IFREG, 0o600),
+          "init creates an empty private file and no earlier write")
+    check(isMode(directory, S_IFDIR, 0o700) && UUID(uuidString: directory.lastPathComponent) != nil
+          && sameFile(directory.deletingLastPathComponent(), root),
+          "file sits in a private UUID directory directly under the root")
+    check(receipt.url.lastPathComponent == "Photo (1).bin", "stored name is the sanitized original")
+
+    do {
+        try receipt.append(FileTransfer.Chunk(id: validID, offset: 0, data: head))
+        check(receipt.received == UInt64(head.count), "first chunk advances to its exact end")
+        try receipt.append(FileTransfer.Chunk(id: validID, offset: UInt64(head.count), data: tail))
+        check(receipt.received == UInt64(payload.count), "second chunk completes the declared size")
+        try receipt.verify()
+    } catch {
+        check(false, "multi-chunk receipt verifies (\(error))")
+        return
+    }
+    check((try? Data(contentsOf: receipt.url)) == payload, "verified file matches every chunk byte")
+    let names = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?
+        .map(\.lastPathComponent)
+    check(names == ["Photo (1).bin"], "the receipt directory contains only the original file")
+
+    let verifiedURL = receipt.url
+    receipt.discard()
+    check(!fm.fileExists(atPath: verifiedURL.path) && !fm.fileExists(atPath: directory.path),
+          "discard removes the verified receipt directory")
+    check((try? Data(contentsOf: marker)) == Data("stay".utf8), "discard leaves the root's other files")
+
+    let empty = receiptOffer(name: "empty.txt", data: Data(), sha: FileTransfer.emptySHA256)
+    var emptyURL: URL?
+    do {
+        let zero = try AppleFileReceipt(offer: empty, root: root)
+        emptyURL = zero.url
+        check(zero.received == 0, "zero-byte receipt starts empty")
+        try zero.verify()
+        check((try? Data(contentsOf: zero.url)) == Data(), "zero-byte verify leaves an empty file")
+        check(isMode(zero.url, S_IFREG, 0o600), "zero-byte file is a private regular file")
+    } catch {
+        check(false, "zero-byte receipt verifies (\(error))")
+    }
+    if let emptyURL {
+        check(!fm.fileExists(atPath: emptyURL.path), "deinit removes a verified zero-byte receipt")
+    }
+
+    let real = root.appendingPathComponent("real-dir", isDirectory: true)
+    let link = root.appendingPathComponent("root-link")
+    let keeper = real.appendingPathComponent("keeper")
+    do {
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        fm.createFile(atPath: keeper.path, contents: Data("keep".utf8))
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+        let linked = try AppleFileReceipt(offer: receiptOffer(name: "inside.bin", data: Data("via".utf8)), root: link)
+        let linkedURL = linked.url
+        try linked.append(FileTransfer.Chunk(id: validID, offset: 0, data: Data("via".utf8)))
+        try linked.verify()
+        check(sameFile(linkedURL.deletingLastPathComponent().deletingLastPathComponent(), real),
+              "a symlinked root still stores the file in one new directory")
+        linked.discard()
+        check(!fm.fileExists(atPath: linkedURL.path), "discard removes the directory reached through the root link")
+        check((try? Data(contentsOf: keeper)) == Data("keep".utf8) && fm.fileExists(atPath: link.path),
+              "cleanup leaves the symlink root and the target's other files")
+    } catch {
+        check(false, "symlinked root receipt (\(error))")
+    }
+}
+
+func checkReceiptRejectsBadOffsetAndHash() {
+    let fm = FileManager.default
+    let root = makeReceiptRoot()
+    defer { try? fm.removeItem(at: root) }
+    let marker = root.appendingPathComponent("keep-me")
+    fm.createFile(atPath: marker.path, contents: Data("stay".utf8))
+    let before = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?.map(\.lastPathComponent).sorted()
+
+    let body = Data("abcdefghij".utf8)
+    guard let receipt = try? AppleFileReceipt(offer: receiptOffer(name: "notes.txt", data: body), root: root) else {
+        check(false, "offset fixture creates a receipt")
+        return
+    }
+    let partialDir = receipt.url.deletingLastPathComponent()
+    do {
+        try receipt.append(FileTransfer.Chunk(id: validID, offset: 0, data: Data("abcde".utf8)))
+    } catch {
+        check(false, "first chunk of the offset fixture (\(error))")
+        return
+    }
+    expectFault(.invalid, "a gap offset is invalid") {
+        try receipt.append(FileTransfer.Chunk(id: validID, offset: 8, data: Data("ij".utf8)))
+    }
+    check(!fm.fileExists(atPath: partialDir.path), "bad offset deletes the receipt directory immediately")
+    expectFault(.invalid, "a cleaned-up receipt refuses another chunk") {
+        try receipt.append(FileTransfer.Chunk(id: validID, offset: 5, data: Data("fghij".utf8)))
+    }
+
+    let whole = Data("hash-me".utf8)
+    guard let mismatched = try? AppleFileReceipt(offer: receiptOffer(name: "hash.txt", data: whole, sha: validSHA), root: root) else {
+        check(false, "hash fixture creates a receipt")
+        return
+    }
+    let hashDir = mismatched.url.deletingLastPathComponent()
+    expectFault(.hashMismatch, "a completed file with the wrong sha256 is a hash mismatch") {
+        try mismatched.append(FileTransfer.Chunk(id: validID, offset: 0, data: whole))
+        try mismatched.verify()
+    }
+    check(!fm.fileExists(atPath: hashDir.path), "hash mismatch deletes the receipt directory")
+
+    let otherID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    guard let wrong = try? AppleFileReceipt(offer: receiptOffer(name: "id.txt", data: Data("xyz".utf8)), root: root) else {
+        check(false, "id fixture creates a receipt")
+        return
+    }
+    let idDir = wrong.url.deletingLastPathComponent()
+    expectFault(.invalid, "a chunk for another transfer id is invalid") {
+        try wrong.append(FileTransfer.Chunk(id: otherID, offset: 0, data: Data("xyz".utf8)))
+    }
+    check(!fm.fileExists(atPath: idDir.path), "wrong transfer id deletes the receipt directory")
+
+    guard let short = try? AppleFileReceipt(offer: receiptOffer(name: "short.txt", data: Data("12345".utf8)), root: root) else {
+        check(false, "short fixture creates a receipt")
+        return
+    }
+    let shortDir = short.url.deletingLastPathComponent()
+    expectFault(.invalid, "verify before the declared size is invalid") {
+        try short.append(FileTransfer.Chunk(id: validID, offset: 0, data: Data("123".utf8)))
+        try short.verify()
+    }
+    check(!fm.fileExists(atPath: shortDir.path), "a short verify deletes the receipt directory")
+
+    let blocked = root.appendingPathComponent("not-a-directory")
+    fm.createFile(atPath: blocked.path, contents: Data("root".utf8))
+    expectFault(.invalid, "a file root is refused") {
+        _ = try AppleFileReceipt(offer: receiptOffer(name: "child.txt", data: Data("no".utf8)), root: blocked)
+    }
+    check((try? Data(contentsOf: blocked)) == Data("root".utf8), "a refused root is left untouched")
+
+    for name in ["../outside.txt", "..", "nested/name.txt", "notes.txt ", "spaced .txt/"] {
+        expectFault(.invalid, "refuses \(name.debugDescription)") {
+            _ = try AppleFileReceipt(offer: receiptOffer(name: name, data: Data("x".utf8)), root: root)
+        }
+    }
+    let after = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?.map(\.lastPathComponent).sorted()
+    let expected = (before ?? []) + ["not-a-directory"]
+    check(after == expected.sorted(), "refused names and a bad root create no receipt directory")
+    check((try? Data(contentsOf: marker)) == Data("stay".utf8), "failed receipts leave the root's other files")
+}
+
 checkMainCreditBoundedSend()
 checkFailureCreditPressureAndNoMovingDeadlines()
+checkReceiptStoresExactFile()
+checkReceiptRejectsBadOffsetAndHash()
 print("file-transfer: \(passed) of \(passed + failed) checks passed")
 exit(failed == 0 ? 0 : 1)

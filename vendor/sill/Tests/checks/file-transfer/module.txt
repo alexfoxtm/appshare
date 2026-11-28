@@ -1,6 +1,7 @@
 Sources/SillHost/FileTransferCreditPolicy.swift
 Sources/SillHost/FramePacing.swift
 Sources/StreamProtocol/FileTransfer.swift
+iOSClient/AppleFileReceipt.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/StreamProtocol/ScopedDivider.swift
