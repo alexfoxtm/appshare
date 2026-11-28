@@ -3124,9 +3124,10 @@ class MainActivity : Activity() {
         val listed = windowChoice.showsInstalled(now)
         val mismatch = wanted != listed &&
             (phase == WindowPicker.Phase.READY || phase == WindowPicker.Phase.PENDING)
+        val note = windowChoice.denialNote ?: windowChoice.localNote
         val shown = when {
             queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED -> WindowPicker.Phase.PENDING
-            mismatch || (inline && phase == WindowPicker.Phase.AVAILABLE) -> WindowPicker.Phase.PENDING
+            mismatch || (inline && phase == WindowPicker.Phase.AVAILABLE && note == null) -> WindowPicker.Phase.PENDING
             else -> phase
         }
         val choices = if (!mismatch && shown == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
@@ -3148,14 +3149,14 @@ class MainActivity : Activity() {
             choiceDialog.showInline(
                 host, shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
                 windowChoice.requestedPage, windowChoice.offer(now),
-                windowChoice.denialNote ?: windowChoice.localNote,
+                note,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
             )
         } else {
             choiceDialog.show(
                 shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
                 windowChoice.requestedPage, windowChoice.offer(now),
-                windowChoice.denialNote ?: windowChoice.localNote,
+                note,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
                 recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
             )
@@ -3201,6 +3202,7 @@ class MainActivity : Activity() {
         if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null || windowChoice.opening) return
         val inline = inlinePickerWanted()
         if (!inline && !chooserOpen) return
+        if (inline && (windowChoice.localNote != null || windowChoice.denialNote != null)) return
         val phase = windowChoice.phase(now) ?: return
         if (phase == WindowPicker.Phase.PENDING || phase == WindowPicker.Phase.DENIED) return
         val wanted = wantedInstalled()

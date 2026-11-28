@@ -72,13 +72,15 @@ object WindowPicker {
     const val REOPEN_DETAIL = "Closed · Open & share"
     const val INSTALLED_DETAIL = "Open & share"
     const val PENDING_MS = 60_000L
+    /** The installed-catalog host abandons a lookup after 15 s. Leave time for its reply to arrive. */
+    const val CATALOG_PENDING_MS = 18_000L
     const val READY_MS = 120_000L
     const val DENIED_MS = 3_000L
     const val HANDOFF_MS = 20_000L
     /** From the tap until the new window is granted, including any reconnect. */
     const val GRANT_MS = 20_000L
-    /** Fresh lookups, one clock per catalog. The host ignores the same catalog inside this gap. */
-    const val CATALOG_SPACING_MS = 1_000L
+    /** Fresh lookups, one clock per catalog. Leave room for jitter above the host's 1 s limit. */
+    const val CATALOG_SPACING_MS = 1_500L
 
     const val SWITCHING = "Switching window…"
     /** A waiting choose was queued. The picture is not up yet. */
@@ -516,10 +518,14 @@ class WindowChoice {
             return WindowPicker.Phase.DENIED
         }
         return when (ad.phase) {
-            WindowPicker.Phase.PENDING -> when {
-                now - phaseAt >= WindowPicker.PENDING_MS + WindowPicker.DENIED_MS -> WindowPicker.Phase.AVAILABLE
-                now - phaseAt >= WindowPicker.PENDING_MS -> WindowPicker.Phase.DENIED
-                else -> WindowPicker.Phase.PENDING
+            WindowPicker.Phase.PENDING -> {
+                val timeout = if (ad.supportsAllApps) WindowPicker.CATALOG_PENDING_MS else WindowPicker.PENDING_MS
+                val elapsed = now - phaseAt
+                when {
+                    elapsed >= timeout + WindowPicker.DENIED_MS -> WindowPicker.Phase.AVAILABLE
+                    elapsed >= timeout -> WindowPicker.Phase.DENIED
+                    else -> WindowPicker.Phase.PENDING
+                }
             }
             WindowPicker.Phase.READY ->
                 if (now - phaseAt >= WindowPicker.READY_MS) WindowPicker.Phase.AVAILABLE else WindowPicker.Phase.READY

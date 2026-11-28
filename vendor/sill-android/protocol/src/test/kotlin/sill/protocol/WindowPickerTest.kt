@@ -710,7 +710,11 @@ class WindowPickerTest {
         assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(400))
         assertTrue(choice.choices(400).isEmpty())
         assertTrue(choice.supportsAllApps)
-        assertNotNull(choice.request(1_500, installed = true))
+        assertNull(choice.request(1_599, installed = true))
+        assertNotNull(choice.request(1_600, installed = true))
+        assertEquals(WindowPicker.Phase.PENDING, choice.phase(19_599))
+        assertEquals(WindowPicker.Phase.DENIED, choice.phase(19_600))
+        assertEquals(WindowPicker.Phase.AVAILABLE, choice.phase(22_600))
 
         val locked = WindowChoice()
         locked.observe(list(available, active = Source.None), 0, true, mac)
@@ -722,7 +726,7 @@ class WindowPickerTest {
         assertEquals(WindowPicker.Phase.AVAILABLE, locked.phase(200))
         assertTrue(locked.supportsAllApps)
         assertTrue(locked.choices(200).isEmpty())
-        assertNotNull(locked.request(1_300, installed = true))
+        assertNotNull(locked.request(1_500, installed = true))
     }
 
     private fun jsonReady(
