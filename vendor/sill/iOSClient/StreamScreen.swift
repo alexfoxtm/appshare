@@ -468,6 +468,15 @@ struct StreamScreen: View {
                 Button("Disconnect", role: .destructive) { client.disconnect() }
                 Button("Cancel", role: .cancel) {}
             }
+            .alert("Quit Shared App?", isPresented: Binding(
+                get: { client.quitSharedAppConfirmationID != nil },
+                set: { if !$0 { client.dismissQuitSharedApp() } }
+            ), presenting: client.quitSharedAppConfirmationID) { id in
+                Button("Quit App", role: .destructive) { client.confirmQuitSharedApp(id: id) }
+                Button("Cancel", role: .cancel) { client.dismissQuitSharedApp() }
+            } message: { _ in
+                Text("Quitting will close all windows of the shared app. macOS may ask you to save changes.")
+            }
             .alert("Terminal", isPresented: Binding(
                 get: { client.macTerminalNotice != nil },
                 set: { if !$0 { client.macTerminalNotice = nil } }
@@ -869,6 +878,7 @@ struct StreamScreen: View {
     }
 
     private func streamDisappeared() {
+        client.invalidateQuitSharedApp()
         client.closeMacTerminal()
         client.clearPendingScopedSwitch()
         pendingViewport?.cancel()

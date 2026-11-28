@@ -16,9 +16,9 @@ import StreamProtocol
 ///    Mac is an older one. A menu opened then (only ever after a tear-down) is "Not connected.".
 /// 2. A top level replaces the one before. A new version settles every waiting fetch of another
 ///    version with "The menus changed. Open the menu again.".
-/// 3. One fetch per menu: opening a menu whose fetch is waiting joins it (UIKit may ask a provider
-///    more than once), and one kind 27 goes out. It carries the title the menu was shown under: the
-///    Mac reads the menu only while the item at its id still has that title.
+/// 3. Opening a menu whose fetch is waiting joins it if their authorization matches (UIKit may ask
+///    a provider more than once). A fetch carries the displayed title: the Mac reads the menu only
+///    while the item at its id still has that title.
 /// 4. An answer settles only the fetch with its token. An unknown token is dropped: a late answer
 ///    after its timeout.
 /// 5. An answer whose version is not the fetch's settles it with "The menus changed…". A menu
@@ -56,6 +56,7 @@ struct MacMenuState: Equatable {
     struct Row: Equatable {
         enum Kind: Equatable { case item, submenu, note }
         enum Mark: Equatable { case off, on, mixed }
+        enum Action: Equatable { case quitSharedApp(epoch: UInt64) }
         var kind: Kind
         /// The Mac's id ("2.9"); nil for a note.
         var id: String?
@@ -67,11 +68,13 @@ struct MacMenuState: Equatable {
         /// The tree version the row was sent in: its fetch or its choice carries it, so the Mac
         /// refuses one from an older tree instead of acting on whatever sits at that place now.
         var version: Int?
+        var action: Action?
 
         init(kind: Kind, id: String? = nil, title: String, key: String? = nil, enabled: Bool = true,
-             mark: Mark = .off, version: Int? = nil) {
+             mark: Mark = .off, version: Int? = nil, action: Action? = nil) {
             self.kind = kind; self.id = id; self.title = title; self.key = key
             self.enabled = enabled; self.mark = mark; self.version = version
+            self.action = action
         }
 
         /// A disabled row of words: a note, "No items", "‹n› more on the Mac".
@@ -157,6 +160,7 @@ struct MacMenuState: Equatable {
         let token: Int
         var keys: [Int]
         let sentAt: Double
+        let quitSharedAppEpoch: UInt64?
     }
     /// The fetches sent and not answered yet, oldest first.
     private var waiting: [Waiting] = []
@@ -208,7 +212,7 @@ struct MacMenuState: Equatable {
             } else {
                 let more = max(0, m.more ?? 0)
                 content = .sections(Self.sections(m.items ?? [], stale: m.stale == true, note: m.note, more: more,
-                                                  version: w.version), more: more)
+                                                  version: w.version, quitSharedAppEpoch: w.quitSharedAppEpoch), more: more)
             }
             return (w.keys.map { Done(key: $0, content: content) }, false, nil)
         }
@@ -225,18 +229,23 @@ struct MacMenuState: Equatable {
 
     /// A menu opened: the row's id and title, in the version the row came from. The kind 27 to
     /// send, a completion that joins one waiting, or what it gets at once (rules 1, 3, 5 and 7).
-    mutating func fetch(_ id: String, title: String, version asked: Int?, key: Int, token: Int, now: Double) -> Fetch {
+    mutating func fetch(_ id: String, title: String, version asked: Int?, key: Int, token: Int, now: Double,
+                        quitSharedAppEpoch: UInt64? = nil) -> Fetch {
         guard let current = version else { return .settled(.message(Self.notConnected)) }
         guard asked == current else { return .settled(.message(Self.changedNote)) }
         if stale {
             return .settled(.sections(Self.sections([], stale: true, note: note, more: 0, version: current), more: 0))
         }
-        if let i = waiting.firstIndex(where: { $0.id == id && $0.title == title && $0.version == current }) {
+        if let i = waiting.firstIndex(where: {
+            $0.id == id && $0.title == title && $0.version == current && $0.quitSharedAppEpoch == quitSharedAppEpoch
+        }) {
             waiting[i].keys.append(key)
             return .joined
         }
-        waiting.append(Waiting(id: id, title: title, version: current, token: token, keys: [key], sentAt: now))
-        return .send(FetchMenu(version: current, id: id, title: title, token: token))
+        waiting.append(Waiting(id: id, title: title, version: current, token: token, keys: [key], sentAt: now,
+                               quitSharedAppEpoch: quitSharedAppEpoch))
+        return .send(FetchMenu(version: current, id: id, title: title, token: token,
+                               quitSharedApp: quitSharedAppEpoch == nil ? nil : true))
     }
 
     /// Rule 11: the id a menu of the top level built as `builtID` under `title` asks for now: its
@@ -293,7 +302,8 @@ struct MacMenuState: Equatable {
 
     /// A menu's items as rows in sections (rule 10), every row disabled when `stale`, each carrying
     /// `version`.
-    static func sections(_ items: [MacMenuItem], stale: Bool, note: String?, more: Int, version: Int?) -> [Section] {
+    static func sections(_ items: [MacMenuItem], stale: Bool, note: String?, more: Int, version: Int?,
+                         quitSharedAppEpoch: UInt64? = nil) -> [Section] {
         var out: [Section] = []
         if let note = clean(note, limit: noteLimit) { out.append([.note(note)]) }
         var section: Section = []
@@ -305,10 +315,15 @@ struct MacMenuState: Equatable {
             }
             guard let title = clean(item.title, limit: titleLimit) else { continue }
             let kind: Row.Kind = item.submenu == true ? .submenu : .item
+            var action: Row.Action?
+            if item.action == "quitSharedApp" {
+                guard kind == .item, let quitSharedAppEpoch else { continue }
+                action = .quitSharedApp(epoch: quitSharedAppEpoch)
+            }
             section.append(Row(kind: kind, id: item.id, title: title,
                                key: kind == .item ? clean(item.key, limit: keyLimit) : nil,
                                enabled: item.enabled != false && !stale && item.id != nil,
-                               mark: mark(item.mark), version: version))
+                               mark: mark(item.mark), version: version, action: action))
         }
         if !section.isEmpty { out.append(section) }
         if more > 0 { out.append([.note(moreOnTheMac(more))]) }

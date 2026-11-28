@@ -280,6 +280,7 @@ final class StreamClient: ObservableObject {
                 renderPointer()
             }
             if active != oldValue {
+                invalidateQuitSharedApp()
                 DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
                 PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
             }
@@ -329,6 +330,16 @@ final class StreamClient: ObservableObject {
     /// This connection's menus: the Mac's top level (the streamed app's menu bar), the menus this
     /// device asked for and waits on, and the choices it sent. Reset on every tear-down.
     @Published private(set) var menus = MacMenuState()
+    private struct QuitSharedAppConfirmation {
+        let id = UUID()
+        let row: MacMenuState.Row
+        let owner: NWConnection
+        let source: StreamSource
+        let scope: String
+    }
+    @Published private var quitSharedAppConfirmation: QuitSharedAppConfirmation?
+    private var quitSharedAppEpoch: UInt64 = 0
+    var quitSharedAppConfirmationID: UUID? { quitSharedAppConfirmation?.id }
     /// Each opened menu's completion, by its key, until `menus` settles it: exactly once.
     private var menuCompletions: [Int: (MacMenuState.Content) -> Void] = [:]
     private var menuKey = 0
@@ -419,7 +430,10 @@ final class StreamClient: ObservableObject {
     /// Main thread.
     var inputPaused = false {
         didSet {
-            if !oldValue, inputPaused { cancelScopedDivider() }
+            if !oldValue, inputPaused {
+                cancelScopedDivider()
+                invalidateQuitSharedApp()
+            }
             if oldValue, !inputPaused { releaseOwedPointerMove() }
         }
     }
@@ -994,7 +1008,9 @@ final class StreamClient: ObservableObject {
             if hostScopedWindow != oldValue { PictureInPictureHub.shared.update() }
         }
     }
-    @Published private(set) var scopedWindowSwitch: String?
+    @Published private(set) var scopedWindowSwitch: String? {
+        didSet { if scopedWindowSwitch != oldValue { invalidateQuitSharedApp() } }
+    }
     @Published private(set) var scopedPictureScope: String?
     @Published private(set) var scopedFieldFocusOffered = false
     @Published private(set) var scopedFieldFocus: ScopedFieldFocus?
@@ -1011,7 +1027,9 @@ final class StreamClient: ObservableObject {
     private var listedPictureScope: String?
     private var pendingRememberWindowID: UInt32?
 
-    @Published private var pendingScopedSwitch: (request: UUID, target: UInt32)?
+    @Published private var pendingScopedSwitch: (request: UUID, target: UInt32)? {
+        didSet { if pendingScopedSwitch != nil { invalidateQuitSharedApp() } }
+    }
 
     func clearPendingScopedSwitch() {
         pendingScopedSwitch = nil
@@ -1043,7 +1061,9 @@ final class StreamClient: ObservableObject {
         didSet { if windowPicker == nil { clearWindowPickerPages() } }
     }
     @Published var windowPickerProblem: String?
-    @Published private var windowSelection: WindowSelection?
+    @Published private var windowSelection: WindowSelection? {
+        didSet { if oldValue == nil, windowSelection != nil { invalidateQuitSharedApp() } }
+    }
     private var pickerOpen = false
     private var pickerWantsInstalledApps = false
     private var pickerPages: WindowPickerPages?
@@ -1494,7 +1514,9 @@ final class StreamClient: ObservableObject {
     /// windows then, it streams a black placeholder, and the Apps drawer and the Settings panel's header
     /// say why where the windows would be (`LockedMac.line`). Nil from a Mac before it. Cleared with the
     /// session.
-    @Published var lockWhy: LockedMac.Why?
+    @Published var lockWhy: LockedMac.Why? {
+        didSet { if lockWhy != nil { invalidateQuitSharedApp() } }
+    }
     @Published var macSignInOffer: MacSignInOffer?
     @Published var macSignIn: MacSignIn?
     @Published var macSignInIssue: String?
@@ -1617,6 +1639,7 @@ final class StreamClient: ObservableObject {
 
     private func recheckPairedSessionTrust() {
         guard !pairedMacIsCurrent else { return }
+        invalidateQuitSharedApp()
         fileReceiver.interrupt()
         if macTerminalOffered {
             macTerminalOffered = false
@@ -1701,6 +1724,7 @@ final class StreamClient: ObservableObject {
         get { link.connection }
         set {
             if link.connection !== newValue {
+                invalidateQuitSharedApp()
                 clearMacSignIn()
                 usedMacSignInTokens.removeAll()
                 closeMacTerminal()
@@ -1831,6 +1855,7 @@ final class StreamClient: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.invalidateQuitSharedApp()
             self?.closeMacTerminal()
             self?.fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
             self?.suspendMacSignIn()
@@ -1876,6 +1901,7 @@ final class StreamClient: ObservableObject {
         for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                self.invalidateQuitSharedApp()
                 self.cancelScopedDivider()
                 self.suspendMacSignIn()
                 self.keyframeRecovery.leftForeground()
@@ -5034,7 +5060,7 @@ final class StreamClient: ObservableObject {
 
     func makeScopedScrollInput() -> ScopedScrollInput? {
         guard let owner = connection, let startedAt = connectedAt, case .window = active,
-              acceptsScopedScroll else { return nil }
+              acceptsScopedWindowInput else { return nil }
         let source = active
         let scope = scopedWindowSwitch
         let continuous = scopedScrollConnection === owner
@@ -5042,7 +5068,7 @@ final class StreamClient: ObservableObject {
         return ScopedScrollInput(continuous: continuous) { [weak self, weak owner] event in
             guard valid, let self, let owner, self.connection === owner,
                   owner.state == .ready, self.active == source, self.scopedWindowSwitch == scope, self.connectedAt == startedAt,
-                  self.acceptsScopedScroll, (self.scopedScrollConnection === owner) == continuous else {
+                  self.acceptsScopedWindowInput, (self.scopedScrollConnection === owner) == continuous else {
                 valid = false
                 return false
             }
@@ -5051,7 +5077,7 @@ final class StreamClient: ObservableObject {
         }
     }
 
-    private var acceptsScopedScroll: Bool {
+    private var acceptsScopedWindowInput: Bool {
         hostScopedWindow && connected && sceneInFront && lockWhy == nil && lockShade == nil
             && !switchingWindow && !inputPaused
     }
@@ -5067,7 +5093,7 @@ final class StreamClient: ObservableObject {
     }
 
     func makeScopedDividerInput(_ divider: ScopedDivider) -> ((ScopedDividerDrag) -> Bool)? {
-        guard acceptsScopedScroll, scopedWindowSwitch == scopedPictureScope,
+        guard acceptsScopedWindowInput, scopedWindowSwitch == scopedPictureScope,
               case .window = active, let owner = scopedDividerConnection,
               connection === owner, scopedDivider == divider, let startedAt = connectedAt else { return nil }
         let source = active
@@ -5081,7 +5107,7 @@ final class StreamClient: ObservableObject {
                 self.cancelScopedDivider()
                 return true
             }
-            guard self.acceptsScopedScroll, self.scopedWindowSwitch == self.scopedPictureScope else {
+            guard self.acceptsScopedWindowInput, self.scopedWindowSwitch == self.scopedPictureScope else {
                 if self.scopedDividerStroke?.stroke == drag.stroke { self.cancelScopedDivider() }
                 return false
             }
@@ -6220,10 +6246,9 @@ final class StreamClient: ObservableObject {
             // The Mac's menus: a top level, or the answer to one of this connection's kind 27s or 25s
             // (MacMenuState). One that does not decode is dropped: its completion times out.
             guard let menu = Wire.decode(MacMenu.self, from: data) else { return }
-            let from = connection
             DispatchQueue.main.async {
                 // A replaced connection's answer must not settle, or describe, the next one's menus.
-                guard self.connection === from else { return }
+                guard self.connection === receivedOn else { return }
                 self.receiveMenus(menu)
             }
         default:
@@ -6611,7 +6636,9 @@ extension StreamClient {
         #if DEBUG
         if builtVersion != current || asked != id { print("menubar: \(title) was built from version \(builtVersion) as \(id); asked as \(asked) in version \(current)") }
         #endif
-        fetchMenu(id: asked, version: current, title: title, completion: completion)
+        // The scoped host reserves this heading for controls on the active window.
+        let quitScope = asked == "1000" && title == "Shared Window" ? quitSharedAppScope : nil
+        fetchMenu(id: asked, version: current, title: title, quitScope: quitScope, completion: completion)
     }
 
     /// A submenu of a fetched menu opened: asked in the version its row came in. Main thread.
@@ -6620,19 +6647,29 @@ extension StreamClient {
         fetchMenu(id: id, version: row.version, title: row.title, completion: completion)
     }
 
-    private func fetchMenu(id: String, version: Int?, title: String, completion: @escaping (MacMenuState.Content) -> Void) {
+    private func fetchMenu(id: String, version: Int?, title: String, quitScope: String? = nil,
+                           completion: @escaping (MacMenuState.Content) -> Void) {
         menuKey += 1
         let key = menuKey
         let token = menuToken
         let now = ProcessInfo.processInfo.systemUptime
-        switch menus.fetch(id, title: title, version: version, key: key, token: token, now: now) {
+        let quitOwner = quitScope == nil ? nil : connection
+        switch menus.fetch(id, title: title, version: version, key: key, token: token, now: now,
+                           quitSharedAppEpoch: quitOwner.map { _ in quitSharedAppEpoch }) {
         case .send(let request):
             menuToken += 1
             menuCompletions[key] = completion
             #if DEBUG
             menuAsked[key] = (title, id, now)
             #endif
-            send(.fetchMenu, payload: ScopedWindowSwitch.encode(Wire.encode(request), scope: scopedWindowSwitch))
+            if let quitScope, let quitOwner {
+                let payload = ScopedWindowSwitch.encode(Wire.encode(request), scope: quitScope)
+                let message = StreamMessage(kind: .fetchMenu, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: payload)
+                _ = link.sendOnCurrent(message.serialized(), connection: quitOwner)
+            } else {
+                send(.fetchMenu, payload: ScopedWindowSwitch.encode(Wire.encode(request), scope: scopedWindowSwitch))
+            }
             scheduleMenusExpiry()
             #if DEBUG
             if connection == nil { mockAnswer(request) }
@@ -6650,6 +6687,12 @@ extension StreamClient {
     /// An item chosen in a menu: a kind 25 with the version its row came in and the title shown, or
     /// a refusal told at once (the app not answering on the Mac). Main thread.
     func pressMenuItem(_ row: MacMenuState.Row) {
+        if row.action != nil {
+            guard quitSharedAppConfirmation == nil, canRequestQuitSharedApp(row),
+                  let owner = connection, let scope = quitSharedAppScope else { return }
+            quitSharedAppConfirmation = QuitSharedAppConfirmation(row: row, owner: owner, source: active, scope: scope)
+            return
+        }
         switch menus.press(row, token: menuToken) {
         case .send(let request)?:
             menuToken += 1
@@ -6666,11 +6709,59 @@ extension StreamClient {
         }
     }
 
+    private var quitSharedAppScope: String? {
+        guard acceptsScopedWindowInput, case .window = active, let scope = scopedWindowSwitch,
+              scopedPictureScope == scope, pendingScopedSwitch == nil,
+              !appInBackground, !lockView, pairedMacIsCurrent, goodbye == nil, macSignIn == nil,
+              macTerminal == nil, fileReceiver.export == nil, connection?.state == .ready else { return nil }
+        return scope
+    }
+
+    func canRequestQuitSharedApp(_ row: MacMenuState.Row) -> Bool {
+        row.action == .quitSharedApp(epoch: quitSharedAppEpoch) && row.enabled
+            && row.version == menus.version && !menus.stale && quitSharedAppScope != nil
+    }
+
+    func dismissQuitSharedApp() {
+        if quitSharedAppConfirmation != nil { quitSharedAppConfirmation = nil }
+    }
+
+    func invalidateQuitSharedApp() {
+        quitSharedAppEpoch &+= 1
+        dismissQuitSharedApp()
+    }
+
+    func confirmQuitSharedApp(id: UUID) {
+        guard let confirmation = quitSharedAppConfirmation, confirmation.id == id else { return }
+        dismissQuitSharedApp()
+        guard ownsQuitSharedApp(confirmation) else { return }
+        onCaretMayMove?()
+        // Order the press after any composed input, then recheck on the main queue where the
+        // window, menu and foreground state are updated. The message must never follow a move.
+        queue.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.ownsQuitSharedApp(confirmation),
+                      case .send(let request)? = self.menus.press(confirmation.row, token: self.menuToken) else { return }
+                self.menuToken += 1
+                let payload = ScopedWindowSwitch.encode(Wire.encode(request), scope: confirmation.scope)
+                let message = StreamMessage(kind: .pressMenuItem, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: payload)
+                _ = self.link.sendOnCurrent(message.serialized(), connection: confirmation.owner)
+            }
+        }
+    }
+
+    private func ownsQuitSharedApp(_ confirmation: QuitSharedAppConfirmation) -> Bool {
+        connection === confirmation.owner && active == confirmation.source
+            && quitSharedAppScope == confirmation.scope && canRequestQuitSharedApp(confirmation.row)
+    }
+
     /// A kind 24 from the Mac, on this connection. Main thread.
     private func receiveMenus(_ m: MacMenu) {
         let (done, topChanged, refusal) = menus.receive(m, now: ProcessInfo.processInfo.systemUptime)
         finishMenus(done)
         if topChanged {
+            invalidateQuitSharedApp()
             #if DEBUG
             let count = menus.menus.count
             let what = count == 0 && menus.app == nil ? "none" : "\(menus.app ?? "?"), \(count) menu\(count == 1 ? "" : "s")"
@@ -6738,6 +6829,7 @@ extension StreamClient {
     /// The connection ended: every open menu says "Not connected.", and nothing of the Mac's menus is
     /// kept. From `tearDown`. Main thread.
     func resetMenus() {
+        invalidateQuitSharedApp()
         finishMenus(menus.reset())
         // Every completion is the state's, so none is left; one that were would wait for ever.
         let left = menuCompletions

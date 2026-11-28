@@ -111,6 +111,10 @@ enum MacMenuElements {
         case .note:
             return noteAction(row.title)
         case .item:
+            if row.action != nil {
+                let attributes: UIMenuElement.Attributes = client.canRequestQuitSharedApp(row) ? .destructive : .disabled
+                return UIAction(title: row.title, attributes: attributes) { [weak client] _ in client?.pressMenuItem(row) }
+            }
             let state: UIMenuElement.State
             switch row.mark {
             case .off: state = .off

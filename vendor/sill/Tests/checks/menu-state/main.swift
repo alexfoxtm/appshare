@@ -142,6 +142,27 @@ do {
     check(s.waitingKeys.isEmpty && s.oldestWait == nil, "nothing waits")
 }
 
+// Only an opted-in fetch in the same authorization epoch can supply a Quit action.
+do {
+    var s = S()
+    let title = "Shared Window"
+    let id = "1000"
+    let close = item("1000.1", "Close Shared Window")
+    let quit = MacMenuItem(id: "1000.2", title: "Quit Shared App…", action: "quitSharedApp")
+    _ = s.receive(MacMenu(version: 3, menus: [MacMenuItem(id: id, title: title, submenu: true)]), now: 0)
+    check(s.fetch(id, title: title, version: 3, key: 1, token: 1, now: 1)
+          == .send(FetchMenu(version: 3, id: id, title: title, token: 1)), "ordinary fetch omits the opt-in")
+    check(s.fetch(id, title: title, version: 3, key: 2, token: 2, now: 1, quitSharedAppEpoch: 7)
+          == .send(FetchMenu(version: 3, id: id, title: title, token: 2, quitSharedApp: true)), "authorized fetch opts in")
+    check(s.fetch(id, title: title, version: 3, key: 3, token: 3, now: 1, quitSharedAppEpoch: 8)
+          == .send(FetchMenu(version: 3, id: id, title: title, token: 3, quitSharedApp: true)), "new authorization cannot join the old fetch")
+    let ordinary = s.receive(answer(3, token: 1, menu: id, [close, quit]), now: 2)
+    check(ordinary.done.first.map { rows($0.content).map(\.title) } == ["Close Shared Window"], "unrequested Quit is ignored")
+    let optedIn = s.receive(answer(3, token: 2, menu: id, [close, quit]), now: 2)
+    check(optedIn.done.first.map { rows($0.content).map(\.action) } == [nil, .quitSharedApp(epoch: 7)],
+          "Quit carries the fetch's original epoch and Close stays an ordinary item")
+}
+
 // A new top level settles what was asked of another version (rule 2).
 do {
     var s = S()
