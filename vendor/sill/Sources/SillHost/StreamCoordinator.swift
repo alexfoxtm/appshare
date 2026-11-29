@@ -5561,9 +5561,14 @@ extension StreamCoordinator {
                     if share.refitAgain, self.scopedShare === share { self.refitScopedShare(share) }
                     continue
                 }
+                let reading = self.lockReading
+                if reading.locked {
+                    self.stopScopedShare(reason: "watch.locked", windowSwitch: false,
+                                         preserveOnScreenLock: reading == .screenLocked)
+                    return
+                }
                 let stopReason: String?
-                if self.lockReading != .unlocked { stopReason = "watch.locked" }
-                else if !self.scopedCaptureStillAllowed() { stopReason = "watch.captureAccess" }
+                if !self.scopedCaptureStillAllowed() { stopReason = "watch.captureAccess" }
                 else if !self.scopedRecipientIsCurrent(recipient) { stopReason = "watch.recipient" }
                 else { stopReason = nil }
                 if let stopReason {
@@ -5709,7 +5714,6 @@ extension StreamCoordinator {
         share.backgroundPaused = true
         share.captureEpoch = nil
         share.focusedKeyboard?.refresh()
-        server.setBackgroundPaused(true, for: share.connection)
         share.divider?.stop()
         share.actions?.releaseWheel(why: "stop")
         share.actions?.endStroke()
@@ -5734,10 +5738,16 @@ extension StreamCoordinator {
         guard share.backgroundPaused else { return }
         sessionLog.notice("bg.resume win=\(share.window.windowID)")
         share.backgroundPaused = false
-        server.setBackgroundPaused(false, for: share.connection)
         cancelBackgroundHold(restore: false)
-        guard lockReading == .unlocked, captureAllowed() else {
-            stopScopedShare(reason: lockReading == .unlocked ? "resume.captureAccess" : "resume.locked", windowSwitch: false)
+        let reading = lockReading
+        guard !reading.locked, captureAllowed() else {
+            stopScopedShare(reason: reading.locked ? "resume.locked" : "resume.captureAccess", windowSwitch: false,
+                            preserveOnScreenLock: reading == .screenLocked)
+            return
+        }
+        // Capture may have ended while paused, after publication was already withdrawn.
+        guard publication.grant == share.publication else {
+            stopClosedScopedShare(share, reason: "resume.captureEnded")
             return
         }
         guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
@@ -5951,6 +5961,11 @@ extension StreamCoordinator {
 
     private func scopedWindowDisappeared(_ share: ScopedWindowShare, trigger: String = "window.boundsUnavailable") async {
         guard scopedShare === share, !share.switchingSibling, !share.backgroundPaused else { return }
+        let reading = lockReading
+        if reading.locked {
+            stopScopedShare(reason: trigger, windowSwitch: false, preserveOnScreenLock: reading == .screenLocked)
+            return
+        }
         sessionLog.notice("share.windowUnavailable trigger=\(trigger, privacy: .public) win=\(share.window.windowID, privacy: .public)")
         if scopedSwitchMode(share) == .live, captureAllowed() {
             publication.revoke(share.publication.generation)
@@ -7220,7 +7235,10 @@ extension StreamCoordinator {
                 }
             } else if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
-                else { stopScopedShare(reason: "capture.restartFailed", windowSwitch: false) }
+                else {
+                    stopScopedShare(reason: "capture.restartFailed", windowSwitch: false,
+                                    preserveOnScreenLock: lockReading == .screenLocked)
+                }
             } else if scopedShare === share, share.backgroundPaused, share.captureEpoch == nil {
                 await capture.stop()
             } else if scopedShare == nil, !switching {

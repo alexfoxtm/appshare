@@ -1668,20 +1668,17 @@ final class StreamServer {
         if client.audioCodec != nil { updateAudioListeners() }
     }
 
-    /// The source is changing: forget the old parameter sets and make every client wait for
-    /// the next keyframe, so nobody decodes frames of the new window with the old format. Each
-    /// client's link keeps its judgement (`resetLinks` is the coordinator's to call).
-    func setBackgroundPaused(_ paused: Bool, for connection: NWConnection) {
-        let id = ObjectIdentifier(connection)
-        queue.async { [weak self] in
-            guard let client = self?.clients[id] else { return }
-            client.backgroundPaused = paused
-            if paused {
-                client.credit?.wasStalled = true
-                self?.failPendingFileTransfers(for: client, result: .backgroundPaused)
-            } else { client.lastHeardAt = Date().timeIntervalSince1970 }
-            if client.credit != nil { self?.requireFreshPicture(client) }
+    /// A scoped client's media pause belongs to this connection, even between window grants.
+    private func setBackgroundPaused(_ paused: Bool, for client: Client) {
+        guard client.backgroundPaused != paused else { return }
+        client.backgroundPaused = paused
+        if paused {
+            client.credit?.wasStalled = true
+            failPendingFileTransfers(for: client, result: .backgroundPaused)
+        } else {
+            client.lastHeardAt = Date().timeIntervalSince1970
         }
+        if client.credit != nil { requireFreshPicture(client) }
     }
 
     private var scopedCaptureEpoch: UUID?
@@ -2279,10 +2276,22 @@ final class StreamServer {
                             self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                           isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                         }
-                    } else if header.kind == .goodbye, client.route.fingerprint != nil, payload.count <= 1024 {
-                        // Explicit manual disconnect from a paired viewer ends any background hold immediately.
-                        if let bye = Wire.decode(Goodbye.self, from: payload), bye.reason == "disconnect" {
+                    } else if header.kind == .goodbye, client.route.fingerprint != nil, client.route.encrypted,
+                              !client.evicted, self.clients[id] === client, payload.count <= 1024,
+                              let bye = Wire.decode(Goodbye.self, from: payload) {
+                        // Keep lifecycle order on the connection's queue even through a lock. This
+                        // changes transport pause only. The coordinator still gates capture and input.
+                        switch bye.reason {
+                        case "disconnect":
+                            client.viewerDisconnected = true
                             self.explicitDisconnects.withLock { _ = $0.insert(id) }
+                            self.setBackgroundPaused(true, for: client)
+                        case "background" where !client.viewerDisconnected:
+                            self.setBackgroundPaused(true, for: client)
+                        case "foreground" where !client.viewerDisconnected:
+                            self.setBackgroundPaused(false, for: client)
+                        default:
+                            break
                         }
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
