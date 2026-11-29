@@ -195,6 +195,13 @@ let slopRoot = ScopedPopupClick.SearchNode(id: 0, ownerMatches: true, unprotecte
 check(ScopedPopupClick.findPressable(at: CGPoint(x: 8, y: 15), in: slopRoot)?.id == 1, "two points of slop still hit")
 check(ScopedPopupClick.findPressable(at: CGPoint(x: 7, y: 15), in: slopRoot) == nil, "past the slop misses")
 
+check(ScopedPopupClick.hasElectronRuntime(bundleID: "com.openai.codex") { $0 == "Codex Framework.framework" }
+      && ScopedPopupClick.hasElectronRuntime(bundleID: "test.editor") { $0 == "Electron Framework.framework" },
+      "both the Codex runtime and the standard Electron framework enable the Electron AX path")
+check(!ScopedPopupClick.hasElectronRuntime(bundleID: "test.other") { $0 == "Codex Framework.framework" }
+      && !ScopedPopupClick.hasElectronRuntime(bundleID: "com.openai.codex") { _ in false },
+      "renamed runtime detection requires both the Codex bundle ID and its framework")
+
 let actions = try! String(contentsOfFile: "Sources/SillHost/ScopedAXActions.swift", encoding: .utf8)
 check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the shared depth budget")
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")

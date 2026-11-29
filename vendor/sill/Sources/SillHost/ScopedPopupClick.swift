@@ -21,6 +21,12 @@ enum ScopedPopupClick {
     static let maxNodes = 300
     static let hitSlop: CGFloat = 2
 
+    static func hasElectronRuntime(bundleID: String?, hasFramework: (String) -> Bool) -> Bool {
+        if hasFramework("Electron Framework.framework") { return true }
+        // The macOS Codex app can be displayed as ChatGPT and ships Electron under this name.
+        return bundleID == "com.openai.codex" && hasFramework("Codex Framework.framework")
+    }
+
     static let pointerRoles: Set<String> = [
         "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuItemRadio",
         "AXMenuItemCheckbox", "AXRadioButton", "AXCheckBox", "AXSwitch", "AXTab",

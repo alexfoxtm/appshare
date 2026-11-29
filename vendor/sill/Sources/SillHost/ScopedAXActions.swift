@@ -77,19 +77,15 @@ final class ScopedAXActions {
 
     static func enableManualAccessibility(for process: NSRunningApplication, allowsAction: () -> Bool) {
         guard allowsAction() else { return }
-        let bundle = process.bundleURL
-        let hasElectron = bundle.map {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent(
-                "Contents/Frameworks/Electron Framework.framework"
-            ).path)
-        } == true
-        let hasChromium = bundle.map {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent(
-                "Contents/Frameworks/Chromium Embedded Framework.framework"
-            ).path) || FileManager.default.fileExists(atPath: $0.appendingPathComponent(
-                "Contents/Frameworks/Google Chrome Framework.framework"
-            ).path)
-        } == true
+        let frameworks = process.bundleURL?.appendingPathComponent("Contents/Frameworks", isDirectory: true)
+        func hasFramework(_ name: String) -> Bool {
+            guard let frameworks else { return false }
+            return FileManager.default.fileExists(atPath: frameworks.appendingPathComponent(name).path)
+        }
+        let hasElectron = ScopedPopupClick.hasElectronRuntime(bundleID: process.bundleIdentifier,
+                                                              hasFramework: hasFramework)
+        let hasChromium = hasFramework("Chromium Embedded Framework.framework")
+            || hasFramework("Google Chrome Framework.framework")
         let isWebHost = hasElectron || hasChromium ||
             process.bundleIdentifier.map { enhancedUIBundles.contains($0) } == true
         guard isWebHost else { return }
