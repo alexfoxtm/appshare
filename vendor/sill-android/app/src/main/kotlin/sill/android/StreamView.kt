@@ -2286,7 +2286,9 @@ class StreamView(
         displayedSlot = slot
         laidOutTerminalPicture = canOpenTerminalKeyboard()
         if (laidOutTerminalPicture) post { onViewportChanged() }
-        displayedPicture = projectPicture(slot)
+        val picture = projectPicture(slot)
+        if (!wholeHost && picture != displayedPicture) touch.pictureChangedUnderTap()
+        displayedPicture = picture
         displayedPanShare = panShare()
         touch.updatePanActions()
         val rect = displayedPicture.frame
@@ -3325,6 +3327,10 @@ class StreamView(
             stopInFlight(notify)
             gestureAccepted = false
             precisePointer = false
+        }
+
+        fun pictureChangedUnderTap() {
+            if (!gestureRelative && (mode == Mode.PENDING || mode == Mode.HELD)) cancelGesture()
         }
 
         fun scrollGrantChanged(previous: WindowList?, latest: WindowList) {
