@@ -1053,7 +1053,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(macTerminal = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false) else received
+        val list = if (!paired) received.copy(macTerminal = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
         val previous = windowList
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch

@@ -100,6 +100,11 @@ data class WindowList(
     val scopedFieldFocus: Int? = null,
     val macTerminal: Int? = null,
     val galaxyUpdate: Int? = null,
+    /**
+     * Host ack for this share's cadence. Present only for the live approved grant while the
+     * Mac is pacing that window. Absent on an older host. The menu's check is this `full` value.
+     */
+    val scopedFrameRate: ScopedFrameRate? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -126,6 +131,9 @@ data class WindowList(
             val picker = WindowPicker.parse(m.obj("windowPicker"))
             val fieldTapGeneration = ScopedFieldTap.GENERATION.takeIf { m["scopedFieldTap"] == it.toLong() }
             val fieldTapScope = m.str("fieldTapScope")?.takeIf { fieldTapGeneration != null && ScopedField.validToken(it) }
+            val approvedGrant = m.str(WindowPicker.SCOPED_SWITCH_KEY)?.takeIf {
+                scopedWindow == true && locked != true && active is Source.Window && ScopedField.validToken(it)
+            }
             return WindowList(
                 macName = m.str("macName") ?: "Mac",
                 macTerminal = MacTerminal.GENERATION.takeIf { m["macTerminal"] == it.toLong() },
@@ -141,9 +149,10 @@ data class WindowList(
                 scopedWindow = scopedWindow,
                 scopedWindowSwitchFailed = scopedWindow == true && locked != true && m.bool("scopedWindowSwitchFailed") == true,
                 scopedFieldFocus = ScopedFieldFocus.GENERATION.takeIf { m["scopedFieldFocus"] == it.toLong() },
-                scopedWindowSwitch = m.str(WindowPicker.SCOPED_SWITCH_KEY)?.takeIf {
-                    scopedWindow == true && locked != true && active is Source.Window && ScopedField.validToken(it)
-                },
+                scopedWindowSwitch = approvedGrant,
+                scopedFrameRate = ScopedFrameRate.advertised(
+                    scopedWindow, locked, m.bool("offConsole"), active, approvedGrant, m.obj("scopedFrameRate"),
+                ),
                 terminalInput = terminalInput,
                 terminalKeyExtras = TerminalShortcut.GENERATION.takeIf {
                     scopedWindow == true && locked != true && active is Source.Window && terminalInput == 1 &&
@@ -360,6 +369,7 @@ object Payloads {
      * The stream panel's size in points (dp here). `scale` nil leaves the Mac's windows alone.
      * `fitSharedWindow` true is sent only after this session's list said `scopedViewport` 1.
      * False and null omit the key, which leaves a one-window host's frame alone.
+     * Cadence is not a field of this cached viewport. [ScopedFrameRate.command] sends it once.
      */
     fun viewport(
         width: Double,

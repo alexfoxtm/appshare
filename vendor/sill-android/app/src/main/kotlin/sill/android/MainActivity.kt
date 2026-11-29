@@ -85,6 +85,7 @@ import sill.protocol.RecognitionTag
 import sill.protocol.RecentSharedApp
 import sill.protocol.SafeText
 import sill.protocol.ScopedFit
+import sill.protocol.ScopedFrameRate
 import sill.protocol.ScopedMicrophoneSetup
 import sill.protocol.ScreenSignInLink
 import sill.protocol.Session
@@ -2340,6 +2341,56 @@ class MainActivity : Activity() {
         bound.viewport(payload)
     }
 
+    /**
+     * The host ack the session menu may show. The check is this value, never a local toggle.
+     * Omitted unless this exact session is in front, paired, unlocked, and on the approved window.
+     */
+    private fun currentFrameRateOffer(): ScopedFrameRate? {
+        val bound = session ?: return null
+        val view = streamView ?: return null
+        if (!sessionLive || bound.isEnded || stopped) return null
+        val callbackMac = current?.mac?.macID
+        if (!sessionMac.isNullOrEmpty() && callbackMac != sessionMac) return null
+        val list = if (listedSession === bound) windowList else null
+        return ScopedFrameRate.offer(
+            list,
+            paired = bound.target.pin != null && !bound.target.plain,
+            foreground = inForeground,
+            listedHere = listedSession === bound,
+            switching = !view.frameRateChangeAllowed(),
+            geometryReady = view.fitPicture() != null,
+        )
+    }
+
+    /**
+     * One kind 9 cadence command. Geometry is whatever the next cached viewport would send.
+     * The command is not written into [lastViewportWire], so a later fit and a reconnect
+     * stay geometry-only. The host ignores fit and fps on this message.
+     */
+    private fun sendFullFrameRate(rendered: ScopedFrameRate, full: Boolean) {
+        val bound = session ?: return
+        val view = streamView ?: return
+        if (!sessionLive || bound.isEnded) return
+        val callbackMac = current?.mac?.macID
+        if (!sessionMac.isNullOrEmpty() && callbackMac != sessionMac) return
+        if (listedSession !== bound) return
+        val picture = view.fitPicture() ?: return
+        val list = windowList
+        val paired = bound.target.pin != null && !bound.target.plain
+        val currentOffer = ScopedFrameRate.offer(
+            list,
+            paired = paired,
+            foreground = inForeground && !stopped,
+            listedHere = true,
+            switching = !view.frameRateChangeAllowed(),
+            geometryReady = true,
+        )
+        val fit = ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
+        val geometry = viewport(picture, fit)
+        val payload = ScopedFrameRate.command(geometry, rendered, currentOffer, full) ?: return
+        bound.viewport(payload)
+    }
+
     /** A session's events; its end counts only while it is still the current session. */
     private fun listenerFor(connectingTicket: Long, self: () -> Session) = object : SessionListener {
         private val signInSlots = Semaphore(4)
@@ -2786,6 +2837,8 @@ class MainActivity : Activity() {
         }
         windowList?.let { applyTrackpadFor(it) }
         sv.onViewportChanged = { publishViewport() }
+        sv.frameRateOffer = { currentFrameRateOffer() }
+        sv.onFullFrameRate = { rendered, full -> sendFullFrameRate(rendered, full) }
         sv.onScopedFieldTap = { stamp, list, x, y, id ->
             val bound = fieldSession
             bound != null && stamp == fieldStamp && session === bound && bound.sendScopedFieldTap(list, x, y, id)

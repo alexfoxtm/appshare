@@ -69,6 +69,7 @@ import sill.protocol.ScopedField
 import sill.protocol.ScopedFieldFocus
 import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
+import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
 import sill.protocol.ScopedPointer
 import sill.protocol.Shortcuts
@@ -944,7 +945,8 @@ class StreamView(
         } else if (previous.clipboard != list.clipboard || previous.terminalInput != list.terminalInput ||
             previous.galaxyUpdate != list.galaxyUpdate ||
             previous.microphone != list.microphone ||
-            previous.scopedField != list.scopedField) {
+            previous.scopedField != list.scopedField ||
+            previous.scopedFrameRate != list.scopedFrameRate) {
             controlsMenu?.dismiss()
             settingsDialog?.dismiss()
         }
@@ -1877,6 +1879,13 @@ class StreamView(
     var onUpdateFromMac: () -> Unit = {}
     var onCloseWindow: (WindowList, Long) -> Unit = { _, _ -> }
     var onQuitApp: (WindowList, Long) -> Unit = { _, _ -> }
+    /** The host ack for this share, already gated on the live session. Null hides the row. */
+    var frameRateOffer: () -> ScopedFrameRate? = { null }
+    /** [full] is the toggled value. The check stays on the host ack until the next list. */
+    var onFullFrameRate: (ScopedFrameRate, Boolean) -> Unit = { _, _ -> }
+
+    /** A window change is in flight, so a cadence toggle would name a grant that is leaving. */
+    fun frameRateChangeAllowed(): Boolean = !switching && !opening && pendingScopedSwitch == null
 
     private fun showAppControls() {
         val popup = PopupMenu(context, sessionButton, Gravity.END)
@@ -1886,6 +1895,7 @@ class StreamView(
         val renderedStamp = fieldStamp
         val windows = WindowPicker.scopedWindows(list)
         val canSwitch = !switching && pendingScopedSwitch == null && list != null && windows.size > 1
+        val frameOffer = if (frameRateChangeAllowed()) frameRateOffer() else null
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")
@@ -1897,6 +1907,7 @@ class StreamView(
                 add("windowActions")
             }
             if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
+            if (frameOffer != null) add("fullFrameRate")
         }
         for ((order, slot) in Surfaces.visible(Surfaces.SESSION_MORE, caps).withIndex()) {
             fun item(icon: ViewerGlyph, action: () -> Unit) {
@@ -1924,6 +1935,16 @@ class StreamView(
                 "zoomIn" -> item(ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
                 "zoomOut" -> item(ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
                 "showTrackpad", "hideTrackpad" -> item(ViewerGlyph.TRACKPAD, ::toggleTrackpad)
+                "fullFrameRate" -> if (frameOffer != null) {
+                    popup.menu.add(slot.group, android.view.Menu.NONE, order, slot.label).apply {
+                        isCheckable = true
+                        isChecked = frameOffer.full
+                        setOnMenuItemClickListener {
+                            onFullFrameRate(frameOffer, !frameOffer.full)
+                            true
+                        }
+                    }
+                }
                 "settings" -> item(ViewerGlyph.SETTINGS, ::showSettings)
                 "update" -> item(ViewerGlyph.DOWNLOAD, onUpdateFromMac)
                 "closeWindow" -> item(ViewerGlyph.CLOSE) {
