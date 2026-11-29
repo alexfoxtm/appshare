@@ -22,9 +22,12 @@ enum ScopedPopupClick {
     static let hitSlop: CGFloat = 2
 
     static func hasElectronRuntime(bundleID: String?, hasFramework: (String) -> Bool) -> Bool {
-        if hasFramework("Electron Framework.framework") { return true }
+        hasFramework("Electron Framework.framework") || hasCodexRuntime(bundleID: bundleID, hasFramework: hasFramework)
+    }
+
+    static func hasCodexRuntime(bundleID: String?, hasFramework: (String) -> Bool) -> Bool {
         // The macOS Codex app can be displayed as ChatGPT and ships Electron under this name.
-        return bundleID == "com.openai.codex" && hasFramework("Codex Framework.framework")
+        bundleID == "com.openai.codex" && hasFramework("Codex Framework.framework")
     }
 
     static let pointerRoles: Set<String> = [
@@ -78,10 +81,12 @@ enum ScopedPopupClick {
     }
 
     /// Refusals that can occur transiently while a backgrounded app is activating and raising.
-    static func isTransientActivationRefusal(_ refusal: Refusal) -> Bool {
+    static func isTransientActivationRefusal(_ refusal: Refusal, focusOnly: Bool = false) -> Bool {
         switch refusal {
-        case .notFrontmost, .unfocused, .occluded, .foreign:
+        case .notFrontmost, .unfocused:
             return true
+        case .occluded, .foreign:
+            return !focusOnly
         default:
             return false
         }
@@ -131,6 +136,12 @@ enum ScopedPopupClick {
         if pointerRoles.contains(control.role) { return true }
         if let subrole = control.subrole, pointerRoles.contains(subrole) { return true }
         return control.hasPopup
+    }
+
+    /// Codex exposes some clickable web controls as generic groups. They take one pointer
+    /// click if the group was on the actual hit path, not a click after an AXPress.
+    static func prefersCodexGroupClick(_ control: Control, codexRuntime: Bool, onHitPath: Bool) -> Bool {
+        codexRuntime && onHitPath && control.inWebTree && control.role == "AXGroup" && !prefersPointer(control)
     }
 
     /// A popup trigger whose press left it collapsed. Absent `AXExpanded` is not proof.

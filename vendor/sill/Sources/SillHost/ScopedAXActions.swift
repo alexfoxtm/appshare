@@ -6,8 +6,8 @@ import StreamProtocol
 
 /// Only actions exposed by an AX element proved to descend from the selected window are used.
 /// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
-/// enter this adapter. A web popup that ignores `AXPress` is the exception: one foreground-verified
-/// left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
+/// enter this adapter. Web popups and exact hits on Codex web groups can use one
+/// foreground-verified left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
 /// session tap only after the shared window is frontmost, focused, and uncovered.
 ///
 /// A horizontal scroll with no bar and no page action is the other exception, and only when the
@@ -20,6 +20,7 @@ final class ScopedAXActions {
     private let pid: pid_t
     private let windowID: CGWindowID
     private let launched: WindowOwnerLaunch
+    private let codexGroupClicks: Bool
     /// The window's frame the viewer's points map into: rebound when AppShare refits the window
     /// (StreamCoordinator.refitScopedShare) to the bounds read back from the window server.
     var frame: CGRect
@@ -40,11 +41,13 @@ final class ScopedAXActions {
     private var wheel = ScopedWheelSession()
     private var wheelTask: Task<Void, Never>?
 
-    init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
+    init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect,
+         codexGroupClicks: Bool) {
         self.window = window
         self.pid = pid
         self.windowID = windowID
         self.launched = launched
+        self.codexGroupClicks = codexGroupClicks
         self.frame = frame
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -75,17 +78,24 @@ final class ScopedAXActions {
         "com.apple.mail",
     ]
 
+    private static func hasFramework(_ name: String, in process: NSRunningApplication) -> Bool {
+        guard let bundle = process.bundleURL else { return false }
+        let path = bundle.appendingPathComponent("Contents/Frameworks", isDirectory: true)
+            .appendingPathComponent(name).path
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    static func usesCodexGroupClicks(for process: NSRunningApplication) -> Bool {
+        ScopedPopupClick.hasCodexRuntime(bundleID: process.bundleIdentifier) { hasFramework($0, in: process) }
+    }
+
     static func enableManualAccessibility(for process: NSRunningApplication, allowsAction: () -> Bool) {
         guard allowsAction() else { return }
-        let frameworks = process.bundleURL?.appendingPathComponent("Contents/Frameworks", isDirectory: true)
-        func hasFramework(_ name: String) -> Bool {
-            guard let frameworks else { return false }
-            return FileManager.default.fileExists(atPath: frameworks.appendingPathComponent(name).path)
+        let hasElectron = ScopedPopupClick.hasElectronRuntime(bundleID: process.bundleIdentifier) {
+            hasFramework($0, in: process)
         }
-        let hasElectron = ScopedPopupClick.hasElectronRuntime(bundleID: process.bundleIdentifier,
-                                                              hasFramework: hasFramework)
-        let hasChromium = hasFramework("Chromium Embedded Framework.framework")
-            || hasFramework("Google Chrome Framework.framework")
+        let hasChromium = hasFramework("Chromium Embedded Framework.framework", in: process)
+            || hasFramework("Google Chrome Framework.framework", in: process)
         let isWebHost = hasElectron || hasChromium ||
             process.bundleIdentifier.map { enhancedUIBundles.contains($0) } == true
         guard isWebHost else { return }
@@ -161,7 +171,8 @@ final class ScopedAXActions {
             openPopup = verdict.keepArmed ? (trigger: current.trigger, state: current.state) : nil
             return verdict.active
         }
-        func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control, activatedNow: Bool) {
+        func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control, activatedNow: Bool,
+                                  requiresExactHit: Bool = false) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -182,17 +193,18 @@ final class ScopedAXActions {
                         try? await Task.sleep(for: .milliseconds(45))
                         guard !Task.isCancelled, allowsAction() else { return }
                     }
-                    let refusal = self.pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+                    let refusal = self.pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
+                                                    requiresExactHit: requiresExactHit, allowsAction: allowsAction)
                     if refusal == nil {
                         notePopupClickOutcome(target: target, control: control)
                         return
                     }
-                    if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal) {
+                    if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: requiresExactHit) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
                     }
                 }
-                guard !Task.isCancelled, allowsAction() else { return }
+                guard !requiresExactHit, !Task.isCancelled, allowsAction() else { return }
                 let retryAccess = ScopedAXAccess()
                 guard retryAccess.prepare(target) else { return }
                 _ = AXUIElementPerformAction(target, action as CFString)
@@ -206,26 +218,32 @@ final class ScopedAXActions {
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
                 _ = evaluateOpenPopup(using: access)
             }
-            if press, ScopedPopupClick.prefersPointer(control) {
+            let exactCodexGroup = press && ScopedPopupClick.prefersCodexGroupClick(control,
+                codexRuntime: codexGroupClicks, onHitPath: path.contains { CFEqual($0, target) })
+            if press, exactCodexGroup || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
                     onAccepted()
-                    schedulePointerRetry(for: target, control: control, activatedNow: true)
+                    schedulePointerRetry(for: target, control: control, activatedNow: true,
+                                             requiresExactHit: exactCodexGroup)
                     return
                 }
-                let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+                let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
+                                           requiresExactHit: exactCodexGroup, allowsAction: allowsAction)
                 if refusal == nil {
                     onAccepted()
                     notePopupClickOutcome(target: target, control: control)
                     return
                 }
-                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal) {
+                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactCodexGroup) {
                     if let process = NSRunningApplication(processIdentifier: pid) {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
                     onAccepted()
-                    schedulePointerRetry(for: target, control: control, activatedNow: true)
+                    schedulePointerRetry(for: target, control: control, activatedNow: true,
+                                             requiresExactHit: exactCodexGroup)
                     return
                 }
+                if exactCodexGroup { return }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -311,8 +329,9 @@ final class ScopedAXActions {
     /// is the unprotected element under `point`. An in-window menu portal stays inside this
     /// window, so the same check accepts its items. A separate popup window does not.
     /// Returns `nil` when posted, or the gate refusal reason.
-    private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
-        guard allowsAction() else { return .denied }
+    private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false,
+                              requiresExactHit: Bool = false, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+        guard allowsAction(), !requiresExactHit || !ScopedWheelHit.buttonsDown() else { return .denied }
         let access = ScopedAXAccess()
         var gate = ScopedPopupClick.Gate(
             allowsAction: true,
@@ -341,7 +360,7 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=screen reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        let hit = verifiedHit(at: point, target: target, access: access)
+        let hit = verifiedHit(at: point, target: target, access: access, requiresExactHit: requiresExactHit)
         gate.ownerMatches = hit.ownerMatches
         gate.unprotected = hit.unprotected
         gate.targetInWindow = hit.inWindow
@@ -350,7 +369,7 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=hit reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        guard allowsAction() else { return .denied }
+        guard allowsAction(), !requiresExactHit || !ScopedWheelHit.buttonsDown() else { return .denied }
         // The gates passed. The click is about to move the pointer. Leave a parked wheel where it is.
         dropWheel(why: "click")
         let role = access.readString(target, kAXRoleAttribute) ?? "?"
@@ -362,7 +381,8 @@ final class ScopedAXActions {
 
     /// The system-wide element at `point` belongs to this process and is unprotected, and the
     /// app's own element there descends from the shared window through `target`.
-    private func verifiedHit(at point: CGPoint, target: AXUIElement, access: ScopedAXAccess) -> ScopedPopupClick.Hit {
+    private func verifiedHit(at point: CGPoint, target: AXUIElement, access: ScopedAXAccess,
+                             requiresExactHit: Bool) -> ScopedPopupClick.Hit {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -381,7 +401,7 @@ final class ScopedAXActions {
             return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
         }
         let covers = path.contains { CFEqual($0, target) } ||
-            (access.frame(of: target).map {
+            (!requiresExactHit && access.frame(of: target).map {
                 $0.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point)
             } == true && access.path(from: target, through: window, pid: pid) != nil)
         return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
