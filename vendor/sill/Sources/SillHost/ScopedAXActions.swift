@@ -6,7 +6,7 @@ import StreamProtocol
 
 /// Only actions exposed by an AX element proved to descend from the selected window are used.
 /// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
-/// enter this adapter. Web popups and exact hits on Codex web groups can use one
+/// enter this adapter. Web popups and exact hits on generic web controls can use one
 /// foreground-verified left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
 /// session tap only after the shared window is frontmost, focused, and uncovered.
 ///
@@ -20,7 +20,6 @@ final class ScopedAXActions {
     private let pid: pid_t
     private let windowID: CGWindowID
     private let launched: WindowOwnerLaunch
-    private let codexGroupClicks: Bool
     /// The window's frame the viewer's points map into: rebound when AppShare refits the window
     /// (StreamCoordinator.refitScopedShare) to the bounds read back from the window server.
     var frame: CGRect
@@ -30,8 +29,8 @@ final class ScopedAXActions {
     private var pendingPopupRetry: Task<Void, Never>?
     private var openPopup: (trigger: AXUIElement, state: ScopedPopupClick.OpenPopup)?
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
-    /// A synthetic host (`--synthetic`) posts no wheel and does not move the pointer. A real host does, after the gate.
-    var postWheelEvents = true
+    /// The synthetic host does not post physical pointer events for exact web-group taps or wheel fallback.
+    var postPointerEvents = true
     weak var pointerWatch: PointerWatch?
     private let wheelSource: CGEventSource? = {
         let source = CGEventSource(stateID: .hidSystemState)
@@ -41,13 +40,11 @@ final class ScopedAXActions {
     private var wheel = ScopedWheelSession()
     private var wheelTask: Task<Void, Never>?
 
-    init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect,
-         codexGroupClicks: Bool) {
+    init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
         self.window = window
         self.pid = pid
         self.windowID = windowID
         self.launched = launched
-        self.codexGroupClicks = codexGroupClicks
         self.frame = frame
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -83,10 +80,6 @@ final class ScopedAXActions {
         let path = bundle.appendingPathComponent("Contents/Frameworks", isDirectory: true)
             .appendingPathComponent(name).path
         return FileManager.default.fileExists(atPath: path)
-    }
-
-    static func usesCodexGroupClicks(for process: NSRunningApplication) -> Bool {
-        ScopedPopupClick.hasCodexRuntime(bundleID: process.bundleIdentifier) { hasFramework($0, in: process) }
     }
 
     static func enableManualAccessibility(for process: NSRunningApplication, allowsAction: () -> Bool) {
@@ -224,10 +217,10 @@ final class ScopedAXActions {
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
                 _ = evaluateOpenPopup(using: access)
             }
-            let exactCodexGroup = press && ScopedPopupClick.prefersCodexGroupClick(control,
-                codexRuntime: codexGroupClicks, onHitPath: path.contains { CFEqual($0, target) })
-            let exactLeaf = exactCodexGroup ? hit : nil
-            if press, exactCodexGroup || ScopedPopupClick.prefersPointer(control) {
+            let exactWebGroup = press && postPointerEvents && ScopedPopupClick.prefersExactWebGroupClick(
+                control, onHitPath: path.contains { CFEqual($0, target) })
+            let exactLeaf = exactWebGroup ? hit : nil
+            if press, exactWebGroup || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
                     onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true,
@@ -241,7 +234,7 @@ final class ScopedAXActions {
                     finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                     return
                 }
-                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactCodexGroup) {
+                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactWebGroup) {
                     if let process = NSRunningApplication(processIdentifier: pid) {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
@@ -250,7 +243,7 @@ final class ScopedAXActions {
                                              exactLeaf: exactLeaf)
                     return
                 }
-                if exactCodexGroup { return }
+                if exactWebGroup { return }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -735,11 +728,11 @@ final class ScopedAXActions {
                  access: access, allowsAction: allowsAction)
         }
         stroke = current
-        if postWheelEvents, let reason = ScopedWheelScroll.searchSkip(dx: dx, dy: dy, search: wheelSearch.result,
+        if postPointerEvents, let reason = ScopedWheelScroll.searchSkip(dx: dx, dy: dy, search: wheelSearch.result,
                                                                        native: wheel.blocksWheel) {
             wheel.noteSkip(reason, now: now) { print($0) }
         }
-        guard postWheelEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
+        guard postPointerEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
                                                               native: wheel.blocksWheel), allowsAction() else { return }
         let anchor = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
         wheelAllows = allowsAction

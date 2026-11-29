@@ -138,10 +138,10 @@ enum ScopedPopupClick {
         return control.hasPopup
     }
 
-    /// Codex exposes some clickable web controls as generic groups. They take one pointer
-    /// click if the group was on the actual hit path, not a click after an AXPress.
-    static func prefersCodexGroupClick(_ control: Control, codexRuntime: Bool, onHitPath: Bool) -> Bool {
-        codexRuntime && onHitPath && control.inWebTree && control.role == "AXGroup" && !prefersPointer(control)
+    /// Web controls exposed as generic groups can acknowledge AXPress without handling it.
+    /// Deliver one pointer click only when the group is on the actual hit path.
+    static func prefersExactWebGroupClick(_ control: Control, onHitPath: Bool) -> Bool {
+        onHitPath && control.inWebTree && control.role == "AXGroup" && !prefersPointer(control)
     }
 
     /// A popup trigger whose press left it collapsed. Absent `AXExpanded` is not proof.

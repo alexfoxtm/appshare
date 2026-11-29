@@ -5397,10 +5397,9 @@ extension StreamCoordinator {
         if pointer {
             let pid = share.process.processIdentifier
             if let match {
-                let codexGroupClicks = !synthetic && ScopedAXActions.usesCodexGroupClicks(for: share.process)
                 let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
-                                              launched: share.launched, frame: share.frame, codexGroupClicks: codexGroupClicks)
-                actions.postWheelEvents = !synthetic
+                                              launched: share.launched, frame: share.frame)
+                actions.postPointerEvents = !synthetic
                 actions.pointerWatch = self.pointer
                 share.actions?.releaseWheel(why: "replaced")
                 share.actions = actions
