@@ -234,59 +234,73 @@ func runRig() -> Never {
     let focused = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success
         && focusedWindow.map { CFEqual($0, window) } == true
     let inside = ScopedPopupClick.strictlyInside(point, windowFrame)
-    let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]] ?? []
-    var unreadable = false
-    var covers: [ScopedPopupClick.Cover] = []
-    for info in above {
-        guard let rect = bounds(info) else { unreadable = true; break }
-        let alpha = (info[kCGWindowAlpha as String] as? Double) ?? (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-        let owner = info[kCGWindowOwnerName as String] as? String
-        covers.append(.init(rect: rect, alpha: alpha, owner: owner))
+    func isUncovered(_ point: CGPoint) -> Bool {
+        guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID)
+            as? [[String: Any]] else { return false }
+        let covers: [ScopedPopupClick.Cover] = above.compactMap { info in
+            guard let rect = bounds(info) else { return nil }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            return .init(rect: rect, alpha: alpha, owner: info[kCGWindowOwnerName as String] as? String)
+        }
+        return !ScopedPopupClick.occluded(point, by: covers, unreadable: covers.count != above.count,
+                                           visibleFrames: visibleFrames())
     }
-    let frames = visibleFrames()
-    let uncovered = !unreadable && !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: frames)
-        && ScopedPopupClick.strictlyInside(point, windowFrame)
-    let frontmost = NSWorkspace.shared.frontmostApplication
-    check(front, "the fixture app is frontmost (frontmost=\(frontmost?.localizedName ?? "?") pid=\(frontmost?.processIdentifier ?? -1))")
+    let uncovered = isUncovered(point)
+    check(front, "the fixture app is frontmost")
     check(focused, "the fixture window is focused")
     check(inside, "the trigger point is inside the window frame")
     check(uncovered, "the trigger is uncovered")
-    if !uncovered {
-        print("visible frames \(frames)")
-        for info in above {
-            let owner = info[kCGWindowOwnerName as String] as? String ?? "?"
-            let rect = bounds(info).map { "\($0)" } ?? "?"
-            print("cover owner=\(owner) alpha=\(info[kCGWindowAlpha as String] ?? "?") bounds=\(rect)")
-        }
-    }
     guard front, focused, inside, uncovered else { exit(1) }
+    func isOwnedAndUnprotected(_ node: AXUIElement) -> Bool {
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
+              AXUIElementSetMessagingTimeout(node, 0.025) == .success else { return false }
+        let role = text(node, kAXRoleAttribute)
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(node, "AXProtectedContent" as CFString, &value)
+        guard result == .attributeUnsupported || result == .noValue ||
+            (result == .success && value.map { CFGetTypeID($0) == CFBooleanGetTypeID() } == true) else { return false }
+        return !role.isEmpty && !ScopedPopupClick.roleIsProtected(role, subrole: text(node, kAXSubroleAttribute),
+                                                                 protectedContent: value as? Bool)
+    }
+    func pathToFixture(from leaf: AXUIElement) -> [AXUIElement]? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+        return ScopedAXPath.resolve(from: leaf, through: window,
+                                    withinBudget: { ProcessInfo.processInfo.systemUptime < deadline },
+                                    allowed: isOwnedAndUnprotected, parent: { node in
+            attr(node, kAXParentAttribute).flatMap {
+                CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
+            }
+        })
+    }
     func readyToClick(_ point: CGPoint, target: AXUIElement) -> Bool {
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), !IsSecureEventInputEnabled(),
               NSEvent.pressedMouseButtons == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               frame(window) == windowFrame, ScopedPopupClick.strictlyInside(point, windowFrame),
               let currentFocus = attr(app, kAXFocusedWindowAttribute), CFEqual(currentFocus, window) else { return false }
-        var hit: AXUIElement?
+        var top: AXUIElement?
         let system = AXUIElementCreateSystemWide()
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else {
-            return false
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &top) == .success,
+              let top, isOwnedAndUnprotected(top),
+              AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, let path = pathToFixture(from: hit) else { return false }
+        if path.contains(where: { CFEqual($0, target) }) { return isUncovered(point) }
+        // Chrome can return the web area even when the open menu item is under the pointer.
+        let targetFrame = frame(target)
+        return !targetFrame.isEmpty &&
+            targetFrame.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point) &&
+            pathToFixture(from: target) != nil && isUncovered(point)
+    }
+    func click(_ point: CGPoint, target: AXUIElement) -> Bool {
+        guard readyToClick(point, target: target) else { return false }
+        return ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: windowFrame) {
+            readyToClick(point, target: target)
         }
-        var targetSeen = false
-        for _ in 0..<80 {
-            guard let node = hit else { return false }
-            var owner: pid_t = 0
-            guard AXUIElementGetPid(node, &owner) == .success, owner == pid else { return false }
-            if CFEqual(node, target) { targetSeen = true }
-            if CFEqual(node, window) { return targetSeen }
-            hit = attr(node, kAXParentAttribute).flatMap {
-                CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
-            }
-        }
-        return false
     }
     let windowsBefore = onScreen(pid).count
-    let openedByPointer = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: windowFrame) {
-        readyToClick(point, target: trigger.element)
-    }
+    let openedByPointer = click(point, target: trigger.element)
     check(openedByPointer, "pointer down/up was posted")
     pump(0.6)
     let opened = state()
@@ -310,10 +324,9 @@ func runRig() -> Never {
 
     let itemPoint = CGPoint(x: frame(sonnet.element).midX, y: frame(sonnet.element).midY)
     check(ScopedPopupClick.strictlyInside(itemPoint, windowFrame), "Sonnet is strictly inside the window")
+    check(!readyToClick(itemPoint, target: trigger.element), "a different target outside the hit is refused")
     print("item point \(itemPoint)")
-    let itemClicked = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: itemPoint, within: windowFrame) {
-        readyToClick(itemPoint, target: sonnet.element)
-    }
+    let itemClicked = click(itemPoint, target: sonnet.element)
     check(itemClicked, "the menu item click was posted")
     pump(0.6)
     let chosen = state()
