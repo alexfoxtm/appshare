@@ -6237,6 +6237,7 @@ extension StreamCoordinator {
             // The current share's identity stays valid during a refit. Editing and the tap echo
             // still require a live AX window and matching bounds.
             if authorizedRecipient, fieldTap {
+                list.scopedFieldTap = ScopedFieldTap.generation
                 list.fieldTapScope = share.publication.generation.uuidString.lowercased()
             }
             if authorized, fieldTap {
@@ -6260,7 +6261,6 @@ extension StreamCoordinator {
         list.windowPicker = pickerState(for: id)
         if !shuttingDown, sessionPaired(id) {
             list.scopedViewport = 1
-            if let connection = connections[id], scopedFieldTapHellos[id] === connection { list.scopedFieldTap = ScopedFieldTap.generation }
             if let connection = connections[id], scopedScrollHellos[id] === connection { list.scopedScroll = ScopedScroll.generation }
             if let share, share.publication.recipient == id, scopedDividerRecipient(share), allowsScopedAX(share) {
                 list.scopedDivider = share.divider?.descriptor()

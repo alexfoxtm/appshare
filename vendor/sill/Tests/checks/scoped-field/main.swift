@@ -91,6 +91,14 @@ enum ScopedFieldCheck {
         }
         let fieldTap = UUID().uuidString.lowercased()
         let fieldTapScope = UUID().uuidString.lowercased()
+        let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+        precondition(coordinator.contains("""
+                    if authorizedRecipient, fieldTap {
+                        list.scopedFieldTap = ScopedFieldTap.generation
+                        list.fieldTapScope = share.publication.generation.uuidString.lowercased()
+                    }
+        """) && coordinator.components(separatedBy: "list.scopedFieldTap =").count == 2,
+                     "The host must advertise tagged taps only with the authorized share's scope")
         let tapJSON = Data("{\"pointer\":{\"_0\":\"leftUp\",\"x\":0.4,\"y\":0.5,\"fieldTap\":\"\(fieldTap)\",\"fieldTapScope\":\"\(fieldTapScope)\"}}".utf8)
         precondition(Wire.decode(InputEvent.self, from: tapJSON) == .pointer(.leftUp, x: 0.4, y: 0.5))
         precondition(ScopedFieldTap.decision(in: tapJSON, expectedScope: fieldTapScope) == .accepted(fieldTap))
