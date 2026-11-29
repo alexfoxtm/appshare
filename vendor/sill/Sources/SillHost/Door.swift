@@ -390,15 +390,17 @@ final class Door {
                 guard let paired = snapshot.paired[fp] else { c.cancel(); return }
                 if let tailscaleIngress = self.tailscaleIngress {
                     server.serve(c, route: .tailscale(ingress: tailscaleIngress, fingerprint: fp, name: paired), hello: hello,
+                                 pairedAt: t.pairedAt[fp],
                                  admitted: { print("AppShare Tailscale device connected: \(paired)") })
                     return
                 }
                 let label = OriginPolicy.label(origin, interface: p.interface, serviceName: p.interface.flatMap { snapshot.serviceNames[$0] }) ?? "by address"
                 server.serve(c, route: .remote(origin: origin, label: label, fingerprint: fp, name: paired), hello: hello,
+                             pairedAt: t.pairedAt[fp],
                              admitted: { print("Remote client connected: \(paired) \(label) (\(endpoint))") })
             case .home:
                 let peer = ClientRoute.Peer(fingerprint: fp, name: snapshot.paired[fp], cableDevice: cable)
-                server.serve(c, route: .home(origin, peer: peer), hello: hello, admitted: { print("Client connected: \(endpoint)") })
+                server.serve(c, route: .home(origin, peer: peer), hello: hello, pairedAt: t.pairedAt[fp], admitted: { print("Client connected: \(endpoint)") })
             }
         }
     }

@@ -81,10 +81,9 @@ On iPad and iPhone Duo, touch and hold the Terminal keyboard button to switch ke
 Touch and hold terminal output to select a word. Drag the handles to select across lines, then use **Copy**, **Copy Line**, or **Select All**. Use **Text Actions** on iPhone and iPad for paste and links. On Galaxy, use **Paste** on the key row or **Links…** in Terminal’s text actions menu. Web links open after you choose them.
 Paste sends text from your device’s clipboard only when you choose **Paste**.
 
-**Close** ends the shell and returns to the shared app or app picker. From the Mac menu, use
-**End Terminal Sessions** to stop them all.
-Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends
-the affected sessions.
+**Hide** returns to the shared app or app picker and leaves the shell running on the Mac. Open Terminal again from the same paired device to resume with recent output. Backgrounding, disconnecting, and locking the Mac also leave the shell running. Unlock the Mac before resuming.
+
+Choose **End Terminal…** from Terminal’s text actions menu to end the shell and its running commands. You can also end all shells from the Mac menu with **End Terminal Sessions**. Quitting AppShare on the Mac, turning off Terminal access, or removing the device ends its shell.
 
 ## Use AppShare across networks
 

@@ -148,6 +148,8 @@ public struct WindowList: Codable {
     public var terminalInput: Int?
     /// The paired peer can open a session in the Mac’s Terminal panel.
     public var macTerminal: Int?
+    /// Negotiates detaching and replaying a paired viewer's running Mac terminal.
+    public var macTerminalResume: Int?
     /// File-transfer update controls are accepted on this paired AppShare connection.
     public var galaxyUpdate: Int?
     /// Paired viewers may check for an update installed by the Mac’s Apple device tools.

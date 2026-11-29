@@ -695,6 +695,12 @@ check("Mac terminal: host and viewer frames round-trip with a canonical header a
       && terminalInput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .viewer) } == terminalInput
       && terminalOutput.encoded().flatMap { MacTerminal.Frame.decode($0, from: .host) } == terminalOutput
       && filteredANSI == terminalANSI)
+let terminalDetach = MacTerminal.Frame(id: terminalID, command: .detach)
+let detachBytes = Data([8]) + Data(terminalID.uuidString.lowercased().utf8)
+check("Mac terminal: detach is an empty viewer frame, distinct from ending a shell",
+      terminalDetach.encoded() == detachBytes && MacTerminal.Frame.decode(detachBytes, from: .viewer) == terminalDetach
+      && MacTerminal.Frame.decode(detachBytes, from: .host) == nil
+      && MacTerminal.Frame.decode(detachBytes + Data([0]), from: .viewer) == nil)
 let terminalBad = Data([5]) + Data(terminalID.uuidString.lowercased().utf8) + Data([0, 1, 0, 80])
 let controlStrings = Array("A\u{1b}_Gf=file\u{1b}\\B\u{1b}]52;private\u{7}C".utf8)
     + [0x90, 0x31, 0x9c, 0x44, 0xc2, 0x9f, 0x47, 0x9c, 0x45]

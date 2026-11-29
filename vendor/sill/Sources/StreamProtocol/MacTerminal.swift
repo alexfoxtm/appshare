@@ -3,6 +3,7 @@ import Foundation
 /// AppShare's terminal channel on a paired connection, independent of window input.
 public enum MacTerminal {
     public static let generation = 1
+    public static let resumeGeneration = 1
     private static let headerBytes = 37
     public static let maxChunkBytes = 4096
     public static let maxPayloadBytes = headerBytes + maxChunkBytes
@@ -20,6 +21,7 @@ public enum MacTerminal {
         case output(Data)
         case resize(columns: Int, rows: Int)
         case close
+        case detach
         case ended(EndReason)
     }
 
@@ -49,6 +51,9 @@ public enum MacTerminal {
                 body = bytes
             case .close:
                 operation = 6
+                body = Data()
+            case .detach:
+                operation = 8
                 body = Data()
             case let .ended(reason):
                 operation = 7
@@ -82,6 +87,8 @@ public enum MacTerminal {
                 command = operation == 3 ? .input(Data(body)) : .output(Data(body))
             case (.viewer, 6) where body.isEmpty:
                 command = .close
+            case (.viewer, 8) where body.isEmpty:
+                command = .detach
             case (.host, 7):
                 guard body.count == 1, let byte = body.first, let reason = EndReason(rawValue: byte) else { return nil }
                 command = .ended(reason)

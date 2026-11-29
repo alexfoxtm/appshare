@@ -17,6 +17,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-29 — AppShare follows [Herdr’s detach and reattach model](https://herdr.dev/tui/docs/persistence-remote/) for Terminal. The Mac keeps the paired device’s PTY and recent filtered output in memory while its viewer is detached.
+
 - 2026-11-29 — AppShare’s in-place Terminal selection follows [Herdr’s selection workflow](https://github.com/herdrdev/herdr-app/blob/master/defaults/AGENTS.md). The Apple viewer reuses the pinned [SwiftTerm selection gestures](https://github.com/migueldeicaza/SwiftTerm/blob/5c83a9d214e7354697624c11deb4e488bdcfabad/Sources/SwiftTerm/iOS/iOSTerminalView.swift) with the system edit menu. Galaxy adapts [Termux’s long-press and drag interaction](https://github.com/termux/termux-app/blob/master/terminal-view/src/main/java/com/termux/view/TerminalView.java) using AppShare’s existing Termux cell buffer and renderer.
 
 - 2026-11-29 — Adapted [Saffsanity/sill#454](https://github.com/Saffsanity/sill/pull/454), head `0ec47acbc9194ed85b45c7cfe1d4979b2e366cc1`. The Apple Apps drawer accepts a tap anywhere in its search field and focuses search once without taking over an existing Mac keyboard session. AppShare’s scoped Running and All Apps lists use opt-in search across the existing paired offer.

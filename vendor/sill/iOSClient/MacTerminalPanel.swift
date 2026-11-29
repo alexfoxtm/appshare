@@ -9,6 +9,7 @@ import UIKit
 final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDelegate {
     let id = UUID()
     let owner: NWConnection
+    let resumable: Bool
     @Published private(set) var ready = false
     @Published private(set) var inputSuspended = false
     private var outputFilter = MacTerminal.OutputFilter()
@@ -16,6 +17,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     private var grid: Grid?
     private var sentGrid: Grid?
     private var deadline: DispatchWorkItem?
+    private var replayBytes = 0
     private weak var client: StreamClient?
 
     private struct Grid: Equatable {
@@ -23,8 +25,9 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         let rows: Int
     }
 
-    init(owner: NWConnection, client: StreamClient) {
+    init(owner: NWConnection, client: StreamClient, resumable: Bool = false) {
         self.owner = owner
+        self.resumable = resumable
         self.client = client
         super.init()
         view.terminalDelegate = self
@@ -58,15 +61,20 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
                 return
             }
             sentGrid = next
-            let work = DispatchWorkItem { [weak self, weak client] in
-                guard let self, client?.macTerminal === self, !self.ready else { return }
-                client?.closeMacTerminal(notice: "The Mac didn’t respond to Terminal.")
-            }
-            deadline = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+            armOpenDeadline()
         } else {
             sendResize()
         }
+    }
+
+    private func armOpenDeadline() {
+        deadline?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let client = self.client, client.macTerminal === self, !self.ready else { return }
+            client.closeMacTerminal(notice: "The Mac didn’t respond to Terminal.")
+        }
+        deadline = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
     }
 
     private func sendResize() {
@@ -84,7 +92,16 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
             view.keyboardReady = !inputSuspended
             sendResize()
             _ = view.becomeFirstResponder()
-        case .output(let bytes) where ready:
+        case .output(let bytes) where ready || resumable:
+            if !ready {
+                guard replayBytes <= 2 * 1024 * 1024 - bytes.count else {
+                    client?.closeMacTerminal(notice: "Terminal history could not be restored.")
+                    return
+                }
+                replayBytes += bytes.count
+                armOpenDeadline()
+            }
+            // History arrives before opened. Terminal response callbacks cannot send input until ready.
             let text = outputFilter.filter(bytes)
             if !text.isEmpty {
                 view.appendOutput(text)
@@ -111,8 +128,10 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         if suspend { _ = view.resignFirstResponder() }
     }
 
-    func close(sendClose: Bool) {
-        if sendClose, sentGrid != nil { _ = send(.close) }
+    func endTerminal() { client?.endMacTerminal() }
+
+    func close(command: MacTerminal.Command?) {
+        if let command, sentGrid != nil { _ = send(command) }
         deadline?.cancel()
         deadline = nil
         client = nil
@@ -814,19 +833,21 @@ struct MacTerminalPanel: View {
     let backLabel: String
     let leadingInset: CGFloat
     let close: () -> Void
+    @State private var endConfirmationPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                     Button(action: close) {
-                        Text("Close").font(.subheadline)
+                        Text(session.resumable ? "Hide" : "Close").font(.subheadline)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .frame(minWidth: CGFloat(AppShareDesign.MinTarget.ios),
                                    minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Close Terminal and return to " + backLabel)
+                    .accessibilityLabel((session.resumable ? "Hide Terminal and return to " : "Close Terminal and return to ") + backLabel)
+                    .accessibilityHint(session.resumable ? "The shell keeps running on your Mac." : "Ends this Terminal session.")
                     HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                         Text("Terminal").font(.headline)
                             .lineLimit(1)
@@ -844,6 +865,10 @@ struct MacTerminalPanel: View {
                         Button("Select All Text") { session.view.selectTerminalText() }
                         Button("Paste") { session.view.paste(nil) }
                         Button("Open Link…") { session.view.chooseVisibleLink() }
+                        if session.resumable {
+                            Divider()
+                            Button("End Terminal…", role: .destructive) { endConfirmationPresented = true }
+                        }
                     } label: {
                         icon("text.cursor")
                     }
@@ -877,6 +902,12 @@ struct MacTerminalPanel: View {
         .foregroundStyle(Palette.text)
         .background(.black)
         .clipped()
+        .confirmationDialog("End Terminal?", isPresented: $endConfirmationPresented, titleVisibility: .visible) {
+            Button("End Terminal", role: .destructive) { session.endTerminal() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This ends the shell and its running commands on your Mac.")
+        }
     }
 
     private func icon(_ name: String) -> some View {

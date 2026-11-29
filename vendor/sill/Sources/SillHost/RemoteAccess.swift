@@ -1048,13 +1048,19 @@ package final class RemoteAccess {
 
     private func publishTrust() {
         var map: [Data: String] = [:]
-        for d in paired { if let fp = d.fingerprintData { map[fp] = d.displayName } }
+        var pairedAt: [Data: Double] = [:]
+        for device in paired {
+            guard let fingerprint = device.fingerprintData else { continue }
+            map[fingerprint] = device.displayName
+            pairedAt[fingerprint] = device.pairedAt
+        }
         let open = window.isOpen && !tailscaleOnlyWindow, remoteOpen = remoteWindowOpen, on = remoteAccess, internet = internetAccess
         let ingress = tailscaleIngress, tailscaleOpen = tailscaleWindowOpen
         let required = requirePairing
         let names = reach?.serviceNames ?? [:]
         trust.update {
             $0.paired = map
+            $0.pairedAt = pairedAt
             $0.pairingOpen = open
             $0.remotePairingOpen = remoteOpen
             $0.tailscaleIngress = ingress

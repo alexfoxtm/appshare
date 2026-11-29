@@ -314,6 +314,7 @@ enum RequirePairingValue {
 struct TrustSnapshot: Sendable {
     /// Paired fingerprints → display names ("iPad (iPad14,1)").
     var paired: [Data: String] = [:]
+    var pairedAt: [Data: Double] = [:]
     /// A pairing window is open: the home door takes its proofs.
     var pairingOpen = false
     /// One the remote door takes proofs for (opened by the Mac's user, or the CLI's --remote),

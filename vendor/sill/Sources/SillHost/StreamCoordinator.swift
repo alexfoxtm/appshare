@@ -123,7 +123,8 @@ package final class StreamCoordinator {
     package var stagedAppleUpdate: (@MainActor () -> AppleUpdateCandidate?)?
 
     private lazy var fileTransfer = HostFileTransfer(server: server)
-    private var macTerminalHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool)] = [:]
+    private var macTerminalPairings: [ObjectIdentifier: HostMacTerminal.ResumeOwner] = [:]
     private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
         self?.status.update { $0.activeTerminalCount = count }
     }
@@ -808,11 +809,14 @@ package final class StreamCoordinator {
             }
         }
 
-        server.onClientConnected = { [weak self] connection, route, link in
+        server.onClientConnected = { [weak self] connection, route, link, pairedAt in
             Task { @MainActor in
                 guard let self else { return }
                 let id = ObjectIdentifier(connection)
                 self.routes[id] = route
+                if let fingerprint = route.fingerprint, let pairedAt {
+                    self.macTerminalPairings[id] = .init(fingerprint: fingerprint, pairedAt: pairedAt)
+                }
                 // Lock this Mac when the last device leaves, Only after a device away from home: this visit had one
                 // (after the count that took it, which the server reported first).
                 self.privacy.joined(away: route.isAway)
@@ -915,7 +919,8 @@ package final class StreamCoordinator {
                 self.appleUpdateOffers[id] = nil
                 self.fileTransfer.peerDisconnected(id)
                 self.macTerminalHellos[id] = nil
-                self.macTerminal.stop(id, reason: .disconnected)
+                self.macTerminalPairings[id] = nil
+                self.macTerminal.disconnect(id)
                 self.scopedMicSetupHellos[id] = nil
                 self.scopedSiblingFollowHellos.remove(id)
                 self.scopedWindowSwitchHellos[id] = nil
@@ -1112,7 +1117,9 @@ package final class StreamCoordinator {
                 defer { done() }
                 guard let self else { return }
                 let id = ObjectIdentifier(connection)
-                self.macTerminal.receive(frame, from: connection, live: live) { [weak self] in
+                let owner = self.macTerminalResumeOwner(for: id, connection)
+                if frame.command == .detach, owner == nil { return }
+                self.macTerminal.receive(frame, from: connection, resumableOwner: owner, live: live) { [weak self] in
                     guard let self else { return false }
                     return self.offersMacTerminal(to: id, connection)
                 }
@@ -1138,7 +1145,7 @@ package final class StreamCoordinator {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection,
                           self.routes[id]?.encrypted == true, self.sessionPaired(id) else { return }
-                    self.macTerminalHellos[id] = connection
+                    self.macTerminalHellos[id] = (connection, hello.macTerminalResume == MacTerminal.resumeGeneration)
                     if self.allowsMacTerminal { self.publishPicker(id) }
                 }
             }
@@ -2132,7 +2139,7 @@ package final class StreamCoordinator {
             // same user to unlock. If the console went away, its previous recipient is cut off.
             if now.locked || change?.to.locked == true {
                 fileTransfer.macLocked()
-                endMacTerminals(reason: .locked)
+                detachMacTerminals(reason: .locked)
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
                 cancelBackgroundHold(restore: true)
@@ -3336,7 +3343,8 @@ package final class StreamCoordinator {
         appleUpdateOffers[id] = nil
         fileTransfer.peerRevoked(id)
         macTerminalHellos[id] = nil
-        macTerminal.stop(id, reason: .unavailable)
+        macTerminalPairings[id] = nil
+        macTerminal.disconnect(id)
         if let connection = scopedLockedRecipient, ObjectIdentifier(connection) == id { scopedLockedRecipient = nil }
         screenSignInGone(id)
         forgetPicker(id)
@@ -3946,6 +3954,7 @@ package final class StreamCoordinator {
     /// by liveness.
     package func shutdownForExit() {
         fileTransfer.shutdown()
+        endMacTerminals(reason: .exited)
         stopScopedShareAtMac()
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
@@ -5663,7 +5672,7 @@ extension StreamCoordinator {
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac() {
-        endMacTerminals(reason: .exited)
+        detachMacTerminals(reason: .paused)
         cancelBackgroundHold(restore: true)
         screenSignInStopAll()
         closeScopedLockedRecipient()
@@ -6229,11 +6238,28 @@ extension StreamCoordinator {
         macTerminal.stopAll(reason: reason)
     }
 
+    private func detachMacTerminals(reason: MacTerminal.EndReason) {
+        macTerminalEpoch.withLock { $0 &+= 1 }
+        macTerminal.detachAll(reason: reason)
+    }
+
+    private func macTerminalResumeOwner(for id: ObjectIdentifier, _ connection: NWConnection) -> HostMacTerminal.ResumeOwner? {
+        guard let hello = macTerminalHellos[id], hello.connection === connection, hello.resume else { return nil }
+        return currentMacTerminalPairing(for: id)
+    }
+
+    private func currentMacTerminalPairing(for id: ObjectIdentifier) -> HostMacTerminal.ResumeOwner? {
+        guard let owner = macTerminalPairings[id],
+              routes[id]?.fingerprint == owner.fingerprint,
+              remote?.pairedDevice(for: owner.fingerprint)?.pairedAt == owner.pairedAt else { return nil }
+        return owner
+    }
+
     private func offersMacTerminal(to id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
         allowsMacTerminal && scopedWindowMode && !synthetic && !shuttingDown
             && lockGate.established && lockReading == .unlocked && !revoked.contains(id)
-            && sessionPaired(id) && routes[id]?.encrypted == true && routes[id]?.fingerprint != nil
-            && connections[id] === connection && macTerminalHellos[id] === connection && connection.state == .ready
+            && sessionPaired(id) && routes[id]?.encrypted == true && currentMacTerminalPairing(for: id) != nil
+            && connections[id] === connection && macTerminalHellos[id]?.connection === connection && connection.state == .ready
     }
 
     private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
@@ -6250,6 +6276,9 @@ extension StreamCoordinator {
         }
         if let connection = connections[id], offersMacTerminal(to: id, connection) {
             list.macTerminal = MacTerminal.generation
+            if macTerminalResumeOwner(for: id, connection) != nil {
+                list.macTerminalResume = MacTerminal.resumeGeneration
+            }
         }
         if let share {
             if share.publication.recipient == id {
@@ -7584,6 +7613,12 @@ extension StreamCoordinator {
     }
 
     private func pairingInvalidated(_ key: Data) {
+        macTerminal.revoke(key)
+        for id in macTerminalPairings.keys.filter({ macTerminalPairings[$0]?.fingerprint == key }) {
+            macTerminal.stop(id, reason: .unavailable)
+            macTerminalPairings[id] = nil
+            macTerminalHellos[id] = nil
+        }
         if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
         revokePickerKeys([key])
     }

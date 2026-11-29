@@ -60,6 +60,8 @@ final class MacTerminalProcess {
         return true
     }
 
+    func discardPendingInput() { waitingInput.removeAll(keepingCapacity: false) }
+
     func resize(columns: Int, rows: Int) -> Bool {
         master >= 0 && appshare_resize_pty(master, UInt16(columns), UInt16(rows)) == 0
     }

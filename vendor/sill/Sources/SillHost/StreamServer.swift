@@ -189,6 +189,7 @@ final class StreamServer {
         /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
         var fileReceive = 0
         var macTerminal = false
+        var macTerminalResume = false
         let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
         var viewerDisconnected = false
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
@@ -215,7 +216,7 @@ final class StreamServer {
     /// its route (which door, from where) and, for a home client, its link (ClientLink.route; nil
     /// when its connection does not say, and always for a remote session). Called on the network
     /// queue.
-    var onClientConnected: ((NWConnection, ClientRoute, ClientLink.Route?) -> Void)?
+    var onClientConnected: ((NWConnection, ClientRoute, ClientLink.Route?, Double?) -> Void)?
     /// The Mac no longer serves this client (`closeSessions`), in the same queue turn as its receive
     /// loop stops handing on its input, before any message of it read later: the coordinator then
     /// drops whatever of it still waits (RevokedInput). Called on the network queue.
@@ -1091,7 +1092,7 @@ final class StreamServer {
                     guard self.register(client) else { return }
                     print("Client connected: \(connection.endpoint)")
                     self.receiveLoop(client)
-                    self.onClientConnected?(connection, client.route, client.link)
+                    self.onClientConnected?(connection, client.route, client.link, nil)
                     if let hello { self.took(hello, from: client) }
                 }
                 // The floor at "0": registered at once, as always. Above it: by the first message.
@@ -1169,7 +1170,7 @@ final class StreamServer {
     /// client connected" line), then its hello, when the gate read one (`took`). A remote session has
     /// no link (its card names the route, "through Tailscale"); a home one's link is read at
     /// registration and then follows the path, as the plain door's does. On `queue`.
-    func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?, admitted: () -> Void = {}) {
+    func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?, pairedAt: Double?, admitted: () -> Void = {}) {
         let client = Client(connection)
         client.route = route
         // As its route says: every session a Door admits is TLS (a remote one, or a home one with its
@@ -1210,7 +1211,7 @@ final class StreamServer {
             }
         }
         receiveLoop(client)
-        onClientConnected?(connection, route, client.link)
+        onClientConnected?(connection, route, client.link, pairedAt)
         admitted()
         if let hello { took(hello, from: client) }
     }
@@ -1520,6 +1521,7 @@ final class StreamServer {
             ? FileTransfer.generation : 0
         client.macTerminal = client.route.fingerprint != nil && client.route.encrypted
             && hello.macTerminal == MacTerminal.generation
+        client.macTerminalResume = client.macTerminal && hello.macTerminalResume == MacTerminal.resumeGeneration
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello)
@@ -2169,6 +2171,7 @@ final class StreamServer {
                     guard self.terminalClientIsCurrent(client), !client.backgroundPaused,
                           arrived == .unlocked, self.clients[ObjectIdentifier(c)] === client,
                           let frame = MacTerminal.Frame.decode(payload, from: .viewer),
+                          frame.command != .detach || client.macTerminalResume,
                           let callback = self.onMacTerminalFrame else {
                         self.receiveLoop(client)
                         return

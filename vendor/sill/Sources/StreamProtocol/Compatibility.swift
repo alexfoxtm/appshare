@@ -174,6 +174,8 @@ public struct Hello: Codable, Sendable, Equatable {
     /// file transfers over kind 209 after explicit user acceptance. Nil from every other device.
     public var fileReceive: Int?
     public var macTerminal: Int?
+    /// Negotiates detaching and replaying a paired viewer's running Mac terminal.
+    public var macTerminalResume: Int?
 
     public init(appVersion: String? = nil, build: String? = nil, protocol: Int? = nil, device: String? = nil,
                 audio: [String]? = nil, offConsoleView: Int? = nil) {

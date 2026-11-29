@@ -514,6 +514,7 @@ enum LockPolicy {
         guard r.locked else { return l }
         l.windows = []
         l.scopedFrameRate = nil
+        l.macTerminalResume = nil
         l.clipboard = nil
         l.microphone = nil
         l.desktopDisplays = nil
