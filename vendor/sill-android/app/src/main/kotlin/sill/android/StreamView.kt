@@ -915,8 +915,9 @@ class StreamView(
         val previous = hostList
         val sourceChanged = previous == null || previous.active != list.active ||
             previous.launchID != list.launchID || sessionStamp != fieldStamp
-        val tapScopeChanged = ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)
-        if (sourceChanged || tapScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
+        val gestureScopeChanged = previous?.scopedWindowSwitch != list.scopedWindowSwitch ||
+            ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)
+        if (sourceChanged || gestureScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
         if (terminalInput != null && (sourceChanged || !PhoneText.openTerminalComposerOnTap(list))) {
             dismissTerminalKeyboard()
@@ -927,7 +928,7 @@ class StreamView(
         }
         val scrollChanged = previous != null && PictureScroll.grant(previous) != PictureScroll.grant(list)
         val dividerChanged = previous != null && ScopedDivider.grant(previous) != ScopedDivider.grant(list)
-        if (sourceChanged || tapScopeChanged) touch.cancelGesture(notify = false)
+        if (sourceChanged || gestureScopeChanged) touch.cancelGesture(notify = false)
         else {
             if (scrollChanged) touch.scrollGrantChanged(previous, list)
             if (dividerChanged) touch.dropDivider()
