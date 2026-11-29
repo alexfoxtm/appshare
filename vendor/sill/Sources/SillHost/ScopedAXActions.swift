@@ -171,8 +171,14 @@ final class ScopedAXActions {
             openPopup = verdict.keepArmed ? (trigger: current.trigger, state: current.state) : nil
             return verdict.active
         }
+        func finishPointerClick(target: AXUIElement, control: ScopedPopupClick.Control, exactLeaf: AXUIElement?) {
+            notePopupClickOutcome(target: target, control: control)
+            if exactLeaf != nil {
+                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+            }
+        }
         func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control, activatedNow: Bool,
-                                  requiresExactHit: Bool = false) {
+                                  exactLeaf: AXUIElement? = nil) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -194,17 +200,17 @@ final class ScopedAXActions {
                         guard !Task.isCancelled, allowsAction() else { return }
                     }
                     let refusal = self.pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
-                                                    requiresExactHit: requiresExactHit, allowsAction: allowsAction)
+                                                    exactLeaf: exactLeaf, allowsAction: allowsAction)
                     if refusal == nil {
-                        notePopupClickOutcome(target: target, control: control)
+                        finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                         return
                     }
-                    if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: requiresExactHit) {
+                    if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactLeaf != nil) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
                     }
                 }
-                guard !requiresExactHit, !Task.isCancelled, allowsAction() else { return }
+                guard exactLeaf == nil, !Task.isCancelled, allowsAction() else { return }
                 let retryAccess = ScopedAXAccess()
                 guard retryAccess.prepare(target) else { return }
                 _ = AXUIElementPerformAction(target, action as CFString)
@@ -220,18 +226,19 @@ final class ScopedAXActions {
             }
             let exactCodexGroup = press && ScopedPopupClick.prefersCodexGroupClick(control,
                 codexRuntime: codexGroupClicks, onHitPath: path.contains { CFEqual($0, target) })
+            let exactLeaf = exactCodexGroup ? hit : nil
             if press, exactCodexGroup || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
                     onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true,
-                                             requiresExactHit: exactCodexGroup)
+                                             exactLeaf: exactLeaf)
                     return
                 }
                 let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
-                                           requiresExactHit: exactCodexGroup, allowsAction: allowsAction)
+                                           exactLeaf: exactLeaf, allowsAction: allowsAction)
                 if refusal == nil {
                     onAccepted()
-                    notePopupClickOutcome(target: target, control: control)
+                    finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                     return
                 }
                 if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactCodexGroup) {
@@ -240,7 +247,7 @@ final class ScopedAXActions {
                     }
                     onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true,
-                                             requiresExactHit: exactCodexGroup)
+                                             exactLeaf: exactLeaf)
                     return
                 }
                 if exactCodexGroup { return }
@@ -330,9 +337,27 @@ final class ScopedAXActions {
     /// window, so the same check accepts its items. A separate popup window does not.
     /// Returns `nil` when posted, or the gate refusal reason.
     private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false,
-                              requiresExactHit: Bool = false, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
-        guard allowsAction(), !requiresExactHit || !ScopedWheelHit.buttonsDown() else { return .denied }
+                              exactLeaf: AXUIElement? = nil, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
+        if let refusal = pointerRefusal(target, at: point, access: access, exactLeaf: exactLeaf, allowsAction: allowsAction) {
+            return refusal
+        }
+        // Leave a parked wheel where it is. The exact route checks again after the pointer moves.
+        dropWheel(why: "click")
+        let role = access.readString(target, kAXRoleAttribute) ?? "?"
+        let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
+        let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame) {
+            guard exactLeaf != nil else { return true }
+            return pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
+                                 allowsAction: allowsAction) == nil
+        }
+        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
+        return posted ? nil : .denied
+    }
+
+    private func pointerRefusal(_ target: AXUIElement, at point: CGPoint, access: ScopedAXAccess, exactLeaf: AXUIElement?,
+                                allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+        guard allowsAction(), exactLeaf == nil || !ScopedWheelHit.buttonsDown() else { return .denied }
         var gate = ScopedPopupClick.Gate(
             allowsAction: true,
             trusted: AXIsProcessTrusted(),
@@ -360,7 +385,7 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=screen reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        let hit = verifiedHit(at: point, target: target, access: access, requiresExactHit: requiresExactHit)
+        let hit = verifiedHit(at: point, target: target, access: access, exactLeaf: exactLeaf)
         gate.ownerMatches = hit.ownerMatches
         gate.unprotected = hit.unprotected
         gate.targetInWindow = hit.inWindow
@@ -369,20 +394,21 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=hit reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        guard allowsAction(), !requiresExactHit || !ScopedWheelHit.buttonsDown() else { return .denied }
-        // The gates passed. The click is about to move the pointer. Leave a parked wheel where it is.
-        dropWheel(why: "click")
-        let role = access.readString(target, kAXRoleAttribute) ?? "?"
-        let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
-        let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point)
-        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
-        return posted ? nil : .denied
+        if exactLeaf != nil {
+            // AX reads may have taken time. Read the screen and local input again at the post boundary.
+            guard WindowSizer.isFocused(window, pid: pid) else { return .unfocused }
+            guard pointUncovered(point) else { return .occluded }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .notFrontmost }
+            guard !IsSecureEventInputEnabled() else { return .secureInput }
+            guard !ScopedWheelHit.buttonsDown() else { return .denied }
+        }
+        return allowsAction() ? nil : .denied
     }
 
     /// The system-wide element at `point` belongs to this process and is unprotected, and the
     /// app's own element there descends from the shared window through `target`.
     private func verifiedHit(at point: CGPoint, target: AXUIElement, access: ScopedAXAccess,
-                             requiresExactHit: Bool) -> ScopedPopupClick.Hit {
+                             exactLeaf: AXUIElement?) -> ScopedPopupClick.Hit {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -400,10 +426,15 @@ final class ScopedAXActions {
               let appHit, let path = access.path(from: appHit, through: window, pid: pid) else {
             return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
         }
-        let covers = path.contains { CFEqual($0, target) } ||
-            (!requiresExactHit && access.frame(of: target).map {
+        let targetOnPath = path.contains { CFEqual($0, target) }
+        let covers: Bool
+        if let exactLeaf {
+            covers = targetOnPath && CFEqual(exactLeaf, appHit)
+        } else {
+            covers = targetOnPath || (access.frame(of: target).map {
                 $0.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point)
             } == true && access.path(from: target, through: window, pid: pid) != nil)
+        }
         return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
     }
 

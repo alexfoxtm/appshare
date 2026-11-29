@@ -196,16 +196,27 @@ check(ScopedPopupClick.findPressable(at: CGPoint(x: 8, y: 15), in: slopRoot)?.id
 check(ScopedPopupClick.findPressable(at: CGPoint(x: 7, y: 15), in: slopRoot) == nil, "past the slop misses")
 
 let webGroup = control("AXGroup", web: true)
+let leftDisplay = CGRect(x: -100, y: 0, width: 100, height: 100)
+var clickSteps: [String] = []
+let postedGroup = ScopedPopupClick.postAfterLeadIn(leadIn: { clickSteps.append("approach") },
+    canPress: { clickSteps.append("verify"); return true }, press: { clickSteps.append("click") })
 check(ScopedPopupClick.prefersCodexGroupClick(webGroup, codexRuntime: true, onHitPath: true)
-      && ScopedPopupClick.isTransientActivationRefusal(.unfocused, focusOnly: true),
-      "a Codex group on the verified web hit path takes one pointer click and can wait for focus")
+      && ScopedPopupClick.isTransientActivationRefusal(.unfocused, focusOnly: true)
+      && ScopedPopupClick.leadInPoint(to: CGPoint(x: -50, y: 30), within: leftDisplay) == CGPoint(x: -51, y: 30)
+      && postedGroup && clickSteps == ["approach", "verify", "click"],
+      "a Codex hit approaches within its display and posts once after verification")
+var hitIsCurrent = true
+var postedAfterReplacement = false
+let acceptedReplacement = ScopedPopupClick.postAfterLeadIn(leadIn: { hitIsCurrent = false },
+    canPress: { hitIsCurrent }, press: { postedAfterReplacement = true })
 check(!ScopedPopupClick.prefersCodexGroupClick(webGroup, codexRuntime: true, onHitPath: false)
       && !ScopedPopupClick.prefersCodexGroupClick(webGroup, codexRuntime: false, onHitPath: true)
       && !ScopedPopupClick.prefersCodexGroupClick(control("AXGroup", web: false), codexRuntime: true, onHitPath: true)
       && !ScopedPopupClick.prefersCodexGroupClick(control("AXButton", web: true), codexRuntime: true, onHitPath: true)
       && !ScopedPopupClick.isTransientActivationRefusal(.occluded, focusOnly: true)
-      && !ScopedPopupClick.isTransientActivationRefusal(.foreign, focusOnly: true),
-      "the Codex route stays on the exact web group and never retries an occluded or foreign hit")
+      && !ScopedPopupClick.isTransientActivationRefusal(.foreign, focusOnly: true)
+      && !acceptedReplacement && !postedAfterReplacement,
+      "the Codex route never presses a replaced hit or retries an occluded or foreign hit")
 
 check(ScopedPopupClick.hasElectronRuntime(bundleID: "com.openai.codex") { $0 == "Codex Framework.framework" }
       && ScopedPopupClick.hasElectronRuntime(bundleID: "test.editor") { $0 == "Electron Framework.framework" },

@@ -169,6 +169,20 @@ enum ScopedPopupClick {
         return point.x > frame.minX && point.x < frame.maxX && point.y > frame.minY && point.y < frame.maxY
     }
 
+    static func leadInPoint(to point: CGPoint, within frame: CGRect) -> CGPoint? {
+        let left = CGPoint(x: point.x - 1, y: point.y)
+        if strictlyInside(left, frame) { return left }
+        let right = CGPoint(x: point.x + 1, y: point.y)
+        return strictlyInside(right, frame) ? right : nil
+    }
+
+    static func postAfterLeadIn(leadIn: () -> Void, canPress: () -> Bool, press: () -> Void) -> Bool {
+        leadIn()
+        guard canPress() else { return false }
+        press()
+        return true
+    }
+
     struct Cover: Equatable {
         var rect: CGRect
         var alpha: Double
@@ -363,7 +377,8 @@ enum AppShareOwnHID {
 /// `.mouseEventNumber = 0` + `.cghidEventTap` matches `InputInjector` so WindowServer updates
 /// cursor tracking and delivers authentic `pointerenter` / `pointerdown` / `pointerup` / `click`.
 enum ScopedPopupClickPoster {
-    static func click(pid: pid_t, windowID: UInt32, at point: CGPoint) -> Bool {
+    static func click(pid: pid_t, windowID: UInt32, at point: CGPoint, within frame: CGRect,
+                      canPress: () -> Bool) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
         let t0 = ProcessInfo.processInfo.systemUptime
         let userMouseAt = AppShareOwnHID.userMouseTime(age: ScopedWheelScroll.mouseAge(age: { type in
@@ -372,9 +387,9 @@ enum ScopedPopupClickPoster {
         defer { AppShareOwnHID.record(userMouseAt: userMouseAt, from: t0, to: ProcessInfo.processInfo.systemUptime, at: point) }
         let source = CGEventSource(stateID: .hidSystemState)
         source?.localEventsSuppressionInterval = 0
-        func send(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> Bool {
+        func event(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> CGEvent? {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type,
-                                      mouseCursorPosition: pos, mouseButton: .left) else { return false }
+                                      mouseCursorPosition: pos, mouseButton: .left) else { return nil }
             // Clear modifier flags so Radix (which ignores ctrlKey/metaKey clicks) never rejects it.
             event.flags = []
             event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
@@ -382,20 +397,31 @@ enum ScopedPopupClickPoster {
                 event.setIntegerValueField(.mouseEventClickState, value: clickState)
             }
             event.setIntegerValueField(.mouseEventNumber, value: 0)
-            event.post(tap: .cghidEventTap)
-            return true
+            return event
         }
+        func post(_ event: CGEvent) {
+            event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+            event.post(tap: .cghidEventTap)
+        }
+        // Allocate the complete pair before moving the cursor or sending the down.
+        guard let down = event(.leftMouseDown, at: point, clickState: 1),
+              let up = event(.leftMouseUp, at: point, clickState: 1) else { return false }
         // Do NOT call CGWarpMouseCursorPosition here: macOS's warp arms a 250 ms local-event
         // suppression timer that drops subsequent HID clicks and turns mouseMoved into a zero-delta
         // no-op. Posting a 1 pt lead-in mouseMoved to .cghidEventTap moves the cursor naturally and
         // guarantees Chromium/Radix receives a real non-zero pointermove + pointerenter before down.
-        let approach = CGPoint(x: max(0, point.x - 1), y: point.y)
-        _ = send(.mouseMoved, at: approach)
-        Thread.sleep(forTimeInterval: 0.008)
-        _ = send(.mouseMoved, at: point)
-        Thread.sleep(forTimeInterval: 0.022)
-        guard send(.leftMouseDown, at: point, clickState: 1) else { return false }
-        Thread.sleep(forTimeInterval: 0.032)
-        return send(.leftMouseUp, at: point, clickState: 1)
+        return ScopedPopupClick.postAfterLeadIn(leadIn: {
+            if let approach = ScopedPopupClick.leadInPoint(to: point, within: frame),
+               let move = event(.mouseMoved, at: approach) {
+                post(move)
+                Thread.sleep(forTimeInterval: 0.008)
+            }
+            if let move = event(.mouseMoved, at: point) { post(move) }
+            Thread.sleep(forTimeInterval: 0.022)
+        }, canPress: canPress, press: {
+            post(down)
+            Thread.sleep(forTimeInterval: 0.032)
+            post(up)
+        })
     }
 }
