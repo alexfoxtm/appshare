@@ -199,6 +199,7 @@ final class ScopedAXActions {
                         finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                         return
                     }
+                    if refusal == .denied { return }
                     if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactLeaf != nil) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
@@ -245,7 +246,7 @@ final class ScopedAXActions {
                                              exactLeaf: exactLeaf)
                     return
                 }
-                if exactWebClick { return }
+                if exactWebClick || refusal == .denied { return }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -346,14 +347,13 @@ final class ScopedAXActions {
         if let refusal = pointerRefusal(target, at: point, access: access, exactLeaf: exactLeaf, allowsAction: allowsAction) {
             return refusal
         }
-        // Leave a parked wheel where it is. The exact route checks again after the pointer moves.
+        // Leave a parked wheel where it is. Recheck the target after pointer movement can change it.
         dropWheel(why: "click")
         let role = access.readString(target, kAXRoleAttribute) ?? "?"
         let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame) {
-            guard exactLeaf != nil else { return true }
-            return pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
-                                 allowsAction: allowsAction) == nil
+            pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
+                           allowsAction: allowsAction) == nil
         }
         popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
         return posted ? nil : .denied
@@ -361,7 +361,7 @@ final class ScopedAXActions {
 
     private func pointerRefusal(_ target: AXUIElement, at point: CGPoint, access: ScopedAXAccess, exactLeaf: AXUIElement?,
                                 allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
-        guard allowsAction(), exactLeaf == nil || !ScopedWheelHit.buttonsDown() else { return .denied }
+        guard allowsAction(), !ScopedWheelHit.buttonsDown() else { return .denied }
         var gate = ScopedPopupClick.Gate(
             allowsAction: true,
             trusted: AXIsProcessTrusted(),
@@ -398,14 +398,12 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=hit reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        if exactLeaf != nil {
-            // AX reads may have taken time. Read the screen and local input again at the post boundary.
-            guard WindowSizer.isFocused(window, pid: pid) else { return .unfocused }
-            guard pointUncovered(point) else { return .occluded }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .notFrontmost }
-            guard !IsSecureEventInputEnabled() else { return .secureInput }
-            guard !ScopedWheelHit.buttonsDown() else { return .denied }
-        }
+        // AX reads may have taken time. Read the screen and local input again at the post boundary.
+        guard WindowSizer.isFocused(window, pid: pid) else { return .unfocused }
+        guard pointUncovered(point) else { return .occluded }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .notFrontmost }
+        guard !IsSecureEventInputEnabled() else { return .secureInput }
+        guard !ScopedWheelHit.buttonsDown() else { return .denied }
         return allowsAction() ? nil : .denied
     }
 

@@ -215,10 +215,11 @@ let acceptedReplacement = ScopedPopupClick.postAfterLeadIn(leadIn: { hitIsCurren
 check(!ScopedPopupClick.prefersExactWebClick(webGroup, onHitPath: false)
       && !ScopedPopupClick.prefersExactWebClick(control("AXGroup", web: false), onHitPath: true)
       && !ScopedPopupClick.prefersExactWebClick(control("AXMenuItem", web: true), onHitPath: true)
+      && ScopedPopupClick.prefersPointer(control("AXMenuItem", web: true))
       && !ScopedPopupClick.isTransientActivationRefusal(.occluded, focusOnly: true)
       && !ScopedPopupClick.isTransientActivationRefusal(.foreign, focusOnly: true)
       && !acceptedReplacement && !postedAfterReplacement,
-      "native and menu routes stay distinct and exact web hits refuse replacements")
+      "native and menu routes stay distinct and a changed web hit refuses mouse-down")
 
 check(ScopedPopupClick.hasElectronRuntime(bundleID: "com.openai.codex") { $0 == "Codex Framework.framework" }
       && ScopedPopupClick.hasElectronRuntime(bundleID: "test.editor") { $0 == "Electron Framework.framework" },
@@ -231,6 +232,9 @@ let actions = try! String(contentsOfFile: "Sources/SillHost/ScopedAXActions.swif
 check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the shared depth budget")
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")
 check(actions.contains("ScopedPopupClickPoster.click"), "the click posts through the shared down/up pair")
+check(!actions.contains("guard exactLeaf != nil else { return true }")
+      && actions.contains("access: ScopedAXAccess(), exactLeaf: exactLeaf"),
+      "menu clicks also recheck the live hit after pointer movement")
 check(actions.contains("ScopedPopupClick.prefersPointer"), "web popup controls take the pointer path")
 check(actions.contains("let exactWebFallback = press && postPointerEvents && web.saw && !candidates.isEmpty")
       && actions.contains("pressTarget(hit, along: path, exactHit: true)"),
