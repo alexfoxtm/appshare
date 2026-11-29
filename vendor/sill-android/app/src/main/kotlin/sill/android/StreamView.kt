@@ -927,8 +927,11 @@ class StreamView(
         }
         val scrollChanged = previous != null && PictureScroll.grant(previous) != PictureScroll.grant(list)
         val dividerChanged = previous != null && ScopedDivider.grant(previous) != ScopedDivider.grant(list)
-        if (sourceChanged || scrollChanged || tapScopeChanged) touch.cancelGesture(notify = false)
-        else if (dividerChanged) touch.dropDivider()
+        if (sourceChanged || tapScopeChanged) touch.cancelGesture(notify = false)
+        else {
+            if (scrollChanged) touch.scrollGrantChanged(previous, list)
+            if (dividerChanged) touch.dropDivider()
+        }
         // Two fitted windows can have the same video dimensions.
         if (sourceChanged) resetZoom()
         if (previous == null || sourceChanged || previous.scopedWindow != list.scopedWindow || list.locked == true) {
@@ -3322,6 +3325,15 @@ class StreamView(
             stopInFlight(notify)
             gestureAccepted = false
             precisePointer = false
+        }
+
+        fun scrollGrantChanged(previous: WindowList?, latest: WindowList) {
+            val pendingTap = mode == Mode.PENDING || mode == Mode.HELD || rel == Rel.PENDING || rel == Rel.HELD
+            if (PictureScroll.cancelsTouch(PictureScroll.grant(previous), latest, pendingTap)) {
+                cancelGesture(notify = false)
+            } else {
+                momentum.stop(notify = false)
+            }
         }
 
         /**

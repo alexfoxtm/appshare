@@ -107,5 +107,9 @@ class PictureScrollTest {
         assertNotNull(next)
         assertTrue(PictureScroll.stale(PictureScroll.grant(first), next))
         assertFalse(PictureScroll.stale(PictureScroll.grant(first), first))
+        assertFalse(PictureScroll.cancelsTouch(PictureScroll.grant(first), next, pendingTap = true))
+        assertTrue(PictureScroll.cancelsTouch(PictureScroll.grant(first), next, pendingTap = false))
+        assertTrue(PictureScroll.cancelsTouch(PictureScroll.grant(first), next.copy(locked = true), pendingTap = true))
+        assertTrue(PictureScroll.cancelsTouch(PictureScroll.grant(first), next.copy(active = Source.Window(8)), pendingTap = true))
     }
 }

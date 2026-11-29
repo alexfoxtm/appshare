@@ -45,6 +45,14 @@ object PictureScroll {
 
     fun stale(queued: Grant, latest: WindowList?): Boolean = queued != grant(latest)
 
+    /** Editor receipts retire scrolls, but a pending tap still belongs to this picture. */
+    fun cancelsTouch(queued: Grant, latest: WindowList?, pendingTap: Boolean): Boolean {
+        val current = grant(latest)
+        if (queued == current) return false
+        if (!pendingTap) return true
+        return queued.copy(field = null, inline = null) != current.copy(field = null, inline = null)
+    }
+
     /** Unlocked scoped window whose host asked for continuous scroll. */
     fun offered(list: WindowList?): Boolean =
         list != null &&
