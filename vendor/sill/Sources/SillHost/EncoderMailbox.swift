@@ -39,6 +39,10 @@ struct EncoderMailbox<Frame> {
     var keyframeRequested = false
     /// A recovery attached to a particular admitted frame. A newer replacement inherits it.
     private var recoveryFromID: Int?
+    /// A fresh request or replacement encoder starts a new retry budget. A late failure from
+    /// an earlier request cannot spend that budget.
+    private(set) var recoveryGeneration: UInt64 = 0
+    private var keyframeRetries = 0
     /// Whether this session still owes publication a usable IDR keyframe (with parameter sets and
     /// payload). Starts true for a fresh session and resets to true after a slow-state session swap.
     private(set) var needsUsableKeyframe = true
@@ -61,7 +65,10 @@ struct EncoderMailbox<Frame> {
     /// A new frame, from the capture or a keyframe's re-encode.
     mutating func admit(_ frame: Frame, now: CFTimeInterval, forceKeyframe: Bool = false) -> Admission {
         guard !dead else { return .dropped }
-        if forceKeyframe { recoveryFromID = lastID + 1 }
+        if forceKeyframe {
+            beginKeyframeRecovery()
+            recoveryFromID = lastID + 1
+        }
         if inside == nil { return .goesIn(id: letIn(now: now)) }
         let replaced = waiting != nil
         waiting = frame
@@ -157,6 +164,38 @@ struct EncoderMailbox<Frame> {
     mutating func noteSessionSwapped() {
         sessionGeneration &+= 1
         needsUsableKeyframe = true
+        beginKeyframeRecovery()
+    }
+
+    private mutating func beginKeyframeRecovery() {
+        recoveryGeneration &+= 1
+        keyframeRetries = 0
+    }
+
+    /// Both a viewer request and a retry can mark the next frame. Only a viewer request renews
+    /// the budget. Forced admissions renew it separately without marking an older frame.
+    mutating func requestKeyframe(retrying generation: UInt64?) -> Bool {
+        guard !dead else { return false }
+        if let generation {
+            guard generation == recoveryGeneration, keyframeRetries < 3 else { return false }
+            keyframeRetries += 1
+        } else {
+            beginKeyframeRecovery()
+        }
+        keyframeRequested = true
+        return true
+    }
+
+    mutating func noteKeyframeDelivered(recoveryGeneration generation: UInt64) {
+        guard !dead, generation == recoveryGeneration else { return }
+        keyframeRetries = 0
+    }
+
+    /// A queued frame can still be forced for startup even if an adaptive recovery belongs to
+    /// a newer frame. It must leave that recovery's retries alone.
+    func keyframeRecoveryGeneration(for frameID: Int) -> UInt64? {
+        if let recoveryFromID, frameID < recoveryFromID { return nil }
+        return recoveryGeneration
     }
 
     /// Record an encoded output after payload extraction. Returns `true` only when a usable IDR

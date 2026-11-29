@@ -87,7 +87,6 @@ final class HEVCEncoder {
     /// what the next frame to go in carries (its timestamp, a requested keyframe).
     private var mailbox = EncoderMailbox<(CVPixelBuffer, CMTime)>()
     /// Forced keyframes VideoToolbox dropped and we asked for again (bounded, see `submit`).
-    private var forcedRetries = 0
     /// Most recent captured frame. ScreenCaptureKit only delivers frames when the window repaints,
     /// so a client that connects while the window is static would otherwise never get a keyframe.
     private var lastFrame: CVPixelBuffer?
@@ -292,17 +291,12 @@ final class HEVCEncoder {
         requestKeyframe(retrying: nil)
     }
 
-    private func requestKeyframe(retrying sessionGeneration: UInt64?) {
+    private func requestKeyframe(retrying recoveryGeneration: UInt64?) {
         lock.lock()
-        if let sessionGeneration {
-            // Check the generation and set the request under the same lock as session swaps.
-            guard !mailbox.dead, sessionGeneration == mailbox.sessionGeneration, forcedRetries < 3 else {
-                lock.unlock()
-                return
-            }
-            forcedRetries += 1
+        guard mailbox.requestKeyframe(retrying: recoveryGeneration) else {
+            lock.unlock()
+            return
         }
-        mailbox.keyframeRequested = true
         let now = CACurrentMediaTime()
         var admission: Admission?
         var lookAgainIn: CFTimeInterval?
@@ -396,11 +390,11 @@ final class HEVCEncoder {
             session = next
             self.session = next
             mailbox.noteSessionSwapped()
-            forcedRetries = 0
             slowState?.swapped(at: now)
         }
         let needsUsableKeyframe = mailbox.needsUsableKeyframe
         let sessionGeneration = mailbox.sessionGeneration
+        let recoveryGeneration = mailbox.keyframeRecoveryGeneration(for: id)
         lock.unlock()
         guard let handOver else { return }   // a frame queued just before the watchdog gave up
         if let retired {
@@ -444,14 +438,15 @@ final class HEVCEncoder {
             let initialOutput = needsUsableKeyframe ? sample.flatMap(Self.extractOutput) : nil
             let usableKeyframeGeneration = initialOutput?.isUsableKeyframe == true ? sessionGeneration : nil
             let completion = self.frameReturned(id, bytes: bytes, returnedAt: returnedAt,
-                                                usableKeyframeGeneration: usableKeyframeGeneration)
+                                                usableKeyframeGeneration: usableKeyframeGeneration,
+                                                recoveryGeneration: recoveryGeneration)
             guard completion.forward else { return }
             guard let sample else {
                 self.bump("enc.error")
                 // VideoToolbox dropped the frame (real-time mode over its data-rate cap). A forced
                 // keyframe must not go with it: on a static window nothing would ask again and a
                 // client waiting for a keyframe would wait for good.
-                if forced { self.requestKeyframe(retrying: sessionGeneration) }
+                if forced, let recoveryGeneration { self.requestKeyframe(retrying: recoveryGeneration) }
                 return
             }
             self.bump("enc.out")
@@ -462,13 +457,15 @@ final class HEVCEncoder {
                     self.lock.lock()
                     deliveredUsableKeyframe = self.mailbox.noteEncodedOutput(
                         isKeyframe: true, hasParameterSets: true, deliveredPayload: true, sessionGeneration: sessionGeneration)
-                    if deliveredUsableKeyframe { self.forcedRetries = 0 }
+                    if deliveredUsableKeyframe, let recoveryGeneration {
+                        self.mailbox.noteKeyframeDelivered(recoveryGeneration: recoveryGeneration)
+                    }
                     self.lock.unlock()
                 }
                 self.onEncoded?(output.data, output.isKeyframe, output.parameterSets)
             }
-            if forced, !deliveredUsableKeyframe {
-                self.requestKeyframe(retrying: sessionGeneration)
+            if forced, !deliveredUsableKeyframe, let recoveryGeneration {
+                self.requestKeyframe(retrying: recoveryGeneration)
             }
         }
         if status != noErr {
@@ -476,7 +473,7 @@ final class HEVCEncoder {
             // would call a transient error a hang and drop the stream to the software encoder.
             if frameReturned(id, bytes: nil).forward {
                 bump("enc.refused")
-                if forced { requestKeyframe(retrying: sessionGeneration) }
+                if forced, let recoveryGeneration { requestKeyframe(retrying: recoveryGeneration) }
             }
         }
     }
@@ -486,7 +483,8 @@ final class HEVCEncoder {
     /// `bytes`: it came back encoded, this long (nil: refused or dropped).
     @discardableResult
     private func frameReturned(_ id: Int, bytes: Int?, returnedAt: CFTimeInterval = CACurrentMediaTime(),
-                               usableKeyframeGeneration: UInt64? = nil) -> (forward: Bool, usableKeyframe: Bool) {
+                               usableKeyframeGeneration: UInt64? = nil,
+                               recoveryGeneration: UInt64? = nil) -> (forward: Bool, usableKeyframe: Bool) {
         lock.lock()
         let now = CACurrentMediaTime()
         // The slow state is judged on frames that came back encoded, timed from their hand-over.
@@ -497,7 +495,7 @@ final class HEVCEncoder {
         let wasPending = mailbox.needsUsableKeyframe
         let outcome = mailbox.returned(id, now: now, usableKeyframeGeneration: usableKeyframeGeneration)
         let usableKeyframe = wasPending && !mailbox.needsUsableKeyframe
-        if usableKeyframe { forcedRetries = 0 }
+        if usableKeyframe, let recoveryGeneration { mailbox.noteKeyframeDelivered(recoveryGeneration: recoveryGeneration) }
         // Queued before the lock is released, like every frame let in (`admitLocked`).
         if case .next(let (pb, pts), let next) = outcome { encodeQueue.async { [weak self] in self?.submit(pb, pts: pts, id: next) } }
         lock.unlock()

@@ -1043,45 +1043,50 @@ do {
     scenarioName = "bounded retry on unusable forced keyframes"
     typealias B = EncoderMailbox<Int>
     var box = B()
-    var forcedRetries = 0
     var requests = 0
-    func onOutput(isKeyframe: Bool, hasPS: Bool, payload: Bool, forced: Bool, gen: UInt64) {
+    func onOutput(isKeyframe: Bool, hasPS: Bool, payload: Bool, forced: Bool, gen: UInt64, recovery: UInt64) {
         let usable = box.noteEncodedOutput(isKeyframe: isKeyframe, hasParameterSets: hasPS,
                                            deliveredPayload: payload, sessionGeneration: gen)
-        if usable { forcedRetries = 0; return }
-        if forced, !box.dead, gen == box.sessionGeneration, forcedRetries < 3 {
-            forcedRetries += 1
+        if usable {
+            box.noteKeyframeDelivered(recoveryGeneration: recovery)
+        } else if forced, box.requestKeyframe(retrying: recovery) {
             requests += 1
-            box.keyframeRequested = true
         }
     }
     let gen0 = box.sessionGeneration
+    let initialRecovery = box.recoveryGeneration
     // Five consecutive unusable outputs (non-sync, missing PS, empty payload, non-sync, non-sync):
     // retries stop at 3 with no busy loop while needsUsableKeyframe stays armed.
     for (k, ps, p) in [(false, true, true), (true, false, true), (true, true, false), (false, false, false), (false, true, true)] {
         let forced = B.forcesKeyframe(requested: box.keyframeRequested, swappedSession: false, needsUsableKeyframe: box.needsUsableKeyframe)
         box.keyframeRequested = false
         expect(forced, "unusable output keeps forcing keyframe")
-        onOutput(isKeyframe: k, hasPS: ps, payload: p, forced: forced, gen: gen0)
+        onOutput(isKeyframe: k, hasPS: ps, payload: p, forced: forced, gen: gen0, recovery: initialRecovery)
     }
-    expect(forcedRetries == 3 && requests == 3 && box.needsUsableKeyframe,
-           "retries stay bounded at 3 (\(forcedRetries), requests \(requests)) while needsUsableKeyframe remains armed")
+    expect(requests == 3 && box.needsUsableKeyframe, "unusable startup output stops retrying after three attempts")
+    expect(box.requestKeyframe(retrying: nil), "a fresh viewer request starts recovery after the old budget is exhausted")
+    let freshRecovery = box.recoveryGeneration
+    expect(!box.requestKeyframe(retrying: initialRecovery), "an old failure cannot spend the fresh budget")
+    for _ in 0..<3 { expect(box.requestKeyframe(retrying: freshRecovery), "each fresh retry is granted") }
+    box.noteKeyframeDelivered(recoveryGeneration: initialRecovery)
+    expect(!box.requestKeyframe(retrying: freshRecovery), "an old usable keyframe cannot reset an exhausted new budget")
     // Slow-state session swap resets retry budget for the new session; late gen0 callbacks neither
     // clear needsUsableKeyframe nor consume gen1's retry budget.
     box.noteSessionSwapped()
-    forcedRetries = 0
     let gen1 = box.sessionGeneration
-    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen0)
-    onOutput(isKeyframe: false, hasPS: false, payload: false, forced: true, gen: gen0)
-    expect(box.needsUsableKeyframe && forcedRetries == 0 && requests == 3,
+    let swappedRecovery = box.recoveryGeneration
+    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen0, recovery: freshRecovery)
+    onOutput(isKeyframe: false, hasPS: false, payload: false, forced: true, gen: gen0, recovery: freshRecovery)
+    expect(box.needsUsableKeyframe && requests == 3,
            "retiring session callbacks leave gen1 requirement and retry budget untouched")
     // Live gen1 usable IDR clears needsUsableKeyframe and retry accounting.
-    onOutput(isKeyframe: false, hasPS: true, payload: true, forced: true, gen: gen1)
-    expect(box.needsUsableKeyframe && forcedRetries == 1 && requests == 4,
+    onOutput(isKeyframe: false, hasPS: true, payload: true, forced: true, gen: gen1, recovery: swappedRecovery)
+    expect(box.needsUsableKeyframe && requests == 4,
            "gen1 unusable output retries once")
-    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen1)
-    expect(!box.needsUsableKeyframe && forcedRetries == 0,
-           "gen1 usable IDR clears needsUsableKeyframe and resets forcedRetries")
+    onOutput(isKeyframe: true, hasPS: true, payload: true, forced: true, gen: gen1, recovery: swappedRecovery)
+    expect(!box.needsUsableKeyframe, "gen1 usable IDR satisfies the startup requirement")
+    for _ in 0..<3 { expect(box.requestKeyframe(retrying: swappedRecovery), "a usable IDR resets its retries") }
+    expect(!box.requestKeyframe(retrying: swappedRecovery), "the reset budget remains bounded")
 }
 
 // Exercise the return-to-hand-over transition with no opportunity to clear the startup requirement
@@ -1136,13 +1141,18 @@ do {
     scenarioName = "adaptive recovery belongs to the newest pending frame"
     var box = EncoderMailbox<Int>()
     _ = box.admit(1, now: 0)
+    let previousRecovery = box.recoveryGeneration
     _ = box.admit(2, now: 0.010, forceKeyframe: true)
+    expect(box.recoveryGeneration != previousRecovery, "an adaptive forced admission also refreshes the retry budget")
     _ = box.admit(3, now: 0.015)
     expect(box.handOver(1, pts: cm(0), now: 0.020)?.keyframe == false,
            "an older frame already queued to encode cannot consume recovery")
+    expect(box.needsUsableKeyframe && box.keyframeRecoveryGeneration(for: 1) == nil,
+           "an older frame forced for startup cannot spend the adaptive frame's retries")
     if case .next(3, let id) = box.returned(1, now: 0.030),
        let handOver = box.handOver(id, pts: cm(0.015), now: 0.031) {
-        expect(handOver.keyframe, "the newest replacement inherits recovery")
+        expect(handOver.keyframe && box.keyframeRecoveryGeneration(for: id) == box.recoveryGeneration,
+               "the newest replacement inherits recovery and its retry budget")
     } else {
         expect(false, "the replacement frame did not take over")
     }
