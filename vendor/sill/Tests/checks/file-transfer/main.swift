@@ -122,6 +122,25 @@ func checkMainCreditBoundedSend() {
     check(session.phase == .completed, "session reaches completed phase")
 }
 
+func checkScopedRecipientMediaPriority() {
+    let credit = makeConfirmedCredit(away: true, rttMs: 100)
+    let bitrate = 2_500_000
+    let waiting = FileTransferCreditPolicy.isStreaming(streaming: true, scoped: true, isRecipient: false)
+    let active = FileTransferCreditPolicy.isStreaming(streaming: true, scoped: true, isRecipient: true)
+    let idleAllowance = FileTransferCreditPolicy.allowance(credit: credit, bitrate: bitrate, streaming: waiting)
+    let busyAllowance = FileTransferCreditPolicy.allowance(credit: credit, bitrate: bitrate, streaming: active)
+    let wireBytes = idleAllowance.chunkPayloadBytes + FileTransferCreditPolicy.chunkWireOverhead
+    check(!waiting && active && idleAllowance.windowBytes > busyAllowance.windowBytes
+          && FileTransferCreditPolicy.gate(wireBytes: wireBytes, credit: credit, bitrate: bitrate,
+                                           streaming: waiting, mediaPriorityBusy: true) == .sendNow,
+          "a waiting device can receive a file while another device owns the scoped video")
+    check(FileTransferCreditPolicy.gate(wireBytes: wireBytes, credit: credit, bitrate: bitrate,
+                                        streaming: active, mediaPriorityBusy: true) == .deferForCredit
+          && FileTransferCreditPolicy.isStreaming(streaming: true, scoped: false, isRecipient: false)
+          && !FileTransferCreditPolicy.isStreaming(streaming: false, scoped: true, isRecipient: true),
+          "active and legacy streams retain media priority and a stopped stream has none")
+}
+
 func checkFailureCreditPressureAndNoMovingDeadlines() {
     // 1. Unconfirmed credit defers chunks instead of treating credit wait as disconnect.
     let unconfirmed = ViewerCredit(now: 200.0, away: true)
@@ -420,6 +439,7 @@ func checkAppleUpdateControls() {
 checkGalaxyUpdateControls()
 checkAppleUpdateControls()
 checkMainCreditBoundedSend()
+checkScopedRecipientMediaPriority()
 checkFailureCreditPressureAndNoMovingDeadlines()
 checkReceiptStoresExactFile()
 checkReceiptRejectsBadOffsetAndHash()

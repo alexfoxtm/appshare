@@ -19,6 +19,11 @@ enum FileTransferSendResult: Equatable, Sendable {
 /// credit pressure as a disconnect, and preserves full throughput on non-credit or large-window
 /// idle links.
 enum FileTransferCreditPolicy {
+    /// A scoped stream can hold media priority only on the connection receiving its picture.
+    static func isStreaming(streaming: Bool, scoped: Bool, isRecipient: Bool) -> Bool {
+        streaming && (!scoped || isRecipient)
+    }
+
     /// Minimum chunk payload size (4000 B + 59 B wire overhead = 4059 B <= 4096 B, half of ViewerCredit's 8 KiB floor).
     static let minChunkPayload = 4_000
     /// Framing overhead per wire chunk: StreamMessage header (14) + FileTransfer chunk header (45).

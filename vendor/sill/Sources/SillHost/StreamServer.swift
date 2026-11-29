@@ -1840,10 +1840,13 @@ final class StreamServer {
             guard let client = clients[id], client.connection === connection else {
                 return FileTransferCreditPolicy.allowance(credit: nil, bitrate: 15_000_000, streaming: streaming)
             }
+            let clientStreaming = FileTransferCreditPolicy.isStreaming(
+                streaming: streaming, scoped: scopedPublication != nil,
+                isRecipient: scopedPublication?.grant?.recipient == id)
             return FileTransferCreditPolicy.allowance(
                 credit: client.credit,
                 bitrate: creditBitrate(client),
-                streaming: streaming
+                streaming: clientStreaming
             )
         }
     }
@@ -1988,7 +1991,10 @@ final class StreamServer {
             failPendingFileTransfers(for: client, result: .backgroundPaused)
             return
         }
-        let mediaBusy = streaming
+        let clientStreaming = FileTransferCreditPolicy.isStreaming(
+            streaming: streaming, scoped: scopedPublication != nil,
+            isRecipient: scopedPublication?.grant?.recipient == ObjectIdentifier(client.connection))
+        let mediaBusy = clientStreaming
             && !(client.catalogFallback && !client.firstPictureQueued && client.waitingFrames.isEmpty)
             && (!client.waitingFrames.isEmpty || client.pacing.wantsKeyframe
                 || !client.firstPictureQueued || client.pacing.needsKeyframe)
@@ -2003,7 +2009,7 @@ final class StreamServer {
                 wireBytes: item.data.count,
                 credit: client.credit,
                 bitrate: creditBitrate(client),
-                streaming: streaming,
+                streaming: clientStreaming,
                 mediaPriorityBusy: mediaBusy
             )
             guard gate == .sendNow else { return }
