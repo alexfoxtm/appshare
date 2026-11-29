@@ -6224,24 +6224,26 @@ extension StreamCoordinator {
             }
         }
         list.scopedField = share?.actions?.fieldEditor?.token
-        if let share, let actions = share.actions {
+        if let share {
             let backspace = inlineBackspaceHellos[id] === share.connection
             let literalInput = inlineLiteralInputHellos[id] === share.connection
             let submit = inlineSubmitHellos[id] === share.connection
             let fieldTap = scopedFieldTapHellos[id] === share.connection
             let authorizedRecipient = (backspace || literalInput || submit || fieldTap) && ownsScopedControl(share, for: id)
-            let authorized = authorizedRecipient && allowsScopedAX(share)
-            list.inlineField = actions.inlineEditor?.grant(backspace: authorized && backspace,
-                                                           literalInput: authorized && literalInput,
-                                                           submit: authorized && submit)
             // The current share's identity stays valid during a refit. Editing and the tap echo
             // still require a live AX window and matching bounds.
-            if authorizedRecipient, fieldTap {
+            if authorizedRecipient, fieldTap, share.actions != nil || share.usesPanelPointer {
                 list.scopedFieldTap = ScopedFieldTap.generation
                 list.fieldTapScope = share.publication.generation.uuidString.lowercased()
             }
-            if authorized, fieldTap {
-                list.fieldTap = list.inlineField != nil ? actions.inlineEditor?.fieldTap : actions.fieldEditor?.fieldTap
+            if let actions = share.actions {
+                let authorized = authorizedRecipient && allowsScopedAX(share)
+                list.inlineField = actions.inlineEditor?.grant(backspace: authorized && backspace,
+                                                               literalInput: authorized && literalInput,
+                                                               submit: authorized && submit)
+                if authorized, fieldTap {
+                    list.fieldTap = list.inlineField != nil ? actions.inlineEditor?.fieldTap : actions.fieldEditor?.fieldTap
+                }
             }
         }
         if let share, share.publication.microphone {
