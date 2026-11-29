@@ -254,6 +254,7 @@ public final class TerminalEmulator {
      * with the scrolling text.
      */
     private int mScrollCounter = 0;
+    private long mSelectionDiscontinuity;
 
     /** If automatic scrolling of terminal is disabled */
     private boolean mAutoScrollDisabled;
@@ -1220,6 +1221,7 @@ public final class TerminalEmulator {
                     boolean resized = !(newScreen.mColumns == mColumns && newScreen.mScreenRows == mRows);
                     if (setting) saveCursor();
                     mScreen = newScreen;
+                    mSelectionDiscontinuity++;
                     if (!setting) {
                         int col = mSavedStateMain.mSavedCursorCol;
                         int row = mSavedStateMain.mSavedCursorRow;
@@ -2154,6 +2156,9 @@ public final class TerminalEmulator {
 
     private void scrollDownOneLine() {
         mScrollCounter++;
+        if (mTopMargin != 0 || mBottomMargin != mRows || mLeftMargin != 0 || mRightMargin != mColumns) {
+            mSelectionDiscontinuity++;
+        }
         long currentStyle = getStyle();
         if (mLeftMargin != 0 || mRightMargin != mColumns) {
             // Horizontal margin: Do not put anything into scroll history, just non-margin part of screen up.
@@ -2429,6 +2434,11 @@ public final class TerminalEmulator {
         mCursorRow = Math.max(0, Math.min(row, mRows - 1));
         mCursorCol = Math.max(0, Math.min(col, mColumns - 1));
         mAboutToAutoWrap = false;
+    }
+
+    /** Screen changes that cannot be followed by shifting every selected row together. */
+    public long getSelectionDiscontinuity() {
+        return mSelectionDiscontinuity;
     }
 
     public int getScrollCounter() {

@@ -21,9 +21,13 @@ import android.os.Looper
 import android.net.Uri
 import android.text.InputType
 import android.util.TypedValue
+import android.view.ActionMode
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -92,6 +96,7 @@ internal class MacTerminalPane(
     private var acceptsOutput = true
     private var textDialog: AlertDialog? = null
     private var textMenu: PopupMenu? = null
+    private var selectionActions: ActionMode? = null
     private var menuWorkspace: Rect? = null
     private var dialogWorkspace: Rect? = null
     private var dialogFillsWorkspace = false
@@ -143,7 +148,7 @@ internal class MacTerminalPane(
         bar.addView(rail, LayoutParams(0, target, 1f))
         bar.addView(endLabel, LayoutParams(0, target, 1f))
         addKey("Paste", "Paste into Terminal") { pasteClipboard() }
-        addKey("Select", "Select Terminal text") { selectText() }
+        addKey("Select", "Select Terminal text") { selectAtCursor() }
         controlKey = addKey("Ctrl", "Control") {
             control = !control
             updateControl()
@@ -276,6 +281,7 @@ internal class MacTerminalPane(
         textDialog = null
         textMenu?.dismiss()
         textMenu = null
+        selectionActions?.finish()
         synchronized(outputLock) {
             acceptsOutput = false
             output.clear()
@@ -339,7 +345,8 @@ internal class MacTerminalPane(
 
     private fun copyText(text: String) {
         if (!textActionsAllowed()) return
-        if (text.isEmpty()) { notice("No text to copy."); return }
+        if (text.isBlank()) { notice("No text to copy."); return }
+        if (text.length > 128 * 1024) { notice("Select a smaller range to copy."); return }
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
     }
 
@@ -347,9 +354,16 @@ internal class MacTerminalPane(
         if (!textActionsAllowed()) return
         textMenu?.dismiss()
         menuWorkspace = workspaceBounds()
+        val selecting = terminal.hasSelection()
         textMenu = PopupMenu(context, anchor).apply {
-            menu.add("Select Text…").setOnMenuItemClickListener { selectText(); true }
-            menu.add("Copy Line").setOnMenuItemClickListener { copyText(terminal.lineAtCursor()); true }
+            if (selecting) menu.add("Copy").setOnMenuItemClickListener { copySelection(); true }
+            if (!selecting) menu.add("Select").setOnMenuItemClickListener { selectAtCursor(); true }
+            menu.add("Copy Line").setOnMenuItemClickListener { copyLine(selecting); true }
+            menu.add("Select in Transcript…").setOnMenuItemClickListener { selectInTranscript(); true }
+            menu.add("Select All").setOnMenuItemClickListener {
+                if (terminal.selectAllText()) post { showSelectionActions() }
+                true
+            }
             menu.add("Paste").apply {
                 isEnabled = !session.hasMacTerminalExited(requestId)
                 setOnMenuItemClickListener { pasteClipboard(); true }
@@ -360,6 +374,95 @@ internal class MacTerminalPane(
             }
             show()
         }
+    }
+
+    private fun dismissTextMenu() {
+        textMenu?.dismiss()
+        selectionActions?.finish()
+    }
+
+    private fun showSelectionActions() {
+        if (!textActionsAllowed() || !terminal.hasSelection()) return
+        textMenu?.dismiss()
+        if (selectionActions != null) {
+            selectionActions?.invalidateContentRect()
+            return
+        }
+        selectionActions = terminal.startActionMode(object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                var id = 1
+                fun action(label: String, primary: Boolean = false, perform: () -> Unit) {
+                    menu.add(Menu.NONE, id++, Menu.NONE, label).apply {
+                        if (primary) setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                        setOnMenuItemClickListener { perform(); true }
+                    }
+                }
+                action("Copy", primary = true) { copySelection() }
+                action("Copy Line", primary = true) { copyLine(requireSelection = true) }
+                if (!session.hasMacTerminalExited(requestId)) {
+                    action("Paste", primary = true) { pasteClipboard() }
+                }
+                action("Select All") {
+                    if (terminal.selectAllText()) mode.invalidateContentRect()
+                }
+                action("Cancel Selection") { terminal.clearSelection() }
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                outRect.set(terminal.selectionActionBounds())
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (selectionActions === mode) selectionActions = null
+            }
+        }, ActionMode.TYPE_FLOATING)
+    }
+
+    private fun selectAtCursor() {
+        if (!textActionsAllowed()) return
+        if (terminal.selectAtCursor()) showSelectionActions()
+        else notice("Terminal has no text to select.")
+    }
+
+    private fun copySelection() {
+        if (!textActionsAllowed()) return
+        val text = terminal.selectedText()
+        terminal.clearSelection()
+        if (text == null) notice("Selection is no longer on this screen.")
+        else copyText(text)
+    }
+
+    private fun copyLine(requireSelection: Boolean) {
+        if (!textActionsAllowed()) return
+        val line = terminal.lineForCopy(requireSelection)
+        terminal.clearSelection()
+        if (line == null) notice("Selection is no longer on this screen.")
+        else copyText(line)
+    }
+
+    private fun selectInTranscript() {
+        if (!textActionsAllowed()) return
+        terminal.clearSelection()
+        terminal.hideKeyboard()
+        val content = terminal.transcript()
+        if (content.isBlank()) { notice("Terminal has no text to select."); return }
+        val text = TextView(context).apply {
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(DesignTokens.Neutral.TEXT)
+            setBackgroundColor(DesignTokens.Neutral.CANVAS)
+            val inset = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(inset, inset, inset, inset)
+            setTextIsSelectable(true)
+            text = content
+        }
+        val scroll = ScrollView(context).apply { addView(text) }
+        showDialog(AlertDialog.Builder(context).setTitle("Terminal Transcript")
+            .setView(scroll).setPositiveButton("Done", null).create(), fullWorkspace = true)
     }
 
     private fun workspaceBounds(): Rect {
@@ -419,26 +522,6 @@ internal class MacTerminalPane(
         }
     }
 
-    private fun selectText() {
-        if (!textActionsAllowed()) return
-        terminal.hideKeyboard()
-        val content = terminal.transcript()
-        if (content.isEmpty()) { notice("Terminal has no text to select."); return }
-        val text = TextView(context).apply {
-            textSize = 14f
-            typeface = Typeface.MONOSPACE
-            setTextColor(DesignTokens.Neutral.TEXT)
-            setBackgroundColor(DesignTokens.Neutral.CANVAS)
-            val inset = dp(DesignTokens.Layout.GUTTER_DP)
-            setPadding(inset, inset, inset, inset)
-            setTextIsSelectable(true)
-            text = content
-        }
-        val scroll = ScrollView(context).apply { addView(text) }
-        showDialog(AlertDialog.Builder(context).setTitle("Select Terminal Text")
-            .setView(scroll).setPositiveButton("Done", null).create(), fullWorkspace = true)
-    }
-
     private fun chooseLink() {
         if (!textActionsAllowed()) return
         val urls = TerminalTextActions.links(terminal.transcript()).asReversed()
@@ -489,6 +572,7 @@ internal class MacTerminalPane(
     private inner class TerminalDisplay(context: Context) : View(context) {
         private var renderer = terminalRenderer()
         private val inset get() = dp(DesignTokens.Space.SM_DP)
+        private val gridTop get() = inset + renderer.gridTop
         private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = DesignTokens.Neutral.SUPPORTING
             textSize = dp(14).toFloat()
@@ -497,15 +581,23 @@ internal class MacTerminalPane(
         private var input: BaseInputConnection? = null
         private var historyRow = 0
         private var scrollRemainder = 0f
+        private var touchX = 0f
         private var touchY = 0f
         private var dragged = false
         private var longPressed = false
+        private var selectionMoved = false
         private var accent = 0
-        private val showSelection = Runnable {
-            if (!closed && isCurrent()) {
-                longPressed = true
-                selectText()
-            }
+        private var screenEpoch = 0L
+        private var selection: TerminalSelection.Selection? = null
+        private var gestureAnchor: TerminalSelection.Range? = null
+        private var editStart: Boolean? = null
+        private var handleOrigin: Pair<Float, Float>? = null
+        private var edgeDirection = 0
+        private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DesignTokens.Neutral.TEXT }
+        private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = DesignTokens.Neutral.CANVAS
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
         }
 
         private val terminalOutput = object : TerminalOutput() {
@@ -536,8 +628,13 @@ internal class MacTerminalPane(
             if (current == null) {
                 engine = TerminalEmulator(terminalOutput, columns, rows, cellWidth, lineHeight, 2000,
                     DesignTokens.Neutral.TEXT, DesignTokens.Neutral.CANVAS)
-            } else {
+                screenEpoch++
+            } else if (current.mColumns != columns || current.mRows != rows) {
+                screenEpoch++
+                clearSelection()
                 current.resize(columns, rows, cellWidth, lineHeight)
+                historyRow = historyRow.coerceIn(-current.screen.activeTranscriptRows, 0)
+            } else {
                 historyRow = historyRow.coerceIn(-current.screen.activeTranscriptRows, 0)
             }
             setSize(size)
@@ -563,38 +660,76 @@ internal class MacTerminalPane(
         }
 
         override fun onDraw(canvas: Canvas) {
-            if (closed || !isCurrent()) return
+            if (closed || !isCurrent()) {
+                if (selection != null && !closed) post { if (!isCurrent()) clearSelection() }
+                return
+            }
             if (!opened) {
                 canvas.drawText("Connecting…", inset.toFloat(), inset - statusPaint.ascent(), statusPaint)
                 return
             }
             val current = engine ?: return
             canvas.drawColor(current.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND])
+            val selected = visibleSelection(current)
+            val ordered = selected?.range?.ordered()
             val save = canvas.save()
             canvas.clipRect(inset, inset, width - inset, height - inset)
             canvas.translate(inset.toFloat(), inset.toFloat())
-            renderer.render(current, canvas, historyRow, -1, -2, -1, -1)
+            if (ordered == null) renderer.render(current, canvas, historyRow, -1, -2, -1, -1)
+            else renderer.render(current, canvas, historyRow, ordered.top, ordered.bottom, ordered.left, ordered.right)
             canvas.restoreToCount(save)
+            if (ordered != null) drawHandles(canvas, ordered)
         }
 
         fun append(output: List<ByteArray>) {
             val current = engine ?: return
             val alt = current.isAlternateBufferActive
+            val columns = current.mColumns
+            val rows = current.mRows
+            val selectionMapping = current.selectionDiscontinuity
             current.clearScrollCounter()
             for (data in output) {
-                if (closed || !isCurrent()) return
+                if (closed || !isCurrent()) {
+                    clearSelection()
+                    return
+                }
                 try {
                     current.append(data, data.size)
                 } catch (_: RuntimeException) {
+                    clearSelection()
                     onFinished(this@MacTerminalPane, MacTerminal.EndReason.FAILURE)
                     return
                 }
             }
+            screenEpoch++
             val count = current.scrollCounter
+            val mappingChanged = current.selectionDiscontinuity != selectionMapping
             historyRow = when {
                 alt != current.isAlternateBufferActive || current.isAlternateBufferActive -> 0
                 historyRow == 0 -> 0
+                mappingChanged -> historyRow.coerceIn(-current.screen.activeTranscriptRows, 0)
                 else -> (historyRow - count).coerceIn(-current.screen.activeTranscriptRows, 0)
+            }
+            val selected = selection
+            if (selected != null) {
+                val live = liveScreen()
+                val next = if (mappingChanged || live == null || live.columns != columns ||
+                    live.screenRows != rows || live.alternate != alt) {
+                    null
+                } else {
+                    val moved = TerminalSelection.followOutput(selected.range, count, live)
+                    if (moved == null) null else TerminalSelection.reconcile(selected, count, live, read(moved))
+                }
+                if (next == null || live == null) clearSelection()
+                else {
+                    val anchor = gestureAnchor
+                    gestureAnchor = anchor?.let { TerminalSelection.followOutput(it, count, live) }
+                    if (anchor != null && gestureAnchor == null) clearSelection()
+                    else {
+                        selection = next
+                        if (count != 0) selectionActions?.invalidateContentRect()
+                    }
+                }
             }
             invalidate()
         }
@@ -605,24 +740,191 @@ internal class MacTerminalPane(
             if (historyRow == next) return false
             historyRow = next
             invalidate()
+            selectionActions?.invalidateContentRect()
             return true
         }
+
+        private fun liveScreen(): TerminalSelection.Screen? {
+            val current = engine ?: return null
+            if (!opened || closed || !isCurrent()) return null
+            return TerminalSelection.Screen(
+                current.mColumns, current.mRows, current.screen.activeTranscriptRows,
+                current.isAlternateBufferActive, screenEpoch,
+            )
+        }
+
+        private fun read(range: TerminalSelection.Range): String {
+            val current = engine ?: return ""
+            val ordered = range.ordered()
+            return current.screen.getSelectedText(ordered.left, ordered.top, ordered.right, ordered.bottom, true, false)
+        }
+
+        private fun cellText(col: Int, row: Int): String {
+            val current = engine ?: return ""
+            if (col !in 0 until current.mColumns) return ""
+            return current.screen.getSelectedText(col, row, col, row, true, false)
+        }
+
+        private fun pointCell(x: Float, y: Float, screen: TerminalSelection.Screen, clampToEdges: Boolean) =
+            TerminalSelection.cellForPoint(
+                x, y, inset.toFloat(), gridTop.toFloat(), renderer.fontWidth, renderer.fontLineSpacing.toFloat(),
+                historyRow, screen, clampToEdges,
+            )
+
+        private fun replaceSelection(range: TerminalSelection.Range) {
+            val screen = liveScreen() ?: return clearSelection()
+            val buffer = engine?.screen ?: return clearSelection()
+            if (!TerminalSelection.retained(range, screen)) return clearSelection()
+            val aligned = TerminalSelection.alignGlyphs(range, screen, buffer)
+            selection = TerminalSelection.Selection(aligned, screen, read(aligned))
+            invalidate()
+        }
+
+        private fun visibleSelection(current: TerminalEmulator): TerminalSelection.Selection? {
+            val selected = selection ?: return null
+            val matches = selected.screen.epoch == screenEpoch &&
+                selected.screen.columns == current.mColumns &&
+                selected.screen.screenRows == current.mRows &&
+                selected.screen.alternate == current.isAlternateBufferActive
+            if (!matches) {
+                post { clearSelection() }
+                return null
+            }
+            return selected
+        }
+
+        private fun drawHandles(canvas: Canvas, ordered: TerminalSelection.Ordered) {
+            val screen = liveScreen() ?: return
+            val first = historyRow
+            val last = historyRow + screen.screenRows - 1
+            val radius = dp(7).toFloat()
+            fun draw(handle: TerminalSelection.Handle) {
+                val row = if (handle == TerminalSelection.Handle.START) ordered.top else ordered.bottom
+                if (row !in first..last) return
+                val point = TerminalSelection.handlePoint(
+                    ordered, handle, inset.toFloat(), gridTop.toFloat(), renderer.fontWidth,
+                    renderer.fontLineSpacing.toFloat(), historyRow,
+                )
+                canvas.drawCircle(point.first, point.second, radius, handleFill)
+                canvas.drawCircle(point.first, point.second, radius, handleStroke)
+            }
+            draw(TerminalSelection.Handle.START)
+            draw(TerminalSelection.Handle.END)
+        }
+
+        private fun applySelection(x: Float, y: Float) {
+            val screen = liveScreen() ?: return
+            val origin = handleOrigin
+            val cell = if (origin == null) pointCell(x, y, screen, clampToEdges = true)
+                else pointCell(origin.first + x - touchX, origin.second + y - touchY, screen, clampToEdges = true)
+            if (cell == null) return
+            val editing = editStart
+            val anchor = gestureAnchor
+            val current = selection?.range
+            val next = when {
+                editing != null && current != null -> TerminalSelection.moveEndpoint(current, editing, cell, screen)
+                anchor != null -> TerminalSelection.extendWord(anchor, cell, screen)
+                else -> return
+            }
+            replaceSelection(next)
+        }
+
+        private fun updateEdge(y: Float) {
+            val margin = renderer.fontLineSpacing.toFloat()
+            val direction = when {
+                y < inset + margin -> -1
+                y > height - inset - margin -> 1
+                else -> 0
+            }
+            if (direction == edgeDirection) return
+            edgeDirection = direction
+            removeCallbacks(edgeScroll)
+            if (direction != 0) post(edgeScroll)
+        }
+
+        private val startTouchSelection = Runnable {
+            if (closed || !isCurrent() || !hasWindowFocus() || dragged || editStart != null) return@Runnable
+            val screen = liveScreen() ?: return@Runnable
+            val cell = pointCell(touchX, touchY, screen, clampToEdges = false) ?: return@Runnable
+            val range = TerminalSelection.wordRange(cell, screen, ::cellText)
+            longPressed = true
+            selectionMoved = false
+            replaceSelection(range)
+            gestureAnchor = selection?.range
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+
+        private val edgeScroll = object : Runnable {
+            override fun run() {
+                if (edgeDirection == 0 || selection == null) return
+                if (!scrollHistory(edgeDirection)) {
+                    edgeDirection = 0
+                    return
+                }
+                applySelection(lastX, lastY)
+                postDelayed(this, 50)
+            }
+        }
+
+        private var lastX = 0f
+        private var lastY = 0f
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    touchX = event.x
                     touchY = event.y
+                    lastX = event.x
+                    lastY = event.y
                     scrollRemainder = 0f
                     dragged = false
                     longPressed = false
-                    postDelayed(showSelection, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    selectionMoved = false
+                    edgeDirection = 0
+                    removeCallbacks(edgeScroll)
+                    val screen = liveScreen()
+                    val range = selection?.range
+                    val handle = if (screen != null && range != null) TerminalSelection.handleAt(
+                        event.x, event.y, inset.toFloat(), gridTop.toFloat(), renderer.fontWidth,
+                        renderer.fontLineSpacing.toFloat(), historyRow, screen.screenRows, range, dp(24).toFloat(),
+                    ) else null
+                    editStart = if (handle != null && range != null) TerminalSelection.editsStart(range, handle) else null
+                    val endpoint = when (editStart) {
+                        true -> range?.start
+                        false -> range?.end
+                        null -> null
+                    }
+                    handleOrigin = endpoint?.let {
+                        TerminalSelection.cellCenter(
+                            it, inset.toFloat(), gridTop.toFloat(), renderer.fontWidth,
+                            renderer.fontLineSpacing.toFloat(), historyRow,
+                        )
+                    }
+                    if (editStart == null) {
+                        postDelayed(startTouchSelection, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    }
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(startTouchSelection)
                 MotionEvent.ACTION_MOVE -> {
-                    if (longPressed) return true
-                    if (!dragged && kotlin.math.abs(event.y - touchY) <
-                        android.view.ViewConfiguration.get(context).scaledTouchSlop) return true
+                    lastX = event.x
+                    lastY = event.y
+                    if (editStart != null || longPressed) {
+                        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                        val withinSlop = kotlin.math.abs(event.x - touchX) < slop &&
+                            kotlin.math.abs(event.y - touchY) < slop
+                        if (!selectionMoved && withinSlop) return true
+                        if (!selectionMoved) selectionActions?.finish()
+                        selectionMoved = true
+                        applySelection(event.x, event.y)
+                        updateEdge(event.y)
+                        return true
+                    }
+                    val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                    if (kotlin.math.abs(event.x - touchX) >= slop) removeCallbacks(startTouchSelection)
+                    if (!dragged && kotlin.math.abs(event.y - touchY) < slop) return true
                     dragged = true
-                    removeCallbacks(showSelection)
+                    removeCallbacks(startTouchSelection)
                     scrollRemainder += (touchY - event.y) / renderer.fontLineSpacing
                     touchY = event.y
                     val lines = scrollRemainder.toInt()
@@ -630,10 +932,27 @@ internal class MacTerminalPane(
                     scrollHistory(lines)
                 }
                 MotionEvent.ACTION_UP -> {
-                    removeCallbacks(showSelection)
-                    if (!dragged && !longPressed) performClick()
+                    removeCallbacks(startTouchSelection)
+                    val adjusting = longPressed || editStart != null
+                    editStart = null
+                    handleOrigin = null
+                    edgeDirection = 0
+                    removeCallbacks(edgeScroll)
+                    gestureAnchor = null
+                    if (adjusting && hasSelection()) showSelectionActions()
+                    else if (!dragged && !adjusting) {
+                        if (selection != null) clearSelection()
+                        else performClick()
+                    }
                 }
-                MotionEvent.ACTION_CANCEL -> removeCallbacks(showSelection)
+                MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(startTouchSelection)
+                    editStart = null
+                    handleOrigin = null
+                    edgeDirection = 0
+                    removeCallbacks(edgeScroll)
+                    gestureAnchor = null
+                }
             }
             return true
         }
@@ -678,11 +997,78 @@ internal class MacTerminalPane(
             return true
         }
 
+        fun hasSelection(): Boolean {
+            val current = engine ?: return false
+            val selected = selection ?: return false
+            return opened && !closed && isCurrent() && selected.screen.epoch == screenEpoch &&
+                selected.screen.columns == current.mColumns && selected.screen.screenRows == current.mRows &&
+                selected.screen.alternate == current.isAlternateBufferActive
+        }
+
+        fun selectedText(): String? {
+            val live = liveScreen() ?: return null
+            val selected = selection ?: return null
+            return TerminalSelection.copyIfCurrent(selected, live, read(selected.range), textActionsAllowed())
+        }
+
+        fun selectAtCursor(): Boolean {
+            val screen = liveScreen() ?: return false
+            val current = engine ?: return false
+            val row = if (historyRow == 0) current.cursorRow else historyRow
+            val cursor = if (historyRow == 0) current.cursorCol else 0
+            val col = (cursor downTo 0).firstOrNull { cellText(it, row).isNotBlank() }
+                ?: ((cursor + 1) until screen.columns).firstOrNull { cellText(it, row).isNotBlank() }
+                ?: return false
+            replaceSelection(TerminalSelection.wordRange(TerminalSelection.Cell(col, row), screen, ::cellText))
+            return selection != null
+        }
+
+        fun selectionActionBounds(): Rect {
+            val ordered = selection?.range?.ordered() ?: return Rect(inset, inset, width - inset, height - inset)
+            val lineHeight = renderer.fontLineSpacing
+            val top = (gridTop + (ordered.top - historyRow) * lineHeight).coerceIn(gridTop, maxOf(gridTop, height - inset))
+            val bottom = (gridTop + (ordered.bottom - historyRow + 1) * lineHeight)
+                .coerceIn(top, maxOf(top, height - inset))
+            val left = if (ordered.top == ordered.bottom) inset + (ordered.left * renderer.fontWidth).roundToInt() else inset
+            val right = if (ordered.top == ordered.bottom) inset + ((ordered.right + 1) * renderer.fontWidth).roundToInt()
+                else width - inset
+            return Rect(left, top, right, maxOf(top + 1, bottom))
+        }
+
+        fun selectAllText(): Boolean {
+            val screen = liveScreen() ?: return false
+            val range = TerminalSelection.selectAll(screen)
+            val lastRow = (range.end.row downTo range.start.row).firstOrNull { row ->
+                read(TerminalSelection.Range(TerminalSelection.Cell(0, row), TerminalSelection.Cell(range.end.col, row)))
+                    .isNotBlank()
+            } ?: return false
+            replaceSelection(range.copy(end = range.end.copy(row = lastRow)))
+            return selection != null
+        }
+
+        fun clearSelection() {
+            val had = selection != null
+            selection = null
+            longPressed = false
+            gestureAnchor = null
+            editStart = null
+            handleOrigin = null
+            selectionMoved = false
+            edgeDirection = 0
+            removeCallbacks(edgeScroll)
+            if (!had) return
+            invalidate()
+            dismissTextMenu()
+        }
+
         fun retireInput() {
+            clearSelection()
             input = null
             engine = null
+            screenEpoch++
             removeCallbacks(updateSize)
-            removeCallbacks(showSelection)
+            removeCallbacks(startTouchSelection)
+            removeCallbacks(edgeScroll)
             if (hasFocus() && windowToken != null) {
                 context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
             }
@@ -788,10 +1174,13 @@ internal class MacTerminalPane(
                 current.mColumns, current.mRows, true, true)
         }
 
-        fun lineAtCursor(): String {
-            if (!textActionsAllowed()) return ""
-            val current = engine ?: return ""
-            val row = current.cursorRow
+        fun lineForCopy(requireSelection: Boolean): String? {
+            if (!textActionsAllowed()) return null
+            val current = engine ?: return null
+            val row = if (requireSelection) {
+                if (selectedText() == null) return null
+                selection?.range?.ordered()?.top ?: return null
+            } else current.cursorRow
             return current.screen.getSelectedText(0, row, current.mColumns, row, true, true)
         }
 
@@ -799,6 +1188,7 @@ internal class MacTerminalPane(
             if (!textActionsAllowed() || session.hasMacTerminalExited(requestId)) return
             val current = engine ?: return
             consumeControl()
+            clearSelection()
             historyRow = 0
             // Termux applies bracketed paste when the current shell requests it.
             current.paste(text)
@@ -858,6 +1248,7 @@ internal class MacTerminalPane(
         }
 
         private fun writeKey(text: String) {
+            clearSelection()
             historyRow = 0
             write(text.toByteArray(Charsets.UTF_8))
             invalidate()

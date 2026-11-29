@@ -243,6 +243,11 @@ public final class TerminalRenderer {
         return mFontWidth;
     }
 
+    /** Top of row zero relative to the renderer's canvas origin. */
+    public int getGridTop() {
+        return mFontLineSpacingAndAscent;
+    }
+
     public int getFontLineSpacing() {
         return mFontLineSpacing;
     }
