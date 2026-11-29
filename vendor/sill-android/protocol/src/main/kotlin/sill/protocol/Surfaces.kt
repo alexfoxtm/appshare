@@ -61,6 +61,7 @@ object Surfaces {
         Slot("zoomOut", Role.MENU_ITEM, "Zoom Out", listOf("window"), false, 2),
         Slot("showTrackpad", Role.MENU_ITEM, "Show Trackpad", listOf("window", "!trackpadShown"), false, 2),
         Slot("hideTrackpad", Role.MENU_ITEM, "Hide Trackpad", listOf("window", "trackpadShown"), false, 2),
+        Slot("fullFrameRate", Role.MENU_ITEM, "Full frame rate", listOf("fullFrameRate"), false, 2),
         Slot("settings", Role.MENU_ITEM, "Settings", listOf(), false, 3),
         Slot("update", Role.MENU_ITEM, "Update from your Mac", listOf("macUpdate"), false, 3),
         Slot("closeWindow", Role.MENU_ITEM, "Close Window", listOf("windowActions"), false, 4),

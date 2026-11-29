@@ -90,6 +90,8 @@ the affected sessions.
 
 Single-window sharing defaults to **Balanced · Retina** on AppShare Network (15 Mbps at 60 fps, up to the source display’s pixel density). A saved away-quality setting takes precedence. When you tap a regular text field on Galaxy, opening the keyboard keeps the shared picture at its current scale and moves the tapped field above the keyboard.
 
+When **Adaptive frame rate for shared apps** is on in the Mac’s Streaming settings, open **Session controls → Full frame rate** to use the full permitted cadence for the current share. Turn it off from the same menu to resume adaptive pacing. A new share starts with adaptive pacing.
+
 Sign in to **AppShare Network** on the Mac and on each viewer using the same Tailscale account. Complete the first sign-in in the system browser. Under a normal personal-tailnet policy, there is no admin-console step, auth key to copy, or standalone VPN app to configure. A managed tailnet can require approval or restrict which connections are allowed.
 
 With the Mac awake and AppShare running, it appears in the viewer’s device list. For the first connection, choose **Pair Device** on the Mac and scan its QR from inside AppShare, or enter the displayed code. Later, the viewer can automatically reconnect to your remembered, already-paired Mac. Only paired devices can select apps. Removing a device from the Mac revokes its access. The network login is remembered independently on each installation. Signing out of AppShare Network changes only that installation’s network node. A different account in the standalone Tailscale app can stay signed in.

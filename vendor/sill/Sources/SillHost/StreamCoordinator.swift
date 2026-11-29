@@ -178,7 +178,10 @@ package final class StreamCoordinator {
 
     package var adaptiveAppFrames = false {
         didSet {
-            if adaptiveAppFrames != oldValue, let share = scopedShare { updateAdaptiveFrames(for: share) }
+            if adaptiveAppFrames != oldValue, let share = scopedShare {
+                updateAdaptiveFrames(for: share)
+                sendScopedCatalog()
+            }
         }
     }
     private var stoppedITermRestore: Task<Void, Never>?
@@ -1930,6 +1933,7 @@ package final class StreamCoordinator {
                 refuseViewport("it does not decode as a viewport", from: connection)
                 return
             }
+            guard v.scopedFrameRate == nil else { return }
             if let why = ViewportBounds.refusal(v) {
                 refuseViewport(why, from: connection)
                 return
@@ -3164,7 +3168,7 @@ package final class StreamCoordinator {
                 let lock = gate.snapshot
                 return .init(scope: generation, bundleID: share.process.bundleIdentifier,
                              viewerFPS: adaptiveCeiling(for: share), enabled: adaptiveAppFrames,
-                             fullCadence: share.awayVideoProbing,
+                             fullCadence: share.awayVideoProbing || share.fullFrameRate,
                              encoderID: ObjectIdentifier(enc), isCurrent: {
                                  !lock.reading.locked && gate.snapshot == lock && publication.contains(generation)
                              })
@@ -3184,9 +3188,11 @@ package final class StreamCoordinator {
                     }
                     guard ContinuousClock.now < deadline else { throw CancellationError() }
                 }
-                guard !lockReading.locked, scopedShare?.publication.generation == scopedGeneration,
-                      scopedShare?.captureEpoch == captureEpoch, scopedStillWanted?() ?? true,
-                      publication.contains(scopedGeneration) else { throw CancellationError() }
+                guard !lockReading.locked, let share = scopedShare,
+                      share.publication.generation == scopedGeneration, share.captureEpoch == captureEpoch,
+                      scopedStillWanted?() ?? true, publication.contains(scopedGeneration) else { throw CancellationError() }
+                // A cadence change can arrive while the replacement stream is starting.
+                updateAdaptiveFrames(for: share)
             }
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
@@ -6248,6 +6254,7 @@ extension StreamCoordinator {
         if let share {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)
+                list.scopedFrameRate = scopedFrameRate(for: share, to: id)
             }
             if list.scopedWindowSwitch != nil, scopedFocusRecipient(share, id: id) {
                 list.scopedFieldFocus = ScopedFieldFocus.generation
@@ -6746,6 +6753,15 @@ extension StreamCoordinator {
             return
         }
         let id = ObjectIdentifier(connection)
+        if let request = v.scopedFrameRate {
+            guard let share = publishedScopedShare, share.connection === connection,
+                  let current = scopedFrameRate(for: share, to: id),
+                  request.scope == current.scope, request.full != current.full else { return }
+            share.fullFrameRate = request.full
+            updateAdaptiveFrames(for: share)
+            sendScopedCatalog()
+            return
+        }
         let viewerRate = min(120, max(24, v.fps ?? 60))
         if scopedFrameRates[id] != viewerRate {
             scopedFrameRates[id] = viewerRate
@@ -6763,6 +6779,15 @@ extension StreamCoordinator {
         refitScopedShare(share)
     }
 
+    private func scopedFrameRate(for share: ScopedWindowShare, to id: ObjectIdentifier) -> ScopedFrameRate? {
+        guard adaptiveAppFrames, !synthetic, !shuttingDown, lockReading == .unlocked,
+              publishedScopedShare === share, share.publication.recipient == id,
+              !share.backgroundPaused, !share.switchingSibling,
+              routes[id]?.encrypted == true, !revoked.contains(id), sessionPaired(id),
+              connections[id] === share.connection else { return nil }
+        return ScopedFrameRate(scope: share.publication.generation.uuidString.lowercased(), full: share.fullFrameRate)
+    }
+
     private func adaptiveCeiling(for share: ScopedWindowShare) -> Int? {
         let viewer = scopedFrameRates[share.publication.recipient]
         let away = share.awayVideoTarget?.fps
@@ -6772,7 +6797,7 @@ extension StreamCoordinator {
     private func updateAdaptiveFrames(for share: ScopedWindowShare) {
         capture.configureAdaptive(scope: share.publication.generation, enabled: adaptiveAppFrames,
                                   viewerFPS: adaptiveCeiling(for: share),
-                                  fullCadence: share.awayVideoProbing)
+                                  fullCadence: share.awayVideoProbing || share.fullFrameRate)
     }
 
     /// Sizes the share's window through `element` (its exact Accessibility match) to its recipient's usable area

@@ -138,6 +138,8 @@ public struct WindowList: Codable {
     public var scopedWindow: Bool?
     /// The permission to switch within this share and the scope of its window input.
     public var scopedWindowSwitch: String?
+    /// Available for the recipient of a live scoped grant when the Mac has enabled adaptive cadence.
+    public var scopedFrameRate: ScopedFrameRate?
     /// A one-shot note for a peer that negotiated live switching.
     public var scopedWindowSwitchFailed: Bool?
     public var scopedFieldFocus: Int?

@@ -24,6 +24,8 @@ public struct Viewport: Codable, Hashable {
     /// device's usable content area, `scale` ignored), refitting on every new viewport and restoring it on stop or
     /// switch. Sent only to a host whose scoped list said `scopedViewport` 1; nil or false leaves the window alone.
     public var fitSharedWindow: Bool?
+    /// A cadence-only command. When present, the host does not apply geometry or FPS from this message.
+    public var scopedFrameRate: ScopedFrameRate?
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
                 fitSharedWindow: Bool? = nil) {

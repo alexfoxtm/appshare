@@ -66,6 +66,7 @@ public enum AppShareSurfaces {
         Slot(id: "zoomOut", role: .menuItem, label: "Zoom Out", when: ["window"], repeats: false, group: 2),
         Slot(id: "showTrackpad", role: .menuItem, label: "Show Trackpad", when: ["window", "!trackpadShown"], repeats: false, group: 2),
         Slot(id: "hideTrackpad", role: .menuItem, label: "Hide Trackpad", when: ["window", "trackpadShown"], repeats: false, group: 2),
+        Slot(id: "fullFrameRate", role: .menuItem, label: "Full frame rate", when: ["fullFrameRate"], repeats: false, group: 2),
         Slot(id: "settings", role: .menuItem, label: "Settings", when: [], repeats: false, group: 3),
         Slot(id: "update", role: .menuItem, label: "Update from your Mac", when: ["macUpdate"], repeats: false, group: 3),
         Slot(id: "closeWindow", role: .menuItem, label: "Close Window", when: ["windowActions"], repeats: false, group: 4),

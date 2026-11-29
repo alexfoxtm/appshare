@@ -21,6 +21,8 @@ extension StreamClient {
     /// connection. Main thread.
     func sendViewport(_ v: Viewport) {
         guard var v = ViewportBounds.held(v) else { return }
+        // Cadence choices are explicit one-shot requests and are never retained with geometry.
+        v.scopedFrameRate = nil
         if v.localCursor == nil { v.localCursor = localCursorState.wanted }
         // While the picture shows only in Picture in Picture (#291), a layout iOS makes for its snapshots
         // must not resize the Mac's window or restart its stream: the viewport waits for Sill's window
@@ -115,6 +117,7 @@ extension StreamClient {
         viewportHeld = nil
         scopedViewportConnection = nil
         scopedViewportNeedsRetry = false
+        clearScopedFrameRate()
     }
 
     /// The rate the host should stream at for this device: the panel's ceiling (120 on ProMotion

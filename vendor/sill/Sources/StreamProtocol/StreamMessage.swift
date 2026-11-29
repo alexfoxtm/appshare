@@ -1,5 +1,17 @@
 import Foundation
 
+/// The viewer's choice for an exact shared window. The Mac publishes the current value in its list
+/// and takes changes only on the recipient's kind 9 viewport for that same grant.
+public struct ScopedFrameRate: Codable, Hashable, Sendable {
+    public let scope: String
+    public let full: Bool
+
+    public init(scope: String, full: Bool) {
+        self.scope = scope
+        self.full = full
+    }
+}
+
 /// Wire format shared by the Mac host and the iOS client.
 /// Header (14 bytes, big endian): kind(1) timestamp(8, Double) isKeyframe(1) payloadLength(4)
 public enum StreamMessageKind: UInt8 {

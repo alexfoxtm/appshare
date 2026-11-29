@@ -35,6 +35,7 @@ final class ScopedWindowShare {
     var backgroundPaused = false
     var awayVideoTarget: AwayVideoQuality.Target?
     var awayVideoProbing = false
+    var fullFrameRate = false
     var appliedAwayVideoTarget: AwayVideoQuality.Target?
     var captureEpoch: UUID?
 

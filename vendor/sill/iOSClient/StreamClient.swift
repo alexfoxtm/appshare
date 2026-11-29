@@ -1021,6 +1021,33 @@ final class StreamClient: ObservableObject {
         didSet { if scopedWindowSwitch != oldValue { invalidateQuitSharedApp() } }
     }
     @Published private(set) var scopedPictureScope: String?
+    @Published private(set) var scopedFrameRate: ScopedFrameRate?
+    private weak var scopedFrameRateConnection: NWConnection?
+
+    var scopedFrameRateOffer: ScopedFrameRate? {
+        guard connected, sceneInFront, !appInBackground, pairedMacIsCurrent, goodbye == nil,
+              hostScopedWindow, lockWhy == nil, lockShade == nil, macSignIn == nil,
+              macTerminal == nil, !switchingWindow, pendingScopedSwitch == nil,
+              case .window = active, let owner = scopedFrameRateConnection,
+              connection === owner, owner.state == .ready,
+              let offer = scopedFrameRate, offer.scope == scopedWindowSwitch,
+              lastViewport != nil else { return nil }
+        return offer
+    }
+
+    func setFullFrameRate(_ full: Bool, offered: ScopedFrameRate, on owner: NWConnection?) {
+        guard let owner, owner === connection, scopedFrameRateConnection === owner,
+              scopedFrameRateOffer == offered, var viewport = lastViewport else { return }
+        viewport.scopedFrameRate = ScopedFrameRate(scope: offered.scope, full: full)
+        let message = StreamMessage(kind: .viewport, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(viewport))
+        _ = sessionLink.sendOnCurrent(message.serialized(), connection: owner)
+    }
+
+    func clearScopedFrameRate() {
+        if scopedFrameRate != nil { scopedFrameRate = nil }
+        scopedFrameRateConnection = nil
+    }
     @Published private(set) var scopedFieldFocusOffered = false
     @Published private(set) var scopedFieldFocus: ScopedFieldFocus?
 
@@ -1726,6 +1753,7 @@ final class StreamClient: ObservableObject {
         appleUpdateOffered = false
         if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
         invalidateQuitSharedApp()
+        clearScopedFrameRate()
         fileReceiver.interrupt()
         if macTerminalOffered {
             macTerminalOffered = false
@@ -6202,6 +6230,13 @@ final class StreamClient: ObservableObject {
                 if !focusOffered, self.scopedFieldFocus != nil { self.scopedFieldFocus = nil }
                 self.windows = list.windows
                 self.active = list.active
+                if pairedConnection, why == nil, let scope = switchScope,
+                   let advertised = list.scopedFrameRate, advertised.scope == scope {
+                    self.scopedFrameRateConnection = from
+                    if self.scopedFrameRate != advertised { self.scopedFrameRate = advertised }
+                } else {
+                    self.clearScopedFrameRate()
+                }
                 let paired: Bool
                 if let session = self.session, case .remote = session.route {
                     paired = session.macID != nil

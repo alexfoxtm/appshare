@@ -513,6 +513,7 @@ enum LockPolicy {
         if l.screenSignInDisplay == nil { l.screenSignInHandoff = nil }
         guard r.locked else { return l }
         l.windows = []
+        l.scopedFrameRate = nil
         l.clipboard = nil
         l.microphone = nil
         l.desktopDisplays = nil

@@ -2827,6 +2827,7 @@ struct ScopedWindowHeader: View {
         if showTrackpad { visible.insert("trackpadShown") }
         if client.canSwitchScopedWindow { visible.insert("windowSwitch") }
         if client.showsSharedWindowActions { visible.insert("windowActions") }
+        if client.scopedFrameRateOffer != nil { visible.insert("fullFrameRate") }
         if client.appleUpdateOffered { visible.insert("macUpdate") }
         return visible
     }
@@ -3034,6 +3035,13 @@ struct ScopedWindowHeader: View {
             Button(slot.label, systemImage: "plus.magnifyingglass") { zoomBy(1.25) }
         case "zoomOut":
             Button(slot.label, systemImage: "minus.magnifyingglass") { zoomBy(0.8) }
+        case "fullFrameRate":
+            if let offer = client.scopedFrameRateOffer {
+                let owner = client.connection
+                Toggle(slot.label, isOn: Binding(get: { offer.full }, set: { full in
+                    client.setFullFrameRate(full, offered: offer, on: owner)
+                }))
+            }
         case "showTrackpad", "hideTrackpad":
             Button(slot.label, systemImage: "rectangle.dashed", action: trackpad)
         case "settings":

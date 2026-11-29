@@ -25,6 +25,17 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String) {
 typealias B = ViewportBounds
 func vp(_ w: Double, _ h: Double, _ s: Double?, fps: Int? = nil) -> Viewport { Viewport(width: w, height: h, scale: s, fps: fps) }
 
+do {
+    let ordinary = vp(800, 450, nil)
+    var requested = ordinary
+    requested.scopedFrameRate = ScopedFrameRate(scope: "ffeeddcc-bbaa-4988-b766-554433221100", full: true)
+    let encoder = JSONEncoder(), decoder = JSONDecoder()
+    let withCommand = try decoder.decode(Viewport.self, from: encoder.encode(requested))
+    let withoutCommand = try decoder.decode(Viewport.self, from: encoder.encode(ordinary))
+    check(withCommand == requested && withoutCommand.scopedFrameRate == nil,
+          "scoped cadence round-trips and ordinary viewports omit the command")
+}
+
 /// The Mac window's fit as StreamCoordinator.fitToViewport has it (a copy): its guard, then the target
 /// in Mac points. The "Resized …" line printed each side, and the panel's, through Int() until
 /// 2026-10-29, which traps when no Int holds the value.

@@ -49,6 +49,7 @@
     "composer":           "The grant allows text: a scoped field target or terminal input",
     "trackpadShown":      "The trackpad overlay is showing",
     "windowSwitch":      "The active share can switch to a sibling window",
+    "fullFrameRate":    "The active share can override adaptive streaming for this window",
     "windowActions":     "The connected viewer can close the shared window or quit its app",
     "macUpdate":         "The viewer offers its update action from the Mac"
   },
@@ -118,6 +119,7 @@
         { "id": "zoomOut",      "role": "menuItem",    "label": "Zoom Out",            "group": 2, "when": ["window"] },
         { "id": "showTrackpad", "role": "menuItem",    "label": "Show Trackpad",       "group": 2, "when": ["window", "!trackpadShown"] },
         { "id": "hideTrackpad", "role": "menuItem",    "label": "Hide Trackpad",       "group": 2, "when": ["window", "trackpadShown"] },
+        { "id": "fullFrameRate","role": "menuItem",    "label": "Full frame rate",      "group": 2, "when": ["fullFrameRate"] },
         { "id": "settings",     "role": "menuItem",    "label": "Settings",            "group": 3 },
         { "id": "update",       "role": "menuItem",    "label": "Update from your Mac", "group": 3, "when": ["macUpdate"] },
         { "id": "closeWindow",  "role": "menuItem",    "label": "Close Window",        "group": 4, "when": ["windowActions"] },
