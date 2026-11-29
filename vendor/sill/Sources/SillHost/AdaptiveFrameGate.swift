@@ -15,7 +15,7 @@ struct AdaptiveFrameGate<Frame> {
     private enum Profile {
         case text
         case browser
-        case fullRate
+        case standard
 
         init(bundleID: String?) {
             switch bundleID {
@@ -26,7 +26,7 @@ struct AdaptiveFrameGate<Frame> {
                  "com.google.Chrome.canary", "org.mozilla.firefox":
                 self = .browser
             default:
-                self = .fullRate
+                self = .standard
             }
         }
 
@@ -34,7 +34,7 @@ struct AdaptiveFrameGate<Frame> {
             switch self {
             case .text: 12
             case .browser: 24
-            case .fullRate: Int.max
+            case .standard: 30
             }
         }
     }
@@ -128,7 +128,7 @@ struct AdaptiveFrameGate<Frame> {
     }
 
     private mutating func updateRate(damage: Double?, gap: TimeInterval?, now: TimeInterval) {
-        guard !fullCadence, profile != .fullRate, let damage, damage.isFinite, (0...1).contains(damage) else {
+        guard !fullCadence, let damage, damage.isFinite, (0...1).contains(damage) else {
             previousMotion = false
             motionSince = nil
             promote(now: now)

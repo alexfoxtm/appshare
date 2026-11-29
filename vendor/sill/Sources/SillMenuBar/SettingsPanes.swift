@@ -533,7 +533,7 @@ private struct StreamingPane: View {
                 Section {
                     Toggle("Adaptive frame rate for shared apps", isOn: $settings.adaptiveAppFrames)
                 } footer: {
-                    Footnote("Pilot. Sends fewer frames when a known app repaints a small area repeatedly. Input and motion restore the permitted frame rate.")
+                    Footnote("Pilot. Sends fewer frames while a shared window has small updates. Input and motion restore the permitted frame rate.")
                 }
             }
             Section {

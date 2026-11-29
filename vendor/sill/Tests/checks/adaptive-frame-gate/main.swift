@@ -77,7 +77,10 @@ func mainPath() {
         video.offer(frame, damage: 0.06, now: now)
     }
     check(browser.gate.rate == 24, "small browser repaints use the conservative 24 fps floor")
-    check(unknown.gate.rate == 60, "an unknown application retains its full ceiling")
+    check(unknown.gate.rate == 30 && unknown.submitted.count < 181,
+          "a quiet app outside the built-in profiles uses 30 fps and submits fewer frames")
+    for frame in 181...191 { unknown.offer(frame, damage: 0.06, now: Double(frame) / 60) }
+    check(unknown.gate.rate == 60, "sustained motion restores full cadence in the same app")
     check(video.gate.rate == 60, "sustained moderate browser motion retains full cadence")
 
     browser.offer(181, damage: 0.16, now: 3.1)
@@ -118,8 +121,9 @@ func failurePath() {
     if case .none = gate.wake(now: due ?? 3.1) {} else { check(false, "a retired cadence wake cannot replay the recovery frame") }
 
     // Missing or malformed capture metadata promotes instead of treating an unknown picture as quiet.
-    var metadata = Playback(bundle: "com.apple.Terminal")
+    var metadata = Playback(bundle: nil)
     for frame in 0...180 { metadata.offer(frame, damage: 0, now: Double(frame) / 60) }
+    check(metadata.gate.rate == 30, "the default profile uses known quiet damage without a bundle ID")
     metadata.offer(181, damage: nil, now: 3.1)
     check(metadata.gate.rate == 60, "missing damage metadata restores full cadence")
     for frame in 182...362 { metadata.offer(frame, damage: 0, now: 3.2 + Double(frame - 182) / 60) }
