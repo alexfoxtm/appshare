@@ -138,10 +138,10 @@ enum ScopedPopupClick {
         return control.hasPopup
     }
 
-    /// Web controls exposed as generic groups can acknowledge AXPress without handling it.
-    /// Deliver one pointer click only when the group is on the actual hit path.
-    static func prefersExactWebGroupClick(_ control: Control, onHitPath: Bool) -> Bool {
-        onHitPath && control.inWebTree && control.role == "AXGroup" && !prefersPointer(control)
+    /// Web controls may handle pointer events even when AXPress is missing or has no effect.
+    /// Deliver one pointer click only when the target is on the actual hit path.
+    static func prefersExactWebClick(_ control: Control, onHitPath: Bool) -> Bool {
+        onHitPath && control.inWebTree && !prefersPointer(control)
     }
 
     /// A popup trigger whose press left it collapsed. Absent `AXExpanded` is not proof.

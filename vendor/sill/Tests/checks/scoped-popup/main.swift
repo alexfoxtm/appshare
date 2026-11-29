@@ -200,22 +200,25 @@ let leftDisplay = CGRect(x: -100, y: 0, width: 100, height: 100)
 var clickSteps: [String] = []
 let postedGroup = ScopedPopupClick.postAfterLeadIn(leadIn: { clickSteps.append("approach") },
     canPress: { clickSteps.append("verify"); return true }, press: { clickSteps.append("click") })
-check(ScopedPopupClick.prefersExactWebGroupClick(webGroup, onHitPath: true)
+check([webGroup, control("AXWebArea", web: true), control("AXStaticText", web: true),
+       control("AXCell", web: true), control("AXButton", web: true)].allSatisfy {
+           ScopedPopupClick.prefersExactWebClick($0, onHitPath: true)
+       }
       && ScopedPopupClick.isTransientActivationRefusal(.unfocused, focusOnly: true)
       && ScopedPopupClick.leadInPoint(to: CGPoint(x: -50, y: 30), within: leftDisplay) == CGPoint(x: -51, y: 30)
       && postedGroup && clickSteps == ["approach", "verify", "click"],
-      "a web-group hit posts once after verification regardless of its host app")
+      "a web hit posts once after verification regardless of role or host app")
 var hitIsCurrent = true
 var postedAfterReplacement = false
 let acceptedReplacement = ScopedPopupClick.postAfterLeadIn(leadIn: { hitIsCurrent = false },
     canPress: { hitIsCurrent }, press: { postedAfterReplacement = true })
-check(!ScopedPopupClick.prefersExactWebGroupClick(webGroup, onHitPath: false)
-      && !ScopedPopupClick.prefersExactWebGroupClick(control("AXGroup", web: false), onHitPath: true)
-      && !ScopedPopupClick.prefersExactWebGroupClick(control("AXButton", web: true), onHitPath: true)
+check(!ScopedPopupClick.prefersExactWebClick(webGroup, onHitPath: false)
+      && !ScopedPopupClick.prefersExactWebClick(control("AXGroup", web: false), onHitPath: true)
+      && !ScopedPopupClick.prefersExactWebClick(control("AXMenuItem", web: true), onHitPath: true)
       && !ScopedPopupClick.isTransientActivationRefusal(.occluded, focusOnly: true)
       && !ScopedPopupClick.isTransientActivationRefusal(.foreign, focusOnly: true)
       && !acceptedReplacement && !postedAfterReplacement,
-      "the web-group route refuses replaced, occluded or foreign targets")
+      "native and menu routes stay distinct and exact web hits refuse replacements")
 
 check(ScopedPopupClick.hasElectronRuntime(bundleID: "com.openai.codex") { $0 == "Codex Framework.framework" }
       && ScopedPopupClick.hasElectronRuntime(bundleID: "test.editor") { $0 == "Electron Framework.framework" },
@@ -229,8 +232,9 @@ check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the share
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")
 check(actions.contains("ScopedPopupClickPoster.click"), "the click posts through the shared down/up pair")
 check(actions.contains("ScopedPopupClick.prefersPointer"), "web popup controls take the pointer path")
-check(actions.contains("postPointerEvents && ScopedPopupClick.prefersExactWebGroupClick"),
-      "live web groups use the exact hit route in the shared AX dispatcher")
+check(actions.contains("if press, postPointerEvents, web.saw, !candidates.isEmpty")
+      && actions.contains("pressTarget(hit, along: path, exactHit: true)"),
+      "live web hits with no AX action use the exact hit route in the shared dispatcher")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
 check(actions.contains("access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole"),
       "innermost pointerRole wins over a distant ancestor that exposes AXPress")

@@ -7208,8 +7208,10 @@ extension StreamCoordinator {
                 return
             }
             if case .pointer = event {
+                // Authenticate the tag here. Checking the bounds below lets a stale frame trigger
+                // a rebind without delivering the tap to different window geometry.
                 switch ScopedFieldTap.decision(in: message.payload, expectedScope:
-                    scopedFieldTapHellos[id] === connection && scopedInlineRecipient(share, for: id)
+                    scopedFieldTapHellos[id] === connection && ownsScopedControl(share, for: id)
                         ? share.publication.generation.uuidString.lowercased() : nil) {
                 case .untagged: break
                 case .reject: return

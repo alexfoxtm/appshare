@@ -6,7 +6,7 @@ import StreamProtocol
 
 /// Only actions exposed by an AX element proved to descend from the selected window are used.
 /// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
-/// enter this adapter. Web popups and exact hits on generic web controls can use one
+/// enter this adapter. Web popups and exact hits in web content can use one
 /// foreground-verified left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
 /// session tap only after the shared window is frontmost, focused, and uncovered.
 ///
@@ -29,7 +29,7 @@ final class ScopedAXActions {
     private var pendingPopupRetry: Task<Void, Never>?
     private var openPopup: (trigger: AXUIElement, state: ScopedPopupClick.OpenPopup)?
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
-    /// The synthetic host does not post physical pointer events for exact web-group taps or wheel fallback.
+    /// The synthetic host does not post physical pointer events for exact web taps or wheel fallback.
     var postPointerEvents = true
     weak var pointerWatch: PointerWatch?
     private let wheelSource: CGEventSource? = {
@@ -136,10 +136,11 @@ final class ScopedAXActions {
         beforeClick?()
         let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
         let access = ScopedAXAccess()
+        let web = ScopedAXAccess.WebSeen()
         var hit: AXUIElement?
         guard access.prepare(app),
               AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, let path = access.path(from: hit, through: window, pid: pid) else {
+              let hit, let path = access.path(from: hit, through: window, pid: pid, web: web) else {
             if selectsField { fieldEditor?.clear() }
             return
         }
@@ -209,18 +210,19 @@ final class ScopedAXActions {
                 _ = AXUIElementPerformAction(target, action as CFString)
             }
         }
-        func pressTarget(_ target: AXUIElement, along chain: [AXUIElement]) {
+        func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false) {
             guard allowsAction() else { return }
-            var control = access.popupControl(target, along: chain)
+            let onHitPath = path.contains { CFEqual($0, target) }
+            var control = access.popupControl(target, along: chain, knownWeb: onHitPath && web.saw)
             if press, control.inWebTree, !ScopedPopupClick.prefersPointer(control) {
                 control.inOpenPopup = evaluateOpenPopup(using: access)
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
                 _ = evaluateOpenPopup(using: access)
             }
-            let exactWebGroup = press && postPointerEvents && ScopedPopupClick.prefersExactWebGroupClick(
-                control, onHitPath: path.contains { CFEqual($0, target) })
-            let exactLeaf = exactWebGroup ? hit : nil
-            if press, exactWebGroup || ScopedPopupClick.prefersPointer(control) {
+            let exactWebClick = press && postPointerEvents
+                && (exactHit || ScopedPopupClick.prefersExactWebClick(control, onHitPath: onHitPath))
+            let exactLeaf = exactWebClick ? hit : nil
+            if press, exactWebClick || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
                     onAccepted()
                     schedulePointerRetry(for: target, control: control, activatedNow: true,
@@ -234,7 +236,7 @@ final class ScopedAXActions {
                     finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                     return
                 }
-                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactWebGroup) {
+                if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactWebClick) {
                     if let process = NSRunningApplication(processIdentifier: pid) {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
@@ -243,7 +245,7 @@ final class ScopedAXActions {
                                              exactLeaf: exactLeaf)
                     return
                 }
-                if exactWebGroup { return }
+                if exactWebClick { return }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -297,6 +299,11 @@ final class ScopedAXActions {
             access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole($0, prepare: access.prepare))
         }) {
             pressTarget(target, along: Array(path))
+            return
+        }
+        // A web app can handle a pointer event on the actual hit without advertising AXPress.
+        if press, postPointerEvents, web.saw, !candidates.isEmpty {
+            pressTarget(hit, along: path, exactHit: true)
             return
         }
         if scroll == nil, access.hasTime,
@@ -1246,9 +1253,9 @@ struct ScopedAXAccess {
         return value as? Bool
     }
 
-    func popupControl(_ node: AXUIElement, along path: [AXUIElement]) -> ScopedPopupClick.Control {
+    func popupControl(_ node: AXUIElement, along path: [AXUIElement], knownWeb: Bool) -> ScopedPopupClick.Control {
         let ancestors = chain(node, path)
-        let inWeb = webTree(ancestors)
+        let inWeb = knownWeb || webTree(ancestors)
         var inMenu = false
         if inWeb {
             for candidate in ancestors.dropFirst() {
