@@ -54,6 +54,7 @@ enum FramePacing {
     struct Backlog {
         var bytes = 0
         var messages = 0
+        var frames = 0
         var oldestWait: TimeInterval = 0
         var keyframeBytes = 0
     }
@@ -69,7 +70,10 @@ enum FramePacing {
         let late = backlog.oldestWait >= 1
         if away { state.backlogFloor = min(state.backlogFloor, backlog.bytes) }
         if state.needsKeyframe {
-            let fits = away ? backlog.bytes <= awayBudget : !late
+            // A home recovery must not stack a fresh reference picture behind queued video.
+            // A large first keyframe can take several frame intervals on a phone's hotspot.
+            let fits = away ? backlog.bytes <= awayBudget
+                : !late && backlog.frames == 0 && backlog.bytes <= awayBudget
             if keyframe, hasFormat, state.awaitingFirst || fits {
                 state.awaitingFirst = false
                 state.admittedKeyframe()
@@ -131,6 +135,7 @@ enum FramePacing {
         private var times: [TimeInterval] = []
         private var head = 0
 
+        var count: Int { times.count - head }
         var oldest: TimeInterval? { head < times.count ? times[head] : nil }
 
         mutating func append(_ now: TimeInterval) { times.append(now) }

@@ -2569,6 +2569,7 @@ final class StreamServer {
 
     private func backlog(of client: Client, now: TimeInterval) -> FramePacing.Backlog {
         FramePacing.Backlog(bytes: client.pendingBytes, messages: client.inflight,
+                            frames: client.frameTimes.count,
                             oldestWait: client.frameTimes.oldest.map { max(0, now - $0) } ?? 0,
                             keyframeBytes: client.keyframeBytesInFlight)
     }

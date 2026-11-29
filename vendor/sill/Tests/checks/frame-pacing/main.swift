@@ -44,6 +44,16 @@ check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, backlog: .
                         now: 2, state: &home) == .send(parameterSets: true)
       && !home.recoveryRequestDue(uptime: 104), "admitting the recovery keyframe stops retries")
 
+var pausedHome = FramePacing.State(needsKeyframe: true, awaitingFirst: false, wantsKeyframe: true)
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+                        backlog: .init(bytes: 80_000, frames: 1, oldestWait: 0.3), now: 1, state: &pausedHome) == .wait(counted: true)
+      && FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+                           backlog: .init(bytes: 300_000, oldestWait: 0.3), now: 1.1, state: &pausedHome) == .wait(counted: true),
+      "a short hotspot pause cannot stack recovery behind queued video or a large non-video prefix")
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+                        backlog: .init(bytes: 256 << 10), now: 1.2, state: &pausedHome) == .send(parameterSets: true),
+      "the same home viewer receives its recovery after the picture drains and the prefix fits")
+
 var creditRecovery = FramePacing.State(wantsKeyframe: true)
 check(creditRecovery.recoveryRequestDue(uptime: 100), "credit can request its first keyframe promptly")
 creditRecovery.requestedRecovery(uptime: 100)
