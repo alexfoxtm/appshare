@@ -86,11 +86,13 @@ func mainPath() {
     browser.offer(181, damage: 0.16, now: 3.1)
     check(browser.gate.rate == 60, "large picture damage restores full cadence immediately")
     browser.apply(browser.gate.setCeiling(15, now: 3.2), now: 3.2)
-    check(browser.gate.rate == 15 && browser.gate.ceiling == 15, "network/viewer ceiling is effective immediately")
+    check(browser.gate.rate == 15 && browser.gate.ceiling == 15 && !browser.gate.needsDamage,
+          "a network/viewer ceiling below the quiet rate makes damage analysis unnecessary")
     for frame in 182...362 { browser.offer(frame, damage: 0.01, now: 3.3 + Double(frame - 182) / 60) }
     check(browser.gate.rate == 15, "a quiet floor cannot exceed a lower network ceiling")
     browser.apply(browser.gate.setCeiling(60, now: 6.4), now: 6.4)
-    check(browser.gate.rate == 60, "an increased stream limit starts at full cadence")
+    check(browser.gate.rate == 60 && browser.gate.needsDamage,
+          "an increased stream limit starts at full cadence and resumes adaptive damage analysis")
     print("adaptive-frame-gate: quiet-to-active cadence, stream limits and trailing picture passed (\(quiet.submitted.count) pictures from 363 captures)")
 }
 

@@ -358,7 +358,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let capture = adaptive, capture.stream === stream {
             guard adaptiveIsCurrent(capture) else { cancelAdaptiveGate(capture); return }
             if capture.gate == nil { onFrame?(pixelBuffer, pts); return }
-            let damage = capture.fullCadence ? nil : Self.damage(attachments.first?[.dirtyRects], buffer: pixelBuffer)
+            let damage = capture.gate?.needsDamage == true
+                ? Self.damage(attachments.first?[.dirtyRects], buffer: pixelBuffer) : nil
             if let delivery = capture.gate?.offer((pixelBuffer, pts), damage: damage, now: ProcessInfo.processInfo.systemUptime) {
                 if case .wait = delivery { Stats.shared.bump("cap.adaptiveHeld") }
                 deliver(delivery, for: capture)

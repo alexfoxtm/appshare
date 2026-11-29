@@ -56,6 +56,9 @@ struct AdaptiveFrameGate<Frame> {
     private var motionSince: TimeInterval?
     private var previousMotion = false
 
+    /// When the ceiling is already at or below the quiet rate, damage cannot change cadence.
+    var needsDamage: Bool { !fullCadence && ceiling > profile.quietRate }
+
     init(bundleID: String?, ceiling: Int, now: TimeInterval) {
         profile = Profile(bundleID: bundleID)
         self.ceiling = max(1, ceiling)
@@ -128,7 +131,7 @@ struct AdaptiveFrameGate<Frame> {
     }
 
     private mutating func updateRate(damage: Double?, gap: TimeInterval?, now: TimeInterval) {
-        guard !fullCadence, let damage, damage.isFinite, (0...1).contains(damage) else {
+        guard needsDamage, let damage, damage.isFinite, (0...1).contains(damage) else {
             previousMotion = false
             motionSince = nil
             promote(now: now)
