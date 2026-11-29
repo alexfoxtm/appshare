@@ -232,7 +232,7 @@ check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the share
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")
 check(actions.contains("ScopedPopupClickPoster.click"), "the click posts through the shared down/up pair")
 check(actions.contains("ScopedPopupClick.prefersPointer"), "web popup controls take the pointer path")
-check(actions.contains("if press, postPointerEvents, web.saw, !candidates.isEmpty")
+check(actions.contains("let exactWebFallback = press && postPointerEvents && web.saw && !candidates.isEmpty")
       && actions.contains("pressTarget(hit, along: path, exactHit: true)"),
       "live web hits with no AX action use the exact hit route in the shared dispatcher")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")

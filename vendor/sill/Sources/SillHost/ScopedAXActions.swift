@@ -301,11 +301,7 @@ final class ScopedAXActions {
             pressTarget(target, along: Array(path))
             return
         }
-        // A web app can handle a pointer event on the actual hit without advertising AXPress.
-        if press, postPointerEvents, web.saw, !candidates.isEmpty {
-            pressTarget(hit, along: path, exactHit: true)
-            return
-        }
+        let exactWebFallback = press && postPointerEvents && web.saw && !candidates.isEmpty
         if scroll == nil, access.hasTime,
            let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
                                                 allowEditor: selectsField, allowPointerRole: press) {
@@ -315,8 +311,16 @@ final class ScopedAXActions {
                 fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
                 return
             }
-            guard let chain = access.path(from: fallback, through: window, pid: pid) else { return }
-            pressTarget(fallback, along: chain)
+            if !exactWebFallback {
+                guard let chain = access.path(from: fallback, through: window, pid: pid) else { return }
+                pressTarget(fallback, along: chain)
+                return
+            }
+        }
+        // A web app can handle a pointer event on the actual hit without advertising AXPress.
+        // Keep the bounded editor lookup first because the AX hit can be a coarse document node.
+        if exactWebFallback {
+            pressTarget(hit, along: path, exactHit: true)
             return
         }
         guard let scroll, access.hasTime else { return }
