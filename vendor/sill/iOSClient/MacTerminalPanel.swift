@@ -87,8 +87,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         case .output(let bytes) where ready:
             let text = outputFilter.filter(bytes)
             if !text.isEmpty {
-                view.outputChanged()
-                view.feed(byteArray: text[...])
+                view.appendOutput(text)
             }
         case .ended(let reason):
             let notice: String?
@@ -130,6 +129,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard ready, !inputSuspended, source === view else { return }
         guard data.count <= AppShareTerminalView.maxPasteBytes else { return }
+        view.endSelectionForInput()
         var remaining = data
         while !remaining.isEmpty {
             let chunk = remaining.prefix(MacTerminal.maxChunkBytes)
@@ -153,7 +153,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
-final class AppShareTerminalView: TerminalView {
+final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
     static let maxPasteBytes = 4 * MacTerminal.maxChunkBytes
     var onLayout: (() -> Void)?
     var onPasteTooLarge: (() -> Void)?
@@ -164,6 +164,8 @@ final class AppShareTerminalView: TerminalView {
                 textActionController?.dismiss(animated: false)
                 textActionController = nil
                 lastTouchedLine = nil
+                dismissSelection()
+                pendingSelectionOutput.removeAll(keepingCapacity: false)
             }
         }
     }
@@ -171,6 +173,11 @@ final class AppShareTerminalView: TerminalView {
     private weak var textActionController: UIViewController?
     private var linkTapInstalled = false
     private var lastTouchedLine: String?
+    private var selectionPoint = CGPoint.zero
+    private var pendingSelectionOutput: [UInt8] = []
+    private lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
+    private var selectionMenusInstalled = false
+    private let observedSelectionGestures = NSHashTable<UIGestureRecognizer>.weakObjects()
     override var contentOffset: CGPoint {
         didSet { if contentOffset != oldValue { lastTouchedLine = nil } }
     }
@@ -192,6 +199,8 @@ final class AppShareTerminalView: TerminalView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, !linkTapInstalled { installLinkTap() }
+        if window != nil, !selectionMenusInstalled { installSelectionMenus() }
+        if window == nil { dismissSelection() }
         reportedSize = nil
         setNeedsLayout()
     }
@@ -199,6 +208,7 @@ final class AppShareTerminalView: TerminalView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard window != nil, bounds.size != reportedSize, !reportScheduled else { return }
+        dismissSelection()
         reportScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -211,6 +221,7 @@ final class AppShareTerminalView: TerminalView {
 
     override func paste(_ sender: Any?) {
         guard canUseTextActions, let text = UIPasteboard.general.string else { return }
+        endSelectionForInput()
         requestPaste(text)
     }
 
@@ -259,24 +270,155 @@ final class AppShareTerminalView: TerminalView {
     }
 
     func copySelectedText() {
-        guard canUseTextActions, let text = getSelection(), !text.isEmpty else { return }
-        UIPasteboard.general.string = text
+        guard canUseTextActions, selectionActive else { return }
+        if let text = getSelection(), !text.isEmpty { UIPasteboard.general.string = text }
+        dismissSelection()
     }
+
+    override func copy(_ sender: Any?) { copySelectedText() }
 
     func selectTerminalText() {
         guard canUseTextActions else { return }
-        _ = becomeFirstResponder()
         selectAll(self)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard canUseTextActions else { return }
+        selectionPoint = .zero
+        super.selectAll(sender)
+        showSelectionMenu()
     }
 
     func copyTouchedLine() {
         guard canUseTextActions else { return }
+        defer { endSelectionForInput() }
         let cursorRow = max(0, lineCount - getTerminal().rows + getTerminal().buffer.y)
-        guard let text = lastTouchedLine ?? lineText(cursorRow), !text.isEmpty else { return }
-        UIPasteboard.general.string = text
+        let row = selectionActive && selectionPoint != .zero && cellHeight > 0
+            ? Int(selectionPoint.y / cellHeight) : cursorRow
+        if let text = lastTouchedLine ?? lineText(row), !text.isEmpty { UIPasteboard.general.string = text }
     }
 
-    func outputChanged() { lastTouchedLine = nil }
+    func appendOutput(_ bytes: [UInt8]) {
+        guard keyboardReady else {
+            lastTouchedLine = nil
+            feed(byteArray: bytes[...])
+            return
+        }
+        // Keep the selected cells stable while the shell continues producing output. A busy
+        // process cannot retain unlimited output in a paused selection.
+        if selectionActive, pendingSelectionOutput.count + bytes.count <= 1 << 20 {
+            pendingSelectionOutput.append(contentsOf: bytes)
+            return
+        }
+        if selectionActive { dismissSelection() }
+        flushSelectionOutput()
+        lastTouchedLine = nil
+        feed(byteArray: bytes[...])
+    }
+
+    private func flushSelectionOutput() {
+        guard !selectionActive, !pendingSelectionOutput.isEmpty else { return }
+        let bytes = pendingSelectionOutput
+        pendingSelectionOutput.removeAll(keepingCapacity: false)
+        lastTouchedLine = nil
+        feed(byteArray: bytes[...])
+    }
+
+    func endSelectionForInput() {
+        if selectionActive { dismissSelection() } else { flushSelectionOutput() }
+    }
+
+    private func dismissSelection() {
+        selectionPoint = .zero
+        selectionMenu.dismissMenu()
+        UIMenuController.shared.hideMenu()
+        selectNone()
+        flushSelectionOutput()
+    }
+
+    private func installSelectionMenus() {
+        selectionMenusInstalled = true
+        addInteraction(selectionMenu)
+        observeSelectionGestures()
+    }
+
+    private func observeSelectionGestures() {
+        for recognizer in gestureRecognizers ?? [] {
+            let selectionGesture = recognizer is UILongPressGestureRecognizer ||
+                (recognizer as? UITapGestureRecognizer).map { $0.numberOfTapsRequired > 1 } == true ||
+                (selectionActive && recognizer is UIPanGestureRecognizer && recognizer !== panGestureRecognizer)
+            guard selectionGesture, !observedSelectionGestures.contains(recognizer) else { continue }
+            observedSelectionGestures.add(recognizer)
+            recognizer.addTarget(self, action: #selector(selectionGestureChanged(_:)))
+        }
+    }
+
+    @objc private func selectionGestureChanged(_ recognizer: UIGestureRecognizer) {
+        guard canUseTextActions else { return }
+        if recognizer is UIPanGestureRecognizer, recognizer.state == .began || recognizer.state == .changed {
+            selectionMenu.dismissMenu()
+            return
+        }
+        let isLongPress = recognizer is UILongPressGestureRecognizer
+        let startsWord = isLongPress && recognizer.state == .began
+        guard startsWord || (!isLongPress && recognizer.state == .ended) else { return }
+        selectionPoint = recognizer.location(in: self)
+        let generation = textActionGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.canUseTextActions, self.textActionGeneration == generation else { return }
+            // The pinned SwiftTerm long-press handler records this word for its native Select
+            // action. Reuse it, including its Unicode selection and draggable handles.
+            if startsWord { self.select(nil) }
+            self.observeSelectionGestures()
+            self.showSelectionMenu()
+        }
+    }
+
+    override func selectionChanged(source: Terminal) {
+        super.selectionChanged(source: source)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !self.selectionActive {
+                self.selectionPoint = .zero
+                self.selectionMenu.dismissMenu()
+                self.flushSelectionOutput()
+            } else {
+                self.observeSelectionGestures()
+            }
+        }
+    }
+
+    private func showSelectionMenu() {
+        let generation = textActionGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.canUseTextActions, self.selectionActive,
+                  self.textActionGeneration == generation else { return }
+            UIMenuController.shared.hideMenu()
+            let anchor = self.selectionPoint
+            let point = anchor != .zero && self.bounds.contains(anchor) ? anchor
+                : CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+            self.selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+        }
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard canUseTextActions, selectionActive else { return nil }
+        let generation = textActionGeneration
+        func action(_ title: String, _ perform: @escaping (AppShareTerminalView) -> Void) -> UIAction {
+            UIAction(title: title) { [weak self] _ in
+                guard let self, self.canUseTextActions, self.textActionGeneration == generation else { return }
+                perform(self)
+            }
+        }
+        return UIMenu(children: [
+            action("Copy") { $0.copySelectedText() },
+            action("Copy Line") { $0.copyTouchedLine() },
+            action("Select All") { $0.selectTerminalText() },
+            action("Paste") { $0.paste(nil) },
+            action("Cancel Selection") { $0.dismissSelection() }
+        ])
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let touch = touches.first {
@@ -333,7 +475,9 @@ final class AppShareTerminalView: TerminalView {
     }
 
     func chooseVisibleLink() {
-        guard canUseTextActions, cellHeight > 0, lineCount > 0 else { return }
+        guard canUseTextActions else { return }
+        endSelectionForInput()
+        guard cellHeight > 0, lineCount > 0 else { return }
         let first = max(0, min(lineCount - 1, Int(contentOffset.y / cellHeight)))
         let last = min(lineCount - 1, Int((contentOffset.y + bounds.height) / cellHeight))
         let terminal = getTerminal()
@@ -422,6 +566,10 @@ final class AppShareTerminalView: TerminalView {
 
     override func becomeFirstResponder() -> Bool {
         guard keyboardReady, !isHidden, window?.windowScene?.activationState == .foregroundActive else { return false }
+        // SwiftTerm asks for keyboard focus when its long press records the selected cell.
+        if !isFirstResponder, (gestureRecognizers ?? []).contains(where: {
+            $0 is UILongPressGestureRecognizer && $0.state == .began
+        }) { return false }
         return super.becomeFirstResponder()
     }
 

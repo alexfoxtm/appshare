@@ -17,6 +17,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-29 — AppShare’s in-place Terminal selection follows [Herdr’s selection workflow](https://github.com/herdrdev/herdr-app/blob/master/defaults/AGENTS.md). The Apple viewer reuses the pinned [SwiftTerm selection gestures](https://github.com/migueldeicaza/SwiftTerm/blob/5c83a9d214e7354697624c11deb4e488bdcfabad/Sources/SwiftTerm/iOS/iOSTerminalView.swift) with the system edit menu.
+
 - 2026-11-29 — Adapted [Saffsanity/sill#454](https://github.com/Saffsanity/sill/pull/454), head `0ec47acbc9194ed85b45c7cfe1d4979b2e366cc1`. The Apple Apps drawer accepts a tap anywhere in its search field and focuses search once without taking over an existing Mac keyboard session. AppShare’s scoped Running and All Apps lists use opt-in search across the existing paired offer.
 - 2026-11-29 — Integrated the reviewed AppShare adaptation of [Saffsanity/sill#440](https://github.com/Saffsanity/sill/pull/440), head `44c387a43a4148d9e89fb116d922ebb4b0f32084`, and [Saffsanity/sill#441](https://github.com/Saffsanity/sill/pull/441), head `7491515e90e4b8d413a6c95fc05ac479da918d5c`. Soft line breaks remain opt-in, and caret gestures are tied to the Apple viewer’s current input grant.
 - 2026-11-29 — Adapted the scoped retry approach from draft [Saffsanity/sill#453](https://github.com/Saffsanity/sill/pull/453). The Mac tries to restart an interrupted capture only for the same eligible window and its existing recipient. Capture stays fenced until the first complete replacement frame.
