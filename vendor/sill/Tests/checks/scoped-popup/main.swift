@@ -15,6 +15,12 @@ check(!ScopedPopupClick.strictlyInside(CGPoint(x: 50, y: 70), frame), "the maxim
 check(!ScopedPopupClick.strictlyInside(CGPoint(x: 9, y: 40), frame), "a point outside is refused")
 check(!ScopedPopupClick.strictlyInside(CGPoint(x: CGFloat.nan, y: 40), frame), "a non-finite point is refused")
 check(!ScopedPopupClick.strictlyInside(CGPoint(x: 50, y: 40), CGRect(x: 0, y: 0, width: 0, height: 10)), "a zero frame is refused")
+let menuPoint = CGPoint(x: 60, y: 40)
+check(ScopedPopupClick.coarseHitCoversTarget(role: "AXWebArea", frame: frame, at: menuPoint) { true },
+      "an in-window menu can be clicked when the hit is only its document ancestor")
+check(!ScopedPopupClick.coarseHitCoversTarget(role: "AXButton", frame: frame, at: menuPoint) { true }
+      && !ScopedPopupClick.coarseHitCoversTarget(role: "AXWebArea", frame: frame, at: menuPoint) { false },
+      "a concrete hit or an unrelated document cannot use the menu's old frame")
 
 check(ScopedPopupClick.hasPopup(from: true), "a true popup flag counts")
 check(!ScopedPopupClick.hasPopup(from: false), "a false popup flag does not")

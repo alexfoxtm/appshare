@@ -288,10 +288,9 @@ func runRig() -> Never {
               let hit, let path = pathToFixture(from: hit) else { return false }
         if path.contains(where: { CFEqual($0, target) }) { return isUncovered(point) }
         // Chrome can return the web area even when the open menu item is under the pointer.
-        let targetFrame = frame(target)
-        return !targetFrame.isEmpty &&
-            targetFrame.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point) &&
-            pathToFixture(from: target) != nil && isUncovered(point)
+        return ScopedPopupClick.coarseHitCoversTarget(role: text(hit, kAXRoleAttribute), frame: frame(target), at: point) {
+            pathToFixture(from: target)?.dropFirst().contains { CFEqual($0, hit) } == true
+        } && isUncovered(point)
     }
     func click(_ point: CGPoint, target: AXUIElement) -> Bool {
         guard readyToClick(point, target: target) else { return false }

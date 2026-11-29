@@ -176,6 +176,15 @@ enum ScopedPopupClick {
         return strictlyInside(right, frame) ? right : nil
     }
 
+    /// Some web portals expose their item frame but hit-test as the containing document or menu.
+    /// A distinct control's hit cannot be overridden by the previous target's geometry.
+    static func coarseHitCoversTarget(role: String?, frame: CGRect?, at point: CGPoint,
+                                      hitIsAncestor: () -> Bool) -> Bool {
+        guard role == "AXWebArea" || role == "AXMenu", let frame, !frame.isEmpty, !frame.isInfinite,
+              frame.insetBy(dx: -hitSlop, dy: -hitSlop).contains(point) else { return false }
+        return hitIsAncestor()
+    }
+
     static func postAfterLeadIn(leadIn: () -> Void, canPress: () -> Bool, press: () -> Void) -> Bool {
         leadIn()
         guard canPress() else { return false }

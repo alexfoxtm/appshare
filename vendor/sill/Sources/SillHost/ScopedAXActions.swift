@@ -199,7 +199,7 @@ final class ScopedAXActions {
                         finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                         return
                     }
-                    if refusal == .denied { return }
+                    if refusal == .denied || refusal == .missingTarget { return }
                     if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactLeaf != nil) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
@@ -246,7 +246,7 @@ final class ScopedAXActions {
                                              exactLeaf: exactLeaf)
                     return
                 }
-                if exactWebClick || refusal == .denied { return }
+                if exactWebClick || refusal == .denied || refusal == .missingTarget { return }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -432,10 +432,13 @@ final class ScopedAXActions {
         let covers: Bool
         if let exactLeaf {
             covers = targetOnPath && CFEqual(exactLeaf, appHit)
+        } else if targetOnPath {
+            covers = true
         } else {
-            covers = targetOnPath || (access.frame(of: target).map {
-                $0.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point)
-            } == true && access.path(from: target, through: window, pid: pid) != nil)
+            covers = ScopedPopupClick.coarseHitCoversTarget(role: access.readString(appHit, kAXRoleAttribute),
+                                                            frame: access.frame(of: target), at: point) {
+                access.path(from: target, through: window, pid: pid)?.dropFirst().contains { CFEqual($0, appHit) } == true
+            }
         }
         return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: covers)
     }
