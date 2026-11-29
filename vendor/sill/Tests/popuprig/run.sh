@@ -11,7 +11,8 @@ if [[ ! -x "$chrome" ]]; then
     echo "FAIL Google Chrome is not installed at $chrome" >&2
     exit 1
 fi
-swiftc -O "$here/main.swift" "$root/Sources/SillHost/ScopedPopupClick.swift" -o "$out/rig"
+swiftc -O "$here/main.swift" "$root/Sources/SillHost/ScopedPopupClick.swift" \
+    "$root/Sources/SillHost/ScopedWheelScroll.swift" -o "$out/rig"
 profile="$HOME/orca/tmp/popuprig-profile-$$"
 rm -rf "$profile"
 mkdir -p "$profile"

@@ -260,8 +260,34 @@ func runRig() -> Never {
         }
     }
     guard front, focused, inside, uncovered else { exit(1) }
+    func readyToClick(_ point: CGPoint, target: AXUIElement) -> Bool {
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), !IsSecureEventInputEnabled(),
+              NSEvent.pressedMouseButtons == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              frame(window) == windowFrame, ScopedPopupClick.strictlyInside(point, windowFrame),
+              let currentFocus = attr(app, kAXFocusedWindowAttribute), CFEqual(currentFocus, window) else { return false }
+        var hit: AXUIElement?
+        let system = AXUIElementCreateSystemWide()
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else {
+            return false
+        }
+        var targetSeen = false
+        for _ in 0..<80 {
+            guard let node = hit else { return false }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(node, &owner) == .success, owner == pid else { return false }
+            if CFEqual(node, target) { targetSeen = true }
+            if CFEqual(node, window) { return targetSeen }
+            hit = attr(node, kAXParentAttribute).flatMap {
+                CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
+            }
+        }
+        return false
+    }
     let windowsBefore = onScreen(pid).count
-    check(ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point), "pointer down/up was posted")
+    let openedByPointer = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: windowFrame) {
+        readyToClick(point, target: trigger.element)
+    }
+    check(openedByPointer, "pointer down/up was posted")
     pump(0.6)
     let opened = state()
     check(opened.open == "1" && (Int(opened.opens) ?? 0) >= 1 && opened.seq.contains("d"),
@@ -285,7 +311,10 @@ func runRig() -> Never {
     let itemPoint = CGPoint(x: frame(sonnet.element).midX, y: frame(sonnet.element).midY)
     check(ScopedPopupClick.strictlyInside(itemPoint, windowFrame), "Sonnet is strictly inside the window")
     print("item point \(itemPoint)")
-    check(ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: itemPoint), "the menu item click was posted")
+    let itemClicked = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: itemPoint, within: windowFrame) {
+        readyToClick(itemPoint, target: sonnet.element)
+    }
+    check(itemClicked, "the menu item click was posted")
     pump(0.6)
     let chosen = state()
     check(chosen.model == "Sonnet", "the menu switched from Fable to Sonnet (\(title()))")
