@@ -78,6 +78,10 @@ output, scrollback, interactive programs, and live sizing. With Terminal open, t
 Swipe the key row above the keyboard for shell symbols, Ctrl‑C, Shift‑Tab, navigation, and F1–F12.
 On iPad and iPhone Duo, touch and hold the Terminal keyboard button to switch key layouts. In iPhone Duo’s book pose, AppShare uses Extended Keys to keep the row clear of the hinge.
 
+Use **Text Actions** on iPhone and iPad, or **Select** and **Paste** on the Galaxy key row, to copy or paste text.
+Touch and hold output to select text. Use **Copy Line** to copy a whole line. Web links open after you choose them.
+Paste sends text from your device’s clipboard only when you choose **Paste**.
+
 **Close** ends the shell and returns to the shared app or app picker. From the Mac menu, use
 **End Terminal Sessions** to stop them all.
 Locking the Mac, closing the connection, backgrounding the viewer, or turning the setting off ends

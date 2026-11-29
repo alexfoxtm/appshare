@@ -54,6 +54,22 @@ check(FramePacing.frame(away: false, keyframe: true, hasFormat: true,
                         backlog: .init(bytes: 256 << 10), now: 1.2, state: &pausedHome) == .send(parameterSets: true),
       "the same home viewer receives its recovery after the picture drains and the prefix fits")
 
+var homeCredit = ViewerCredit(now: 1, away: false)
+_ = homeCredit.acknowledge(0, now: 1.01)
+homeCredit.handed(80_000, frameAt: 1.1)
+check(homeCredit.fits(20_000, bitrate: 15_000_000)
+      && !FramePacing.creditRecoveryFits(away: false, recovering: true, credit: homeCredit)
+      && FramePacing.creditRecoveryFits(away: false, recovering: false, credit: homeCredit)
+      && FramePacing.creditRecoveryFits(away: true, recovering: true, credit: homeCredit),
+      "fitting credit must not place home recovery behind video, while ordinary and away keys retain admission")
+_ = homeCredit.acknowledge(80_000, now: 1.2)
+homeCredit.handed(300_000)
+check(!FramePacing.creditRecoveryFits(away: false, recovering: true, credit: homeCredit),
+      "an empty video queue still bounds the non-video prefix for paired home recovery")
+_ = homeCredit.acknowledge(homeCredit.sent, now: 1.3)
+check(FramePacing.creditRecoveryFits(away: false, recovering: true, credit: homeCredit),
+      "paired home recovery resumes after its own connection drains")
+
 var creditRecovery = FramePacing.State(wantsKeyframe: true)
 check(creditRecovery.recoveryRequestDue(uptime: 100), "credit can request its first keyframe promptly")
 creditRecovery.requestedRecovery(uptime: 100)

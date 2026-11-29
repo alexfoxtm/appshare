@@ -745,3 +745,105 @@ do {
     precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)","id":"\#(u)","allApps":true}"#.utf8)) == nil)
     print("Window picker: installed opt-in, running-app deduplication, opaque selection, and revoke checks passed.")
 }
+
+// Named-offer search filters the frozen snapshot. The offer UUID and choice ids stay put, and a query
+// that is not on that live offer does not look the catalog up again.
+let searchSession = ObjectIdentifier(NSNumber.self)
+var searchBroker = WindowPickerBroker()
+let notesDate = WindowOwnerLaunch.launchServices(Date(timeIntervalSince1970: 9))
+let draft = WindowPickerBroker.Source(windowID: 1, pid: 4, launched: notesDate, app: "Café Notes", title: "Draft", bundleID: "x.notes")
+let budget = WindowPickerBroker.Source(windowID: 2, pid: 4, launched: notesDate, app: "Café Notes", title: "Budget", bundleID: "x.notes", label: "Budget · 2")
+let inbox = WindowPickerBroker.Source(windowID: 3, pid: 5, launched: notesDate, app: "Mail", title: "Inbox", bundleID: "x.mail")
+let hiddenApp = WindowPickerBroker.Source(windowID: 0, pid: 6, launched: notesDate, app: "Calculator", title: "", bundleID: "x.calc", kind: .app(hidden: true))
+guard case .lookup(let searchLookup) = searchBroker.request(from: searchSession, key: keyA, now: 0) else {
+    fatalError("search lookup")
+}
+let searchPending = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchPending.state == .pending && searchPending.search == nil && searchPending.query == nil)
+precondition(searchBroker.fill(searchLookup, sources: [draft, budget, inbox, hiddenApp], now: 0) == searchSession)
+let searchOpen = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchOpen.state == .ready && searchOpen.search == 1 && searchOpen.query == nil && searchOpen.choices?.count == 4)
+let searchOffer = searchOpen.offer!
+let draftID = searchOpen.choices![0].id
+let budgetID = searchOpen.choices![1].id
+let inboxID = searchOpen.choices![2].id
+let hiddenID = searchOpen.choices![3].id
+precondition(searchOpen.choices![0].appID == searchOpen.choices![1].appID && searchOpen.choices![0].appID != searchOpen.choices![2].appID)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "cafe", now: 1) == .paged)
+let cafe = searchBroker.state(for: searchSession, key: keyA)
+precondition(cafe.offer == searchOffer && cafe.search == 1 && cafe.query == "cafe" && cafe.page == 0 && cafe.pageCount == 1)
+precondition(cafe.choices?.map(\.id) == [draftID, budgetID])
+let cafeRound = try! JSONDecoder().decode(WindowPickerState.self, from: try! JSONEncoder().encode(cafe))
+precondition(cafeRound.search == 1 && cafeRound.query == "cafe" && cafeRound.offer == searchOffer)
+precondition(searchBroker.request(from: searchSession, key: keyA, page: 0, offer: searchOffer, now: 1.1) == .paged)
+precondition(searchBroker.state(for: searchSession, key: keyA).query == "cafe" && searchBroker.state(for: searchSession, key: keyA).choices?.count == 2)
+let cafeHeld = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: UUID().uuidString.lowercased(), query: "mail", now: 1.2) == .ignored)
+precondition(searchBroker.request(from: searchSession, key: keyB, offer: searchOffer, query: "mail", now: 1.3) == .ignored)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "a\n", now: 1.4) == .ignored)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: String(repeating: "x", count: 129), now: 1.5) == .ignored)
+precondition(searchBroker.state(for: searchSession, key: keyA) == cafeHeld)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "MAIL", now: 1.6) == .paged)
+precondition(searchBroker.state(for: searchSession, key: keyA).choices?.map(\.id) == [inboxID])
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "hidden", now: 1.7) == .paged)
+precondition(searchBroker.state(for: searchSession, key: keyA).choices?.map(\.id) == [hiddenID])
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "", now: 1.8) == .paged)
+let searchCleared = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchCleared.offer == searchOffer && searchCleared.query == "" && searchCleared.choices?.count == 4 && searchCleared.search == 1)
+let clearedRound = try! JSONDecoder().decode(WindowPickerState.self, from: try! JSONEncoder().encode(searchCleared))
+precondition(clearedRound.query == "" && clearedRound.search == 1)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "zzzz", now: 1.9) == .paged)
+let searchEmpty = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchEmpty.choices?.isEmpty == true && searchEmpty.page == 0 && searchEmpty.pageCount == 1 && searchEmpty.offer == searchOffer && searchEmpty.query == "zzzz")
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer, query: "draft", now: 2) == .paged)
+precondition(searchBroker.state(for: searchSession, key: keyA).choices?.map(\.id) == [draftID])
+guard case .grant(let grantedDraft, let draftTicket) = searchBroker.choose(offer: searchOffer, id: draftID, from: searchSession, key: keyA, now: 3) else {
+    fatalError("visible draft was not granted")
+}
+precondition(grantedDraft == draft)
+searchBroker.finish(draftTicket)
+guard case .lookup(let searchAgain) = searchBroker.request(from: searchSession, key: keyA, now: 10) else {
+    fatalError("second search lookup")
+}
+precondition(searchBroker.fill(searchAgain, sources: [draft, budget, inbox], now: 10) == searchSession)
+let searchSecond = searchBroker.state(for: searchSession, key: keyA)
+let searchOffer2 = searchSecond.offer!
+let hiddenBudget = searchSecond.choices![1].id
+precondition(searchSecond.offer != searchOffer && searchSecond.choices![0].title == "Draft")
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer2, query: "draft", now: 10.1) == .paged)
+precondition(searchBroker.choose(offer: searchOffer2, id: hiddenBudget, from: searchSession, key: keyA, now: 10.2) == .refused)
+let searchDenied = searchBroker.state(for: searchSession, key: keyA)
+precondition(searchDenied.state == .denied && searchDenied.search == nil && searchDenied.choices == nil)
+precondition(searchBroker.request(from: searchSession, key: keyA, offer: searchOffer2, query: "cafe", now: 10.3) == .ignored)
+precondition(searchBroker.state(for: searchSession, key: keyA).state == .denied)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","offer":"\#(searchOffer)","query":"cafe"}"#.utf8))?.query == "cafe")
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","offer":"\#(searchOffer)","query":""}"#.utf8))?.query == "")
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","query":"cafe"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"request","offer":"\#(searchOffer)","query":"a\n"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(searchOffer)","id":"\#(draftID)","query":"cafe"}"#.utf8)) == nil)
+precondition(WindowPickerMessage.isValidQuery("") && !WindowPickerMessage.isValidQuery(String(repeating: "y", count: 129)))
+
+let pageSession = ObjectIdentifier(NSValue.self)
+var pageSearch = WindowPickerBroker()
+let hits = (0..<49).map { index in
+    WindowPickerBroker.Source(windowID: UInt32(200 + index), pid: 9, launched: notesDate, app: "Hit", title: "Hit \(index)", bundleID: "x.hit")
+}
+let miss = WindowPickerBroker.Source(windowID: 300, pid: 10, launched: notesDate, app: "Miss", title: "Other", bundleID: "x.miss")
+guard case .lookup(let pageLookup) = pageSearch.request(from: pageSession, key: keyA, now: 0) else { fatalError("page lookup") }
+precondition(pageSearch.fill(pageLookup, sources: hits + [miss], now: 0) == pageSession)
+let hitOffer = pageSearch.state(for: pageSession, key: keyA).offer!
+precondition(pageSearch.request(from: pageSession, key: keyA, page: 1, offer: hitOffer, now: 0.1) == .paged)
+let unfilteredTail = pageSearch.state(for: pageSession, key: keyA)
+precondition(unfilteredTail.choices?.count == 2 && unfilteredTail.choices![0].title == "Hit 48" && unfilteredTail.choices![1].title == "Other")
+let hit48 = unfilteredTail.choices![0].id
+let missID = unfilteredTail.choices![1].id
+precondition(pageSearch.request(from: pageSession, key: keyA, page: 0, offer: hitOffer, query: "Hit", now: 0.2) == .paged)
+let hitPage = pageSearch.state(for: pageSession, key: keyA)
+precondition(hitPage.offer == hitOffer && hitPage.search == 1 && hitPage.query == "Hit" && hitPage.pageCount == 2 && hitPage.choices?.count == 48)
+precondition(hitPage.choices?.contains { $0.id == missID } != true && hitPage.choices![0].title == "Hit 0")
+precondition(pageSearch.request(from: pageSession, key: keyA, page: 1, offer: hitOffer, now: 0.3) == .paged)
+let hitTail = pageSearch.state(for: pageSession, key: keyA)
+precondition(hitTail.query == "Hit" && hitTail.page == 1 && hitTail.choices?.map(\.id) == [hit48])
+precondition(pageSearch.choose(offer: hitOffer, id: missID, from: pageSession, key: keyA, now: 0.4) == .refused)
+precondition(pageSearch.state(for: pageSession, key: keyA).state == .denied)
+print("Window picker: named-offer search keeps the offer and choice ids, pages the filtered snapshot, and refuses a hidden match.")

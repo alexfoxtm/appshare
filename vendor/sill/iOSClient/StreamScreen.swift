@@ -205,6 +205,7 @@ struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @ObservedObject private var fileReceiver: AppleFileReceiver
     @State private var drawerOpen = false
+    @State private var drawerSearchPending = false
     @State private var keyboardShown = false
     @State private var inlineFieldKeyboard = false
     @State private var scopedFieldKeyboard = false
@@ -398,6 +399,11 @@ struct StreamScreen: View {
             .overlay(alignment: .top) {
                 if scopedFieldKeyboard, canFocusScopedField, let hint = client.scopedFieldFocus {
                     ScopedFieldKeyboardInput(secure: hint.state != .text,
+                                             grantToken: "\(hint.scope):\(hint.seq)",
+                                             canSend: {
+                                                 canFocusScopedField && scopedFieldKeyboard
+                                                     && client.scopedFieldFocus == hint && client.liveInputGrantToken != nil
+                                             },
                                              send: { client.sendFocusedFieldInput($0, hint: hint, manual: hint.state == .none) },
                                              dismissed: {
                                                  if client.scopedFieldFocus == hint { scopedFieldKeyboard = false }
@@ -774,7 +780,11 @@ struct StreamScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // A gesture cut short by a scene change never ends: put the transient UI away.
-            if phase != .active { scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false }
+            if phase != .active {
+                scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false
+                overlay.view?.discardPendingReturn()
+                overlay.view?.cancelFloatingScrub()
+            }
             if phase == .background {
                 composerTarget = nil
                 client.closeMacTerminal()
@@ -807,6 +817,9 @@ struct StreamScreen: View {
             #endif
         }
         .onChange(of: client.scopedWindowSwitch) { _, _ in
+            overlay.view?.discardPendingReturn()
+            overlay.view?.cancelFloatingScrub()
+            latched = []
             keyboardAfterMenus = false
             menusClosed()
         }
@@ -818,6 +831,9 @@ struct StreamScreen: View {
         }
         .onChange(of: client.active) { previous, source in
             overlay.view?.cancelHold()
+            overlay.view?.discardPendingReturn()
+            overlay.view?.cancelFloatingScrub()
+            latched = []
             if client.scopedWindowSwitch != nil, menusOpen {
                 keyboardAfterMenus = false
                 menusClosed()
@@ -833,7 +849,6 @@ struct StreamScreen: View {
             if source == .none {
                 scopedTrackpadShown = false
                 disconnectOwner = nil
-                latched = []
             }
             // Keep the outgoing window's zoom while its replacement is still on the wire.
             resetZoomOnScopedPicture = false
@@ -850,7 +865,14 @@ struct StreamScreen: View {
             sendViewport()
         }
         .onChange(of: client.connected) { _, up in
-            if up { sendViewport() } else { composerTarget = nil }
+            if up {
+                sendViewport()
+            } else {
+                overlay.view?.discardPendingReturn()
+                overlay.view?.cancelFloatingScrub()
+                latched = []
+                composerTarget = nil
+            }
         }
         .onChange(of: client.connectedAt) { _, _ in if usesScopedViewer { sendViewport() } }
     }
@@ -908,7 +930,17 @@ struct StreamScreen: View {
         .onChange(of: pictureReady, initial: true) { _, ready in if ready { pictureCame() } }
         // The bar's own controls used, by a tap or by VoiceOver, Switch Control, Voice Control or
         // Full Keyboard Access (none of which makes a touch): something happening, for its rule.
-        .onChange(of: drawerOpen) { _, _ in client.noteAction() }
+        .onChange(of: drawerOpen) { _, open in
+            client.noteAction()
+            drawerSearchPending = open && AppDrawer.searchesOnOpen(personsKeyboardUp: keyboardShown, client: client)
+        }
+        .onChange(of: modalInputBlocked, initial: true) { _, blocked in
+            client.inputModalBlocked = blocked
+            if blocked {
+                overlay.view?.discardPendingReturn()
+                overlay.view?.cancelFloatingScrub()
+            }
+        }
         .onChange(of: settingsOpen) { _, _ in client.noteAction() }
         .onChange(of: keyboardShown) { _, _ in client.noteAction() }
         .onChange(of: scaleOpen) { _, _ in client.noteAction() }
@@ -1357,6 +1389,10 @@ struct StreamScreen: View {
         fileReceiver.export != nil || scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
             || windowPickerPresented || windowPickerSheetShowing || appleUpdatePresented || composerTarget != nil || confirmDisconnect
             || client.windowPickerProblem != nil || client.macTerminalNotice != nil || client.switchingWindow
+    }
+
+    private var modalInputBlocked: Bool {
+        terminalInputBlocked || client.macTerminal != nil || !client.sceneInFront
     }
 
     private var canFocusInlineField: Bool {
@@ -2198,6 +2234,7 @@ struct StreamScreen: View {
                           room: CGRect = .zero, preview: Bool = false, scopedWidth: CGFloat? = nil) -> some View {
         let scoped = scopedWidth != nil
         return PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
+                             drawerSearchPending: $drawerSearchPending,
                              keyboardShown: $keyboardShown,
                              inlineFieldKeyboard: inlineFieldKeyboard || scopedFieldKeyboard,
                              textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
@@ -2265,7 +2302,8 @@ struct StreamScreen: View {
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
                              readVideoRect: scopedPane.map { _ in { client.displayView.displayedVideoRect } },
-                             acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer })
+                             acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer },
+                             inputGrantToken: { client.liveInputGrantToken })
                     .padding(.bottom, scopedPane?.inset ?? 0)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
@@ -2540,7 +2578,7 @@ struct StreamScreen: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
 
-                AppDrawer(client: client, drawerOpen: $drawerOpen)
+                AppDrawer(client: client, drawerOpen: $drawerOpen, searchPending: $drawerSearchPending)
                     .frame(width: 380)
                     .frame(maxHeight: .infinity)
                     .padding(.leading, 22)
@@ -3066,6 +3104,11 @@ private struct ScopedWindowPicker: View {
     @State private var loading = true
     @State private var requestProblem: String?
     @State private var showsInstalledApps = false
+    @State private var query = ""
+    @State private var submittedQuery = ""
+    @State private var searchRequestID = UUID()
+    @State private var searchInFlight = false
+    @FocusState private var searchFocused: Bool
     private var contentWidth: CGFloat { inline ? 560 : .infinity }
 
     private struct AppGroup: Identifiable {
@@ -3129,6 +3172,9 @@ private struct ScopedWindowPicker: View {
                         .padding(.top, inline ? AppShareDesign.Space.md : 0)
                         .disabled(loading)
                     }
+                    if picker.search == 1 {
+                        searchField
+                    }
                     pickerContents(picker)
                 }
             }
@@ -3162,6 +3208,16 @@ private struct ScopedWindowPicker: View {
         }
         .tint(Palette.accent)
         .task(id: requestID) { await loadApps() }
+        .task(id: searchRequestID) {
+            guard searchInFlight else { return }
+            let expected = submittedQuery
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, searchInFlight, expected == submittedQuery else { return }
+            client.cancelWindowSearch()
+            searchInFlight = false
+            loading = false
+            requestProblem = "The Mac didn’t return search results. Try again."
+        }
         .onDisappear { if inline { client.closeWindowPicker() } }
         .onChange(of: scenePhase) { _, phase in
             guard inline else { return }
@@ -3174,25 +3230,95 @@ private struct ScopedWindowPicker: View {
         }
         .onChange(of: showsInstalledApps) { _, _ in
             path = []
+            query = ""
+            submittedQuery = ""
+            searchInFlight = false
+            searchFocused = false
             loading = true
             requestProblem = nil
             requestID = UUID()
         }
         .onChange(of: client.windowPicker) { previous, current in
-            if previous?.offer != current?.offer { path = [] }
-            guard let current else { return }
+            if previous?.offer != current?.offer || previous?.query != current?.query { path = [] }
+            guard let current else {
+                query = ""; submittedQuery = ""; searchInFlight = false; searchFocused = false
+                return
+            }
+            if current.state != .ready, current.state != .pending, current.query == nil {
+                query = ""; submittedQuery = ""; searchFocused = false
+                if searchInFlight { searchInFlight = false; loading = false }
+            }
             if (current.state == .ready && (current.catalog == WindowPickerState.installedCatalog) == showsInstalledApps)
                 || (current.state == .denied && previous?.state != .denied) {
                 loading = false
+                searchInFlight = false
                 requestProblem = nil
             }
         }
     }
 
+    private var searchField: some View {
+        HStack(spacing: AppShareDesign.Space.sm) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
+            TextField("Search apps and windows", text: $query)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit(submitSearch)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    submitSearch()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                }
+                .accessibilityLabel("Clear search")
+            }
+            Button("Search", action: submitSearch)
+                .frame(minHeight: AppShareDesign.MinTarget.ios)
+        }
+        .padding(.leading, AppShareDesign.Space.md)
+        .padding(.trailing, AppShareDesign.Space.sm)
+        .frame(minHeight: AppShareDesign.MinTarget.ios)
+        .background(RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius).fill(Palette.control))
+        .contentShape(Rectangle())
+        .onTapGesture { searchFocused = true }
+        .padding(.horizontal, AppShareDesign.Space.lg)
+        .padding(.vertical, AppShareDesign.Space.sm)
+        .disabled(loading)
+    }
+
+    private func submitSearch() {
+        guard !loading else { return }
+        if query == (client.windowPicker?.query ?? "") {
+            requestProblem = nil
+            searchFocused = false
+            return
+        }
+        guard WindowPickerMessage.isValidQuery(query) else {
+            requestProblem = "Shorten the search and remove any line breaks."
+            return
+        }
+        guard client.searchWindowChoices(query) else {
+            requestProblem = "The app list changed. Reload it to search again."
+            return
+        }
+        path = []
+        requestProblem = nil
+        submittedQuery = query
+        loading = true
+        searchInFlight = true
+        searchRequestID = UUID()
+        searchFocused = false
+    }
+
     @ViewBuilder
     private func pickerContents(_ picker: WindowPickerState) -> some View {
         if loading {
-            status("Loading apps…", busy: true)
+            status(searchInFlight ? "Searching…" : "Loading apps…", busy: true)
         } else if let requestProblem {
             status("Couldn’t Load Apps", detail: requestProblem)
         } else if picker.state == .denied {
@@ -3201,6 +3327,8 @@ private struct ScopedWindowPicker: View {
         } else if picker.state == .ready, (picker.catalog == WindowPickerState.installedCatalog) == showsInstalledApps {
             if let offer = picker.offer, !apps.isEmpty {
                 appList(apps, offer: offer)
+            } else if picker.query?.isEmpty == false {
+                status("No Matching Apps", detail: "Try another app or window name.")
             } else if showsInstalledApps {
                 status("No Apps to Share", detail: "AppShare couldn’t find any apps it can open on this Mac.")
             } else {
@@ -3388,6 +3516,9 @@ private struct ScopedWindowPicker: View {
 
     private func loadApps() async {
         loading = true
+        searchInFlight = false
+        query = ""
+        submittedQuery = ""
         requestProblem = nil
         let requested = await client.requestWindowChoices(allApps: showsInstalledApps)
         guard !Task.isCancelled else { return }
@@ -3397,7 +3528,7 @@ private struct ScopedWindowPicker: View {
             return
         }
         try? await Task.sleep(for: .seconds(8))
-        guard !Task.isCancelled, loading else { return }
+        guard !Task.isCancelled, loading, !searchInFlight else { return }
         loading = false
         requestProblem = "The Mac hasn’t returned its app list yet. Try again."
     }
@@ -4286,10 +4417,16 @@ private struct OpenApp: Identifiable {
 struct AppDrawer: View {
     @ObservedObject var client: StreamClient
     @Binding var drawerOpen: Bool
+    @Binding var searchPending: Bool
     @State private var search = ""
-    /// The search field has the keyboard. Set only by DEBUG `-SillDrawerSearch` (ContentView's
-    /// contract); a tap focuses the field as before.
     @FocusState private var searchFocused: Bool
+
+    static func searchesOnOpen(personsKeyboardUp: Bool, client: StreamClient) -> Bool {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "SillDrawer") { return false }
+        #endif
+        return !personsKeyboardUp && (client.lockWhy == nil || client.lockView)
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -4394,9 +4531,25 @@ struct AppDrawer: View {
         .frame(height: 48)
         .padding(.horizontal, 14)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.control))
-        #if DEBUG
-        .onAppear(perform: searchFromLaunchArguments)
-        #endif
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture { searchFocused = true }
+        .onAppear {
+            consumeSearchPending()
+            #if DEBUG
+            searchFromLaunchArguments()
+            #endif
+        }
+        .onChange(of: searchPending) { _, pending in if pending { consumeSearchPending() } }
+    }
+
+    private func consumeSearchPending() {
+        guard searchPending else { return }
+        searchPending = false
+        DispatchQueue.main.async {
+            if drawerOpen, client.sceneInFront, client.lockWhy == nil || client.lockView {
+                searchFocused = true
+            }
+        }
     }
 
     #if DEBUG

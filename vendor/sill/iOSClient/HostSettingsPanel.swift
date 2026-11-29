@@ -43,6 +43,7 @@ struct HostSettingsPanel: View {
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
     @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
+    @AppStorage(SoftNewlines.switchKey) private var softNewlines = SoftNewlines.defaultOn
     @AppStorage(PhoneKeyboardLift.switchKey) private var hideThumbnailsWhileTyping = PhoneKeyboardLift.defaultOn
     @AppStorage(TouchHold.key) private var holdThenDrag = TouchHold.defaultOn
     @AppStorage(StreamClient.reverseScrollKey) private var reverseScroll = false
@@ -998,6 +999,15 @@ struct HostSettingsPanel: View {
 
     @ViewBuilder private var inputSettings: some View {
         settingsHeading("Input").id(Self.gesturesGroupID)
+        Rows {
+            Toggle(isOn: $softNewlines) {
+                Text(SoftNewlines.Copy.title)
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .rowFrame()
+        }
+        Footnote(text: SoftNewlines.Copy.footnote)
         if !client.hostScopedWindow {
             Rows {
                 Toggle(isOn: $holdThenDrag) {

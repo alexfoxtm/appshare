@@ -110,6 +110,12 @@ enum FramePacing {
         state.recovering && state.wantsKeyframe && backlog.bytes <= idleBytes && backlog.oldestWait < 1
     }
 
+    /// Receiver credit can fit an ordinary keyframe behind pending video. Recovery of a lost
+    /// home picture waits for that video to drain before using its indivisible-frame allowance.
+    static func creditRecoveryFits(away: Bool, recovering: Bool, credit: ViewerCredit) -> Bool {
+        away || !recovering || (credit.confirmed && credit.video.oldest == nil && credit.pending <= awayBudget)
+    }
+
     static func requestDue(now: TimeInterval, lastRequest: TimeInterval, lastKeyframe: TimeInterval,
                            besideHealthyHome: Bool) -> Bool {
         if besideHealthyHome { return now - max(lastRequest, lastKeyframe) >= 4 }

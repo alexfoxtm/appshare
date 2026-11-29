@@ -729,6 +729,155 @@ class WindowPickerTest {
         assertNotNull(locked.request(1_500, installed = true))
     }
 
+    @Test fun namedOfferSearchFiltersTheHostSnapshotAndDropsStaleReplies() {
+        val notes = listOf(
+            Triple(first, "Café Notes", "Draft"),
+            Triple(second, "Café Notes", "Budget"),
+            Triple(third, "Mail", "Inbox"),
+        )
+        val opened = searchReady(notes)
+        assertTrue(opened.supportsSearch)
+        assertNull(opened.query)
+
+        val choice = WindowChoice()
+        choice.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        assertFalse(choice.supportsSearch)
+        assertNull(choice.requestQuery("cafe", 1))
+
+        choice.observe(list(opened, active = Source.None), 10, true, mac)
+        assertEquals(WindowPicker.Phase.READY, choice.phase(10))
+        assertTrue(choice.supportsSearch)
+        assertEquals("", choice.echoedQuery(10))
+        assertEquals(listOf(first, second, third), choice.choices(10).map { it.id })
+
+        val body = assertNotNull(choice.requestQuery("cafe", 20))
+        assertEquals("request", WindowPicker.readCommand(body))
+        assertTrue(body.decodeToString().contains("\"query\":\"cafe\""))
+        assertTrue(body.decodeToString().contains("\"offer\":\"$offer\""))
+        assertTrue(body.decodeToString().contains("\"page\":0"))
+        assertTrue(choice.searchOutstanding())
+        assertNull(choice.choose(first, 21))
+        assertEquals(WindowPicker.Phase.READY, choice.phase(21))
+        assertEquals(3, choice.choices(21).size)
+
+        val staleOffer = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        val stale = searchReady(
+            listOf(Triple(first, "Café Notes", "Draft")),
+            query = "cafe",
+            offer = staleOffer,
+        )
+        assertFalse(choice.observe(list(stale, active = Source.None), 30, true, mac))
+        assertTrue(choice.searchOutstanding())
+        assertEquals(3, choice.choices(30).size)
+
+        val mismatch = searchReady(listOf(Triple(third, "Mail", "Inbox")), query = "mail")
+        assertFalse(choice.observe(list(mismatch, active = Source.None), 40, true, mac))
+        assertTrue(choice.searchOutstanding())
+        assertEquals(listOf(first, second, third), choice.choices(40).map { it.id })
+
+        val echo = searchReady(
+            listOf(Triple(first, "Café Notes", "Draft"), Triple(second, "Café Notes", "Budget")),
+            query = "cafe",
+        )
+        assertFalse(choice.observe(list(echo, active = Source.None), 50, true, mac))
+        assertFalse(choice.searchOutstanding())
+        assertEquals("cafe", choice.echoedQuery(50))
+        assertEquals(listOf(first, second), choice.choices(50).map { it.id })
+        assertNull(choice.choose(third, 51))
+        assertEquals(WindowPicker.Phase.READY, choice.phase(51))
+
+        val late = searchReady(listOf(Triple(third, "Mail", "Inbox")), query = "mail")
+        assertFalse(choice.observe(list(late, active = Source.None), 60, true, mac))
+        assertEquals("cafe", choice.echoedQuery(60))
+        assertEquals(listOf(first, second), choice.choices(60).map { it.id })
+
+        val clear = assertNotNull(choice.requestQuery("", 70))
+        assertTrue(clear.decodeToString().contains("\"query\":\"\""))
+        choice.observe(list(searchReady(notes, query = ""), active = Source.None), 80, true, mac)
+        assertEquals("", choice.echoedQuery(80))
+        assertEquals(3, choice.choices(80).size)
+        assertFalse(choice.searchOutstanding())
+
+        assertNull(choice.requestQuery("a\n", 90))
+        assertEquals(WindowPicker.SEARCH_INVALID, choice.searchFailure)
+        assertEquals(3, choice.choices(90).size)
+        assertNull(choice.requestQuery("x".repeat(129), 91))
+
+        assertNotNull(choice.requestQuery("mail", 100))
+        assertTrue(choice.searchOutstanding())
+        choice.failUnsentQuery()
+        assertFalse(choice.searchOutstanding())
+        assertEquals(WindowPicker.SEARCH_FAILED, choice.searchFailure)
+        assertEquals(3, choice.choices(100).size)
+
+        assertNotNull(choice.requestQuery("mail", 110))
+        assertFalse(choice.expireSearch(110 + WindowPicker.SEARCH_MS - 1))
+        assertTrue(choice.expireSearch(110 + WindowPicker.SEARCH_MS))
+        assertFalse(choice.searchOutstanding())
+        assertEquals(WindowPicker.SEARCH_FAILED, choice.searchFailure)
+        assertEquals(listOf(first, second, third), choice.choices(120).map { it.id })
+
+        val lookup = assertNotNull(choice.request(200, installed = true))
+        assertEquals("request", WindowPicker.readCommand(lookup))
+        assertFalse(lookup.decodeToString().contains("\"query\""))
+        assertEquals(WindowPicker.Phase.PENDING, choice.phase(200))
+        val leftover = searchReady(
+            listOf(Triple(first, "Café Notes", "Draft")),
+            query = "cafe",
+            installed = true,
+        )
+        assertFalse(choice.observe(list(leftover, active = Source.None), 210, true, mac))
+        assertEquals(WindowPicker.Phase.PENDING, choice.phase(210))
+        assertTrue(choice.choices(210).isEmpty())
+
+        assertNull(WindowPicker.readCommand("""{"action":"request","query":"cafe"}""".toByteArray()))
+        assertNull(WindowPicker.readCommand("""{"action":"choose","offer":"$offer","id":"$first","query":""}""".toByteArray()))
+        assertNull(WindowPicker.readCommand("""{"action":"request","offer":"$offer","query":"a\n"}""".toByteArray()))
+        assertNull(WindowPicker.readCommand(
+            """{"action":"request","offer":"$offer","page":0,"query":"${"y".repeat(129)}"}""".toByteArray(),
+        ))
+        assertEquals(
+            "request",
+            WindowPicker.readCommand("""{"action":"request","offer":"$offer","query":""}""".toByteArray()),
+        )
+
+        val memory = WindowChoice()
+        memory.observe(list(advertised("available"), active = Source.None), 0, true, mac)
+        memory.observe(list(opened, active = Source.None), 1, true, mac)
+        assertTrue(memory.supportsSearch)
+        val quiet = searchReady(listOf(Triple(first, "Café Notes", "Draft")), search = false, allApps = false)
+        assertFalse(quiet.supportsSearch)
+        assertNull(quiet.query)
+        assertFalse(memory.observe(list(quiet, active = Source.None), 2, true, mac))
+        assertTrue(memory.supportsSearch)
+        assertEquals(first, memory.choices(2).single().id)
+    }
+
+    private fun searchReady(
+        rows: List<Triple<String, String, String>>,
+        query: String? = null,
+        search: Boolean = true,
+        allApps: Boolean = true,
+        offer: String = this.offer,
+        page: Int = 0,
+        pageCount: Int = 1,
+        installed: Boolean = false,
+    ): WindowPicker.Advertised {
+        val choices = rows.joinToString(",") { (id, app, title) ->
+            """{"id":"$id","app":${Json.write(app)},"title":${Json.write(title)},"kind":"window"}"""
+        }
+        val extra = buildString {
+            if (search) append(""","search":1""")
+            if (query != null) append(""","query":${Json.write(query)}""")
+            if (allApps) append(""","allApps":1""")
+            if (installed) append(",\"catalog\":\"installed\"")
+        }
+        val raw = Json.parseObject(
+            """{"version":1,"state":"ready","offer":"$offer","page":$page,"pageCount":$pageCount$extra,"choices":[$choices]}""".toByteArray(),
+        )
+        return assertNotNull(WindowPicker.parse(raw))
+    }
+
     private fun jsonReady(
         app: String,
         title: String,

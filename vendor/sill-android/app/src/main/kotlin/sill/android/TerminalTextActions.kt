@@ -7,8 +7,6 @@ internal object TerminalTextActions {
     const val MAX_PASTE_BYTES = 16 * 1024
     private val webAddress = Regex("https?://[^\\s<>\\\"']+", RegexOption.IGNORE_CASE)
 
-    data class Link(val start: Int, val end: Int, val url: String)
-
     fun webUrl(text: String): String? {
         if (text.length > 4096 || text.any { it.isISOControl() }) return null
         val uri = try { URI(text) } catch (_: Exception) { return null }
@@ -16,10 +14,17 @@ internal object TerminalTextActions {
         return uri.toASCIIString()
     }
 
-    fun links(text: String): List<Link> = webAddress.findAll(text).take(100).mapNotNull { match ->
-        val candidate = match.value.trimEnd('.', ',', ';')
-        webUrl(candidate)?.let { Link(match.range.first, match.range.first + candidate.length, it) }
-    }.toList()
+    fun links(text: String): List<String> {
+        val latest = LinkedHashSet<String>()
+        for (match in webAddress.findAll(text)) {
+            val candidate = match.value.trimEnd('.', ',', ';')
+            val url = webUrl(candidate) ?: continue
+            latest.remove(url)
+            latest.add(url)
+            if (latest.size > 100) latest.remove(latest.first())
+        }
+        return latest.toList()
+    }
 
     fun pasteText(text: CharSequence): String? {
         if (text.length > MAX_PASTE_BYTES) return null

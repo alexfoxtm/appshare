@@ -127,15 +127,18 @@ struct TextComposition: Equatable {
     /// Text typed or committed: it replaces the marked text if there is any, else the selection if there
     /// is one, and goes to the Mac. Over a selection that reaches back across the fence it goes only
     /// while it leaves what is final as it is; right after such a selection's deletion, what it starts
-    /// with of what that deletion left in place (`retype`) is not typed again.
-    mutating func insert(_ text: String) -> [Output] {
+    /// with of what that deletion left in place (`retype`) is not typed again. When `softNewlines` is
+    /// true, line breaks inside multi-character inserts go out as `⇧Return` (`SoftNewlines`) rather than
+    /// advancing the fence; a standalone Return still advances the fence.
+    mutating func insert(_ text: String, softNewlines: Bool = false) -> [Output] {
         if marked == nil, let selection {
             let new = sentReplacing(selection, with: text)
             guard keepsFinal(new) else { self.selection = nil; return [] }
-            return commit(new)
+            return commit(new, softNewlines: softNewlines)
         }
         guard let rest = typedAfterRetype(text) else { return [] }
-        return commit(sent + rest)
+        guard !rest.isEmpty || marked != nil else { return [] }
+        return commit(sent + rest, softNewlines: softNewlines)
     }
 
     /// The input method's composition so far (an empty one ends it: nothing is sent). One that starts
@@ -143,10 +146,10 @@ struct TextComposition: Equatable {
     /// of it follows the fence, when the selection reaches back across it, nothing held back for the
     /// composition), and the composition follows what was sent, as every composition does here.
     @discardableResult
-    mutating func setMarked(_ text: String?, selected: NSRange) -> [Output] {
+    mutating func setMarked(_ text: String?, selected: NSRange, softNewlines: Bool = false) -> [Output] {
         guard let text, !text.isEmpty else { marked = nil; markedSelection = NSRange(location: 0, length: 0); return [] }
         var out: [Output] = []
-        if marked == nil, let selection { out = deleteSelection(selection) }
+        if marked == nil, let selection { out = deleteSelection(selection, softNewlines: softNewlines) }
         retype = ""
         marked = text
         let count = text.utf16.count
@@ -156,10 +159,11 @@ struct TextComposition: Equatable {
     }
 
     /// The composition is accepted as it stands: sent.
-    mutating func unmark() -> [Output] {
+    mutating func unmark(softNewlines: Bool = false) -> [Output] {
         guard let marked else { return [] }
+        let soft = softNewlines && !TextInputRules.isSingleNewline(marked)
         retype = ""
-        return commit(sent + marked)
+        return commit(sent + marked, softNewlines: soft)
     }
 
     /// Backspace: inside a composition it edits the composition; otherwise it deletes the selection if
@@ -169,14 +173,14 @@ struct TextComposition: Equatable {
     /// on the Mac as the person asked (in an editor it joins the lines; in a chat that sent the line it
     /// deletes nothing), and the fence comes back to what is left (`commit`), all of it still final. A
     /// selection that reaches back across the fence is deleted only after it (`deleteSelection`).
-    mutating func deleteBackward() -> [Output] {
+    mutating func deleteBackward(softNewlines: Bool = false) -> [Output] {
         retype = ""
         if var text = marked {
             text.removeLast()
             setMarked(text, selected: NSRange(location: text.utf16.count, length: 0))
             return []
         }
-        if let selection { return deleteSelection(selection) }
+        if let selection { return deleteSelection(selection, softNewlines: softNewlines) }
         guard !sent.isEmpty else { return [.backspaces(1)] }
         return commit(String(sent.dropLast()))
     }
@@ -188,10 +192,10 @@ struct TextComposition: Equatable {
     /// replacement typed a second time at the caret (dictation's last correction of a phrase, its
     /// punctuation or capitals, coming after a click), or the Return typed again with the line before it
     /// (the message sent twice, the command run twice).
-    mutating func replace(_ range: NSRange, with text: String, taken: Int? = nil) -> [Output] {
+    mutating func replace(_ range: NSRange, with text: String, taken: Int? = nil, softNewlines: Bool = false) -> [Output] {
         guard refusal(range, with: text, taken: taken) == nil else { return [] }
         retype = ""
-        return commit(replacing(range, with: text))
+        return commit(replacing(range, with: text), softNewlines: softNewlines)
     }
 
     /// Why `replace` would send nothing, or nil when it goes: a range taken before this side forgot or
@@ -216,8 +220,8 @@ struct TextComposition: Equatable {
     /// any more, and every position the text system holds is stale. Kept on the device across the move,
     /// the composition was lost: told that the document changed, iPadOS's input method dropped it at the
     /// next key.
-    mutating func forget() -> [Output] {
-        let out = unmark()
+    mutating func forget(softNewlines: Bool = false) -> [Output] {
+        let out = unmark(softNewlines: softNewlines)
         sent = ""
         generation += 1
         selection = nil
@@ -259,11 +263,14 @@ struct TextComposition: Equatable {
 
     /// A selection deleted (a backspace over it, or a composition starting over it): what of it follows
     /// the fence goes from the Mac; what of it lies before, final, stays, and becomes `retype`.
-    private mutating func deleteSelection(_ selection: NSRange) -> [Output] {
-        guard selection.location < fence else { return commit(sentReplacing(selection, with: "")) }
+    private mutating func deleteSelection(_ selection: NSRange, softNewlines: Bool) -> [Output] {
+        guard selection.location < fence else {
+            return commit(sentReplacing(selection, with: ""), softNewlines: softNewlines)
+        }
         let units = Array(sent.utf16)
         let kept = String(utf16CodeUnits: Array(units[selection.location..<fence]), count: fence - selection.location)
-        let out = commit(sentReplacing(NSRange(location: fence, length: selection.location + selection.length - fence), with: ""))
+        let out = commit(sentReplacing(NSRange(location: fence, length: selection.location + selection.length - fence), with: ""),
+                         softNewlines: softNewlines)
         retype = kept
         return out
     }
@@ -295,7 +302,7 @@ struct TextComposition: Equatable {
     /// make one together (a CR there and an LF typed later); only the person's own backspace leaves `new`
     /// without it, and the fence then comes back to what is left. A Return or a Tab this sends puts the
     /// fence just after the last one.
-    private mutating func commit(_ new: String) -> [Output] {
+    private mutating func commit(_ new: String, softNewlines: Bool = false) -> [Output] {
         selection = nil
         marked = nil
         markedSelection = NSRange(location: 0, length: 0)
@@ -310,7 +317,8 @@ struct TextComposition: Equatable {
         if now.count > common { out.append(.text(String(now[common...]))) }
         sent = new
         fence = min(fence, newUnits.count)
-        if case .text(let typed)? = out.last, let end = TextInputRules.endOfReturnOrTab(in: typed) {
+        if case .text(let typed)? = out.last,
+           let end = TextInputRules.endOfReturnOrTab(in: typed, softNewlines: softNewlines) {
             fence = newUnits.count - typed.utf16.count + end
         }
         return out
@@ -356,12 +364,16 @@ enum TextInputRules {
     /// twice, the command run twice, backspaces into the next field). What follows it, in the same text
     /// or typed later, went where the caret went and is revised as any typing is. Unicode scalars, not
     /// characters: "\r\n" is one Character.
-    static func endOfReturnOrTab(in text: String) -> Int? {
+    static func isSingleNewline(_ text: String) -> Bool {
+        text == "\n" || text == "\r" || text == "\r\n"
+    }
+
+    static func endOfReturnOrTab(in text: String, softNewlines: Bool = false) -> Int? {
         var end: Int?
         var offset = 0
         for scalar in text.unicodeScalars {
             offset += scalar.utf16.count
-            if scalar == "\n" || scalar == "\r" || scalar == "\t" { end = offset }
+            if scalar == "\t" || (!softNewlines && (scalar == "\n" || scalar == "\r")) { end = offset }
         }
         return end
     }

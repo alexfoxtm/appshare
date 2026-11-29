@@ -430,6 +430,10 @@ final class StreamClient: ObservableObject {
     /// Main thread.
     var inputPaused = false {
         didSet {
+            if inputPaused != oldValue {
+                inputGrantRevision &+= 1
+                objectWillChange.send()
+            }
             if !oldValue, inputPaused {
                 cancelScopedDivider()
                 invalidateQuitSharedApp()
@@ -437,6 +441,11 @@ final class StreamClient: ObservableObject {
             if oldValue, !inputPaused { releaseOwedPointerMove() }
         }
     }
+    /// The viewer's presented controls own the keyboard until they leave.
+    var inputModalBlocked = false {
+        didSet { if inputModalBlocked != oldValue { inputGrantRevision &+= 1 } }
+    }
+    private var inputGrantRevision: UInt64 = 0
     /// A pointer move `pointerFrameChanged` held back while input was paused, or while Picture in Picture
     /// showed the picture outside Sill's window (`deviceInputHeld`).
     private var pointerMoveOwed = false
@@ -1023,6 +1032,19 @@ final class StreamClient: ObservableObject {
             && pendingScopedSwitch == nil && lockWhy == nil && lockShade == nil
             && (scopedSecureFocused || (inlineFieldTarget == nil && scopedFieldTarget == nil))
     }
+
+    /// Identifies the current live connection, share, and active input grant, or nil when
+    /// disconnected, backgrounded, locked, switching windows, paused, or showing no source.
+    /// Used to fence delayed IME callbacks (`SoftNewlines`) so nothing fires across focus,
+    /// connection, grant, or share boundaries.
+    var liveInputGrantToken: String? {
+        guard connected, sceneInFront, lockWhy == nil, lockShade == nil,
+              !switchingWindow, pendingScopedSwitch == nil, !inputPaused, !inputModalBlocked,
+              macTerminal == nil, fileReceiver.export == nil, active != .none,
+              let connection, let startedAt = connectedAt else { return nil }
+        let scope = scopedWindowSwitch ?? ""
+        return "\(ObjectIdentifier(connection))|\(startedAt.timeIntervalSinceReferenceDate)|\(active)|\(scope)|\(inputGrantRevision)"
+    }
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
     private var pendingRememberWindowID: UInt32?
@@ -1069,6 +1091,8 @@ final class StreamClient: ObservableObject {
     private var pickerPages: WindowPickerPages?
     private var pickerDeniedUntil: ContinuousClock.Instant?
     private var pickerLastRequest: [Bool: ContinuousClock.Instant] = [:]
+    private var pickerQuery = ""
+    private var pickerSearchRequest: (offer: String, query: String)?
 
     var showsInlineAppPicker: Bool {
         connected && hostScopedWindow && active == .none && lockWhy == nil && lockShade == nil
@@ -1150,6 +1174,8 @@ final class StreamClient: ObservableObject {
         }
         pickerOpen = true
         pickerWantsInstalledApps = allApps
+        pickerQuery = ""
+        pickerSearchRequest = nil
         pickerPages = nil
         // Fresh requests are spaced per catalog on the host, and a denial cools down both.
         // Start the view's reply timeout only after we can send on this same connection.
@@ -1169,7 +1195,7 @@ final class StreamClient: ObservableObject {
         }
         if picker.state == .ready || picker.state == .denied {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                             allApps: picker.allApps)
+                                             allApps: picker.allApps, search: picker.search)
         }
         return true
     }
@@ -1178,7 +1204,7 @@ final class StreamClient: ObservableObject {
         clearWindowPickerPages()
         if let picker = windowPicker, picker.state == .ready {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                             allApps: picker.allApps)
+                                             allApps: picker.allApps, search: picker.search)
         }
     }
 
@@ -1186,11 +1212,35 @@ final class StreamClient: ObservableObject {
         pickerOpen = false
         pickerWantsInstalledApps = false
         pickerPages = nil
+        pickerQuery = ""
+        pickerSearchRequest = nil
+    }
+
+    @discardableResult
+    func searchWindowChoices(_ query: String) -> Bool {
+        guard pickerOpen, pickerSearchRequest == nil, pickerPages == nil, !switchingWindow,
+              let connection, let picker = windowPicker, picker.state == .ready, picker.search == 1,
+              let offer = picker.offer, WindowPickerMessage.isValidQuery(query) else { return false }
+        guard sendWindowPicker(.init(action: .request, offer: offer, page: 0, query: query), on: connection) else { return false }
+        pickerQuery = query
+        pickerSearchRequest = (offer, query)
+        return true
+    }
+
+    func cancelWindowSearch() {
+        guard pickerSearchRequest != nil else { return }
+        pickerSearchRequest = nil
+        pickerPages = nil
+        pickerQuery = ""
+        if let picker = windowPicker {
+            setWindowPicker(.init(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                  allApps: picker.allApps, search: picker.search))
+        }
     }
 
     @discardableResult
     func chooseWindow(offer: String, id: String) -> Bool {
-        guard !switchingWindow, let connection, let picker = windowPicker, picker.state == .ready,
+        guard !switchingWindow, pickerSearchRequest == nil, let connection, let picker = windowPicker, picker.state == .ready,
               picker.offer == offer, picker.choices?.contains(where: { $0.id == id }) == true else { return false }
         let macID = session?.macID
         let pin = macID.flatMap { savedMac($0)?.fingerprintData }
@@ -1226,11 +1276,19 @@ final class StreamClient: ObservableObject {
         if pickerOpen && (picker.state == .pending || picker.state == .ready),
            installed != pickerWantsInstalledApps { return }
         if picker.catalog != nil && (!installed || picker.allApps != WindowPickerState.allAppsVersion) { return }
+        if picker.state == .ready {
+            guard picker.query.map(WindowPickerMessage.isValidQuery) ?? true else { return }
+            guard (picker.query ?? "") == pickerQuery else { return }
+            if let search = pickerSearchRequest, picker.offer != search.offer { return }
+        }
         if pickerOpen, picker.state == .pending, windowPicker?.state != .pending {
             // The host has now accepted that request. Count spacing from its reply if the link was delayed.
             pickerLastRequest[installed] = .now
         }
         if picker.state != .ready {
+            if pickerSearchRequest != nil, picker.state == .pending { return }
+            pickerSearchRequest = nil
+            pickerQuery = ""
             if picker.state == .denied, windowPicker?.state != .denied {
                 // WindowPickerBroker.deniedCooldown, also used by Galaxy.
                 pickerDeniedUntil = .now.advanced(by: .seconds(3))
@@ -1238,10 +1296,10 @@ final class StreamClient: ObservableObject {
             pickerPages = nil
             setWindowPicker(WindowPickerState(state: picker.state, note: picker.state == .denied ? picker.note : nil,
                                               icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps, catalog: picker.catalog))
+                                              allApps: picker.allApps, catalog: picker.catalog, search: picker.search))
         } else if !pickerOpen || switchingWindow {
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps))
+                                              allApps: picker.allApps, search: picker.search))
         } else {
             receiveWindowPickerPage(picker)
         }
@@ -1258,7 +1316,7 @@ final class StreamClient: ObservableObject {
         let page = picker.page ?? 0
         let pageCount = picker.pageCount ?? 1
         guard (1...WindowPickerState.maxPages).contains(pageCount), (0..<pageCount).contains(page),
-              windowPicker?.offer != offer else { return }
+              windowPicker?.offer != offer || windowPicker?.query != picker.query || pickerSearchRequest != nil else { return }
         let reopenCount = choices.filter { $0.kind == WindowPickerState.Choice.reopenKind }.count
         if reopenCount > 0 {
             guard !pickerWantsInstalledApps, picker.reopenLast == WindowPickerState.reopenLastVersion,
@@ -1279,6 +1337,7 @@ final class StreamClient: ObservableObject {
         pages.next += 1
         if pages.next == pageCount {
             pickerPages = nil
+            pickerSearchRequest = nil
             var complete = picker
             complete.choices = pages.choices
             complete.page = nil
@@ -1286,10 +1345,17 @@ final class StreamClient: ObservableObject {
             setWindowPicker(complete)
         } else {
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps))
+                                              allApps: picker.allApps, search: picker.search, query: picker.query))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
             if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
-            else { pickerPages = nil }
+            else {
+                pickerPages = nil
+                pickerSearchRequest = nil
+                pickerQuery = ""
+                setWindowPicker(.init(state: .denied, note: "The connection ended while loading the app list.",
+                                      icons: picker.icons, reopenLast: picker.reopenLast,
+                                      allApps: picker.allApps, search: picker.search))
+            }
         }
     }
 
@@ -1631,7 +1697,9 @@ final class StreamClient: ObservableObject {
     private var appleUpdateRequest: AppleUpdateRequest?
 
     @Published private(set) var macTerminalOffered = false
-    @Published private(set) var macTerminal: MacTerminalPanelSession?
+    @Published private(set) var macTerminal: MacTerminalPanelSession? {
+        didSet { if macTerminal?.id != oldValue?.id { inputGrantRevision &+= 1 } }
+    }
     @Published var macTerminalNotice: String?
     private let macTerminalOfferLock = NSLock()
     private var macTerminalOfferOwner: ObjectIdentifier?
@@ -5094,7 +5162,7 @@ final class StreamClient: ObservableObject {
     }
 
     func sendFocusedFieldInput(_ event: InputEvent, hint: ScopedFieldFocus, manual: Bool) {
-        guard fileReceiver.export == nil, scopedFieldFocusReady, scopedFieldFocus == hint, sceneInFront, !inputPaused,
+        guard let grant = liveInputGrantToken, scopedFieldFocusReady, scopedFieldFocus == hint,
               let owner = connection, let payload = hint.encodeInput(event, manual: manual) else { return }
         lastInputAt = ProcessInfo.processInfo.systemUptime
         lastPersonInputAt = lastInputAt
@@ -5104,7 +5172,11 @@ final class StreamClient: ObservableObject {
         queue.async { [weak self] in
             guard let self, self.connection === owner else { return }
             self.flushPendingMove()
-            _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === owner, self.liveInputGrantToken == grant,
+                      self.scopedFieldFocusReady, self.scopedFieldFocus == hint else { return }
+                _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+            }
         }
     }
 

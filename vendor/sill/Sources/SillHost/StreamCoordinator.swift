@@ -84,6 +84,8 @@ package final class StreamCoordinator {
     /// before another grant can reuse the coordinator's capture object.
     private var scopedStarting: UUID?
     private var scopedWatch: Task<Void, Never>?
+    private var scopedCaptureRecovery: UUID?
+    private var scopedCaptureRetryPolicy: [UUID: ScopedCaptureRecovery] = [:]
     /// AppShare: the connections whose hello said they play a one-window share's app sound
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -3085,6 +3087,9 @@ package final class StreamCoordinator {
         let captureEpoch = scopedGeneration.map { _ in restartEpoch ?? UUID() }
         if let captureEpoch {
             guard scopedShare?.publication.generation == scopedGeneration else { throw CancellationError() }
+            guard let scopedGeneration, publication.bindCapture(captureEpoch, generation: scopedGeneration) else {
+                throw CancellationError()
+            }
             scopedShare?.captureEpoch = captureEpoch
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
         }
@@ -3130,12 +3135,25 @@ package final class StreamCoordinator {
             let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(2) }
             let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
                 { [weak self] loss in
-                    guard publication.revoke(generation) else { return }
+                    guard let captureEpoch,
+                          publication.endCapture(captureEpoch, generation: generation, recoverable: loss.canRestart) else { return }
                     Task { @MainActor in
                         // Initial capture failure is handled by the grant's abort path.
                         guard let self, let share = self.scopedShare,
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
-                        await self.scopedWindowDisappeared(share, trigger: loss.logReason)
+                        // The active retry loop handles recoverable loss near the activation boundary.
+                        if loss.canRestart, self.scopedCaptureRecovery == generation { return }
+                        guard share.captureEpoch == captureEpoch else {
+                            if self.publication.grant == nil {
+                                await self.scopedWindowDisappeared(share, trigger: loss.logReason)
+                            }
+                            return
+                        }
+                        if loss.canRestart, !share.refitting, !share.switchingSibling, share.liveBounds() != nil {
+                            self.restartInterruptedScopedCapture(share)
+                        } else {
+                            await self.scopedWindowDisappeared(share, trigger: loss.logReason)
+                        }
                     }
                 }
             }
@@ -5683,6 +5701,10 @@ extension StreamCoordinator {
     private func pauseScopedShareForBackground(_ share: ScopedWindowShare, id: ObjectIdentifier) {
         guard !share.backgroundPaused, let route = routes[id], let fp = route.fingerprint,
               sessionPaired(id), !revoked.contains(id) else { return }
+        if scopedCaptureRecovery == share.publication.generation {
+            stopClosedScopedShare(share, reason: "background.captureRecovery")
+            return
+        }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         share.backgroundPaused = true
         share.captureEpoch = nil
@@ -5836,6 +5858,8 @@ extension StreamCoordinator {
                                                              retainForLock: retain)
         sessionLog.notice("share.stop reason=\(reason, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=\(cutConnection, privacy: .public)")
         publication.revoke(share.publication.generation)
+        if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }
+        scopedCaptureRetryPolicy[share.publication.generation] = nil
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if windowSwitch {
             // The replacement socket is a different connection. The retained Apple session belonged to this
@@ -7064,7 +7088,102 @@ extension StreamCoordinator {
         return await restartScopedCapture(for: share, bounds: bounds, current: current)
     }
 
+    /// An unexpected ScreenCaptureKit stop suspended publication before this reaches the main actor.
+    /// Keep the approved window reserved and input fenced until a fresh first frame is ready.
+    private func restartInterruptedScopedCapture(_ share: ScopedWindowShare) {
+        let lock = lockGate.snapshot
+        let epoch = grantEpoch
+        let id = share.publication.recipient
+        guard let fingerprint = routes[id]?.fingerprint else {
+            stopScopedShare(reason: "capture.restartRecipient", windowSwitch: false)
+            return
+        }
+        let recipient = ScopedRecipientChoice(connection: share.connection, fingerprint: fingerprint,
+                                              label: deviceName(share.connection))
+        scopedCaptureRecovery = share.publication.generation
+        share.refitting = true
+        share.divider?.abortStroke()
+        share.actions?.releaseWheel(why: "capture")
+        share.actions?.endStroke()
+        share.terminal?.invalidateInput()
+        share.actions?.fieldEditor?.clear()
+        share.actions?.inlineEditor?.revoke()
+        microphone?.fence()
+        audioFollow()
+        Task { @MainActor [weak self, weak share] in
+            guard let self, let share else { return }
+            defer {
+                if self.scopedCaptureRecovery == share.publication.generation { self.scopedCaptureRecovery = nil }
+            }
+            let current = {
+                !Task.isCancelled && self.scopedShare === share && self.grantEpoch == epoch
+                    && self.scopedCaptureRecovery == share.publication.generation
+                    && self.publication.contains(share.publication.generation)
+                    && self.lockGate.snapshot == lock && lock.reading == .unlocked && !self.shuttingDown
+                    && !self.switching && !share.backgroundPaused && !share.switchingSibling
+                    && self.scopedRecipientIsCurrent(recipient) && self.captureAllowed()
+            }
+            var retries = self.scopedCaptureRetryPolicy[share.publication.generation] ?? ScopedCaptureRecovery()
+            await self.capture.stop()
+            while let delay = retries.nextDelay(current: current()) {
+                self.scopedCaptureRetryPolicy[share.publication.generation] = retries
+                try? await Task.sleep(for: .seconds(delay))
+                guard current() else { break }
+                guard let bounds = share.liveBounds(), bounds == share.frame, bounds.width >= 1, bounds.height >= 1 else { break }
+                let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+                guard current(), let window = content?.windows.first(where: {
+                    $0.windowID == share.window.windowID && $0.owningApplication?.processID == share.process.processIdentifier
+                        && $0.isOnScreen && $0.frame == bounds
+                }) else { continue }
+                // Drain the stopped capture before preparing the same authorization again. No
+                // callback from that stream can withdraw the replacement's publication.
+                await self.capture.stop()
+                guard current(), share.liveBounds() == bounds else { break }
+                self.scopedStarting = share.publication.generation
+                self.scopedWindowNote = "The Mac’s screen capture stopped. Reconnecting the shared window…"
+                self.sessionLog.notice("capture.retry win=\(share.window.windowID, privacy: .public)")
+                let restarted = await self.restartScopedCapture(for: share, bounds: bounds, recovering: true,
+                                                                captureWindow: window, current: current)
+                if self.scopedStarting == share.publication.generation { self.scopedStarting = nil }
+                guard current() else { break }
+                if restarted, let captureEpoch = share.captureEpoch,
+                   self.publication.activateCapture(captureEpoch, generation: share.publication.generation) {
+                    retries.recovered(now: ProcessInfo.processInfo.systemUptime)
+                    self.scopedCaptureRetryPolicy[share.publication.generation] = retries
+                    share.refitting = false
+                    if self.scopedWindowNote == "The Mac’s screen capture stopped. Reconnecting the shared window…" {
+                        self.scopedWindowNote = nil
+                    }
+                    self.sendScopedCatalog()
+                    self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.isRouted == true,
+                                               pickedOnDevice: self.microphoneRouteFromPicker)
+                    self.audioFollow()
+                    if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+                    self.sessionLog.notice("capture.recovered win=\(share.window.windowID, privacy: .public)")
+                    if share.refitAgain { self.refitScopedShare(share) }
+                    return
+                }
+                if let captureEpoch = share.captureEpoch {
+                    _ = self.publication.endCapture(captureEpoch, generation: share.publication.generation, recoverable: true)
+                }
+                await self.capture.stop()
+                if let failure = self.capture.lastScopedFailure, !failure.canRestart { break }
+            }
+            share.refitting = false
+            if self.scopedShare === share, self.publication.grant == nil {
+                let keep = self.lockReading == .unlocked && self.scopedRecipientIsCurrent(recipient)
+                if keep { self.scopedWindowNote = "The Mac couldn’t restart screen capture. Choose the app again to retry." }
+                self.stopScopedShare(reason: "capture.retriesEnded", windowSwitch: false, keepConnection: keep,
+                                     preserveOnScreenLock: self.lockReading == .screenLocked)
+                if keep { self.publishPicker(id) }
+            } else if self.scopedShare == nil, !self.switching {
+                self.finishScopedCapture()
+            }
+        }
+    }
+
     private func restartScopedCapture(for share: ScopedWindowShare, bounds: CGRect,
+                                      recovering: Bool = false, captureWindow: SCWindow? = nil,
                                       current: () -> Bool) async -> Bool {
         let epoch = UUID()
         share.captureEpoch = epoch
@@ -7075,7 +7194,7 @@ extension StreamCoordinator {
             return false
         }
         lastParameterSets = nil
-        let filter = SCContentFilter(desktopIndependentWindow: share.window)
+        let filter = SCContentFilter(desktopIndependentWindow: captureWindow ?? share.window)
         let displayScale = Self.displayScale(of: filter)
         let target = share.awayVideoTarget
         if let target { fps = target.fps }
@@ -7089,7 +7208,17 @@ extension StreamCoordinator {
                                     scopedTarget: target, restartEpoch: epoch,
                                     scopedStillWanted: { [weak self] in self?.scopedShare === share && !share.backgroundPaused })
         } catch {
-            if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
+            if recovering {
+                if let captureEpoch = share.captureEpoch {
+                    _ = publication.endCapture(captureEpoch, generation: share.publication.generation, recoverable: true)
+                }
+                if CaptureAccessProbe.isRefusal(error) { captureRefused() }
+                let failure = error as NSError
+                if failure.domain == SCStreamErrorDomain,
+                   !ScopedCaptureRecovery.permits(errorDomain: failure.domain, code: failure.code) {
+                    scopedCaptureRecovery = nil
+                }
+            } else if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
                 else { stopScopedShare(reason: "capture.restartFailed", windowSwitch: false) }
             } else if scopedShare === share, share.backgroundPaused, share.captureEpoch == nil {
@@ -7101,6 +7230,7 @@ extension StreamCoordinator {
         }
         guard current(), share.captureEpoch == epoch else { return false }
         share.appliedAwayVideoTarget = target
+        if recovering { return true }
         sendScopedCatalog()
         if let encoder { capture.recoverKeyframe(using: encoder) }
         return true
@@ -7172,6 +7302,14 @@ extension StreamCoordinator {
         if message.kind == .fetchMenu, message.payload.count <= 4096,
            let request = Wire.decode(FetchMenu.self, from: message.payload), request.id == nil {
             scopedMenuSubscribers.insert(id)
+        }
+        // A listener can withdraw an existing audio subscription while capture is suspended.
+        // setListening still requires a live publication before accepting any new subscription.
+        if message.kind == .scopedAudioListen, let share = scopedShare, share.connection === connection,
+           publication.grant == nil, publication.contains(share.publication.generation),
+           share.publication.permits(message.kind, from: id) {
+            handleScopedAudioListen(message, share: share)
+            return
         }
         guard let share = scopedShare, share.connection === connection,
               publication.grant == share.publication, active == share.source,
@@ -7596,7 +7734,7 @@ extension StreamCoordinator {
             guard !includesAllApps || !synthetic else { return }
             switch pickerBroker.request(from: id, key: key, page: Int(request.page ?? 0), offer: request.offer,
                                         includesIcons: includesIcons, includesReopenLast: includesReopenLast,
-                                        includesAllApps: includesAllApps,
+                                        includesAllApps: includesAllApps, query: request.query,
                                         now: pickerNow) {
             case .ignored:
                 return

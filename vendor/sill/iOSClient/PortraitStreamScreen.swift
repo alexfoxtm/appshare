@@ -155,6 +155,7 @@ struct PortraitStreamScreen: View {
     @ObservedObject var client: StreamClient
     var metrics: PortraitMetrics = .regular
     @Binding var drawerOpen: Bool
+    @Binding var drawerSearchPending: Bool
     @Binding var keyboardShown: Bool
     var inlineFieldKeyboard: Bool = false
     @Binding var textScale: Double?
@@ -348,6 +349,7 @@ struct PortraitStreamScreen: View {
     private func rowAlone(_ rect: CGRect) -> some View {
         KeyRow(metrics: metrics.keyboardRow(caps: rect.height), keys: .full, latched: $latched, keyboardShown: keyboardShown || inlineFieldKeyboard,
                send: { client.sendFromKeyRow($0) },
+               inputGrantToken: { client.liveInputGrantToken },
                toggleKeyboard: toggleStreamKeyboard,
                showSpotlight: client.active == .desktop,
                scoped: client.hostScopedWindow, terminalComposer: client.terminalInputAvailable,
@@ -676,7 +678,8 @@ struct PortraitStreamScreen: View {
                              usesTerminalKeys: { client.terminalInputAvailable },
                              sendTerminalHardwareText: { client.sendTerminalHardwareText($0) },
                              readZoom: { [zoom] in zoom.zoom },
-                             writeZoom: { [zoom] in zoom.set($0) })
+                             writeZoom: { [zoom] in zoom.set($0) },
+                             inputGrantToken: { client.liveInputGrantToken })
                     .id(client.hostScopedWindow ? client.active : .none)
             }
         }
@@ -707,6 +710,7 @@ struct PortraitStreamScreen: View {
     private func keyRow(_ keys: KeyRow.Keys, hidden: Bool = false) -> some View {
         KeyRow(metrics: metrics, keys: keys, latched: $latched, keyboardShown: keyboardShown,
                send: { client.sendFromKeyRow($0) },
+               inputGrantToken: { client.liveInputGrantToken },
                toggleKeyboard: toggleStreamKeyboard,
                showSpotlight: client.active == .desktop,
                scoped: client.hostScopedWindow, terminalComposer: client.terminalInputAvailable,
@@ -739,7 +743,9 @@ struct PortraitStreamScreen: View {
             .tourTarget(.trackpad)
     }
 
-    private var drawer: some View { AppDrawer(client: client, drawerOpen: $drawerOpen) }
+    private var drawer: some View {
+        AppDrawer(client: client, drawerOpen: $drawerOpen, searchPending: $drawerSearchPending)
+    }
 
     /// The drawer's dim: a tap on it closes the drawer instead of clicking the Mac.
     private var dim: some View {
@@ -986,7 +992,8 @@ struct ScopedPointerPanel: View {
             }
             if client.terminalInputAvailable {
                 KeyRow(metrics: width < 640 ? .compact : .regular, keys: .full, latched: $latched,
-                       keyboardShown: false, send: { client.sendFromKeyRow($0) }, toggleKeyboard: compose,
+                       keyboardShown: false, send: { client.sendFromKeyRow($0) },
+                       inputGrantToken: { client.liveInputGrantToken }, toggleKeyboard: compose,
                        showSpotlight: false, scoped: true, terminalComposer: true,
                        composerLabel: client.scopedComposerLabel)
             }
@@ -1022,6 +1029,7 @@ private struct KeyRow: View {
     @Binding var latched: KeyModifiers
     let keyboardShown: Bool
     let send: (InputEvent) -> Void
+    let inputGrantToken: () -> String?
     let toggleKeyboard: () -> Void
     /// Spotlight's panel is its own Mac window, so it only shows up in the stream while the whole
     /// desktop is the source. Anywhere else the key would be a cap that does something invisible.
@@ -1035,7 +1043,14 @@ private struct KeyRow: View {
     var hidden: Bool = false
     /// Escape, tab or an arrow held down (HeldCap): its key is down on the Mac until the finger leaves.
     @State private var heldCap = HeldCap()
+    /// Continuous 2D cursor scrubbing when sliding across the full row's arrow caps (`ArrowScrub`).
+    @State private var arrowScrub = ArrowScrub()
+    @State private var activeArrowCap: UInt16?
+    @State private var scrubGrant: String?
+    @State private var scrubHoldTask: Task<Void, Never>?
+    @State private var lastScrubHapticAt: Double = 0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     /// Whether escape, tab and the arrows are held from the touch to the release: everywhere but where a
     /// long press shows a cap large (the phone's caps at the accessibility text sizes), so that long press
     /// stays a look, a tap at its release as before, and never a key held down and repeating on the Mac.
@@ -1098,15 +1113,52 @@ private struct KeyRow: View {
                 }
             }
         }
-        .onChange(of: arrowKeys) { _, _ in heldCap.releaseAll().forEach(send) }
+        .onChange(of: arrowKeys) { _, _ in cancelArrowScrub(); heldCap.releaseAll().forEach(send) }
         .frame(height: metrics.keyBlockHeight)
-        // Gone from the screen (a turn, the stream's end) with a cap held: no release comes, so it
-        // comes up here; and hidden under the key row alone, whose caps are now the ones to touch.
-        .onDisappear { heldCap.releaseAll().forEach(send) }
-        .onChange(of: hidden) { _, now in if now { heldCap.releaseAll().forEach(send) } }
+        // Gone from the screen (a turn, the stream's end, backgrounding, or terminal revocation)
+        // with a cap held: no release comes, so it comes up here; and hidden under the key row alone,
+        // whose caps are now the ones to touch.
+        .onDisappear { cancelArrowScrub(); heldCap.releaseAll().forEach(send) }
+        .onChange(of: hidden) { _, now in if now { cancelArrowScrub(); heldCap.releaseAll().forEach(send) } }
+        .onChange(of: terminalComposer) { _, available in if !available { cancelArrowScrub(); heldCap.releaseAll().forEach(send) } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { cancelArrowScrub(); heldCap.releaseAll().forEach(send) } }
+        .onChange(of: inputGrantToken()) { _, grant in
+            if scrubGrant != nil, scrubGrant != grant { cancelArrowScrub() }
+        }
         #if DEBUG
         .onAppear(perform: runInputTest)
         #endif
+    }
+
+    private func cancelArrowScrub() {
+        scrubHoldTask?.cancel()
+        scrubHoldTask = nil
+        activeArrowCap = nil
+        applyScrub(arrowScrub.cancel())
+        scrubGrant = nil
+    }
+
+    private func ownsArrowScrub(_ usage: UInt16) -> Bool {
+        guard activeArrowCap == usage else { return false }
+        guard let scrubGrant, scrubGrant == inputGrantToken() else {
+            cancelArrowScrub()
+            return false
+        }
+        return true
+    }
+
+    private func applyScrub(_ result: ArrowScrub.StepResult) {
+        if let scrubGrant, scrubGrant == inputGrantToken() {
+            ArrowScrub.completedPresses(result.events, terminal: scoped && terminalComposer).forEach(send)
+        }
+        if result.spendsLatch { latched = [] }
+        if result.ticks > 0 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastScrubHapticAt >= 0.018 {
+                lastScrubHapticAt = now
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        }
     }
 
     @ViewBuilder private func key(_ key: Key) -> some View {
@@ -1115,10 +1167,14 @@ private struct KeyRow: View {
             cap(open: false, label: label, largeContent: title, held: capsHold ? { touch(usage, down: $0) } : nil,
                 action: { activate(usage) }) { text(title) }
         case .arrow(let symbol, let usage, let label):
-            cap(open: false, label: label, held: capsHold ? { touch(usage, down: $0) } : nil, action: { activate(usage) }) {
-                Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Palette.text)
+            if keys == .full {
+                scrubArrowCap(symbol: symbol, usage: usage, label: label)
+            } else {
+                cap(open: false, label: label, held: capsHold ? { touch(usage, down: $0) } : nil, action: { activate(usage) }) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                }
             }
         case .modifier(let title, let flag, let label):
             latchKey(key, title, flag, label: label)
@@ -1207,6 +1263,75 @@ private struct KeyRow: View {
         }
     }
 
+    /// An arrow cap on the full accessory row that taps once, holds to repeat when stationary, and
+    /// turns into a continuous 2D cursor scrubber the moment the finger slides across it (`ArrowScrub`).
+    /// Uses a UIKit touch surface (`ArrowScrubCap`) so system interruptions always deliver
+    /// `touchesCancelled` cleanly without leaving keys held.
+    @ViewBuilder
+    private func scrubArrowCap(symbol: String, usage: UInt16, label: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let active = activeArrowCap == usage
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(active && arrowScrub.isScrubbing ? Palette.accent : Palette.text)
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(shape.fill(active ? Palette.controlOpen : Palette.control))
+            .opacity(active && !arrowScrub.isScrubbing ? 0.65 : 1)
+            .overlay {
+                ArrowScrubCap(
+                    label: label,
+                    onBegin: { point, time in
+                        guard let grant = inputGrantToken() else { return }
+                        cancelArrowScrub()
+                        heldCap.releaseAll().forEach(send)
+                        activeArrowCap = usage
+                        scrubGrant = grant
+                        applyScrub(arrowScrub.begin(cap: usage, at: point, time: time, latched: latched))
+                        scrubHoldTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: UInt64(ArrowScrub.holdDelay * 1_000_000_000))
+                            guard !Task.isCancelled, ownsArrowScrub(usage) else { return }
+                            let firedAt = max(ProcessInfo.processInfo.systemUptime, time + ArrowScrub.holdDelay)
+                            applyScrub(arrowScrub.holdReady(at: firedAt))
+                            while !Task.isCancelled, ownsArrowScrub(usage),
+                                  case .holding(_, _, _, let modifiers) = arrowScrub.phase {
+                                try? await Task.sleep(for: .milliseconds(70))
+                                guard !Task.isCancelled, ownsArrowScrub(usage),
+                                      case .holding = arrowScrub.phase else { return }
+                                applyScrub(.init(events: KeyChord.press(usage, with: modifiers)))
+                            }
+                        }
+                    },
+                    onMove: { point, time in
+                        guard ownsArrowScrub(usage) else { return }
+                        let res = arrowScrub.move(to: point, time: time)
+                        if arrowScrub.isScrubbing { scrubHoldTask?.cancel(); scrubHoldTask = nil }
+                        applyScrub(res)
+                    },
+                    onEnd: { point, time in
+                        guard ownsArrowScrub(usage) else { return }
+                        scrubHoldTask?.cancel()
+                        scrubHoldTask = nil
+                        activeArrowCap = nil
+                        applyScrub(arrowScrub.end(at: point, time: time))
+                        scrubGrant = nil
+                    },
+                    onCancel: {
+                        guard activeArrowCap == usage else { return }
+                        cancelArrowScrub()
+                    },
+                    onActivate: {
+                        guard let grant = inputGrantToken() else { return }
+                        scrubGrant = grant
+                        let flags = scoped && terminalComposer ? KeyModifiers() : latched
+                        applyScrub(.init(events: KeyChord.press(usage, with: flags), spendsLatch: !latched.isEmpty))
+                        scrubGrant = nil
+                    }
+                )
+            }
+            .clipShape(shape)
+    }
+
     private func text(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 13, weight: .medium))
@@ -1262,6 +1387,81 @@ struct KeyboardToggleFrameKey: PreferenceKey {
 private struct KeyboardToggleFrame: View {
     var body: some View {
         GeometryReader { g in Color.clear.preference(key: KeyboardToggleFrameKey.self, value: g.frame(in: .named(TourSpace.name))) }
+    }
+}
+
+/// Direct UIKit touch surface for a full-row arrow cap (`ArrowScrub`): tracks a single finger from
+/// `touchesBegan` through `touchesMoved`, `touchesEnded` and `touchesCancelled` in window coordinates
+/// so a cancelled press or window teardown always releases any held chord cleanly.
+private struct ArrowScrubCap: UIViewRepresentable {
+    let label: String
+    var onBegin: (CGPoint, Double) -> Void
+    var onMove: (CGPoint, Double) -> Void
+    var onEnd: (CGPoint, Double) -> Void
+    var onCancel: () -> Void
+    var onActivate: () -> Void
+
+    func makeUIView(context: Context) -> TouchView {
+        let view = TouchView()
+        view.backgroundColor = .clear
+        view.isExclusiveTouch = true
+        view.isAccessibilityElement = true
+        view.accessibilityTraits = .button
+        return view
+    }
+
+    func updateUIView(_ uiView: TouchView, context: Context) {
+        uiView.accessibilityLabel = label
+        uiView.onBegin = onBegin
+        uiView.onMove = onMove
+        uiView.onEnd = onEnd
+        uiView.onCancel = onCancel
+        uiView.onActivate = onActivate
+    }
+
+    final class TouchView: UIView {
+        var onBegin: ((CGPoint, Double) -> Void)?
+        var onMove: ((CGPoint, Double) -> Void)?
+        var onEnd: ((CGPoint, Double) -> Void)?
+        var onCancel: (() -> Void)?
+        var onActivate: (() -> Void)?
+        private weak var tracked: UITouch?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil, tracked != nil {
+                tracked = nil
+                onCancel?()
+            }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard tracked == nil, let touch = touches.first else { return }
+            tracked = touch
+            onBegin?(touch.location(in: nil), touch.timestamp)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let tracked, touches.contains(tracked) else { return }
+            onMove?(tracked.location(in: nil), tracked.timestamp)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let tracked, touches.contains(tracked) else { return }
+            self.tracked = nil
+            onEnd?(tracked.location(in: nil), tracked.timestamp)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let tracked, touches.contains(tracked) else { return }
+            self.tracked = nil
+            onCancel?()
+        }
+
+        override func accessibilityActivate() -> Bool {
+            onActivate?()
+            return true
+        }
     }
 }
 

@@ -86,7 +86,10 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
             _ = view.becomeFirstResponder()
         case .output(let bytes) where ready:
             let text = outputFilter.filter(bytes)
-            if !text.isEmpty { view.feed(byteArray: text[...]) }
+            if !text.isEmpty {
+                view.outputChanged()
+                view.feed(byteArray: text[...])
+            }
         case .ended(let reason):
             let notice: String?
             switch reason {
@@ -168,6 +171,9 @@ final class AppShareTerminalView: TerminalView {
     private weak var textActionController: UIViewController?
     private var linkTapInstalled = false
     private var lastTouchedLine: String?
+    override var contentOffset: CGPoint {
+        didSet { if contentOffset != oldValue { lastTouchedLine = nil } }
+    }
     private var swiftTermKeyRow: UIView?
     private var prefersExtendedKeys = true
     private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
@@ -219,7 +225,7 @@ final class AppShareTerminalView: TerminalView {
             onPasteTooLarge?()
             return
         }
-        if !bracketed, text.contains(where: { $0 == "\n" || $0 == "\r" }) {
+        if !bracketed, text.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) {
             let alert = UIAlertController(title: "Paste Multiple Lines?",
                                           message: "This terminal may run each line as a command when pasted.",
                                           preferredStyle: .alert)
@@ -270,10 +276,15 @@ final class AppShareTerminalView: TerminalView {
         UIPasteboard.general.string = text
     }
 
+    func outputChanged() { lastTouchedLine = nil }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let touch = touches.first {
             let height = cellHeight
-            if height > 0 { lastTouchedLine = lineText(Int(touch.location(in: self).y / height)) }
+            if height > 0 {
+                let line = lineText(Int(touch.location(in: self).y / height))
+                lastTouchedLine = line?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? line : nil
+            }
         }
         super.touchesBegan(touches, with: event)
     }
@@ -291,6 +302,16 @@ final class AppShareTerminalView: TerminalView {
     }
 
     private lazy var urlDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private func explicitWebURL(_ result: NSTextCheckingResult, in text: String) -> URL? {
+        guard let range = Range(result.range, in: text) else { return nil }
+        let visible = String(text[range])
+        guard visible.utf8.count <= 2048,
+              visible.lowercased().hasPrefix("https://") || visible.lowercased().hasPrefix("http://"),
+              !visible.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              let url = URL(string: visible), let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
     private func webLink(at point: CGPoint) -> URL? {
         guard canUseTextActions, !selectionActive,
               !(allowMouseReporting && getTerminal().mouseMode != .off),
@@ -307,10 +328,34 @@ final class AppShareTerminalView: TerminalView {
         let prefix = terminal.getText(start: Position(col: 0, row: first), end: Position(col: column, row: row))
         let offset = prefix.utf16.count
         guard let result = urlDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text))
-            .first(where: { NSLocationInRange(offset, $0.range) }), let url = result.url,
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
-              url.user == nil, url.password == nil else { return nil }
-        return url
+            .first(where: { NSLocationInRange(offset, $0.range) }) else { return nil }
+        return explicitWebURL(result, in: text)
+    }
+
+    func chooseVisibleLink() {
+        guard canUseTextActions, cellHeight > 0, lineCount > 0 else { return }
+        let first = max(0, min(lineCount - 1, Int(contentOffset.y / cellHeight)))
+        let last = min(lineCount - 1, Int((contentOffset.y + bounds.height) / cellHeight))
+        let terminal = getTerminal()
+        let text = terminal.getText(start: Position(col: 0, row: first), end: Position(col: terminal.cols, row: last))
+        var links: [URL] = []
+        for match in urlDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
+            if let url = explicitWebURL(match, in: text), !links.contains(url) { links.append(url) }
+            if links.count == 20 { break }
+        }
+        let sheet = UIAlertController(title: "Terminal Links", message: links.isEmpty ? "No web links are visible in Terminal." : nil,
+                                         preferredStyle: .actionSheet)
+        let generation = textActionGeneration
+        for url in links {
+            sheet.addAction(UIAlertAction(title: url.absoluteString, style: .default) { [weak self, weak sheet] _ in
+                guard let self, self.textActionGeneration == generation else { return }
+                self.afterTextActionDismissal(sheet) { [weak self] in
+                    self?.showLinkActions(url, at: nil)
+                }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        presentTextAction(sheet)
     }
 
     private func installLinkTap() {
@@ -328,13 +373,16 @@ final class AppShareTerminalView: TerminalView {
 
     @objc private func openTappedLink(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended, let url = webLink(at: recognizer.location(in: self)) else { return }
+        showLinkActions(url, at: recognizer.location(in: self))
+    }
+
+    private func showLinkActions(_ url: URL, at point: CGPoint?) {
         let generation = textActionGeneration
         let alert = UIAlertController(title: "Terminal Link", message: url.absoluteString, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: "Open Link", style: .default) { [weak self, weak alert] _ in
-            guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
-            alert?.dismiss(animated: true) { [weak self] in
-                guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
-                self.presentTextAction(SFSafariViewController(url: url))
+            guard let self, self.textActionGeneration == generation else { return }
+            self.afterTextActionDismissal(alert) { [weak self] in
+                self?.presentTextAction(SFSafariViewController(url: url))
             }
         })
         alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { [weak self] _ in
@@ -342,7 +390,22 @@ final class AppShareTerminalView: TerminalView {
             UIPasteboard.general.url = url
         })
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        presentTextAction(alert, at: recognizer.location(in: self))
+        presentTextAction(alert, at: point)
+    }
+
+    private func afterTextActionDismissal(_ controller: UIViewController?, perform: @escaping () -> Void) {
+        let generation = textActionGeneration
+        // UIKit may invoke the action before or after its automatic dismissal finishes.
+        Task { @MainActor [weak self, weak controller] in
+            for _ in 0..<40 {
+                guard let self, self.canUseTextActions, self.textActionGeneration == generation else { return }
+                if controller?.presentingViewController == nil, controller?.isBeingDismissed != true {
+                    perform()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
     }
 
     private func presentTextAction(_ controller: UIViewController, at point: CGPoint? = nil) {
@@ -606,28 +669,33 @@ struct MacTerminalPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                HStack(spacing: CGFloat(AppShareDesign.Space.sm)) {
-                    Text("Terminal").font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    if !session.ready {
-                        ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
-                    }
-                }
-                HStack {
+            HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                     Button(action: close) {
                         Text("Close").font(.subheadline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .frame(minWidth: CGFloat(AppShareDesign.MinTarget.ios),
                                    minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Close Terminal and return to " + backLabel)
-                    Spacer(minLength: 0)
+                    HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
+                        Text("Terminal").font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .accessibilityAddTraits(.isHeader)
+                        if !session.ready {
+                            ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .layoutPriority(-1)
                     Menu {
                         Button("Copy Selected Text") { session.view.copySelectedText() }
                         Button("Copy Line") { session.view.copyTouchedLine() }
                         Button("Select All Text") { session.view.selectTerminalText() }
                         Button("Paste") { session.view.paste(nil) }
+                        Button("Open Link…") { session.view.chooseVisibleLink() }
                     } label: {
                         icon("text.cursor")
                     }
@@ -648,10 +716,9 @@ struct MacTerminalPanel: View {
                     }
                     .disabled(!session.ready || session.inputSuspended)
                     .accessibilityLabel("Toggle Terminal keyboard")
-                }
-                .padding(.leading, leadingInset)
-                .padding(.trailing, CGFloat(AppShareDesign.Layout.gutter))
             }
+            .padding(.leading, leadingInset)
+            .padding(.trailing, CGFloat(AppShareDesign.Layout.gutter))
             .buttonStyle(.borderless)
             .padding(.vertical, CGFloat(AppShareDesign.Space.xs))
             .background(Palette.bar)

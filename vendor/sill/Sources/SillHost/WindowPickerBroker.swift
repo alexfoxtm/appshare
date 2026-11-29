@@ -183,6 +183,8 @@ package struct WindowPickerBroker {
         let expires: TimeInterval
         let includesAllApps: Bool
         var page: Int
+        /// Nil until a device sets a filter. An empty string is an explicit clear and is echoed.
+        var query: String? = nil
         var pageCount: Int { max(1, (choices.count + WindowPickerState.maxChoices - 1) / WindowPickerState.maxChoices) }
     }
     private enum Phase {
@@ -248,8 +250,11 @@ package struct WindowPickerBroker {
                 return .init(state: .pending, catalog: includesAllApps ? WindowPickerState.installedCatalog : nil)
             case .expired: break
             case .ready(let offer):
-                let start = offer.page * WindowPickerState.maxChoices
-                let slice = offer.choices.indices.dropFirst(start).prefix(WindowPickerState.maxChoices)
+                let visible = Self.visibleIndices(offer)
+                let pageCount = Self.pageCount(for: visible.count)
+                let page = min(max(0, offer.page), pageCount - 1)
+                let start = page * WindowPickerState.maxChoices
+                let slice = visible.dropFirst(start).prefix(WindowPickerState.maxChoices)
                 var seenApps: Set<UUID> = []
                 return .init(state: .ready, offer: offer.id.uuidString.lowercased(),
                              choices: slice.map { index in
@@ -270,8 +275,9 @@ package struct WindowPickerBroker {
                                  if seenApps.insert(appID).inserted { row.iconPNG = offer.icons[appID] }
                                  return row
                              },
-                             page: offer.page, pageCount: offer.pageCount,
-                             catalog: offer.includesAllApps ? WindowPickerState.installedCatalog : nil)
+                             page: page, pageCount: pageCount,
+                             catalog: offer.includesAllApps ? WindowPickerState.installedCatalog : nil,
+                             search: 1, query: offer.query)
             }
         }
         // A pick in flight or a handoff waiting for its session is not an answer yet.
@@ -282,16 +288,30 @@ package struct WindowPickerBroker {
 
     /// A device asks for the list. Naming its live ready offer pages that same snapshot; anything else asks for
     /// a fresh one (`lookup`), spaced and cooled down per key, and never while another key's pick is under way.
+    ///
+    /// `query` nil leaves that snapshot's filter unchanged. A non-nil query, including `""`, filters the same
+    /// frozen choices and keeps the offer id. It does not look the catalog up again. A query that fails
+    /// `WindowPickerMessage.isValidQuery`, or that does not name this session's unexpired ready offer, is
+    /// ignored and does not rescan.
+    ///
+    /// Argument order: `from:key:page:offer:includesIcons:includesReopenLast:includesAllApps:query:now:`.
     package mutating func request(from session: ObjectIdentifier, key: Data, page: Int = 0, offer named: String? = nil,
                                   includesIcons: Bool = false, includesReopenLast: Bool = false, includesAllApps: Bool = false,
-                                  now: TimeInterval) -> RequestOutcome {
-        if let entry = entries[session], entry.key != key { entries[session] = nil }
+                                  query: String? = nil, now: TimeInterval) -> RequestOutcome {
+        if let query, !WindowPickerMessage.isValidQuery(query) { return .ignored }
+        if let entry = entries[session], entry.key != key {
+            if query != nil { return .ignored }
+            entries[session] = nil
+        }
         if case .ready(var live) = entries[session]?.phase, let named, live.id.uuidString.lowercased() == named,
            now < live.expires {
-            live.page = min(max(0, page), live.pageCount - 1)
+            if let query { live.query = query }
+            let pages = Self.filteredPageCount(live)
+            live.page = min(max(0, page), pages - 1)
             entries[session] = Entry(key: key, phase: .ready(live))
             return .paged
         }
+        if query != nil { return .ignored }
         if case .pending = entries[session]?.phase { return .ignored }
         if let last = includesAllApps ? lastInstalledRequest[key] : lastRequest[key],
            now - last < Self.requestSpacing { return .ignored }
@@ -398,7 +418,8 @@ package struct WindowPickerBroker {
         }
         entries[session] = nil
         guard now < current.expires, current.id.uuidString.lowercased() == offer,
-              let pick = current.choices.first(where: { $0.id.uuidString.lowercased() == id }) else {
+              let pick = current.choices.first(where: { $0.id.uuidString.lowercased() == id }),
+              Self.matches(pick.source, query: current.query) else {
             deny(key, note: now >= current.expires ? expiredNote : nil, now: now)
             return .refused
         }
@@ -540,6 +561,27 @@ package struct WindowPickerBroker {
         entries = [:]
         picks = [:]
         handoff = nil
+    }
+
+    private static func pageCount(for count: Int) -> Int {
+        max(1, (count + WindowPickerState.maxChoices - 1) / WindowPickerState.maxChoices)
+    }
+
+    private static func filteredPageCount(_ offer: Offer) -> Int {
+        pageCount(for: visibleIndices(offer).count)
+    }
+
+    /// Indexes into the frozen snapshot, in offer order, after the current app/window-title filter.
+    private static func visibleIndices(_ offer: Offer) -> [Int] {
+        offer.choices.indices.filter { matches(offer.choices[$0].source, query: offer.query) }
+    }
+
+    /// Case- and diacritic-insensitive. An empty or absent query keeps every choice eligible.
+    private static func matches(_ source: Source, query: String?) -> Bool {
+        guard let query, !query.isEmpty else { return true }
+        return source.app.localizedStandardContains(query)
+            || source.title.localizedStandardContains(query)
+            || source.label.localizedStandardContains(query)
     }
 
     private mutating func deny(_ key: Data, note: String? = nil, now: TimeInterval) {

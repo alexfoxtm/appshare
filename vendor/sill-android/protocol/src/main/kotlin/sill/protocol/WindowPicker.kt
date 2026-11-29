@@ -10,8 +10,10 @@ import java.util.Base64
  * `allApps:true` only when the host advertised `allApps:1` and the body has no offer. Page 0 may be
  * present; any other page or an offer makes that flag illegal. Running omits it. A later page is
  * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
- * list on screen. A choose is `{"action":"choose","offer":…,"id":…}`. These offers select apps
- * independently of the scoped, same-connection window list below.
+ * list on screen. A filter of that same offer adds `"query"` (an empty string clears it). Omitting
+ * `query` leaves the host's current filter. A choose is `{"action":"choose","offer":…,"id":…}` and
+ * never carries `query`. These offers select apps independently of the scoped, same-connection
+ * window list below.
  *
  * Kind 203 (inline text) is a different owner's messages. This type does not send it.
  */
@@ -56,6 +58,9 @@ object WindowPicker {
     private const val ICON_VERSION = 1L
     private const val REOPEN_LAST_VERSION = 1L
     private const val ALL_APPS_VERSION = 1L
+    private const val SEARCH_VERSION = 1L
+    /** Host cap for one search, in UTF-8 bytes (`WindowPickerMessage.maxQueryBytes`). */
+    const val MAX_QUERY_BYTES = 128
     const val INSTALLED_CATALOG = "installed"
     private const val ICON_PIXELS = 56
     private const val MAX_ICON_BYTES = 13 * 1024
@@ -95,6 +100,12 @@ object WindowPicker {
     const val EMPTY_INSTALLED_TEXT = "AppShare couldn’t find any apps it can open on this Mac."
     const val BUSY_TEXT = "The connection is busy. Try again."
     const val RUNNING_SECTION = "Running Apps"
+    const val SEARCHING = "Searching…"
+    const val NO_MATCH_TEXT = "No matching apps. Try another app or window name."
+    const val SEARCH_FAILED = "The Mac didn’t return search results. Try again."
+    const val SEARCH_INVALID = "Use a search up to 128 bytes without line breaks."
+    /** How long a named-offer filter may stay unanswered before the list on screen stands. */
+    const val SEARCH_MS = 8_000L
 
     enum class Phase { AVAILABLE, PENDING, READY, DENIED }
 
@@ -183,6 +194,10 @@ object WindowPicker {
         val installedCatalog: Boolean = false,
         /** A catalog field that is not the installed lookup. The phone keeps the list it already has. */
         val ignored: Boolean = false,
+        /** Host advertised `search:1` on this ready offer. Older lists omit it. */
+        val supportsSearch: Boolean = false,
+        /** Echo of the host filter. Null means unset. An empty string is a clear. */
+        val query: String? = null,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
@@ -199,6 +214,7 @@ object WindowPicker {
         val supportsIcons = raw["icons"] == ICON_VERSION
         val supportsReopenLast = raw["reopenLast"] == REOPEN_LAST_VERSION
         val supportsAllApps = raw["allApps"] == ALL_APPS_VERSION
+        val supportsSearch = raw["search"] == SEARCH_VERSION
         val catalog = raw.str("catalog")
         val installedCatalog = catalog == INSTALLED_CATALOG
         val catalogLegal = catalog == null || (
@@ -206,17 +222,20 @@ object WindowPicker {
             )
         if (!catalogLegal) {
             return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps, ignored = true)
+                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+                supportsSearch = supportsSearch, ignored = true)
         }
         if (phase != Phase.READY) {
             val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
             return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                installedCatalog = installedCatalog && phase == Phase.PENDING)
+                installedCatalog = installedCatalog && phase == Phase.PENDING,
+                supportsSearch = supportsSearch)
         }
-        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog)
+        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch)
             ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps)
+                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+                supportsSearch = supportsSearch)
     }
 
     fun requestBody(icons: Boolean = false, reopenLast: Boolean = false, allApps: Boolean = false): ByteArray {
@@ -237,6 +256,34 @@ object WindowPicker {
         return if (bytes.size <= MAX_PAYLOAD) bytes else null
     }
 
+    /**
+     * Filters the named offer already on screen. [query] is sent unchanged, including `""` to clear.
+     * The host pages that filtered snapshot; this phone does not filter one local page itself.
+     */
+    fun requestQueryBody(offer: String, query: String): ByteArray? {
+        if (!ScopedField.validToken(offer) || !boundedQuery(query)) return null
+        val bytes = Json.bytes(linkedMapOf(
+            "action" to "request",
+            "page" to 0,
+            "offer" to offer,
+            "query" to query,
+        ))
+        return if (bytes.size <= MAX_PAYLOAD) bytes else null
+    }
+
+    /** At most [MAX_QUERY_BYTES] UTF-8 bytes, with no control or bidi characters the host strips. */
+    fun boundedQuery(text: String): Boolean {
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_QUERY_BYTES) return false
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            val type = Character.getType(cp)
+            if (type == Character.CONTROL.toInt() || cp in 0x2028..0x202E || cp in 0x2066..0x2069) return false
+            i += Character.charCount(cp)
+        }
+        return true
+    }
+
     fun chooseBody(offer: String, id: String): ByteArray? {
         if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) return null
         val bytes = Json.bytes(linkedMapOf("action" to "choose", "offer" to offer, "id" to id))
@@ -252,6 +299,8 @@ object WindowPicker {
                 "icons" in m && m.bool("icons") == null -> null
                 "reopenLast" in m && m.bool("reopenLast") == null -> null
                 "allApps" in m && m.bool("allApps") == null -> null
+                "query" in m && !queryLegal(m) -> null
+                "query" in m && m.str("offer") == null -> null
                 "page" !in m && "offer" !in m -> "request"
                 "allApps" in m && "offer" !in m && "page" in m -> {
                     val page = intField(m, "page") ?: return null
@@ -263,10 +312,14 @@ object WindowPicker {
                     val offer = m.str("offer") ?: return null
                     if (page < 0 || page >= MAX_PAGES || !ScopedField.validToken(offer)) null else "request"
                 }
+                "query" in m && "offer" in m -> {
+                    val offer = m.str("offer") ?: return null
+                    if (!ScopedField.validToken(offer)) null else "request"
+                }
                 else -> null
             }
             "choose" -> {
-                if ("reopenLast" in m || "allApps" in m) return null
+                if ("reopenLast" in m || "allApps" in m || "query" in m) return null
                 val offer = m.str("offer") ?: return null
                 val id = m.str("id") ?: return null
                 if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
@@ -281,6 +334,7 @@ object WindowPicker {
         supportsReopenLast: Boolean,
         supportsAllApps: Boolean,
         installedCatalog: Boolean,
+        supportsSearch: Boolean,
     ): Advertised? {
         val offer = raw.str("offer") ?: return null
         if (!ScopedField.validToken(offer)) return null
@@ -289,6 +343,11 @@ object WindowPicker {
         val page = if ("page" in raw) intField(raw, "page") ?: return null else 0
         val pageCount = if ("pageCount" in raw) intField(raw, "pageCount") ?: return null else 1
         if (page < 0 || pageCount < 1 || page >= pageCount || pageCount > MAX_PAGES) return null
+        val query = if ("query" !in raw || raw["query"] == null) null else {
+            val text = raw["query"] as? String ?: return null
+            if (!boundedQuery(text)) return null
+            text
+        }
         val choices = ArrayList<Choice>(listed.size)
         var reopenCount = 0
         for (entry in listed) {
@@ -318,7 +377,12 @@ object WindowPicker {
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
             supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-            installedCatalog = installedCatalog)
+            installedCatalog = installedCatalog, supportsSearch = supportsSearch, query = query)
+    }
+
+    private fun queryLegal(raw: Map<String, Any?>): Boolean {
+        val text = raw["query"] as? String ?: return false
+        return boundedQuery(text)
     }
 
     /** Refuse oversized or differently sized images before handing bytes to the bitmap decoder. */
@@ -486,6 +550,21 @@ class WindowChoice {
     val supportsAllApps: Boolean
         get() = offered && advertised?.supportsAllApps == true
 
+    /** The host offered search on a list this phone is still allowed to show. */
+    val supportsSearch: Boolean
+        get() = offered && advertised?.supportsSearch == true
+
+    /** The filter echoed by the ready list. Empty when the host has not set one. */
+    fun echoedQuery(now: Long): String =
+        if (phase(now) == WindowPicker.Phase.READY) advertised?.query.orEmpty() else ""
+
+    /** A named-offer filter has been sent and the matching echo has not arrived. */
+    fun searchOutstanding(): Boolean = pendingQuery != null
+
+    /** Phone-local search failure. Distinct from the host's [denialNote]. */
+    val searchFailure: String?
+        get() = searchNote
+
     /** The catalog of the list on screen, or of the lookup this phone is waiting on. */
     fun showsInstalled(now: Long): Boolean {
         val phase = phase(now)
@@ -547,6 +626,12 @@ class WindowChoice {
 
     var requestedPage: Int? = null
         private set
+
+    /** Exact query sent for the live offer, including "" after a clear. */
+    private var pendingQuery: String? = null
+    private var searchedOffer: String? = null
+    private var queryAskedAt = 0L
+    private var searchNote: String? = null
 
     /**
      * Takes the latest list. Returns true when an open choice list must close.
@@ -635,11 +720,16 @@ class WindowChoice {
         val supportsIcons = advertised?.supportsIcons == true
         val supportsReopenLast = advertised?.supportsReopenLast == true
         val supportsAllApps = advertised?.supportsAllApps == true
+        val supportsSearch = advertised?.supportsSearch == true
         pendingFresh = installed
+        pendingQuery = null
+        searchedOffer = null
+        searchNote = null
         droppedPage = null
         advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
             supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast,
-            supportsAllApps = supportsAllApps, installedCatalog = installed)
+            supportsAllApps = supportsAllApps, installedCatalog = installed,
+            supportsSearch = supportsSearch)
         seenOffer = null
         phaseAt = now
         requestedPage = null
@@ -661,11 +751,54 @@ class WindowChoice {
         val count = advertised?.pageCount ?: return null
         val showing = advertised?.page ?: return null
         if (page < 0 || page >= count || page == showing) return null
-        if (requestedPage != null || pendingFresh != null) return null
+        if (requestedPage != null || pendingFresh != null || pendingQuery != null) return null
         val body = WindowPicker.requestPageBody(page, current) ?: return null
         requestedPage = page
         droppedPage = null
         return body
+    }
+
+    /**
+     * Asks the host to filter the ready offer on screen. Does not start a catalog lookup.
+     * Null when search was not negotiated, the query is illegal, or another list request is in flight.
+     * An illegal query is reported on [searchFailure] and leaves the list in place.
+     */
+    fun requestQuery(query: String, now: Long): ByteArray? {
+        if (phase(now) != WindowPicker.Phase.READY || advertised?.supportsSearch != true) return null
+        val offer = advertised?.offer ?: return null
+        if (requestedPage != null || pendingFresh != null || pendingQuery != null) return null
+        if (!WindowPicker.boundedQuery(query)) {
+            searchNote = WindowPicker.SEARCH_INVALID
+            return null
+        }
+        val body = WindowPicker.requestQueryBody(offer, query) ?: return null
+        pendingQuery = query
+        searchedOffer = offer
+        queryAskedAt = now
+        searchNote = null
+        return body
+    }
+
+    /** The filter request never left the phone. The list on screen stays. */
+    fun abandonQuery() {
+        pendingQuery = null
+        searchedOffer = null
+    }
+
+    /** The filter request never left the phone. */
+    fun failUnsentQuery() {
+        if (pendingQuery == null) return
+        abandonQuery()
+        searchNote = WindowPicker.SEARCH_FAILED
+    }
+
+    /** The host did not echo this filter in time. The previous list stays choosable. */
+    fun expireSearch(now: Long): Boolean {
+        if (pendingQuery == null || now - queryAskedAt < WindowPicker.SEARCH_MS) return false
+        pendingQuery = null
+        searchedOffer = null
+        searchNote = WindowPicker.SEARCH_FAILED
+        return true
     }
 
     /** The page request never left the phone, or the user left that page. The list on screen stays. */
@@ -678,7 +811,7 @@ class WindowChoice {
 
     /** Consumes the offer. Null when [id] is not one of the current exact choices. */
     fun choose(id: String, now: Long): ByteArray? {
-        if (phase(now) != WindowPicker.Phase.READY) return null
+        if (phase(now) != WindowPicker.Phase.READY || pendingQuery != null) return null
         val offer = advertised?.offer ?: return null
         if (choices(now).none { it.id == id }) return null
         val mac = macID ?: return null
@@ -689,6 +822,9 @@ class WindowChoice {
         seenOffer = null
         requestedPage = null
         pendingFresh = null
+        pendingQuery = null
+        searchedOffer = null
+        searchNote = null
         succeeded = false
         return body
     }
@@ -708,6 +844,9 @@ class WindowChoice {
     fun clearOutstandingInput() {
         abandonPage()
         pendingFresh = null
+        pendingQuery = null
+        searchedOffer = null
+        searchNote = null
         closedInput = true
         if (sent != null || handoffPin != null) return
         if (advertised?.phase == WindowPicker.Phase.PENDING || advertised?.phase == WindowPicker.Phase.READY) {
@@ -846,6 +985,10 @@ class WindowChoice {
         runningFreshAt = Long.MIN_VALUE
         installedFreshAt = Long.MIN_VALUE
         pendingFresh = null
+        pendingQuery = null
+        searchedOffer = null
+        queryAskedAt = 0L
+        searchNote = null
         droppedPage = null
         closedInput = false
         requestedPage = null
@@ -858,6 +1001,7 @@ class WindowChoice {
         supportsReopenLast = advertised?.supportsReopenLast == true,
         supportsAllApps = advertised?.supportsAllApps == true,
         installedCatalog = installed && advertised?.supportsAllApps == true,
+        supportsSearch = advertised?.supportsSearch == true,
     )
 
     /** A missing launch id matches. Two different ids do not. */
@@ -897,12 +1041,13 @@ class WindowChoice {
             if (advertised == null) {
                 advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
                     supportsIcons = incoming.supportsIcons, supportsReopenLast = incoming.supportsReopenLast,
-                    supportsAllApps = incoming.supportsAllApps)
+                    supportsAllApps = incoming.supportsAllApps, supportsSearch = incoming.supportsSearch)
             } else {
                 advertised = advertised?.copy(
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
                     supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
+                    supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
                 )
             }
             return false
@@ -910,6 +1055,9 @@ class WindowChoice {
         if (incoming != null && (incoming.phase == WindowPicker.Phase.PENDING || incoming.phase == WindowPicker.Phase.READY)) {
             val lookup = pendingFresh
             if (lookup != null && incoming.installedCatalog != lookup) return false
+            if (lookup != null && incoming.phase == WindowPicker.Phase.READY && !incoming.query.isNullOrEmpty()) {
+                return false
+            }
             if (closedInput && sent == null) {
                 val previousPhase = advertised?.phase
                 val close = previousPhase == WindowPicker.Phase.PENDING || previousPhase == WindowPicker.Phase.READY
@@ -918,9 +1066,13 @@ class WindowChoice {
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
                     supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
+                    supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
                 )
                 seenOffer = null
                 pendingFresh = null
+                pendingQuery = null
+                searchedOffer = null
+                searchNote = null
                 requestedPage = null
                 return close
             }
@@ -933,6 +1085,17 @@ class WindowChoice {
             // A new offer replaces the list. Only a late page of the offer still on screen is stale.
             if (waiting != null && pendingFresh == null && incoming.offer == advertised?.offer &&
                 incoming.page != waiting) return false
+            val echoed = incoming.query.orEmpty()
+            val wanted = pendingQuery
+            if (wanted != null) {
+                if (incoming.offer != searchedOffer || echoed != wanted) return false
+                pendingQuery = null
+                searchedOffer = null
+                searchNote = null
+            } else if (incoming.offer != null && incoming.offer == advertised?.offer &&
+                echoed != advertised?.query.orEmpty()) {
+                return false
+            }
         }
         if (incoming?.phase == WindowPicker.Phase.DENIED && incoming.note != null && localNote != null) {
             localNote = null
@@ -956,7 +1119,14 @@ class WindowChoice {
                 (incoming?.phase != WindowPicker.Phase.READY || nextOffer != previousOffer)) ||
             (incoming == null &&
                 (previousPhase == WindowPicker.Phase.PENDING || previousPhase == WindowPicker.Phase.READY))
-        advertised = incoming
+        if (incoming?.phase == WindowPicker.Phase.DENIED) {
+            pendingQuery = null
+            searchedOffer = null
+        }
+        val keepSearch = advertised?.supportsSearch == true || incoming?.supportsSearch == true
+        advertised = incoming?.let { next ->
+            if (next.supportsSearch || !keepSearch) next else next.copy(supportsSearch = true)
+        }
         seenOffer = nextOffer
         requestedPage = null
         if (incoming?.phase != WindowPicker.Phase.PENDING || pendingFresh == null ||

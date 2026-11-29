@@ -1,5 +1,30 @@
 import Foundation
 
+/// A finite backoff for an interrupted scoped stream. The owner revalidates the exact grant,
+/// window and capture permission around every pause and attempt.
+struct ScopedCaptureRecovery {
+    private var attempt = 0
+    private var recoveredAt: TimeInterval?
+    static let stableDuration: TimeInterval = 30
+    private static let delays: [TimeInterval] = [0.25, 0.5, 1, 2, 4, 8]
+
+    static func permits(errorDomain: String, code: Int) -> Bool {
+        errorDomain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" &&
+            [-3802, -3804, -3805, -3811, -3821].contains(code)
+    }
+
+    mutating func nextDelay(current: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+        guard current, now.isFinite else { return nil }
+        if let recoveredAt, now - recoveredAt >= Self.stableDuration { attempt = 0 }
+        recoveredAt = nil
+        guard attempt < Self.delays.count else { return nil }
+        defer { attempt += 1 }
+        return Self.delays[attempt]
+    }
+
+    mutating func recovered(now: TimeInterval) { recoveredAt = now.isFinite ? now : nil }
+}
+
 /// The two completion-handler calls used by a scoped capture.
 protocol ScopedCaptureStream: AnyObject, Sendable {
     func startCapture(completionHandler: (@Sendable (Error?) -> Void)?)

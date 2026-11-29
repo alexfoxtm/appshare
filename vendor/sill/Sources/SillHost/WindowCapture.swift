@@ -71,17 +71,24 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     var onStopped: ((Error) -> Void)?
     enum ScopedLoss {
         case frameStatus(Int)
-        case streamError(Int)
+        case streamError(Int, recoverable: Bool)
+
+        var canRestart: Bool {
+            if case .streamError(_, let recoverable) = self { return recoverable }
+            return false
+        }
 
         var logReason: String {
             switch self {
             case .frameStatus(let status): return "capture.frameStatus.\(status)"
-            case .streamError(let code): return "capture.streamError.\(code)"
+            case .streamError(let code, _): return "capture.streamError.\(code)"
             }
         }
     }
 
     private var scopedUnavailable: ((ScopedLoss) -> Void)?
+    private var scopedFailure: ScopedLoss?
+    var lastScopedFailure: ScopedLoss? { stateLock.withLock { scopedFailure } }
     var hasCompleteFrame: Bool { stateLock.withLock { stream != nil && completeFrameSeen } }
     /// The stream stopped because macOS refused capture (SCStreamError.userDeclined). Called on an SCK
     /// thread, before the stop is handled.
@@ -136,6 +143,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         stateLock.withLock {
             self.stream = stream
             self.scopedUnavailable = scopedUnavailable
+            scopedFailure = nil
             self.waitsForFirstFrame = waitForFirstFrame
             completeFrameSeen = false
             adaptiveEncoder = adaptiveOptions.flatMap { $0.enabled ? $0.encoderID : nil }
@@ -339,7 +347,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 // An initial suspension can clear before any pixels are available. The grant
                 // waits for a complete frame; a suspension after one is a loss of capture.
                 if status == .suspended, waitsForFirstFrame, !completeFrameSeen { return }
-                scopedUnavailable?(.frameStatus(statusRaw))
+                let loss = ScopedLoss.frameStatus(statusRaw)
+                scopedFailure = loss
+                scopedUnavailable?(loss)
             }
         }
         // .idle frames (nothing changed) are skipped, which is what we want.
@@ -374,7 +384,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard stream === self.stream else { return (false, false) }
             self.stream = nil
             adaptiveEncoder = nil
-            scopedUnavailable?(.streamError((error as NSError).code))
+            let ns = error as NSError
+            let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
+            let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)
+            scopedFailure = loss
+            scopedUnavailable?(loss)
             return (true, scopedUnavailable != nil)
         }
         print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")

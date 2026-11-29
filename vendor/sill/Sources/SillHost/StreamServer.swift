@@ -57,6 +57,7 @@ final class StreamServer {
     private struct CreditFrame {
         let bytes: Data
         let format: Data?
+        let recovery: Bool
         let queuedAt: TimeInterval
         let encodedAt: TimeInterval
         let picture: LockPolicy.Picture?
@@ -2595,6 +2596,8 @@ final class StreamServer {
                 return
             }
             let packetBytes = frame.bytes.count + (frame.format?.count ?? 0)
+            guard FramePacing.creditRecoveryFits(away: client.route.isRemote, recovering: frame.recovery,
+                                                 credit: credit) else { return }
             if let limit = client.awayVideo?.probeFlightLimit, credit.pending + packetBytes > limit {
                 // No indivisible-frame allowance during a pulse. A frame held at its flight limit
                 // means the link did not take the pulse: the trial fails, and the frame goes on
@@ -2765,7 +2768,9 @@ final class StreamServer {
                     requireFreshPicture(client)
                 }
                 if sets != nil || !client.pacing.needsKeyframe {
-                    client.waitingFrames.append(CreditFrame(bytes: data, format: sets, queuedAt: now, encodedAt: message.timestamp,
+                    let recovery = sets != nil && client.pacing.recovering
+                    client.waitingFrames.append(CreditFrame(bytes: data, format: sets, recovery: recovery,
+                                                            queuedAt: now, encodedAt: message.timestamp,
                                                             picture: picture, generation: generation))
                     // Dependents can queue now, but an expired keyframe must not reset the retry delay.
                     if sets != nil { client.pacing.needsKeyframe = false }

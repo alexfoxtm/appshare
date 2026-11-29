@@ -80,31 +80,47 @@ import UIKit
 
 struct ScopedFieldKeyboardInput: UIViewRepresentable {
     let secure: Bool
+    var grantToken: String = ""
+    var canSend: () -> Bool = { true }
     let send: (InputEvent) -> Void
     let dismissed: () -> Void
 
     func makeUIView(context: Context) -> Responder {
         let view = Responder()
         view.isSecureTextEntry = secure
+        view.grantToken = grantToken
+        view.canSend = canSend
         view.send = send
         view.dismissed = dismissed
         return view
     }
 
     func updateUIView(_ view: Responder, context: Context) {
+        if view.grantToken != grantToken || view.isSecureTextEntry != secure {
+            view.discardPendingReturn()
+        }
+        view.isSecureTextEntry = secure
+        view.grantToken = grantToken
+        view.canSend = canSend
         view.send = send
         view.dismissed = dismissed
     }
 
     static func dismantleUIView(_ view: Responder, coordinator: ()) {
+        view.discardPendingReturn()
         view.send = nil
         view.dismissed = nil
         _ = view.resignFirstResponder()
     }
 
     final class Responder: UIView, UIKeyInput {
+        var grantToken = ""
+        var canSend: () -> Bool = { true }
         var send: ((InputEvent) -> Void)?
         var dismissed: (() -> Void)?
+        private var softNewlinesGate = SoftNewlines.ScopedKeyGate()
+        private var pendingReturnTimer: DispatchWorkItem?
+        private var scheduledReturnAt: Double?
         override var canBecomeFirstResponder: Bool { send != nil }
         var hasText: Bool { true }
         var isSecureTextEntry = false
@@ -116,9 +132,49 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
         var smartDashesType: UITextSmartDashesType = .no
         var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
+        private var liveGrant: String? {
+            guard isFirstResponder, window != nil, send != nil, canSend(), !grantToken.isEmpty else { return nil }
+            return grantToken
+        }
+
+        func discardPendingReturn() {
+            pendingReturnTimer?.cancel()
+            pendingReturnTimer = nil
+            scheduledReturnAt = nil
+            softNewlinesGate.discardPending()
+        }
+
+        private func syncSoftNewlinesTimer() {
+            guard let armedAt = softNewlinesGate.pendingReturnAt, let armedGrant = softNewlinesGate.pendingGrant else {
+                pendingReturnTimer?.cancel()
+                pendingReturnTimer = nil
+                scheduledReturnAt = nil
+                return
+            }
+            guard scheduledReturnAt != armedAt else { return }
+            pendingReturnTimer?.cancel()
+            scheduledReturnAt = armedAt
+            let remaining = max(SoftNewlines.coalesceWindow - (ProcessInfo.processInfo.systemUptime - armedAt), 0.001)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.softNewlinesGate.pendingReturnAt == armedAt else { return }
+                self.pendingReturnTimer = nil
+                self.scheduledReturnAt = nil
+                guard let live = self.liveGrant, live == armedGrant, !self.isSecureTextEntry, SoftNewlines.isEnabled() else {
+                    self.softNewlinesGate.discardPending()
+                    return
+                }
+                self.softNewlinesGate.flushPendingAsHard(grant: live).forEach { self.send?($0) }
+            }
+            pendingReturnTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil else { return }
+            guard window != nil else {
+                discardPendingReturn()
+                return
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.window != nil else { return }
                 self.becomeFirstResponder()
@@ -127,6 +183,7 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
 
         override func resignFirstResponder() -> Bool {
             let hadFocus = isFirstResponder
+            discardPendingReturn()
             let resigned = super.resignFirstResponder()
             if resigned && hadFocus {
                 DispatchQueue.main.async { [weak self] in self?.dismissed?() }
@@ -136,19 +193,17 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
 
         func insertText(_ text: String) {
             guard isFirstResponder else { return }
-            switch text {
-            case "\n", "\r", "\r\n":
-                send?(.key(hidUsage: HIDKey.returnOrEnter, down: true, modifiers: 0))
-            case "\t":
-                send?(.key(hidUsage: HIDKey.tab, down: true, modifiers: 0))
-            default:
-                send?(.text(text))
-            }
+            softNewlinesGate.secure = isSecureTextEntry
+            softNewlinesGate.enabled = !isSecureTextEntry && SoftNewlines.isEnabled()
+            let now = ProcessInfo.processInfo.systemUptime
+            softNewlinesGate.insert(text, at: now, grant: liveGrant).forEach { send?($0) }
+            syncSoftNewlinesTimer()
         }
 
         func deleteBackward() {
             guard isFirstResponder else { return }
-            send?(.key(hidUsage: HIDKey.deleteBackward, down: true, modifiers: 0))
+            softNewlinesGate.deleteBackward(grant: liveGrant).forEach { send?($0) }
+            syncSoftNewlinesTimer()
         }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -159,6 +214,10 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
                 let input = InputEvent.key(hidUsage: UInt16(key.keyCode.rawValue), down: true,
                                            modifiers: UInt64(modifiers.rawValue))
                 guard ScopedFieldFocus.accepts(input) else { return true }
+                if softNewlinesGate.hasPendingReturn {
+                    softNewlinesGate.flushPendingAsHard(grant: liveGrant).forEach { send?($0) }
+                    syncSoftNewlinesTimer()
+                }
                 send?(input)
                 return false
             }

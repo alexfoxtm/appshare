@@ -40,6 +40,8 @@ final class ScopedPublication: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Grant?
     private var live = false
+    private var captureEpoch: UUID?
+    private var captureInterrupted = false
     /// The grant whose recipient said `listen` true (kind 204), and that arm's subscription: every format and
     /// packet is stamped with both and goes only while they are current. Cleared with every new or revoked grant.
     private var listening: (generation: UUID, subscription: UUID)?
@@ -51,6 +53,8 @@ final class ScopedPublication: @unchecked Sendable {
             value = grant
             live = false
             listening = nil
+            captureEpoch = nil
+            captureInterrupted = false
         }
     }
 
@@ -58,7 +62,38 @@ final class ScopedPublication: @unchecked Sendable {
 
     func activate(_ generation: UUID) -> Bool {
         lock.withLock {
+            guard value?.generation == generation, !captureInterrupted else { return false }
+            live = true
+            return true
+        }
+    }
+
+    /// A capture epoch belongs to the already prepared grant. It cannot revive a revoked grant.
+    func bindCapture(_ epoch: UUID, generation: UUID) -> Bool {
+        lock.withLock {
             guard value?.generation == generation else { return false }
+            captureEpoch = epoch
+            captureInterrupted = false
+            return true
+        }
+    }
+
+    /// Suspend only this capture. Preserve its explicit audio subscription while no sends are live.
+    /// Late losses from a retired capture cannot suspend a replacement capture of the same grant.
+    func endCapture(_ epoch: UUID, generation: UUID, recoverable: Bool) -> Bool {
+        lock.withLock {
+            guard value?.generation == generation, captureEpoch == epoch else { return false }
+            captureEpoch = nil
+            captureInterrupted = true
+            live = false
+            if !recoverable { value = nil; listening = nil }
+            return true
+        }
+    }
+
+    func activateCapture(_ epoch: UUID, generation: UUID) -> Bool {
+        lock.withLock {
+            guard value?.generation == generation, captureEpoch == epoch, !captureInterrupted else { return false }
             live = true
             return true
         }
@@ -89,6 +124,8 @@ final class ScopedPublication: @unchecked Sendable {
             value = nil
             live = false
             listening = nil
+            captureEpoch = nil
+            captureInterrupted = true
         }
     }
 
@@ -97,9 +134,9 @@ final class ScopedPublication: @unchecked Sendable {
     /// current one. True when it changed what is heard.
     func setListening(_ on: Bool, generation: UUID, subscription: UUID) -> Bool {
         lock.withLock {
-            guard live, let grant = value, grant.appAudio, grant.generation == generation else { return false }
+            guard let grant = value, grant.appAudio, grant.generation == generation else { return false }
             if on {
-                guard listening?.subscription != subscription else { return false }
+                guard live, listening?.subscription != subscription else { return false }
                 listening = (generation, subscription)
             } else {
                 guard let now = listening, now.generation == generation, now.subscription == subscription else { return false }
@@ -149,6 +186,8 @@ final class ScopedPublication: @unchecked Sendable {
             value = nil
             live = false
             listening = nil
+            captureEpoch = nil
+            captureInterrupted = true
             return true
         }
     }

@@ -62,6 +62,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// What iPadOS's text system sees: the composition in progress and what was typed since the Mac's
     /// caret last moved some other way.
     private var composition = TextComposition()
+    private var softNewlinesGate = SoftNewlines.Gate()
+    private var pendingReturnTimer: DispatchWorkItem?
+    private var scheduledReturnAt: Double?
+    private var sendingTyped = false
+    private var hardwareReturnInFlight = false
+    /// Live focus/connection/grant fence for delayed IME callbacks (`SoftNewlines`). Nil means
+    /// disconnected, backgrounded, locked, switching windows, paused, or showing no source.
+    var inputGrantToken: () -> String? = { "default" }
     /// A trim of what was typed waits for the next turn of the main queue (`typed`).
     private var trimQueued = false
     /// The composition in progress, drawn over the picture: the Mac has none of it until it is chosen.
@@ -141,6 +149,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// line).
     private let strokes = StrokeObserver()
     private var hold = TouchHold()
+    /// Space-bar floating cursor scrubber (`ArrowScrub`).
+    private var floatingScrub = ArrowScrub()
+    private var floatingScrubGrant: String?
+    private let scrubFeedback = UISelectionFeedbackGenerator()
+    private var lastHapticAt: Double = 0
     /// The finger pan, for where a scroll that a stroke's silence closes ends.
     private weak var scrollPan: UIPanGestureRecognizer?
     private weak var tap: UITapGestureRecognizer?
@@ -725,7 +738,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { dividerPan.stop(); cancelHold() }
-        if window == nil { momentum.stop(); releaseForwardedKeys(); commitComposition("left its window"); pencilTouching = false }
+        if window == nil { momentum.stop(); releaseForwardedKeys(); cancelFloatingScrub(); commitComposition("left its window"); pencilTouching = false }
         // A session's start, a rotation's other layout, a reconnect's new screen: the proxy takes the
         // keyboard for a hardware keyboard (on the next turn, once this view is settled in the window).
         if window != nil { keyboardProxy?.joined(self) } else { keyboardProxy?.left(self) }
@@ -1012,24 +1025,78 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // keyboard sends them with shift held (ForwardedKeys.shiftedKeyUsages), since "\n" and "\t"
         // as text carry no shift. Not while an input method composes: what it hands over then
         // replaces its composition, and its Return is its own.
-        if !composition.isComposing, latchedModifiers.contains(.shift), text == "\n" || text == "\t",
-           let character = text.first, let usage = HIDKey.usage(for: character),
+        if !composition.isComposing, latchedModifiers.contains(.shift), SoftNewlines.isSingleNewline(text) || text == "\t",
+           let usage = SoftNewlines.isSingleNewline(text) ? SoftNewlines.returnUsage : HIDKey.usage(for: "\t"),
            ForwardedKeys.shiftedKeyUsages.contains(usage) {
             sendLatched(usage)
             return
         }
-        typed(composition.insert(text))
+        softNewlinesGate.enabled = softNewlinesAllowed
+        let now = ProcessInfo.processInfo.systemUptime
+        typedActions(softNewlinesGate.insert(text, into: &composition, at: now,
+                                             explicitReturn: hardwareReturnInFlight,
+                                             grant: liveGrantToken))
+        syncSoftNewlinesTimer()
         consumeLatch()
+    }
+
+    /// Whole-host sessions may translate embedded line breaks into ⇧Return when the device switch
+    /// is on; scoped iTerm2 terminals drop ⇧Return and scoped fields use their own responders.
+    private var softNewlinesAllowed: Bool {
+        !scopedWindow && !usesTerminalKeys() && SoftNewlines.isEnabled()
+    }
+
+    private var liveGrantToken: String? {
+        guard isFirstResponder, window != nil else { return nil }
+        return inputGrantToken()
+    }
+
+    func discardPendingReturn() {
+        pendingReturnTimer?.cancel()
+        pendingReturnTimer = nil
+        scheduledReturnAt = nil
+        softNewlinesGate.discardPending()
+    }
+
+    private func syncSoftNewlinesTimer() {
+        guard let armedAt = softNewlinesGate.pendingReturnAt, let armedGrant = softNewlinesGate.pendingGrant else {
+            pendingReturnTimer?.cancel()
+            pendingReturnTimer = nil
+            scheduledReturnAt = nil
+            return
+        }
+        guard scheduledReturnAt != armedAt else { return }
+        pendingReturnTimer?.cancel()
+        scheduledReturnAt = armedAt
+        let remaining = max(SoftNewlines.coalesceWindow - (ProcessInfo.processInfo.systemUptime - armedAt), 0.001)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.softNewlinesGate.pendingReturnAt == armedAt else { return }
+            self.pendingReturnTimer = nil
+            self.scheduledReturnAt = nil
+            guard let live = self.liveGrantToken, live == armedGrant, self.softNewlinesAllowed else {
+                self.softNewlinesGate.discardPending()
+                return
+            }
+            self.inputDelegate?.selectionWillChange(self)
+            self.inputDelegate?.textWillChange(self)
+            self.typedActions(self.softNewlinesGate.flushPendingAsHard(in: &self.composition, grant: live))
+            self.inputDelegate?.textDidChange(self)
+            self.inputDelegate?.selectionDidChange(self)
+        }
+        pendingReturnTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
     }
 
     func deleteBackward() {
         Self.textinput("deleteBackward" + (composition.isComposing ? " in the composition" : ""))
         setOwnPointer(nil, .none)
+        softNewlinesGate.enabled = softNewlinesAllowed
         if !composition.isComposing, !latchedModifiers.isDisjoint(with: .shortcutMakers) {
             sendLatched(HIDKey.deleteBackward)
             return
         }
-        typed(composition.deleteBackward())
+        typedActions(softNewlinesGate.deleteBackward(in: &composition, grant: liveGrantToken))
+        syncSoftNewlinesTimer()
         if !composition.retype.isEmpty {
             Self.textinput("what it selected before the last Return or Tab typed stays: \(composition.retype.debugDescription)")
         }
@@ -1043,14 +1110,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         consumeLatch()
     }
 
-    /// What the text system's edit leaves for the Mac: text, and a backspace for each character to
-    /// delete (as the keyboard's own backspace goes); the composition label follows. A Return or a Tab
-    /// among the text has made what came before it final (`TextComposition.fence`): what was typed is
-    /// kept, as are the text system's positions, and no later edit reaches back across it. A tail grown
-    /// past `TextComposition.limit` is trimmed at the next turn, outside the text system's call.
-    private func typed(_ outputs: [TextComposition.Output]) {
-        for output in outputs {
-            switch output {
+    private func typedActions(_ actions: [SoftNewlines.Action]) {
+        for action in actions {
+            switch action {
             case .text(let text):
                 Self.textinput("sent \(text.debugDescription)" + (TextInputRules.carriesReturnOrTab(text)
                     ? "; what was typed up to its last Return or Tab is final: \(composition.fence) of \(composition.sent.utf16.count) units" : ""))
@@ -1058,6 +1120,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             case .backspaces(let count):
                 Self.textinput("sent \(count) backspace" + (count == 1 ? "" : "s"))
                 for _ in 0..<count { send(.text("\u{8}")) }
+            case .softNewline:
+                Self.textinput("sent soft newline (⇧Return)")
+                sendingTyped = true
+                KeyChord.press(SoftNewlines.returnUsage, with: .shift).forEach(send)
+                sendingTyped = false
             }
         }
         showComposition()
@@ -1073,42 +1140,43 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The Mac's caret is about to move some other way than typing (a click, an arrow, a shortcut, a pick,
-    /// from this view or from anywhere else: `InputOverlayProxy.caretMayHaveMoved`, called before what
-    /// moves it goes out): what an input method is still composing goes to the Mac first, as it stands,
-    /// where the caret still is (`TextComposition.forget`), as a tap in a text field keeps a composition;
-    /// then what was typed, which can no longer be revised there, is forgotten, and the text system is
-    /// told. A composition kept on the device across it was lost: the input method, told the document
-    /// changed, dropped it at the next key (Zhuyin in the simulator, 2026-10-20). A Return or a Tab this
-    /// view types is no such move: what was typed is kept, what came before it final
-    /// (`TextComposition.fence`), so dictation's "new line" said mid-utterance loses none of its words.
     func forgetTyped() {
+        guard !sendingTyped else { return }
+        if softNewlinesGate.hasPendingReturn {
+            typedActions(softNewlinesGate.flushPendingAsHard(in: &composition, grant: liveGrantToken))
+            syncSoftNewlinesTimer()
+        }
         guard !composition.sent.isEmpty || composition.isComposing else { return }
         if let marked = composition.marked {
             Self.textinput("the composition \(marked.debugDescription) goes to the Mac first, as it stands: its caret may move")
         }
         Self.textinput("forgot the \(composition.sent.count) characters typed: the Mac's caret may have moved")
-        changeUnasked { $0.forget() }
+        let soft = commitsMarkedWithSoftNewlines
+        changeUnasked(softNewlines: soft) { $0.forget(softNewlines: soft) }
     }
 
     /// A change to the document the text system did not ask for (a forget, a trim), with it told before
     /// and after: every offset it holds moves. What the change sends goes to the Mac in between.
-    private func changeUnasked(_ change: (inout TextComposition) -> [TextComposition.Output]) {
+    private func changeUnasked(softNewlines: Bool = false,
+                               _ change: (inout TextComposition) -> [TextComposition.Output]) {
         inputDelegate?.selectionWillChange(self)
         inputDelegate?.textWillChange(self)
-        typed(change(&composition))
+        typedActions(SoftNewlines.actions(for: change(&composition), soft: softNewlines))
         inputDelegate?.textDidChange(self)
         inputDelegate?.selectionDidChange(self)
     }
 
-    /// What an input method or dictation left composed when this view stops being the text system's
-    /// (it resigns, or leaves its window) goes to the Mac as it stands, as a text field on iPadOS keeps
-    /// it: it would otherwise stay over the picture, never sent, and every hardware key after it would
-    /// go to an input method that no longer composes it (`pressesBegan`).
     private func commitComposition(_ why: String) {
+        discardPendingReturn()
         guard let marked = composition.marked else { return }
         Self.textinput("\(why): the composition \(marked.debugDescription) goes to the Mac as it stands")
-        typed(composition.unmark())
+        let soft = commitsMarkedWithSoftNewlines
+        typedActions(SoftNewlines.actions(for: composition.unmark(softNewlines: soft), soft: soft))
+    }
+
+    private var commitsMarkedWithSoftNewlines: Bool {
+        guard softNewlinesAllowed, inputGrantToken() != nil, let marked = composition.marked else { return false }
+        return !SoftNewlines.isSingleNewline(marked)
     }
 
     private func consumeLatch() {
@@ -1161,6 +1229,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let resigned = super.resignFirstResponder()
         if resigned {
             releaseForwardedKeys()
+            cancelFloatingScrub(spendLatch: true)
             commitComposition("resigned")
             keyboardProxy?.resigned(self)
             KeyboardFrameMonitor.shared.holds(self, false)
@@ -1414,7 +1483,16 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             return
         }
         let unhandled = forward(presses, down: true, via: "pressesBegan", typing: typing)
-        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+        if !unhandled.isEmpty {
+            let hasHardwareReturn = !composition.isComposing && unhandled.contains { press in
+                guard let code = press.key?.keyCode else { return false }
+                let usage = UInt16(code.rawValue)
+                return usage == HIDKey.returnOrEnter || usage == UIKeyboardHIDUsage.keypadEnter.rawValue
+            }
+            if hasHardwareReturn { hardwareReturnInFlight = true }
+            defer { if hasHardwareReturn { hardwareReturnInFlight = false } }
+            super.pressesBegan(unhandled, with: event)
+        }
     }
 
     /// Who types a hardware keyboard's characters as a key goes down now (KeyTyping): the Mac, as keys,
@@ -1511,10 +1589,13 @@ extension InputOverlayView {
 
     func replace(_ range: UITextRange, withText text: String) {
         guard let (range, taken) = offsets(range) else { return }
+        softNewlinesGate.enabled = softNewlinesAllowed
         Self.textinput("replace (\(range.location),\(range.length)) with \(text.debugDescription)"
                        + (composition.refusal(range, with: text, taken: taken).map { ", \($0.rawValue): nothing sent" } ?? ""))
         setOwnPointer(nil, .none)
-        typed(composition.replace(range, with: text, taken: taken))
+        let now = ProcessInfo.processInfo.systemUptime
+        typedActions(softNewlinesGate.replace(range, with: text, taken: taken, in: &composition, at: now, grant: liveGrantToken))
+        syncSoftNewlinesTimer()
     }
 
     var selectedTextRange: UITextRange? {
@@ -1525,6 +1606,10 @@ extension InputOverlayView {
             // moved without a selection stays at the end, as the Mac's caret cannot be moved from here. A
             // range taken before a forget or a trim points at nothing now.
             guard let (asked, taken) = newValue.flatMap(offsets) else { return }
+            if softNewlinesGate.hasPendingReturn {
+                typedActions(softNewlinesGate.willSelect(in: &composition, grant: liveGrantToken))
+                syncSoftNewlinesTimer()
+            }
             guard taken == composition.generation else {
                 Self.textinput("selectedTextRange (\(asked.location),\(asked.length)) asked for, taken before a forget: not taken")
                 return
@@ -1547,12 +1632,18 @@ extension InputOverlayView {
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         Self.textinput("setMarkedText \(markedText?.debugDescription ?? "nil") (\(selectedRange.location),\(selectedRange.length))")
         setOwnPointer(nil, .none)
-        typed(composition.setMarked(markedText, selected: selectedRange))
+        softNewlinesGate.enabled = softNewlinesAllowed
+        let now = ProcessInfo.processInfo.systemUptime
+        typedActions(softNewlinesGate.setMarked(markedText, selected: selectedRange, in: &composition, at: now, grant: liveGrantToken))
+        syncSoftNewlinesTimer()
     }
 
     func unmarkText() {
         Self.textinput("unmarkText" + (composition.isComposing ? "" : ", nothing composed"))
-        typed(composition.unmark())
+        softNewlinesGate.enabled = softNewlinesAllowed
+        let now = ProcessInfo.processInfo.systemUptime
+        typedActions(softNewlinesGate.unmark(in: &composition, at: now, grant: liveGrantToken))
+        syncSoftNewlinesTimer()
     }
 
     var beginningOfDocument: UITextPosition { Position(0, composition.generation) }
@@ -1605,6 +1696,63 @@ extension InputOverlayView {
     func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
     func characterRange(at point: CGPoint) -> UITextRange? { nil }
+
+    private var allowsFloatingCursor: Bool {
+        ArrowScrub.allowsFloatingCursor(scopedWindow: scopedWindow,
+                                        terminalInputAvailable: usesTerminalKeys(),
+                                        hasLiveGrant: liveGrantToken != nil)
+    }
+
+    func cancelFloatingScrub(spendLatch: Bool = true) {
+        floatingScrubGrant = nil
+        let res = floatingScrub.cancel()
+        if spendLatch, res.spendsLatch { consumeLatch() }
+    }
+
+    func beginFloatingCursor(at point: CGPoint) {
+        guard allowsFloatingCursor, let grant = liveGrantToken else { return }
+        Self.textinput("beginFloatingCursor (\(Int(point.x)),\(Int(point.y)))")
+        floatingScrubGrant = grant
+        scrubFeedback.prepare()
+        let now = ProcessInfo.processInfo.systemUptime
+        let mods = ArrowScrub.floatingCursorModifiers(latched: latchedModifiers, terminal: usesTerminalKeys())
+        let res = floatingScrub.beginFloating(at: point, time: now, latched: mods)
+        res.events.forEach(send)
+        if res.spendsLatch { consumeLatch() }
+    }
+
+    func updateFloatingCursor(at point: CGPoint) {
+        guard floatingScrub.isActive else { return }
+        guard allowsFloatingCursor, let grant = liveGrantToken, grant == floatingScrubGrant else {
+            cancelFloatingScrub()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let res = floatingScrub.move(to: point, time: now)
+        guard !res.events.isEmpty else { return }
+        forgetTyped()
+        res.events.forEach(send)
+        if res.ticks > 0, now - lastHapticAt >= 0.018 {
+            lastHapticAt = now
+            scrubFeedback.selectionChanged()
+            scrubFeedback.prepare()
+        }
+    }
+
+    func endFloatingCursor() {
+        guard floatingScrub.isActive else { return }
+        let live = allowsFloatingCursor && liveGrantToken != nil && liveGrantToken == floatingScrubGrant
+        floatingScrubGrant = nil
+        guard live else {
+            let cancelled = floatingScrub.cancel()
+            if cancelled.spendsLatch { consumeLatch() }
+            return
+        }
+        Self.textinput("endFloatingCursor")
+        let res = floatingScrub.end(time: ProcessInfo.processInfo.systemUptime)
+        res.events.forEach(send)
+        if res.spendsLatch { consumeLatch() }
+    }
 
     /// The top middle of the picture, where the composition shows.
     private var compositionAnchor: CGRect {
@@ -1697,7 +1845,11 @@ final class InputOverlayProxy {
     func update(attached: Bool) { change(attached ? "a keyboard attached" : "the keyboard went") { $0.keyboard(attached: attached) } }
     /// What is open over the stream that takes the keyboard (StreamScreen).
     func update(takers: Set<HardwareKeyboardPolicy.Taker>) {
-        if !takers.isEmpty { view?.cancelHold() }
+        if !takers.isEmpty {
+            view?.cancelHold()
+            view?.discardPendingReturn()
+            view?.cancelFloatingScrub(spendLatch: true)
+        }
         change(takers.isEmpty ? "nothing open" : takers.map(\.rawValue).sorted().joined(separator: ", ") + " open") { $0.takers(takers) }
     }
     /// Something that may move the Mac's caret is going to the Mac, from anywhere on the stream screen
@@ -2306,6 +2458,7 @@ struct InputOverlay: UIViewRepresentable {
     var writeZoom: ((StreamZoom) -> Void)? = nil
     var readVideoRect: (() -> CGRect)? = nil
     var acceptsNewPointer: () -> Bool = { true }
+    var inputGrantToken: () -> String? = { "default" }
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -2331,6 +2484,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.writeZoom = writeZoom
         uiView.readVideoRect = readVideoRect
         uiView.acceptsNewPointer = acceptsNewPointer
+        uiView.inputGrantToken = inputGrantToken
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.
         uiView.onModifiersConsumed = onModifiersConsumed

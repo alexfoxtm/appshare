@@ -10,6 +10,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -18,17 +19,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
-import android.text.SpannableString
-import android.text.Spanned
 import android.text.InputType
-import android.text.method.LinkMovementMethod
-import android.text.style.ClickableSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -41,6 +39,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.WindowCompat
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
@@ -92,6 +91,10 @@ internal class MacTerminalPane(
     private var outputOverflow = false
     private var acceptsOutput = true
     private var textDialog: AlertDialog? = null
+    private var textMenu: PopupMenu? = null
+    private var menuWorkspace: Rect? = null
+    private var dialogWorkspace: Rect? = null
+    private var dialogFillsWorkspace = false
 
     private val flushOutput = Runnable { drainOutput() }
     private val openTimeout = Runnable {
@@ -128,7 +131,8 @@ internal class MacTerminalPane(
         }
         val closeTextWidth = ceil(close.paint.measureText(close.text.toString())).toInt()
         val headerActionWidth = maxOf(target, closeTextWidth) + 2 * headerActionInset
-        header.addView(close, LayoutParams(headerActionWidth, target))
+        close.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        header.addView(close, LayoutParams(2 * headerActionWidth, target))
         header.addView(title, LayoutParams(0, target, 1f))
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target + 2 * dp(DesignTokens.Space.XS_DP)))
         addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -165,14 +169,14 @@ internal class MacTerminalPane(
         for (number in 1..12) {
             addKey("F$number", "F$number") { terminal.specialKey(KeyEvent.KEYCODE_F1 + number - 1) }
         }
-        fun action(glyph: ViewerGlyph, label: String, click: () -> Unit): ImageButton {
+        fun action(glyph: ViewerGlyph, label: String, click: (View) -> Unit): ImageButton {
             val button = ImageButton(context).apply {
                 contentDescription = label
                 tooltipText = label
                 background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
                 scaleType = android.widget.ImageView.ScaleType.CENTER
                 setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
-                setOnClickListener { click() }
+                setOnClickListener { click(it) }
             }
             header.addView(button, LayoutParams(headerActionWidth, target))
             return button
@@ -180,7 +184,7 @@ internal class MacTerminalPane(
         keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
         }
-        action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(keyboardButton) }
+        action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(it) }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
         updateControl()
         terminal.requestFocus()
@@ -270,6 +274,8 @@ internal class MacTerminalPane(
         opened = false
         textDialog?.dismiss()
         textDialog = null
+        textMenu?.dismiss()
+        textMenu = null
         synchronized(outputLock) {
             acceptsOutput = false
             output.clear()
@@ -332,29 +338,85 @@ internal class MacTerminalPane(
     private fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     private fun copyText(text: String) {
-        if (!textActionsAllowed() || text.isEmpty()) return
+        if (!textActionsAllowed()) return
+        if (text.isEmpty()) { notice("No text to copy."); return }
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
     }
 
     private fun showTextActions(anchor: View) {
         if (!textActionsAllowed()) return
-        PopupMenu(context, anchor).apply {
+        textMenu?.dismiss()
+        menuWorkspace = workspaceBounds()
+        textMenu = PopupMenu(context, anchor).apply {
             menu.add("Select Text…").setOnMenuItemClickListener { selectText(); true }
             menu.add("Copy Line").setOnMenuItemClickListener { copyText(terminal.lineAtCursor()); true }
             menu.add("Paste").apply {
                 isEnabled = !session.hasMacTerminalExited(requestId)
                 setOnMenuItemClickListener { pasteClipboard(); true }
             }
-            menu.add("Open Link…").setOnMenuItemClickListener { chooseLink(); true }
+            menu.add("Links…").setOnMenuItemClickListener { chooseLink(); true }
+            setOnDismissListener {
+                if (textMenu === this) { textMenu = null; menuWorkspace = null }
+            }
             show()
         }
     }
 
-    private fun showDialog(dialog: AlertDialog) {
+    private fun workspaceBounds(): Rect {
+        val position = IntArray(2)
+        getLocationOnScreen(position)
+        val workspace = Rect(position[0] + paddingLeft, position[1] + paddingTop,
+            position[0] + width - paddingRight, position[1] + height - paddingBottom)
+        val visible = Rect()
+        getWindowVisibleDisplayFrame(visible)
+        if (!workspace.intersect(visible)) workspace.setEmpty()
+        return workspace
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (menuWorkspace != null && menuWorkspace != workspaceBounds()) textMenu?.dismiss()
+        if (dialogWorkspace != null && dialogWorkspace != workspaceBounds()) {
+            textMenu?.dismiss()
+            textDialog?.let { positionDialog(it) }
+        }
+    }
+
+    private fun showDialog(dialog: AlertDialog, fullWorkspace: Boolean = false) {
+        if (!textActionsAllowed()) return
+        val workspace = workspaceBounds()
+        if (workspace.isEmpty) return
         textDialog?.dismiss()
         textDialog = dialog
-        dialog.setOnDismissListener { if (textDialog === dialog) textDialog = null }
+        dialogWorkspace = workspace
+        dialogFillsWorkspace = fullWorkspace
+        dialog.setOnDismissListener {
+            if (textDialog === dialog) { textDialog = null; dialogWorkspace = null }
+        }
         dialog.show()
+        positionDialog(dialog)
+    }
+
+    private fun positionDialog(dialog: AlertDialog) {
+        val workspace = workspaceBounds()
+        if (workspace.isEmpty) { dialog.dismiss(); return }
+        dialogWorkspace = workspace
+        dialog.window?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+            val dialogWidth = minOf(workspace.width(), dp(560))
+            window.decorView.measure(MeasureSpec.makeMeasureSpec(dialogWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(workspace.height(), MeasureSpec.AT_MOST))
+            val dialogHeight = if (dialogFillsWorkspace) workspace.height()
+                else window.decorView.measuredHeight.coerceAtMost(workspace.height())
+            val attributes = window.attributes
+            attributes.gravity = Gravity.TOP or Gravity.LEFT
+            attributes.x = workspace.left + (workspace.width() - dialogWidth) / 2
+            attributes.y = workspace.top + (workspace.height() - dialogHeight) / 2
+            attributes.width = dialogWidth
+            attributes.height = dialogHeight
+            window.attributes = attributes
+        }
     }
 
     private fun selectText() {
@@ -370,34 +432,34 @@ internal class MacTerminalPane(
             val inset = dp(DesignTokens.Layout.GUTTER_DP)
             setPadding(inset, inset, inset, inset)
             setTextIsSelectable(true)
-            val linked = SpannableString(content)
-            TerminalTextActions.links(content).forEach { link ->
-                linked.setSpan(object : ClickableSpan() {
-                    override fun onClick(widget: View) { openLink(link.url) }
-                }, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            text = linked
-            movementMethod = LinkMovementMethod.getInstance()
-            setLinkTextColor(DesignTokens.Neutral.TEXT)
+            text = content
         }
         val scroll = ScrollView(context).apply { addView(text) }
         showDialog(AlertDialog.Builder(context).setTitle("Select Terminal Text")
-            .setView(scroll).setPositiveButton("Done", null).create())
-        textDialog?.window?.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            .setView(scroll).setPositiveButton("Done", null).create(), fullWorkspace = true)
     }
 
     private fun chooseLink() {
         if (!textActionsAllowed()) return
-        val urls = TerminalTextActions.links(terminal.transcript()).map { it.url }.distinct()
+        val urls = TerminalTextActions.links(terminal.transcript()).asReversed()
         if (urls.isEmpty()) { notice("No web links in Terminal yet."); return }
-        showDialog(AlertDialog.Builder(context).setTitle("Open Link")
-            .setItems(urls.toTypedArray()) { _, index -> openLink(urls[index]) }
+        showDialog(AlertDialog.Builder(context).setTitle("Terminal Links")
+            .setItems(urls.toTypedArray()) { _, index -> showLinkActions(urls[index]) }
             .setNegativeButton("Cancel", null).create())
     }
 
-    private fun openLink(text: String) {
+    private fun showLinkActions(text: String) {
         if (!textActionsAllowed()) return
         val url = TerminalTextActions.webUrl(text) ?: return
+        showDialog(AlertDialog.Builder(context).setTitle("Open in Browser?")
+            .setMessage("$url\n\nOpening this link leaves AppShare and ends this Terminal session.")
+            .setPositiveButton("Open Link") { _, _ -> openLink(url) }
+            .setNeutralButton("Copy Link") { _, _ -> copyText(url) }
+            .setNegativeButton("Cancel", null).create())
+    }
+
+    private fun openLink(url: String) {
+        if (!textActionsAllowed() || TerminalTextActions.webUrl(url) == null) return
         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
         catch (_: ActivityNotFoundException) { notice("No browser is available to open this link.") }
         catch (_: SecurityException) { notice("This device didn’t allow opening the link.") }
@@ -406,9 +468,14 @@ internal class MacTerminalPane(
     private fun pasteClipboard() {
         if (!textActionsAllowed() || session.hasMacTerminalExited(requestId)) return
         val raw = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return
+            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+        if (raw.isNullOrEmpty()) { notice("Clipboard has no text to paste."); return }
         val paste = TerminalTextActions.pasteText(raw)
-        if (paste == null) { notice("Paste up to 16 KB of text at a time."); return }
+        if (paste == null) {
+            notice(if (raw.toString().toByteArray(Charsets.UTF_8).size > TerminalTextActions.MAX_PASTE_BYTES)
+                "Paste up to 16 KB of text at a time." else "Clipboard has no text to paste.")
+            return
+        }
         if ('\n' in paste || '\r' in paste) {
             showDialog(AlertDialog.Builder(context).setTitle("Paste Multiple Lines?")
                 .setMessage("Pasting line breaks can run commands in Terminal.")

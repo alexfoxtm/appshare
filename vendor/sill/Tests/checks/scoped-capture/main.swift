@@ -50,6 +50,26 @@ final class FakeStream: ScopedCaptureStream, @unchecked Sendable {
 }
 
 let clock = ContinuousClock()
+var recovery = ScopedCaptureRecovery()
+var pauses = [TimeInterval]()
+while let delay = recovery.nextDelay(current: true) { pauses.append(delay) }
+precondition(pauses == [0.25, 0.5, 1, 2, 4, 8] && recovery.nextDelay(current: true) == nil)
+let captureDomain = "com.apple.ScreenCaptureKit.SCStreamErrorDomain"
+precondition(ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3821))
+precondition(!ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3801) &&
+             !ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3817) &&
+             !ScopedCaptureRecovery.permits(errorDomain: "Other", code: -3821))
+var cancelledRecovery = ScopedCaptureRecovery()
+precondition(cancelledRecovery.nextDelay(current: true) == 0.25)
+precondition(cancelledRecovery.nextDelay(current: false) == nil)
+var flapping = ScopedCaptureRecovery()
+for attempt in 0..<6 {
+    precondition(flapping.nextDelay(current: true, now: Double(attempt) * 2) != nil)
+    flapping.recovered(now: Double(attempt) * 2 + 1)
+}
+precondition(flapping.nextDelay(current: true, now: 12) == nil)
+flapping.recovered(now: 13)
+precondition(flapping.nextDelay(current: true, now: 13 + ScopedCaptureRecovery.stableDuration) == 0.25)
 let active = FakeStream()
 try await active.startScopedCapture(until: clock.now + .seconds(1))
 await active.stopScopedCapture(until: clock.now + .seconds(1))

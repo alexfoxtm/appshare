@@ -740,8 +740,9 @@ class MainActivity : Activity() {
             }
         }
         // A hardware keyboard while streaming goes to the Mac (Back stays Android's).
+        // A focused chooser search field, like sign-in, keeps those keys on this phone.
         val sv = streamView
-        if (signIn?.isOpen == true) return super.dispatchKeyEvent(event)
+        if (signIn?.isOpen == true || choiceDialog.searchFocused()) return super.dispatchKeyEvent(event)
         if (sv != null && event.keyCode != KeyEvent.KEYCODE_BACK && event.device?.isVirtual == false &&
             event.source and android.view.InputDevice.SOURCE_KEYBOARD == android.view.InputDevice.SOURCE_KEYBOARD &&
             sv.hardwareKey(event)) return true
@@ -3185,6 +3186,7 @@ class MainActivity : Activity() {
     private fun onPickerClock() {
         if (streamView == null) return
         val now = SystemClock.uptimeMillis()
+        windowChoice.expireSearch(now)
         if (chooserOpen && windowChoice.phase(now) == null) closeChooser()
         if (windowChoice.grantExpired(now) && !inlinePickerWanted()) chooserOpen = true
         queuedPickerRefresh?.let { (owner, launch) ->
@@ -3310,6 +3312,11 @@ class MainActivity : Activity() {
                 onChoiceRequest(installed)
             }
         }
+        val onQuery = { query: String -> onChoiceQuery(query) }
+        val search = windowChoice.supportsSearch
+        val query = windowChoice.echoedQuery(now)
+        val searching = windowChoice.searchOutstanding()
+        val searchFailure = windowChoice.searchFailure
         if (inline) {
             val host = streamView?.inlinePickerHost ?: return
             choiceDialog.showInline(
@@ -3317,6 +3324,7 @@ class MainActivity : Activity() {
                 windowChoice.requestedPage, windowChoice.offer(now),
                 note,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
+                search, query, searching, searchFailure, onQuery,
             )
         } else {
             choiceDialog.show(
@@ -3325,6 +3333,7 @@ class MainActivity : Activity() {
                 note,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
                 recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
+                search, query, searching, searchFailure, onQuery,
             )
         }
     }
@@ -3374,6 +3383,18 @@ class MainActivity : Activity() {
         val wanted = wantedInstalled()
         val mismatch = phase == WindowPicker.Phase.READY && windowChoice.showsInstalled(now) != wanted
         if (phase == WindowPicker.Phase.AVAILABLE || mismatch) onChoiceRequest(wanted)
+    }
+
+    private fun onChoiceQuery(query: String) {
+        val now = SystemClock.uptimeMillis()
+        val bound = session ?: return
+        if (windowChoice.handoffPin != null) return
+        val body = windowChoice.requestQuery(query, now) ?: run {
+            refreshOpenChooser(now)
+            return
+        }
+        if (!bound.sendWindowPicker(body)) windowChoice.failUnsentQuery()
+        refreshOpenChooser(SystemClock.uptimeMillis())
     }
 
     private fun onChoicePage(page: Int, offer: String) {

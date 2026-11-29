@@ -10,10 +10,17 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -52,8 +59,23 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private var supportsReopenLast = false
     private var installed = false
     private var supportsAllApps = false
+    private var supportsSearch = false
+    private var echoedQuery = ""
+    private var searching = false
+    private var searchFailure: String? = null
     private var onCatalog: (Boolean) -> Unit = {}
+    private var onQuery: (String) -> Unit = {}
     private var cancel: () -> Unit = {}
+    private var queryField: EditText? = null
+    private var clearSearch: Button? = null
+    private var searchButton: Button? = null
+    private var searchRow: LinearLayout? = null
+    private var dialogContainer: FrameLayout? = null
+    private var chooserColumn: LinearLayout? = null
+    private var chooserScroll: ScrollView? = null
+    private var tabsHost: FrameLayout? = null
+    private var searchHost: FrameLayout? = null
+    private var listHost: FrameLayout? = null
 
     fun show(
         phase: WindowPicker.Phase,
@@ -72,10 +94,15 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         installed: Boolean = false,
         supportsAllApps: Boolean = false,
         onCatalog: (Boolean) -> Unit = {},
+        supportsSearch: Boolean = false,
+        query: String = "",
+        searching: Boolean = false,
+        searchFailure: String? = null,
+        onQuery: (String) -> Unit = {},
     ) {
         bind(inline = false, host = null, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog)
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery)
     }
 
     /** The same list, directly under the session header. No dialog and no Cancel. */
@@ -96,11 +123,19 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         installed: Boolean = false,
         supportsAllApps: Boolean = false,
         onCatalog: (Boolean) -> Unit = {},
+        supportsSearch: Boolean = false,
+        query: String = "",
+        searching: Boolean = false,
+        searchFailure: String? = null,
+        onQuery: (String) -> Unit = {},
     ) {
         bind(inline = true, host = host, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel = {}, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog)
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery)
     }
+
+    /** The search field has focus, so a hardware key belongs to it rather than the shared Mac. */
+    fun searchFocused(): Boolean = queryField?.isFocused == true
 
     fun clearInline() {
         if (!inline) return
@@ -125,11 +160,26 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         supportsReopenLast = false
         installed = false
         supportsAllApps = false
+        supportsSearch = false
+        echoedQuery = ""
+        searching = false
+        searchFailure = null
         drill = null
+        queryField = null
+        clearSearch = null
+        searchButton = null
+        searchRow = null
+        dialogContainer = null
+        chooserColumn = null
+        chooserScroll = null
+        tabsHost = null
+        searchHost = null
+        listHost = null
         choose = { _, _ -> }
         request = {}
         onPage = { _, _ -> }
         onCatalog = {}
+        onQuery = {}
         cancel = {}
     }
 
@@ -152,6 +202,11 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         installed: Boolean,
         supportsAllApps: Boolean,
         onCatalog: (Boolean) -> Unit,
+        supportsSearch: Boolean,
+        query: String,
+        searching: Boolean,
+        searchFailure: String?,
+        onQuery: (String) -> Unit,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         choose = onChoose
@@ -159,6 +214,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         this.onPage = onPage
         cancel = onCancel
         this.onCatalog = onCatalog
+        this.onQuery = onQuery
         val next = choices.filter { choice ->
             when (choice.kind) {
                 WindowPicker.REOPEN_KIND -> supportsReopenLast && !installed
@@ -168,12 +224,17 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         }
         val pinnedRecent = if (installed) null else recentBundleID
         val reopen = supportsReopenLast && !installed
-        if (this.installed != installed) drill = null
+        if (this.installed != installed) {
+            drill = null
+            queryField?.setText("")
+        }
         val same = this.inline == inline && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
             this.requestedPage == requestedPage && this.note == note &&
             this.recentBundleID == pinnedRecent && this.supportsReopenLast == reopen &&
             this.installed == installed && this.supportsAllApps == supportsAllApps &&
+            this.supportsSearch == supportsSearch && this.echoedQuery == query &&
+            this.searching == searching && this.searchFailure == searchFailure &&
             (if (inline) inlineHost === host && host?.childCount ?: 0 > 0 else dialog?.isShowing == true)
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.inline = inline
@@ -189,6 +250,10 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         this.supportsReopenLast = reopen
         this.installed = installed
         this.supportsAllApps = supportsAllApps
+        this.supportsSearch = supportsSearch
+        this.echoedQuery = query
+        this.searching = searching
+        this.searchFailure = searchFailure
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
         if (same) return
         present()
@@ -196,20 +261,210 @@ internal class WindowChoiceDialog(private val activity: Activity) {
 
     private fun present() {
         val phase = phase ?: return
-        val capturedOffer = offer
-        val drilled = drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }
-        val title = drilled?.name ?: "Choose App"
-        val body = LinearLayout(activity).apply {
+        ensureColumn()
+        refreshTabs()
+        refreshSearch()
+        publishList(phase)
+        val title = if (searching) "Choose App" else {
+            drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }?.name ?: "Choose App"
+        }
+        val scroll = chooserScroll ?: return
+        if (inline) {
+            mountInline(scroll)
+            return
+        }
+        mountDialog(scroll, title)
+    }
+
+    /** Tabs, the search field, and the list stay in one column so a tick does not rebuild the field. */
+    private fun ensureColumn() {
+        if (chooserColumn != null) return
+        val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             val gutter = dp(DesignTokens.Layout.GUTTER_DP)
             setPadding(gutter, dp(DesignTokens.Space.SM_DP), gutter, 0)
         }
-        if (supportsAllApps) body.addView(catalogTabs(loading = phase == WindowPicker.Phase.PENDING))
+        val tabs = FrameLayout(activity)
+        val search = FrameLayout(activity)
+        val list = FrameLayout(activity)
+        column.addView(tabs, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        column.addView(search, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        column.addView(list, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        val scroll = ScrollView(activity).apply {
+            isFillViewport = true
+            addView(column, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        chooserColumn = column
+        chooserScroll = scroll
+        tabsHost = tabs
+        searchHost = search
+        listHost = list
+    }
+
+    private fun refreshTabs() {
+        val host = tabsHost ?: return
+        host.removeAllViews()
+        if (!supportsAllApps) return
+        val loading = phase == WindowPicker.Phase.PENDING || searching
+        host.addView(catalogTabs(loading = loading), FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+        ))
+    }
+
+    private fun refreshSearch() {
+        val host = searchHost ?: return
+        if (!supportsSearch) {
+            host.removeAllViews()
+            searchRow = null
+            queryField = null
+            clearSearch = null
+            searchButton = null
+            return
+        }
+        if (searchRow == null) {
+            val row = buildSearchRow()
+            searchRow = row
+            host.addView(row, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        val busy = searching || phase != WindowPicker.Phase.READY || requestedPage != null
+        queryField?.isEnabled = !busy
+        searchButton?.isEnabled = !busy
+        clearSearch?.isEnabled = !busy
+        val field = queryField ?: return
+        if (!field.isFocused && !searching && field.text?.toString() != echoedQuery) {
+            field.setText(echoedQuery)
+        }
+    }
+
+    private fun buildSearchRow(): LinearLayout {
+        val field = EditText(activity).apply {
+            hint = "Search apps and windows"
+            contentDescription = "Search apps and windows"
+            setText(echoedQuery)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            minHeight = dp(DesignTokens.MinTarget.ANDROID)
+            setTextColor(DesignTokens.Neutral.TEXT)
+            setHintTextColor(DesignTokens.Neutral.SUPPORTING)
+            textSize = 16f
+            background = GradientDrawable().apply {
+                setColor(DesignTokens.Neutral.CONTROL)
+                cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
+            }
+            val inset = dp(DesignTokens.Space.SM_DP)
+            setPadding(inset, 0, inset, 0)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    submitQuery()
+                    true
+                } else {
+                    false
+                }
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    clearSearch?.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                }
+            })
+        }
+        queryField = field
+        val clear = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "Clear"
+            contentDescription = "Clear search"
+            isAllCaps = false
+            minHeight = dp(DesignTokens.MinTarget.ANDROID)
+            setTextColor(DesignTokens.Neutral.SUPPORTING)
+            visibility = if (field.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener {
+                field.setText("")
+                submitQuery()
+            }
+        }
+        clearSearch = clear
+        val search = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "Search"
+            contentDescription = "Search"
+            isAllCaps = false
+            minHeight = dp(DesignTokens.MinTarget.ANDROID)
+            setTextColor(DesignTokens.Neutral.TEXT)
+            setOnClickListener { submitQuery() }
+        }
+        searchButton = search
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+            val gap = dp(DesignTokens.Space.XS_DP)
+            setPadding(0, gap, 0, gap)
+            addView(field, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(clear, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+            addView(search, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+    }
+
+    /** Sends the field text to the host. The list itself is not filtered on this phone. */
+    private fun submitQuery() {
+        val field = queryField ?: return
+        if (!field.isEnabled || searching) return
+        val text = field.text?.toString().orEmpty()
+        field.clearFocus()
+        activity.getSystemService(InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(field.windowToken, 0)
+        if (text == echoedQuery && searchFailure == null) return
+        drill = null
+        onQuery(text)
+    }
+
+    private fun publishList(phase: WindowPicker.Phase) {
+        val host = listHost ?: return
+        val capturedOffer = offer
+        val drilled = if (searching) null else {
+            drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }
+        }
+        val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val failure = searchFailure
         when {
+            searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
             drilled != null -> windowList(body, drilled, capturedOffer)
-            phase == WindowPicker.Phase.READY && rows.isNotEmpty() -> appList(body, capturedOffer)
+            phase == WindowPicker.Phase.READY && rows.isNotEmpty() -> {
+                if (!failure.isNullOrEmpty()) {
+                    body.addView(text(failure, DesignTokens.Neutral.SUPPORTING, 16f).apply {
+                        contentDescription = failure
+                    })
+                }
+                appList(body, capturedOffer)
+            }
             phase == WindowPicker.Phase.PENDING -> status(body, WindowPicker.PENDING_TEXT, busy = true, again = false)
             phase == WindowPicker.Phase.DENIED -> status(body, note ?: WindowPicker.DENIED_TEXT, busy = false, again = true)
+            phase == WindowPicker.Phase.READY && !failure.isNullOrEmpty() ->
+                status(body, failure, busy = false, again = false)
+            phase == WindowPicker.Phase.READY && echoedQuery.isNotEmpty() ->
+                status(body, WindowPicker.NO_MATCH_TEXT, busy = false, again = false)
             phase == WindowPicker.Phase.READY -> status(
                 body,
                 if (installed) WindowPicker.EMPTY_INSTALLED_TEXT else WindowPicker.EMPTY_TEXT,
@@ -218,33 +473,51 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             )
             else -> status(body, note ?: WindowPicker.BUSY_TEXT, busy = false, again = true)
         }
-        val scroll = ScrollView(activity).apply {
-            isFillViewport = true
-            addView(body, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ))
-        }
-        if (inline) {
-            dismissView()
-            val host = inlineHost ?: return
-            host.removeAllViews()
-            host.addView(scroll, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ))
+        host.removeAllViews()
+        host.addView(body, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+        ))
+    }
+
+    private fun mountInline(scroll: View) {
+        dismissView()
+        val host = inlineHost ?: return
+        if (scroll.parent === host) return
+        (scroll.parent as? ViewGroup)?.removeView(scroll)
+        host.removeAllViews()
+        host.addView(scroll, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+    }
+
+    private fun mountDialog(scroll: View, title: String) {
+        val current = dialog
+        if (current?.isShowing == true && dialogContainer != null) {
+            current.setTitle(title)
             return
         }
         dismissView()
-        val current = AlertDialog.Builder(activity)
+        val frame = dialogContainer ?: FrameLayout(activity).also { dialogContainer = it }
+        (frame.parent as? ViewGroup)?.removeView(frame)
+        if (scroll.parent !== frame) {
+            (scroll.parent as? ViewGroup)?.removeView(scroll)
+            frame.removeAllViews()
+            frame.addView(scroll, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ))
+        }
+        val created = AlertDialog.Builder(activity)
             .setTitle(title)
-            .setView(scroll)
+            .setView(frame)
             .setNegativeButton("Cancel") { _, _ -> cancel() }
             .setOnCancelListener { cancel() }
             .create()
-        dialog = current
-        current.show()
-        current.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
+        dialog = created
+        created.show()
+        created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
     }
 
     private fun catalogTabs(loading: Boolean): View {
