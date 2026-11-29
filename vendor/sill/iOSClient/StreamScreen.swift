@@ -404,6 +404,7 @@ struct StreamScreen: View {
                                                  canFocusScopedField && scopedFieldKeyboard
                                                      && client.scopedFieldFocus == hint && client.liveInputGrantToken != nil
                                              },
+                                             inputGrantToken: { client.liveInputGrantToken },
                                              send: { client.sendFocusedFieldInput($0, hint: hint, manual: hint.state == .none) },
                                              dismissed: {
                                                  if client.scopedFieldFocus == hint { scopedFieldKeyboard = false }

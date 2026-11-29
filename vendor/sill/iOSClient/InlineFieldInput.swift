@@ -82,6 +82,7 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
     let secure: Bool
     var grantToken: String = ""
     var canSend: () -> Bool = { true }
+    var inputGrantToken: () -> String? = { nil }
     let send: (InputEvent) -> Void
     let dismissed: () -> Void
 
@@ -90,6 +91,7 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
         view.isSecureTextEntry = secure
         view.grantToken = grantToken
         view.canSend = canSend
+        view.inputGrantToken = inputGrantToken
         view.send = send
         view.dismissed = dismissed
         return view
@@ -102,6 +104,7 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
         view.isSecureTextEntry = secure
         view.grantToken = grantToken
         view.canSend = canSend
+        view.inputGrantToken = inputGrantToken
         view.send = send
         view.dismissed = dismissed
     }
@@ -110,12 +113,15 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
         view.discardPendingReturn()
         view.send = nil
         view.dismissed = nil
+        view.canSend = { false }
+        view.inputGrantToken = { nil }
         _ = view.resignFirstResponder()
     }
 
     final class Responder: UIView, UIKeyInput {
         var grantToken = ""
         var canSend: () -> Bool = { true }
+        var inputGrantToken: () -> String? = { nil }
         var send: ((InputEvent) -> Void)?
         var dismissed: (() -> Void)?
         private var softNewlinesGate = SoftNewlines.ScopedKeyGate()
@@ -133,8 +139,9 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
         var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
         private var liveGrant: String? {
-            guard isFirstResponder, window != nil, send != nil, canSend(), !grantToken.isEmpty else { return nil }
-            return grantToken
+            guard isFirstResponder, window != nil, send != nil, canSend(), !grantToken.isEmpty,
+                  let inputGrant = inputGrantToken() else { return nil }
+            return "\(grantToken)|\(inputGrant)"
         }
 
         func discardPendingReturn() {
