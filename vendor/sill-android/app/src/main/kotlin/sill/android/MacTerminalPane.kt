@@ -1,6 +1,11 @@
 package sill.android
 
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -12,7 +17,12 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.InputType
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyCharacterMap
@@ -27,7 +37,10 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
@@ -78,6 +91,7 @@ internal class MacTerminalPane(
     private var outputPosted = false
     private var outputOverflow = false
     private var acceptsOutput = true
+    private var textDialog: AlertDialog? = null
 
     private val flushOutput = Runnable { drainOutput() }
     private val openTimeout = Runnable {
@@ -124,6 +138,8 @@ internal class MacTerminalPane(
         }
         bar.addView(rail, LayoutParams(0, target, 1f))
         bar.addView(endLabel, LayoutParams(0, target, 1f))
+        addKey("Paste", "Paste into Terminal") { pasteClipboard() }
+        addKey("Select", "Select Terminal text") { selectText() }
         controlKey = addKey("Ctrl", "Control") {
             control = !control
             updateControl()
@@ -164,6 +180,7 @@ internal class MacTerminalPane(
         keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
         }
+        action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(keyboardButton) }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
         updateControl()
         terminal.requestFocus()
@@ -251,6 +268,8 @@ internal class MacTerminalPane(
     fun retire() {
         closed = true
         opened = false
+        textDialog?.dismiss()
+        textDialog = null
         synchronized(outputLock) {
             acceptsOutput = false
             output.clear()
@@ -308,6 +327,96 @@ internal class MacTerminalPane(
         }
     }
 
+    private fun textActionsAllowed() = opened && !closed && isCurrent()
+
+    private fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    private fun copyText(text: String) {
+        if (!textActionsAllowed() || text.isEmpty()) return
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
+    }
+
+    private fun showTextActions(anchor: View) {
+        if (!textActionsAllowed()) return
+        PopupMenu(context, anchor).apply {
+            menu.add("Select Text…").setOnMenuItemClickListener { selectText(); true }
+            menu.add("Copy Line").setOnMenuItemClickListener { copyText(terminal.lineAtCursor()); true }
+            menu.add("Paste").apply {
+                isEnabled = !session.hasMacTerminalExited(requestId)
+                setOnMenuItemClickListener { pasteClipboard(); true }
+            }
+            menu.add("Open Link…").setOnMenuItemClickListener { chooseLink(); true }
+            show()
+        }
+    }
+
+    private fun showDialog(dialog: AlertDialog) {
+        textDialog?.dismiss()
+        textDialog = dialog
+        dialog.setOnDismissListener { if (textDialog === dialog) textDialog = null }
+        dialog.show()
+    }
+
+    private fun selectText() {
+        if (!textActionsAllowed()) return
+        terminal.hideKeyboard()
+        val content = terminal.transcript()
+        if (content.isEmpty()) { notice("Terminal has no text to select."); return }
+        val text = TextView(context).apply {
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(DesignTokens.Neutral.TEXT)
+            setBackgroundColor(DesignTokens.Neutral.CANVAS)
+            val inset = dp(DesignTokens.Layout.GUTTER_DP)
+            setPadding(inset, inset, inset, inset)
+            setTextIsSelectable(true)
+            val linked = SpannableString(content)
+            TerminalTextActions.links(content).forEach { link ->
+                linked.setSpan(object : ClickableSpan() {
+                    override fun onClick(widget: View) { openLink(link.url) }
+                }, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            text = linked
+            movementMethod = LinkMovementMethod.getInstance()
+            setLinkTextColor(DesignTokens.Neutral.TEXT)
+        }
+        val scroll = ScrollView(context).apply { addView(text) }
+        showDialog(AlertDialog.Builder(context).setTitle("Select Terminal Text")
+            .setView(scroll).setPositiveButton("Done", null).create())
+        textDialog?.window?.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    }
+
+    private fun chooseLink() {
+        if (!textActionsAllowed()) return
+        val urls = TerminalTextActions.links(terminal.transcript()).map { it.url }.distinct()
+        if (urls.isEmpty()) { notice("No web links in Terminal yet."); return }
+        showDialog(AlertDialog.Builder(context).setTitle("Open Link")
+            .setItems(urls.toTypedArray()) { _, index -> openLink(urls[index]) }
+            .setNegativeButton("Cancel", null).create())
+    }
+
+    private fun openLink(text: String) {
+        if (!textActionsAllowed()) return
+        val url = TerminalTextActions.webUrl(text) ?: return
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
+        catch (_: ActivityNotFoundException) { notice("No browser is available to open this link.") }
+        catch (_: SecurityException) { notice("This device didn’t allow opening the link.") }
+    }
+
+    private fun pasteClipboard() {
+        if (!textActionsAllowed() || session.hasMacTerminalExited(requestId)) return
+        val raw = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return
+        val paste = TerminalTextActions.pasteText(raw)
+        if (paste == null) { notice("Paste up to 16 KB of text at a time."); return }
+        if ('\n' in paste || '\r' in paste) {
+            showDialog(AlertDialog.Builder(context).setTitle("Paste Multiple Lines?")
+                .setMessage("Pasting line breaks can run commands in Terminal.")
+                .setPositiveButton("Paste") { _, _ -> terminal.paste(paste) }
+                .setNegativeButton("Cancel", null).create())
+        } else terminal.paste(paste)
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
     private inner class TerminalDisplay(context: Context) : View(context) {
@@ -323,7 +432,14 @@ internal class MacTerminalPane(
         private var scrollRemainder = 0f
         private var touchY = 0f
         private var dragged = false
+        private var longPressed = false
         private var accent = 0
+        private val showSelection = Runnable {
+            if (!closed && isCurrent()) {
+                longPressed = true
+                selectText()
+            }
+        }
 
         private val terminalOutput = object : TerminalOutput() {
             override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -431,18 +547,26 @@ internal class MacTerminalPane(
                     touchY = event.y
                     scrollRemainder = 0f
                     dragged = false
+                    longPressed = false
+                    postDelayed(showSelection, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (longPressed) return true
                     if (!dragged && kotlin.math.abs(event.y - touchY) <
                         android.view.ViewConfiguration.get(context).scaledTouchSlop) return true
                     dragged = true
+                    removeCallbacks(showSelection)
                     scrollRemainder += (touchY - event.y) / renderer.fontLineSpacing
                     touchY = event.y
                     val lines = scrollRemainder.toInt()
                     scrollRemainder -= lines
                     scrollHistory(lines)
                 }
-                MotionEvent.ACTION_UP -> if (!dragged) performClick()
+                MotionEvent.ACTION_UP -> {
+                    removeCallbacks(showSelection)
+                    if (!dragged && !longPressed) performClick()
+                }
+                MotionEvent.ACTION_CANCEL -> removeCallbacks(showSelection)
             }
             return true
         }
@@ -491,6 +615,7 @@ internal class MacTerminalPane(
             input = null
             engine = null
             removeCallbacks(updateSize)
+            removeCallbacks(showSelection)
             if (hasFocus() && windowToken != null) {
                 context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
             }
@@ -587,6 +712,31 @@ internal class MacTerminalPane(
             if (!opened || closed || !hasWindowFocus() || session.hasMacTerminalExited(requestId)) return
             requestFocus()
             sendText(symbol)
+        }
+
+        fun transcript(): String {
+            if (!textActionsAllowed()) return ""
+            val current = engine ?: return ""
+            return current.screen.getSelectedText(0, -current.screen.activeTranscriptRows,
+                current.mColumns, current.mRows, true, true)
+        }
+
+        fun lineAtCursor(): String {
+            if (!textActionsAllowed()) return ""
+            val current = engine ?: return ""
+            val row = current.cursorRow
+            return current.screen.getSelectedText(0, row, current.mColumns, row, true, true)
+        }
+
+        fun paste(text: String) {
+            if (!textActionsAllowed() || session.hasMacTerminalExited(requestId)) return
+            val current = engine ?: return
+            consumeControl()
+            historyRow = 0
+            // Termux applies bracketed paste when the current shell requests it.
+            current.paste(text)
+            invalidate()
+            showKeyboard()
         }
 
         private fun sendSpecial(code: Int, modifiers: Int): Boolean {

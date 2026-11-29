@@ -1,4 +1,5 @@
 import Network
+import SafariServices
 import StreamProtocol
 import SwiftTerm
 import SwiftUI
@@ -37,7 +38,6 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         view.onLayout = { [weak self] in self?.updateGrid() }
         view.onPasteTooLarge = { [weak self] in
             self?.client?.macTerminalNotice = "Paste up to 16 KB at a time in Terminal."
-            self?.suspendInput(true)
         }
     }
 
@@ -154,7 +154,20 @@ final class AppShareTerminalView: TerminalView {
     static let maxPasteBytes = 4 * MacTerminal.maxChunkBytes
     var onLayout: (() -> Void)?
     var onPasteTooLarge: (() -> Void)?
-    var keyboardReady = false
+    var keyboardReady = false {
+        didSet {
+            if !keyboardReady {
+                textActionGeneration = UUID()
+                textActionController?.dismiss(animated: false)
+                textActionController = nil
+                lastTouchedLine = nil
+            }
+        }
+    }
+    private var textActionGeneration = UUID()
+    private weak var textActionController: UIViewController?
+    private var linkTapInstalled = false
+    private var lastTouchedLine: String?
     private var swiftTermKeyRow: UIView?
     private var prefersExtendedKeys = true
     private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
@@ -172,6 +185,7 @@ final class AppShareTerminalView: TerminalView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window != nil, !linkTapInstalled { installLinkTap() }
         reportedSize = nil
         setNeedsLayout()
     }
@@ -190,18 +204,157 @@ final class AppShareTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any?) {
-        guard keyboardReady, isFirstResponder, let text = UIPasteboard.general.string else { return }
+        guard canUseTextActions, let text = UIPasteboard.general.string else { return }
+        requestPaste(text)
+    }
+
+    private var canUseTextActions: Bool {
+        keyboardReady && !isHidden && window?.windowScene?.activationState == .foregroundActive
+    }
+
+    private func requestPaste(_ text: String) {
         let bracketed = getTerminal().bracketedPasteMode
         let markerBytes = bracketed ? 12 : 0
         guard text.utf8.count + markerBytes <= Self.maxPasteBytes else {
             onPasteTooLarge?()
             return
         }
-        var bytes = Array(text.utf8)
+        if !bracketed, text.contains(where: { $0 == "\n" || $0 == "\r" }) {
+            let alert = UIAlertController(title: "Paste Multiple Lines?",
+                                          message: "This terminal may run each line as a command when pasted.",
+                                          preferredStyle: .alert)
+            let generation = textActionGeneration
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Paste", style: .default) { [weak self] _ in
+                guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
+                self.sendPaste(text)
+            })
+            presentTextAction(alert)
+        } else {
+            sendPaste(text)
+        }
+    }
+
+    private func sendPaste(_ text: String) {
+        guard canUseTextActions else { return }
+        let bracketed = getTerminal().bracketedPasteMode
+        guard text.utf8.count + (bracketed ? 12 : 0) <= Self.maxPasteBytes else { onPasteTooLarge?(); return }
+        // A clipboard can contain a bracketed-paste terminator or other terminal controls.
+        // Keep ordinary text and line breaks so it cannot escape the paste envelope.
+        let plainText = String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) || $0 == "\t" || $0 == "\n" || $0 == "\r"
+        }))
+        var bytes = Array(plainText.utf8)
+        guard !bytes.isEmpty else { return }
         if bracketed {
             bytes = EscapeSequences.bracketedPasteStart + bytes + EscapeSequences.bracketedPasteEnd
         }
         terminalDelegate?.send(source: self, data: bytes[...])
+    }
+
+    func copySelectedText() {
+        guard canUseTextActions, let text = getSelection(), !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+    }
+
+    func selectTerminalText() {
+        guard canUseTextActions else { return }
+        _ = becomeFirstResponder()
+        selectAll(self)
+    }
+
+    func copyTouchedLine() {
+        guard canUseTextActions else { return }
+        let cursorRow = max(0, lineCount - getTerminal().rows + getTerminal().buffer.y)
+        guard let text = lastTouchedLine ?? lineText(cursorRow), !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = touches.first {
+            let height = cellHeight
+            if height > 0 { lastTouchedLine = lineText(Int(touch.location(in: self).y / height)) }
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    private var cellHeight: CGFloat { getOptimalFrameSize().height / CGFloat(max(1, getTerminal().rows)) }
+    private var lineCount: Int {
+        guard cellHeight > 0 else { return 0 }
+        return max(0, Int((contentSize.height / cellHeight).rounded()))
+    }
+
+    private func lineText(_ row: Int) -> String? {
+        guard row >= 0, row < lineCount else { return nil }
+        return getTerminal().getText(start: Position(col: 0, row: row),
+                                     end: Position(col: getTerminal().cols, row: row))
+    }
+
+    private lazy var urlDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private func webLink(at point: CGPoint) -> URL? {
+        guard canUseTextActions, !selectionActive,
+              !(allowMouseReporting && getTerminal().mouseMode != .off),
+              cellHeight > 0 else { return nil }
+        let terminal = getTerminal()
+        let cellWidth = getOptimalFrameSize().width / CGFloat(max(1, terminal.cols))
+        guard cellWidth > 0 else { return nil }
+        let row = Int(point.y / cellHeight)
+        let column = Int(point.x / cellWidth)
+        guard row >= 0, row < lineCount, column >= 0, column < terminal.cols else { return nil }
+        let first = max(0, row - 4)
+        let last = min(lineCount - 1, row + 4)
+        let text = terminal.getText(start: Position(col: 0, row: first), end: Position(col: terminal.cols, row: last))
+        let prefix = terminal.getText(start: Position(col: 0, row: first), end: Position(col: column, row: row))
+        let offset = prefix.utf16.count
+        guard let result = urlDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .first(where: { NSLocationInRange(offset, $0.range) }), let url = result.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    private func installLinkTap() {
+        linkTapInstalled = true
+        let tap = TerminalLinkTap(target: self, action: #selector(openTappedLink(_:)))
+        tap.shouldRecognize = { [weak self] point in self?.webLink(at: point) != nil }
+        for recognizer in gestureRecognizers ?? [] {
+            if let existing = recognizer as? UITapGestureRecognizer {
+                if existing.numberOfTapsRequired > 1 { tap.require(toFail: existing) }
+                else { existing.require(toFail: tap) }
+            }
+        }
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func openTappedLink(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended, let url = webLink(at: recognizer.location(in: self)) else { return }
+        let generation = textActionGeneration
+        let alert = UIAlertController(title: "Terminal Link", message: url.absoluteString, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "Open Link", style: .default) { [weak self, weak alert] _ in
+            guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
+            alert?.dismiss(animated: true) { [weak self] in
+                guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
+                self.presentTextAction(SFSafariViewController(url: url))
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { [weak self] _ in
+            guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
+            UIPasteboard.general.url = url
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        presentTextAction(alert, at: recognizer.location(in: self))
+    }
+
+    private func presentTextAction(_ controller: UIViewController, at point: CGPoint? = nil) {
+        guard canUseTextActions, var presenter = window?.rootViewController else { return }
+        while let shown = presenter.presentedViewController, !shown.isBeingDismissed { presenter = shown }
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = self
+            popover.sourceRect = point.map { CGRect(origin: $0, size: CGSize(width: 1, height: 1)) }
+                ?? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+        }
+        textActionController = controller
+        presenter.present(controller, animated: true)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -232,6 +385,22 @@ final class AppShareTerminalView: TerminalView {
     }
 
     override func windowCommand(source: Terminal, command: Terminal.WindowManipulationCommand) -> [UInt8]? { nil }
+}
+
+private final class TerminalLinkTap: UITapGestureRecognizer {
+    var shouldRecognize: ((CGPoint) -> Bool)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first, let view, shouldRecognize?(touch.location(in: view)) == true else {
+            state = .failed
+            return
+        }
+        super.touchesBegan(touches, with: event)
+    }
 }
 
 /// An input accessory owned by the terminal responder, so UIKit docks it above its keyboard.
@@ -454,6 +623,16 @@ struct MacTerminalPanel: View {
                     }
                     .accessibilityLabel("Close Terminal and return to " + backLabel)
                     Spacer(minLength: 0)
+                    Menu {
+                        Button("Copy Selected Text") { session.view.copySelectedText() }
+                        Button("Copy Line") { session.view.copyTouchedLine() }
+                        Button("Select All Text") { session.view.selectTerminalText() }
+                        Button("Paste") { session.view.paste(nil) }
+                    } label: {
+                        icon("text.cursor")
+                    }
+                    .disabled(!session.ready || session.inputSuspended)
+                    .accessibilityLabel("Terminal text actions")
                     Menu {
                         Button("AppShare Extended Keys") { session.view.setExtendedKeys(true) }
                         Button("SwiftTerm Keys") { session.view.setExtendedKeys(false) }
