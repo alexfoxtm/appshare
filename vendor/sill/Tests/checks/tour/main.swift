@@ -1513,10 +1513,10 @@ do {
           "Open Settings preserves the software keyboard for Done without taking it during handoff")
     check(stream.contains("private func takeTour() {\n        replayTour()")
           && stream.contains("replayTour(from: .whatsNew)")
-          && stream.contains("private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil }")
+          && stream.contains("private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil || tourFileClaim != nil }")
           && stream.contains("if tourOwnsInput { takers.insert(.tour) }")
           && stream.contains(".allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen")
-          && replay.contains("guard !Task.isCancelled else { return }\n            defer { tourHandoff = nil }")
+          && replay.contains("guard !Task.isCancelled else { return }\n            defer {\n                tourFileConsentID = tourFileClaim\n                tourHandoff = nil")
           && replay.contains("overlay.update(takers: keyboardTakers)\n        overlay.setKeyboard(shown: false)\n        client.inputPaused = true\n        closeSettings(.tour)")
           && client.contains("guard !inputPaused, fileReceiver.export == nil else { return }"),
           "live replay claims the keyboard and disables stream input before Settings closes")
@@ -1526,6 +1526,36 @@ do {
           && stream.contains("keyboardBeforeSettings && fileReceiver.state == .idle")
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
+
+    for phase in ["Settings close", "visible card"] {
+        var keyboard = HardwareKeyboardPolicy(attached: true)
+        _ = keyboard.joined()
+        _ = keyboard.became(automatic: true)
+        _ = keyboard.takers([.tour])
+        keyboard.resigned()
+
+        let original = TourPolicy.fileConsentClaim(offer: "same-offer", retained: nil, interruptingTour: true)
+        let pending = TourPolicy.fileConsentClaim(offer: "same-offer", retained: original, interruptingTour: false)
+        let commands = keyboard.takers(pending != nil ? [.tour] : [])
+        check(pending == "same-offer" && commands.isEmpty,
+              "\(phase): a file consent card keeps the hardware responder from returning to the stream")
+        let focusedScopedField = true
+        check(!(focusedScopedField && pending == nil),
+              "\(phase): a focused scoped field cannot request the software keyboard during file consent")
+        let decided = TourPolicy.fileConsentClaim(offer: nil, retained: pending, interruptingTour: false)
+        check(decided == nil && keyboard.takers([]) == [.take(automatic: true)],
+              "\(phase): a consent decision releases the inherited keyboard claim")
+    }
+    check(TourPolicy.fileConsentClaim(offer: "other-offer", retained: "same-offer", interruptingTour: false) == nil,
+          "an unrelated file offer cannot inherit a completed tour's claim")
+    check(stream.contains("private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen || tourFileClaim != nil }")
+          && stream.contains("if tourOwnsInput { takers.insert(.tour) }")
+          && stream.contains("private func cancelTourHandoff() {\n        tourFileConsentID = tourFileClaim")
+          && stream.contains("private func endTour() {\n        tourFileConsentID = tourFileClaim")
+          && stream.contains("canFocusScopedField: Bool {")
+          && stream.contains("&& !overlayShown && !tourOwnsInput && !drawerOpen")
+          && client.contains("guard !inputPaused, fileReceiver.export == nil else { return }"),
+          "live file interruption transfers both keyboard and transport fences before removing the tour")
 }
 
 print("\(checks) checks, \(failures) failed")

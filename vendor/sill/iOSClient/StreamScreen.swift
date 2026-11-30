@@ -278,6 +278,7 @@ struct StreamScreen: View {
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
     @State private var tourHandoff: Task<Void, Never>?
+    @State private var tourFileConsentID: String?
     @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
@@ -976,6 +977,9 @@ struct StreamScreen: View {
                 cancelTourHandoff()
                 if tour != nil { endTour() }
             }
+        }
+        .onChange(of: offeredFileID) { _, offer in
+            if offer != tourFileConsentID { tourFileConsentID = nil }
         }
         .onChange(of: tourVoiceOver) { _, _ in carryTour(reason: "VoiceOver") }
         // The session is over: a decision still waiting out its beat must not land in the next
@@ -1947,8 +1951,18 @@ struct StreamScreen: View {
         return client.macLocked || client.lockShade != nil || client.lockView
     }
 
-    private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil }
-    private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen }
+    private var offeredFileID: String? {
+        guard case .offered(let offer) = fileReceiver.state else { return nil }
+        return offer.id
+    }
+
+    private var tourFileClaim: String? {
+        TourPolicy.fileConsentClaim(offer: offeredFileID, retained: tourFileConsentID,
+                                    interruptingTour: tourHandoff != nil || tour != nil)
+    }
+
+    private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil || tourFileClaim != nil }
+    private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen || tourFileClaim != nil }
 
     /// The tour gives way to pairing and lock UI.
     private var tourOnScreen: Bool {
@@ -2210,6 +2224,7 @@ struct StreamScreen: View {
     /// overlay (an outside link), it ends there too, and the keyboard stays down under that
     /// overlay, as the overlay leaves it at its own close.
     private func endTour() {
+        tourFileConsentID = tourFileClaim
         let onScreen = tourOnScreen
         let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable && !overlayShown
         withAnimation(.easeOut(duration: 0.2)) { tour = nil }
@@ -2248,7 +2263,10 @@ struct StreamScreen: View {
         tourHandoff = Task { @MainActor in
             try? await Task.sleep(for: .seconds(reduceMotion ? 0.2 : SettingsPane.closeSeconds))
             guard !Task.isCancelled else { return }
-            defer { tourHandoff = nil }
+            defer {
+                tourFileConsentID = tourFileClaim
+                tourHandoff = nil
+            }
             guard client.connection === connection, sameSession(session), client.active == source,
                   scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen else { return }
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver,
@@ -2263,6 +2281,7 @@ struct StreamScreen: View {
     }
 
     private func cancelTourHandoff() {
+        tourFileConsentID = tourFileClaim
         tourHandoff?.cancel()
         tourHandoff = nil
     }

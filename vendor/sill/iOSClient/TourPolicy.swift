@@ -327,6 +327,12 @@ struct TourCopy: Equatable {
 // MARK: - The rules
 
 enum TourPolicy {
+    /// File consent inherits an interrupted tour's input claim only for the current offer.
+    static func fileConsentClaim(offer: String?, retained: String?, interruptingTour: Bool) -> String? {
+        guard let offer, interruptingTour || offer == retained else { return nil }
+        return offer
+    }
+
     /// A second after the picture, or after a turn, with nothing happening in it.
     static let beat = 1.0
 
