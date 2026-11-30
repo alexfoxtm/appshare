@@ -116,8 +116,11 @@ def check_apk_signature(apk, signer):
 
 def apk_sha256(apk):
     digest = hashlib.sha256()
+    size = 0
     with apk.open('rb') as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            size += len(chunk)
+            require(size <= MAX_APK_BYTES, 'APK exceeds 100 MiB')
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -137,13 +140,16 @@ def copy_apk_snapshot(apk, copy):
     copy.chmod(0o600)
     return size, digest.hexdigest()
 
-def verify_signed_galaxy(apk, aapt, expected_build):
+def verify_signed_galaxy(apk, aapt, expected_build, verified_output=None):
     check_apk_size(apk)
-    with tempfile.TemporaryDirectory(prefix='appshare-apk-verify.') as work:
+    parent = verified_output.parent if verified_output is not None else None
+    with tempfile.TemporaryDirectory(prefix='appshare-apk-verify.', dir=parent) as work:
         copy = Path(work) / 'AppShare.apk'
         copy_apk_snapshot(apk, copy)
         check_apk_signature(copy, apk_signer(aapt))
         android(copy, aapt, expected_build, expected_package=GALAXY_PACKAGE)
+        if verified_output is not None:
+            os.link(copy, verified_output)
 
 def stage_galaxy(apk, aapt, expected_build):
     """Validate a private copy and publish its metadata after the matching APK is in place."""
@@ -181,11 +187,14 @@ p.add_argument('--mac-build')
 p.add_argument('--ipad-build')
 p.add_argument('--android-build')
 p.add_argument('--aapt2', default=shutil.which('aapt2'))
+p.add_argument('--write-verified-galaxy-apk', type=Path, help='save the verified Galaxy snapshot at a new path')
 galaxy = p.add_mutually_exclusive_group()
 galaxy.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
 galaxy.add_argument('--verify-signed-galaxy-apk', action='store_true', help='verify a signed Galaxy release input')
 galaxy.add_argument('--verify-bundled-galaxy-apk', action='store_true', help='verify the signed APK in --mac against --apk')
 a = p.parse_args()
+if a.write_verified_galaxy_apk is not None and not a.verify_signed_galaxy_apk:
+    p.error('--write-verified-galaxy-apk requires --verify-signed-galaxy-apk')
 if a.stage_galaxy_update and not a.apk: p.error('--stage-galaxy-update requires --apk')
 if (a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk) and not (a.apk and a.android_build):
     p.error('signed Galaxy verification requires --apk and --android-build')
@@ -198,16 +207,18 @@ if a.apk:
     if a.stage_galaxy_update:
         stage_galaxy(a.apk, a.aapt2, a.android_build)
     elif a.verify_signed_galaxy_apk:
-        verify_signed_galaxy(a.apk, a.aapt2, a.android_build)
+        verify_signed_galaxy(a.apk, a.aapt2, a.android_build, a.write_verified_galaxy_apk)
     elif a.verify_bundled_galaxy_apk:
         apk = a.mac / BUNDLED_GALAXY_APK
         check_apk_size(apk)
         require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
         check_apk_size(a.apk)
-        digest = apk_sha256(apk)
-        require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
-        check_apk_signature(apk, apk_signer(a.aapt2))
-        android(apk, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
+        with tempfile.TemporaryDirectory(prefix='appshare-bundled-apk-verify.') as work:
+            copy = Path(work) / 'AppShare.apk'
+            _, digest = copy_apk_snapshot(apk, copy)
+            require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
+            check_apk_signature(copy, apk_signer(a.aapt2))
+            android(copy, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
         print(f'Bundled Galaxy APK SHA-256: {digest}')
     else:
         android(a.apk, a.aapt2, a.android_build)

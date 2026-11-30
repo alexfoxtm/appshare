@@ -16,9 +16,9 @@ galaxy_apk="${APPSHARE_GALAXY_APK:-}"
 if [[ -n "$galaxy_apk" ]]; then
     galaxy_build="${APPSHARE_GALAXY_BUILD:?Set APPSHARE_GALAXY_BUILD to the APK build number}"
     [[ -f "$galaxy_apk" ]] || { printf 'Galaxy APK must be a file\n' >&2; exit 1; }
-    # Keep the verified bytes private until they are moved into the app for signing.
-    cp -X -- "$galaxy_apk" "$stage/AppShare.apk"
-    set -- --apk "$stage/AppShare.apk" --android-build "$galaxy_build" --verify-signed-galaxy-apk
+    # The bounded private snapshot becomes the resource sealed by Mac signing.
+    set -- --apk "$galaxy_apk" --android-build "$galaxy_build" --verify-signed-galaxy-apk \
+        --write-verified-galaxy-apk "$stage/AppShare.apk"
     if [[ -n "${APPSHARE_AAPT2:-}" ]]; then
         set -- "$@" --aapt2 "$APPSHARE_AAPT2"
     fi
