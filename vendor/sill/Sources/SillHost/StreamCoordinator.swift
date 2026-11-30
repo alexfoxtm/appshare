@@ -4400,13 +4400,12 @@ package final class StreamCoordinator {
             // At the size the stream would have on the hardware, and fast enough for it: a small
             // frame answers even while a busy engine starves a stream (EncoderProbe), and a large
             // one is asked no more than a free engine gives at its size (`returnBar`).
-            let requested = hardwareProbeSizeAsked
+            let requested = hardwareProbeWorkload
             let size = Self.hardwareFit(requested.width, requested.height)
             let probedGeneration = scopedShare?.publication.generation
             let probedEpoch = scopedShare?.captureEpoch
-            let probedFPS = wantedFPS
             let pixels = size.width * size.height
-            let needed = EncoderProbe.returnBar(streamFPS: probedFPS, pixels: pixels, enginePixelRate: enginePixelRate)
+            let needed = EncoderProbe.returnBar(streamFPS: requested.fps, pixels: pixels, enginePixelRate: enginePixelRate)
             let result = await withCheckedContinuation { (c: CheckedContinuation<(ok: Bool, fps: Double?, ms: Int), Never>) in
                 // The probe waits on a semaphore, up to 1 s a frame: a GCD thread, not the main
                 // actor or a Swift concurrency thread. Not utility: the software encoder keeps the
@@ -4418,6 +4417,11 @@ package final class StreamCoordinator {
             let now = CFAbsoluteTimeGetCurrent()
             lastRecheck = now
             guard useSoftwareEncoder, !shuttingDown else { return }
+            if probedGeneration != nil, result.ok, result.fps == nil {
+                // A probe that could not allocate its buffers did not measure this stream.
+                recheckDue = now + recheckInterval
+                continue
+            }
             if result.ok, let fps = result.fps { enginePixelRate = max(enginePixelRate, fps * Double(pixels)) }
             let measured = result.fps.map { "\(Int($0.rounded())) fps at \(size.width)×\(size.height)" } ?? "answered at \(size.width)×\(size.height)"
             if result.ok, (result.fps ?? .infinity) >= needed {
@@ -4429,7 +4433,7 @@ package final class StreamCoordinator {
                         guard self.scopedWindowMode || probedGeneration != nil else { return true }
                         return self.scopedShare?.publication.generation == probedGeneration
                             && self.scopedShare?.captureEpoch == probedEpoch
-                            && self.wantedFPS == probedFPS && self.hardwareProbeSizeAsked == requested
+                            && self.hardwareProbeWorkload == requested
                     })
                 }.value
                 // Back: the loop ends, unless the restart's new session already hung and set the
@@ -4466,22 +4470,30 @@ package final class StreamCoordinator {
     /// The size a hardware stream would ask for now: the running one's at the full capture scale, or
     /// the Desktop's while nothing streams (a device asks for the Desktop first); either held to its
     /// display's own scale (CaptureScale), as the stream would be.
-    private var hardwareProbeSizeAsked: (width: Int, height: Int) {
-        if let size = Self.testProbeSize { return size }
+    private var hardwareProbeWorkload: (width: Int, height: Int, fps: Int) {
+        let requestedFPS = scopedShare.map { $0.awayVideoTarget?.fps ?? fps } ?? wantedFPS
+        if let size = Self.testProbeSize { return (size.width, size.height, requestedFPS) }
+        if let share = scopedShare {
+            // Match restartScopedCapture's requested size with hardware enabled.
+            let target = share.awayVideoTarget
+            let pixels = CaptureScale.windowSize(share.frame.size, knob: target.map { CGFloat($0.scale) } ?? scale,
+                                                 displayScale: Self.displayScale(of: share.window))
+            return (pixels.width, pixels.height, requestedFPS)
+        }
         if active != .none, let enc = encoder {
             // The software encoder runs at points: the hardware's stream would run at the knob, both
             // held to the display's own scale (on a 1x display the two are one size).
             let hardware = CaptureScale.effective(knob: scale, displayScale: streamDisplayScale)
             let software = CaptureScale.effective(knob: min(scale, 1.0), displayScale: streamDisplayScale)
             let factor = enc.software ? hardware / software : 1
-            return (evenPixels(CGFloat(enc.width) * factor), evenPixels(CGFloat(enc.height) * factor))
+            return (evenPixels(CGFloat(enc.width) * factor), evenPixels(CGFloat(enc.height) * factor), requestedFPS)
         }
-        if synthetic { return (evenPixels(1512 * scale), evenPixels(949 * scale)) }
+        if synthetic { return (evenPixels(1512 * scale), evenPixels(949 * scale), requestedFPS) }
         if let d = catalog.display {
             let s = CaptureScale.effective(knob: scale, displayScale: Self.displayScale(of: SCContentFilter(display: d, excludingWindows: [])))
-            return (evenPixels(CGFloat(d.width) * s), evenPixels(CGFloat(d.height) * s))
+            return (evenPixels(CGFloat(d.width) * s), evenPixels(CGFloat(d.height) * s), requestedFPS)
         }
-        return (evenPixels(1920 * scale), evenPixels(1080 * scale))
+        return (evenPixels(1920 * scale), evenPixels(1080 * scale), requestedFPS)
     }
 
     /// A re-check found the hardware keeping up: the next pipeline uses it, and a running stream
@@ -6076,7 +6088,7 @@ extension StreamCoordinator {
                 guard let self, let share, self.scopedShare === share, !share.backgroundPaused,
                       self.scopedHardwareReturn?.attempt == hardwareReturn.attempt,
                       self.publication.contains(generation) else { return }
-                self.startScopedHardwareReturn(share)
+                self.startScopedHardwareReturn(share, resumedFromBackground: true)
             }
             return
         }
@@ -7565,9 +7577,10 @@ extension StreamCoordinator {
         return await restartScopedCapture(for: share, bounds: bounds, current: current)
     }
 
-    private func startScopedHardwareReturn(_ share: ScopedWindowShare) {
+    private func startScopedHardwareReturn(_ share: ScopedWindowShare, resumedFromBackground: Bool = false) {
         let attempt = UUID()
-        if let task = restartInterruptedScopedCapture(share, hardwareReturn: attempt) {
+        if let task = restartInterruptedScopedCapture(share, hardwareReturn: attempt,
+                                                      resumedFromBackground: resumedFromBackground) {
             scopedHardwareReturn = (share.publication.generation, attempt, task)
         }
     }
@@ -7575,7 +7588,7 @@ extension StreamCoordinator {
     /// Keep the approved window reserved and input fenced until a fresh first frame is ready.
     @discardableResult
     private func restartInterruptedScopedCapture(
-        _ share: ScopedWindowShare, hardwareReturn: UUID? = nil
+        _ share: ScopedWindowShare, hardwareReturn: UUID? = nil, resumedFromBackground: Bool = false
     ) -> Task<Void, Never>? {
         let note = hardwareReturn == nil ? "The Mac’s screen capture stopped. Reconnecting the shared window…"
             : "The Mac’s hardware encoder is back. Reconnecting the shared window…"
@@ -7653,8 +7666,10 @@ extension StreamCoordinator {
                     }
                     if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
                     self.sendScopedCatalog()
-                    self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.isRouted == true,
-                                               pickedOnDevice: self.microphoneRouteFromPicker)
+                    let defaultInput = resumedFromBackground ? self.windowPickerPolicy?.routeDefaultInput ?? false
+                        : self.microphoneRoute?.isRouted == true
+                    self.startScopedMicrophone(share, defaultInput: defaultInput,
+                                               pickedOnDevice: resumedFromBackground || self.microphoneRouteFromPicker)
                     self.audioFollow()
                     if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     self.sessionLog.notice("capture.recovered win=\(share.window.windowID, privacy: .public)")
