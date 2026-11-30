@@ -23,6 +23,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-30 — Adapted home-link test profiles and comparison tooling from [draft Saffsanity/sill#450](https://github.com/Saffsanity/sill/pull/450), commits `96d036a9` and `1ccda4d6`. AppShare commits `7bd67dfc` and `89901d0f` exercise legacy and paired-credit connections with frame age, audio, and eviction reporting.
+
 - 2026-11-30 — Adapted the TypedText documentation from [Saffsanity/sill@ef1aa503](https://github.com/Saffsanity/sill/commit/ef1aa503) in AppShare `930f1d32`. The layout guide describes the existing CR, LF, and CRLF Return behavior.
 
 - 2026-11-29 — AppShare follows [Herdr’s detach and reattach model](https://herdr.dev/tui/docs/persistence-remote/) for Terminal. The Mac keeps the paired device’s PTY and recent filtered output in memory while its viewer is detached.
