@@ -108,6 +108,35 @@ int appshare_terminal_connect(const char *path) {
     return -1;
 }
 
+static int terminal_system_parent(int fd) {
+    int parent = openat(fd, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (parent < 0) return 0;
+    filesec_t security = filesec_init();
+    struct stat info;
+    int acl = 0;
+    // Extended ACLs can grant create/delete rights separately from BSD write.
+    int stable = security && !fstatx_np(parent, &info, security) && info.st_uid == 0 &&
+        !(info.st_mode & 022) && !filesec_query_property(security, FILESEC_ACL, &acl) && !acl &&
+        faccessat(parent, ".", W_OK, AT_EACCESS) == -1 && errno == EACCES;
+    if (security) filesec_free(security);
+    close(parent);
+    return stable;
+}
+
+// Darwin's per-user runtime directory has a system-controlled parent. The
+// socket and its owner-only lock file can be unlinked without dropping this gate.
+int appshare_terminal_process_lock(const char *directory, int require_system_parent) {
+    int fd = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat info;
+    if (fstat(fd, &info) || info.st_uid != geteuid()) goto fail;
+    if (require_system_parent && !terminal_system_parent(fd)) goto fail;
+    if (!flock(fd, LOCK_EX | LOCK_NB)) return fd;
+fail:
+    close(fd);
+    return -1;
+}
+
 int appshare_terminal_absent(const char *directory, const char *path) {
     struct stat info;
     if (lstat(directory, &info)) return errno == ENOENT;

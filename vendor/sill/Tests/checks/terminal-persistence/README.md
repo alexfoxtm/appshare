@@ -15,3 +15,7 @@ A separate filesystem fixture forces a same-key pairing save to fail before live
 The broker fixtures inject storage in place of the entitled data-protection keychain. They check
 blocked handoff, rejected clear and re-enable after process death, and refusal of missing or damaged
 protected state. The profile-free path ignores the former filesystem journal.
+It also starts a fresh profile-free keeper for first use, removes the expected endpoint
+of a separate live keeper, and checks that End, clear, and re-enable fail while that PTY
+is still running. The rollback fixture distinguishes unauthorized access to the protected
+store from a valid older snapshot supplied by the trusted storage seam.

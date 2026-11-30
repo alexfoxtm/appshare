@@ -155,6 +155,7 @@ struct MacTerminalCleanupJournal {
         guard state.entries.allSatisfy({ Intent($0.intent.request) != nil }) else { throw Unavailable() }
         // The protected record pins the lock inode. A same-UID process replacing the
         // coordination file cannot split two legitimate brokers into separate locks.
+        // This binding cannot detect older valid bytes returned by the protected store itself.
         if state.boot != boot {
             guard keeperAbsent() else { throw Unavailable() }
             let next = State(boot: boot, lockDevice: identity.st_dev, lockInode: identity.st_ino, entries: state.entries)

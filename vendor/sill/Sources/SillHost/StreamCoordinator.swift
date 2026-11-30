@@ -6243,7 +6243,7 @@ extension StreamCoordinator {
     package static func requestMacTerminalCleanup(acceptDurableIntent: Bool,
                                                    completed: @escaping @MainActor (Bool) -> Void) {
         guard let keeper = MacTerminalKeeperClient.standard else {
-            completed(MacTerminalKeeperClient.isAbsent())
+            completed(false)
             return
         }
         keeper.clear(acceptDurableIntent: acceptDurableIntent, completed: completed)

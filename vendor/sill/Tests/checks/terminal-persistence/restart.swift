@@ -11,7 +11,7 @@ private typealias IPC = MacTerminalKeeperIPC
     @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
         precondition(IPC.requirement != nil, "Invalid production signing requirement")
-        if arguments[1] == "keeper" { exit(serve()) }
+        if arguments[1] == "keeper" || arguments[1] == "--appshare-terminal-keeper" { exit(serve()) }
         if arguments[1] == "broker" {
             initialBroker(session: UUID(uuidString: arguments[2])!, abrupt: arguments[3] == "abrupt")
             return
@@ -25,8 +25,21 @@ private typealias IPC = MacTerminalKeeperIPC
             let client = fixtureClient()
             let disable = await changeAccess(false, on: client)
             let enable = await changeAccess(true, on: client)
-            precondition(!disable && !enable)
+            precondition(disable == .cleanupUnconfirmed && enable == .cleanupUnconfirmed)
             kill(getpid(), SIGKILL)
+            return
+        }
+        if arguments[1] == "failed-off-broker" {
+            let client = profileFreeClient()
+            let clear = await retire(.init(operation: .clear), on: client)
+            precondition(clear == nil)
+            let disable = await changeAccess(false, on: client, rejectSave: true)
+            precondition(disable == .preferenceRejected)
+            kill(getpid(), SIGKILL)
+            return
+        }
+        if arguments[1] == "profile-free" {
+            try await profileFreeBootstrapAndUnlink()
             return
         }
         let root = URL(fileURLWithPath: arguments[1], isDirectory: true).appendingPathComponent(UUID().uuidString)
@@ -34,6 +47,13 @@ private typealias IPC = MacTerminalKeeperIPC
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
         precondition(FileManager.default.changeCurrentDirectoryPath(root.path))
+        try FileManager.default.createDirectory(atPath: "fixture-anchor", withIntermediateDirectories: false)
+        let stock = root.appendingPathComponent("fixture-profile-free")
+        try FileManager.default.createDirectory(at: stock, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let profileFree = try child(["profile-free"], in: stock)
+        profileFree.waitUntilExit()
+        precondition(profileFree.terminationStatus == 0)
         _ = try fixtureJournal.first(keeperAbsent: { true })
         let keeper = try child(["keeper"], in: root)
         defer {
@@ -107,15 +127,77 @@ private typealias IPC = MacTerminalKeeperIPC
         try await confirmationOnlyCleanup()
         try await repairCases(keeperPID: keeper.processIdentifier, clock: root.appendingPathComponent("clock"))
         await waitAsync(for: .seconds(8)) { !keeper.isRunning }
-        precondition(keeper.terminationStatus == 0 && MacTerminalKeeperClient.isAbsent(directory: "."))
+        precondition(keeper.terminationStatus == 0 && fixtureAbsent)
         print("PASS actual PTY across graceful and SIGKILL broker restart, replay, exact owner and lease, End, revoke and original idle deadline")
         print("PASS keeper exited on its own after the final shell")
+    }
+
+    private static var fixtureAbsent: Bool {
+        MacTerminalKeeperClient.isAbsent(directory: ".", processDirectory: "fixture-anchor", requireSystemParent: false)
+    }
+
+    private static func profileFreeClient() -> MacTerminalKeeperClient {
+        .init(directory: ".", processDirectory: "fixture-anchor", executable: CommandLine.arguments[0],
+              trust: { peerToken($0) })
+    }
+
+    @MainActor private static func profileFreeBootstrapAndUnlink() async throws {
+        try FileManager.default.createDirectory(atPath: "fixture-anchor", withIntermediateDirectories: false)
+        precondition(appshare_terminal_process_lock("fixture-anchor", 1) < 0)
+        let key = shell(UUID())
+        // A first enable can start an empty keeper and get a real reply. A plain End
+        // or clear without a peer cannot turn absence into a successful receipt.
+        try await firstProfileFreeOpen(key)
+        let live = connect()
+        let attachment = rpc(.init(operation: .reattach, shell: key, grid: [80, 24]), live)
+        let lease = attachment.lease!
+        precondition(attachment.count == 1)
+        var liveOpen = true
+        defer { if liveOpen { _ = rpc(.init(operation: .clear), live); close(live) } }
+        precondition(unlink("./pty") == 0 && unlink("./lock") == 0)
+        precondition(appshare_terminal_absent(".", "./pty") != 0 && !fixtureAbsent)
+        let restarted = profileFreeClient()
+        let end = await retire(.init(operation: .end, shell: key, lease: lease), on: restarted)
+        let clear = await retire(.init(operation: .clear), on: restarted)
+        precondition(end == nil && clear == nil)
+
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let rejected = try child(["failed-off-broker"], in: folder)
+        rejected.waitUntilExit()
+        precondition(rejected.terminationReason == .uncaughtSignal && rejected.terminationStatus == SIGKILL)
+        let preference = folder.appendingPathComponent("fixture-terminal-allowed")
+        let unchanged = try Data(contentsOf: preference)
+        precondition(unchanged == Data([1]), "Rejected disable did not preserve the previously visible preference")
+
+        try Data([0]).write(to: preference, options: .atomic)
+        let enable = await changeAccess(true, on: restarted)
+        let stillOff = try Data(contentsOf: preference)
+        let denied = await restarted.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
+        precondition(enable == .cleanupUnconfirmed && stillOff == Data([0]) && denied == nil)
+        precondition(rpc(.init(operation: .status), live).count == 1)
+        precondition(rpc(.init(operation: .clear), live).count == 0)
+        close(live)
+        liveOpen = false
+        await waitAsync(for: .seconds(8)) { fixtureAbsent }
+        print("PASS profile-free rejects End, clear and re-enable with a live unlinked keeper, and reports a failed OFF save")
+    }
+
+    @MainActor private static func firstProfileFreeOpen(_ key: IPC.Shell) async throws {
+        let client = profileFreeClient()
+        let missingEnd = await retire(.init(operation: .end, shell: key, lease: UUID()), on: client)
+        let missingClear = await retire(.init(operation: .clear), on: client)
+        precondition(missingEnd == nil && missingClear == nil && fixtureAbsent)
+        let enabled = await changeAccess(true, on: client)
+        precondition(enabled == .applied)
+        let opened = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
+        precondition(opened?.generation != nil && opened?.reply.count == 1 && opened?.reply.lease != nil)
+        print("PASS first profile-free enable opens a shell after a genuine keeper reply")
     }
 
     private static func confirmationOnlyCleanup() async throws {
         // This is the profile-free production path. The untrusted legacy file from the
         // preceding fixture is still present, with a well-formed clear it cannot authorize.
-        let client = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+        let client = profileFreeClient()
         let key = shell(UUID())
         let opened = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
         precondition(opened?.reply.count == 1)
@@ -186,7 +268,7 @@ private typealias IPC = MacTerminalKeeperIPC
         let previousBroker = connect()
         let lease = rpc(.init(operation: .start, shell: key, grid: [80, 24]), previousBroker).lease!
         let waiting = OSAllocatedUnfairLock(initialState: false)
-        let nextBroker = MacTerminalKeeperClient(directory: ".", storage: fixtureStorage, trust: {
+        let nextBroker = MacTerminalKeeperClient(directory: ".", processDirectory: "fixture-anchor", storage: fixtureStorage, trust: {
             let trusted = peerToken($0)
             waiting.withLock { $0 = trusted }
             return trusted
@@ -224,7 +306,7 @@ private typealias IPC = MacTerminalKeeperIPC
         let restarted = fixtureClient()
         let failedEnable = await changeAccess(true, on: restarted)
         let stillOff = try Data(contentsOf: preference)
-        precondition(!failedEnable && stillOff == Data([0]))
+        precondition(failedEnable == .cleanupUnconfirmed && stillOff == Data([0]))
         try FileManager.default.removeItem(at: denied)
 
         // A former same-user JSON file contains a well-formed destructive intent. It is
@@ -235,7 +317,7 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(stillRunning?.reply.count == 1)
         let accepted = await changeAccess(true, on: restarted)
         let savedOn = try Data(contentsOf: preference)
-        precondition(accepted && savedOn == Data([1]))
+        precondition(accepted == .applied && savedOn == Data([1]))
         let probe = await restarted.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
         precondition(probe?.reply.result == .missing)
 
@@ -254,6 +336,14 @@ private typealias IPC = MacTerminalKeeperIPC
             let status = await restarted.request(.init(operation: .status))
             precondition(status?.reply.count == 1)
         }
+        // The entitled store is the authority. Explicitly replacing it with valid old
+        // bytes in this fixture demonstrates the boundary of the in-process validation.
+        _ = try fixtureJournal.record(.end(held, lease: lease), keeperAbsent: { false })
+        let withEnd = try Data(contentsOf: file)
+        try original.write(to: file, options: .atomic)
+        let restoredOld = try fixtureJournal.first()
+        precondition(restoredOld == nil)
+        try withEnd.write(to: file, options: .atomic)
         let gate = root.appendingPathComponent("cleanup.lock")
         let pinned = root.appendingPathComponent("fixture-pinned-lock")
         try FileManager.default.moveItem(at: gate, to: pinned)
@@ -266,11 +356,17 @@ private typealias IPC = MacTerminalKeeperIPC
         print("PASS failed clear keeps restart preference off, re-enable requires protected intent or confirmation, and damaged state fails safely")
     }
 
-    @MainActor private static func changeAccess(_ enabled: Bool, on client: MacTerminalKeeperClient) async -> Bool {
+    @MainActor private static func changeAccess(_ enabled: Bool, on client: MacTerminalKeeperClient,
+                                               rejectSave: Bool = false) async -> MacTerminalAccessChange.Result {
         await withCheckedContinuation { continuation in
             MacTerminalAccessChange.apply(enabled, save: { value in
-                try! Data([value ? 1 : 0]).write(to: URL(fileURLWithPath: "fixture-terminal-allowed"), options: .atomic)
+                let target = URL(fileURLWithPath: rejectSave ? "fixture-anchor" : "fixture-terminal-allowed")
+                do {
+                    try Data([value ? 1 : 0]).write(to: target, options: .atomic)
+                    return true
+                } catch { return false }
             }, clear: { completed in
+                precondition(!rejectSave, "Cleanup started after a rejected preference save")
                 client.clear(acceptDurableIntent: enabled, completed: completed)
             }, completed: { continuation.resume(returning: $0) })
         }
@@ -297,7 +393,7 @@ private typealias IPC = MacTerminalKeeperIPC
     }
 
     private static func fixtureClient() -> MacTerminalKeeperClient {
-        .init(directory: ".", storage: fixtureStorage, trust: { peerToken($0) })
+        .init(directory: ".", processDirectory: "fixture-anchor", storage: fixtureStorage, trust: { peerToken($0) })
     }
 
     @MainActor private static func repairCases(keeperPID: Int32, clock: URL) async throws {
@@ -468,6 +564,9 @@ private typealias IPC = MacTerminalKeeperIPC
     }
 
     @MainActor private static func serve() -> Int32 {
+        let processLock = appshare_terminal_process_lock("fixture-anchor", 0)
+        guard processLock >= 0 else { return EXIT_FAILURE }
+        defer { close(processLock) }
         let clock = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("clock")
         let keeper = MacTerminalKeeper(now: {
             let seconds = (try? String(contentsOf: clock, encoding: .utf8)).flatMap(Int64.init) ?? 0

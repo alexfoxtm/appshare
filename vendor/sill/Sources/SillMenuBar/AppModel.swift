@@ -147,8 +147,9 @@ final class AppModel {
         terminalSettingPending = true
         terminalSettingProblem = nil
         MacTerminalAccessChange.apply(enabled, save: { [weak self] allowed in
-            self?.settings.saveMacTerminalAccess(allowed)
-            if allowed { self?.coordinator?.setMacTerminalAllowed(true) }
+            guard let self, settings.saveMacTerminalAccess(allowed) else { return false }
+            if allowed { coordinator?.setMacTerminalAllowed(true) }
+            return true
         }, clear: { completed in
             if !enabled, let coordinator {
                 coordinator.setMacTerminalAllowed(false, completed: completed)
@@ -157,10 +158,16 @@ final class AppModel {
             } else {
                 completed(true)
             }
-        }, completed: { [weak self] confirmed in
+        }, completed: { [weak self] result in
             guard let self else { return }
             terminalSettingPending = false
-            if !confirmed {
+            switch result {
+            case .applied: break
+            case .preferenceRejected:
+                terminalSettingProblem = settings.allowMacTerminal
+                    ? "AppShare couldn’t save the setting. Terminal is still on. Try again."
+                    : "AppShare couldn’t save the setting. Terminal is still off. Try again."
+            case .cleanupUnconfirmed:
                 terminalSettingProblem = "Terminal is off. AppShare couldn’t confirm the previous sessions ended. Try again."
             }
         })

@@ -440,7 +440,7 @@ final class HostMacTerminal {
             }
         }
         guard let keeper else {
-            completed(!requiresKeeper || MacTerminalKeeperClient.isAbsent())
+            completed(!requiresKeeper)
             return
         }
         let viewers = keptViewers

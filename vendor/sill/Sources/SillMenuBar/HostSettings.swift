@@ -135,12 +135,19 @@ final class HostSettings {
 
     private(set) var allowMacTerminal: Bool
 
-    func saveMacTerminalAccess(_ allowed: Bool) {
-        guard allowMacTerminal != allowed else { return }
+    func saveMacTerminalAccess(_ allowed: Bool) -> Bool {
+        guard allowMacTerminal != allowed else { return true }
+        let previous = defaults.object(forKey: Key.allowMacTerminal)
         defaults.set(allowed, forKey: Key.allowMacTerminal)
-        // The disabled preference must outlive an immediate broker exit after an unconfirmed clear.
-        if !allowed { _ = defaults.synchronize() }
+        // The saved preference must outlive an immediate exit after an unconfirmed clear.
+        guard defaults.synchronize() else {
+            if let previous { defaults.set(previous, forKey: Key.allowMacTerminal) }
+            else { defaults.removeObject(forKey: Key.allowMacTerminal) }
+            _ = defaults.synchronize()
+            return false
+        }
         allowMacTerminal = allowed
+        return true
     }
 
     var adaptiveAppFrames: Bool {
