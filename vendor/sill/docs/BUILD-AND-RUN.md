@@ -476,19 +476,19 @@ point it only at `--synthetic` hosts; `[::1]:P` works too: the argument domain
 drops a launch argument that starts with `[`, and StreamClient.init registers
 `-SillConnect`'s, `-SillWiredTest`'s and `-SillPairAddress`'s from the command
 line). The first-run tour, in the mock, under `-SillLive 1` and in
-the normal app: `-SillTourState fresh|landscape|done|skipped|saved` turns the
+the normal app. `-SillTourState fresh|landscape|done|skipped|upgrade|saved` turns the
 automatic tour on (a Debug build never shows it by itself otherwise; `saved`
 reads and writes `Sill.tourSeen`, `Sill.tourSkipped` and `Sill.tourVersion`,
-an older memory cleared once as a Release build does, the others last one run
-and `landscape` the sideways steps; without `saved` no Debug build writes the
-version), `-SillTour touch|bar|sharing|settings|laptop` starts it at that step, and the
-stand-ins `-SillTourPress next@S|skip@S`, `-SillTourActivityAt S` (the app
+and migrates older memory while keeping completed Basics and Skip. The other fixtures
+last one run. `landscape` has the sideways steps completed and `upgrade` owes What's New
+alone). `-SillTour touch|bar|settings|laptop|whatsNew` starts the tour at the named step.
+The stand-ins `-SillTourPress next@S|skip@S`, `-SillTourActivityAt S` (the app
 run's first session only), `-SillTakeTourAt S` (Settings, then its Take the
 Tour) and
 `-SillTourVoiceOver 1`; `-SillOrientation landscape|portrait` asks the normal
 app's scene for that orientation (a phone simulator sideways with its real
 safe areas); the console's "tour: …" lines say what happened, a card's
-line gives its frame and tail, and "tour: card …" its rows (how many New) and
+line gives its frame and tail, and "tour: card …" its rows and
 what they looked at (TourFeatures). `xcrun simctl launch --console-pty` streams the
 console; `--stdout=PATH` writes inside the simulated device's own file system.
 A fake screen wider than the

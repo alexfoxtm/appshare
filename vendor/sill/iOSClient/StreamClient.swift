@@ -422,11 +422,11 @@ final class StreamClient: ObservableObject {
         PictureInPictureHub.shared.used(self)     // with several windows, the one used last offers it (#291)
         MicrophoneHub.shared.used(self)           // …and sends the microphone
     }
-    /// The tour is on screen (StreamScreen): nothing this device does reaches the Mac as input
-    /// meanwhile. The one input it makes on its own, the pointer's move to the middle of a new frame
+    /// The tour owns input during the handoff from Settings and while a card is on screen.
+    /// The one input the device makes on its own, the pointer's move to the middle of a new frame
     /// size (`pointerFrameChanged`), waits for the pause to end, and goes then only if this device
     /// still has the pointer and its own still shows (the Mac, or another device, may have taken it
-    /// since); the DEBUG tripwire in `sendInput` names anything else. Cleared with the session.
+    /// since). Cleared with the session.
     /// Main thread.
     var inputPaused = false {
         didSet {
@@ -5482,7 +5482,7 @@ final class StreamClient: ObservableObject {
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
-        guard fileReceiver.export == nil else { return }
+        guard !inputPaused, fileReceiver.export == nil else { return }
         if macTerminal != nil {
             switch event {
             case .key, .text, .terminalShortcut: return
@@ -5505,12 +5505,6 @@ final class StreamClient: ObservableObject {
         }
         // A click or a key from any view: what the input view remembers of what was typed goes (#138).
         if TextInputRules.movesCaret(event) { onCaretMayMove?() }
-        #if DEBUG
-        // The tour takes every touch and the keyboard while it shows, and holds back the pointer's
-        // move to a new frame's middle, so nothing should get here then; the one case expected is a
-        // flick's coast still running out under Take the Tour.
-        if inputPaused { print("tour: INPUT SENT WHILE THE TOUR SHOWED: \(event)") }
-        #endif
         queue.async { [weak self] in
             guard let self else { return }
             if let scopedScrollOwner, self.connection !== scopedScrollOwner { return }

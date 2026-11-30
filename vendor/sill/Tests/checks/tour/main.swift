@@ -1472,10 +1472,60 @@ do {
           "shipping Session controls opens Settings with both active tour rows under About")
     check(pictureGate.contains("pairedMacIsCurrent") && pictureGate.contains("connection.state == .ready")
           && pictureGate.contains("grantedScope: scopedWindowSwitch") && pictureGate.contains("pictureScope: scopedPictureScope")
-          && stream.contains("guard client.connection === connection, scopedTourPicture == owner")
-          && stream.contains("fileReceiver.state != .idle || client.scopedSecureFocused")
+          && stream.contains("guard client.connection === connection, sameSession(session), client.active == source")
+          && stream.contains("scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen")
           && stream.contains("tourKeyboardAfter = !usesScopedViewer && keyboard"),
           "the live tour is tied to the paired frame and Settings replay cannot cross into a different share")
+}
+
+// The attached keyboard stays released across both manual handoffs and returns when they end.
+do {
+    let stream = try String(contentsOfFile: "iOSClient/StreamScreen.swift", encoding: .utf8)
+    let client = try String(contentsOfFile: "iOSClient/StreamClient.swift", encoding: .utf8)
+    let replay = stream.components(separatedBy: "private func replayTour(from").last!
+        .components(separatedBy: "private func cancelTourHandoff").first!
+    let openSettings = stream.components(separatedBy: "private func tourOpenSettings()").last!
+        .components(separatedBy: "private func tourCardChanged").first!
+    for step: TourTopic? in [nil, .whatsNew] {
+        var keyboard = HardwareKeyboardPolicy(attached: true)
+        _ = keyboard.joined()
+        _ = keyboard.became(automatic: true)
+        let released = keyboard.takers([.settings])
+        keyboard.resigned()
+
+        let beforeClose = keyboard.takers([.settings, .tour])
+        let afterClose = keyboard.takers([.tour])
+        let run = TourPolicy.replay(P, voiceOver: false, from: step)
+        let afterCard = keyboard.takers([.tour])
+        let returningToSettings = keyboard.takers(step == .whatsNew ? [.settings] : [])
+        let restored = step == .whatsNew ? keyboard.takers([]) : returningToSettings
+        check(released == [.letGo] && beforeClose.isEmpty && afterClose.isEmpty && afterCard.isEmpty
+              && run?.at == (step ?? .touch)
+              && (step != .whatsNew || returningToSettings.isEmpty)
+              && restored == [.take(automatic: true)], "attached keyboard is released through the \(step?.rawValue ?? "Basics") handoff")
+    }
+    var software = HardwareKeyboardPolicy()
+    _ = software.joined()
+    _ = software.takers([.tour])
+    let backToSettings = software.takers([.settings])
+    check(backToSettings.isEmpty && software.shown(true) == [.take(automatic: false)]
+          && openSettings.contains("setSettings(true)\n        endTour()\n        keyboardBeforeSettings = keyboard"),
+          "Open Settings preserves the software keyboard for Done without taking it during handoff")
+    check(stream.contains("private func takeTour() {\n        replayTour()")
+          && stream.contains("replayTour(from: .whatsNew)")
+          && stream.contains("private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil }")
+          && stream.contains("if tourOwnsInput { takers.insert(.tour) }")
+          && stream.contains(".allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen")
+          && replay.contains("guard !Task.isCancelled else { return }\n            defer { tourHandoff = nil }")
+          && replay.contains("overlay.update(takers: keyboardTakers)\n        overlay.setKeyboard(shown: false)\n        client.inputPaused = true\n        closeSettings(.tour)")
+          && client.contains("guard !inputPaused, fileReceiver.export == nil else { return }"),
+          "live replay claims the keyboard and disables stream input before Settings closes")
+    check(stream.contains("if fileReceiver.state != .idle || fileReceiver.export != nil { return true }\n        if usesScopedViewer")
+          && stream.contains("if fileReceiver.state != .idle, !sessionModalOpen, scenePhase == .active, !settingsOpen, client.lockWhy == nil")
+          && stream.contains("if unavailable {\n                cancelTourHandoff()\n                if tour != nil { endTour() }")
+          && stream.contains("keyboardBeforeSettings && fileReceiver.state == .idle")
+          && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
+          "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 }
 
 print("\(checks) checks, \(failures) failed")

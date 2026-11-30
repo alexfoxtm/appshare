@@ -9,7 +9,7 @@ LAYOUT = os.path.join(WT, "iOSClient/PhonePortraitLayout.swift")
 # Every file the check compiles but main.swift (run.sh's line).
 SOURCES = [F, LAYOUT] + [os.path.join(WT, p) for p in [
     "iOSClient/DuoPosture.swift", "iOSClient/TouchHold.swift", "iOSClient/PhoneKeyRow.swift", "iOSClient/PhoneKeyboardLift.swift",
-    "iOSClient/FullScreenPolicy.swift", "Sources/StreamProtocol/AppShareSurfaces.swift"]]
+    "iOSClient/FullScreenPolicy.swift", "iOSClient/HardwareKeyboardPolicy.swift", "Sources/StreamProtocol/AppShareSurfaces.swift"]]
 MUTANTS = [
     ("scoped tour accepts an unrelated frame", "guard let grantedScope, grantedScope == pictureScope else { return nil }",
      "guard let grantedScope else { return nil }"),

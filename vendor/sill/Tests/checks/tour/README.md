@@ -4,13 +4,14 @@ Run `Tests/checks/tour/run.sh` from the Apple vendor tree. Add `--mutants` to ch
 
 **Checks:** Tour steps and gestures, upgrade preferences, first-picture timing, reconnects, card placement, and copy for each supported layout and setting. The scoped tests cover the admitted frame, share ownership, and the Settings route from the shipping viewer.
 
-**Compiles:** `TourPolicy.swift`, `PhonePortraitLayout.swift`, `DuoPosture.swift`, `TouchHold.swift`, `PhoneKeyRow.swift`, `PhoneKeyboardLift.swift`, `FullScreenPolicy.swift`, and the shared menu catalog `AppShareSurfaces.swift`.
+**Compiles:** `TourPolicy.swift`, `PhonePortraitLayout.swift`, `DuoPosture.swift`, `TouchHold.swift`, `PhoneKeyRow.swift`, `PhoneKeyboardLift.swift`, `FullScreenPolicy.swift`, `HardwareKeyboardPolicy.swift`, and the shared menu catalog `AppShareSurfaces.swift`.
 
 ## Coverage
 
 - Three basic cards in landscape and four upright, with the touch card omitted under VoiceOver. What's New opens on its own from Settings and follows any outstanding basics on an eligible upgrade.
 - The existing AppShare defaults keys, migration of unversioned and versioned progress, Skip, stale progress from a second viewer window, and protection for settings written by newer builds.
 - The first-picture beat, activity and modal gating, reconnect, Skip, and rotation while a card is visible.
+- Keyboard ownership across both Settings handoffs, software keyboard return, and incoming-file precedence.
 - Coach-mark placement across phone, tablet, and foldable layouts, including the Larger Picture variant, narrow windows, and accessibility text sizing.
 - Every combination of supported feature inputs, the limits on card length, VoiceOver wording, and the four arrow glyphs staying together.
 

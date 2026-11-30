@@ -277,6 +277,7 @@ struct StreamScreen: View {
     // screen: the automatic reconnect's session goes on with it (TourPolicy.nextSession).
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
+    @State private var tourHandoff: Task<Void, Never>?
     @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
@@ -549,7 +550,7 @@ struct StreamScreen: View {
                         composerTarget = nil
                     } else if old == nil, composerTarget == nil, !windowPickerPresented,
                               !client.switchingWindow, scenePhase == .active,
-                              !overlayShown, tour == nil, !settingsOpen {
+                              !overlayShown, !tourOwnsInput, !settingsOpen {
                         fieldInsertionMessage = nil
                         overlay.setKeyboard(shown: false)
                         composerTarget = .field(target)
@@ -615,8 +616,8 @@ struct StreamScreen: View {
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
                 .ignoresSafeArea(.keyboard)
                 .opacity(client.macTerminal == nil ? 1 : 0)
-                .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen && client.macTerminal == nil)
-                .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOnScreen)
+                .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen && client.macTerminal == nil)
+                .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOwnsInput)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
@@ -684,10 +685,10 @@ struct StreamScreen: View {
                         .frame(width: page.width, height: page.height)
                         .offset(x: page.minX, y: page.minY)
                     }
-                    .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
+                    .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen)
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isModal)
-                    .accessibilityHidden(while: overlayShown || tour != nil || settingsOpen)
+                    .accessibilityHidden(while: overlayShown || tourOwnsInput || settingsOpen)
                 }
                 if settingsOpen {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
@@ -786,6 +787,7 @@ struct StreamScreen: View {
             if link != nil { openLinkOverlay() }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { cancelTourHandoff() }
             // A gesture cut short by a scene change never ends: put the transient UI away.
             if phase != .active {
                 scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false
@@ -837,6 +839,7 @@ struct StreamScreen: View {
             }
         }
         .onChange(of: client.active) { previous, source in
+            cancelTourHandoff()
             overlay.view?.cancelHold()
             overlay.view?.discardPendingReturn()
             overlay.view?.cancelFloatingScrub()
@@ -935,7 +938,8 @@ struct StreamScreen: View {
         .onChange(of: client.lockView) { _, on in if on { AccessibilityNotification.Announcement(LockedMac.viewLine).post() } }
         // The tour: the first picture starts its beat; an outside link puts it aside and back.
         .onChange(of: pictureReady, initial: true) { _, ready in if ready { pictureCame() } }
-        .onChange(of: scopedTourPicture, initial: true) { _, picture in
+        .onChange(of: scopedTourPicture, initial: true) { old, picture in
+            if old != picture { cancelTourHandoff() }
             if tour != nil, tourOwner != picture { endTour() }
             guard usesScopedViewer else { return }
             if picture == nil {
@@ -964,8 +968,14 @@ struct StreamScreen: View {
         .onChange(of: scaleOpen) { _, _ in client.noteAction() }
         .onChange(of: textScale) { _, _ in client.noteAction() }
         .onChange(of: tourCard, initial: true) { _, card in tourCardChanged(card) }
+        .onChange(of: tourPausesInput, initial: true) { _, paused in client.inputPaused = paused }
+        .onChange(of: sessionModalOpen) { _, open in if open { cancelTourHandoff() } }
+        .onChange(of: client.connection.map(ObjectIdentifier.init)) { _, _ in cancelTourHandoff() }
         .onChange(of: tourUnavailable) { _, unavailable in
-            if unavailable, tour != nil { endTour() }
+            if unavailable {
+                cancelTourHandoff()
+                if tour != nil { endTour() }
+            }
         }
         .onChange(of: tourVoiceOver) { _, _ in carryTour(reason: "VoiceOver") }
         // The session is over: a decision still waiting out its beat must not land in the next
@@ -974,6 +984,7 @@ struct StreamScreen: View {
     }
 
     private func streamDisappeared() {
+        cancelTourHandoff()
         client.invalidateQuitSharedApp()
         client.closeMacTerminal()
         client.clearPendingScopedSwitch()
@@ -998,7 +1009,7 @@ struct StreamScreen: View {
 
     /// Nothing open over the stream: the Settings panel (which has the callout), the drawer, the
     /// pairing overlay, the first-run tour (its dim and card; VoiceOver is on its card meanwhile).
-    private var linkLineAllowed: Bool { !settingsOpen && !drawerOpen && !overlayShown && !tourOnScreen && client.macTerminal == nil }
+    private var linkLineAllowed: Bool { !settingsOpen && !drawerOpen && !overlayShown && !tourOwnsInput && client.macTerminal == nil }
 
     /// The clipboard's chip shows where the link's line may, and not over a thumbnail's lights or the
     /// Aa ruler either (the Settings panel has its own Paste).
@@ -1386,7 +1397,7 @@ struct StreamScreen: View {
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
 
     @ViewBuilder private var incomingFileNotice: some View {
-        if fileReceiver.state != .idle, !terminalInputBlocked, client.lockWhy == nil {
+        if fileReceiver.state != .idle, !sessionModalOpen, scenePhase == .active, !settingsOpen, client.lockWhy == nil {
             GeometryReader { geometry in
                 let bounds = CGRect(origin: .zero, size: geometry.size)
                 let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
@@ -1413,7 +1424,7 @@ struct StreamScreen: View {
     }
 
     private var terminalInputBlocked: Bool {
-        sessionModalOpen || scenePhase != .active || settingsOpen || tour != nil
+        sessionModalOpen || scenePhase != .active || settingsOpen || tourOwnsInput
     }
 
     private var modalInputBlocked: Bool {
@@ -1422,13 +1433,13 @@ struct StreamScreen: View {
 
     private var canFocusInlineField: Bool {
         fileReceiver.export == nil && client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
-            && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
+            && !tourOwnsInput && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
 
     private var canFocusScopedField: Bool {
         fileReceiver.export == nil && client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
-            && !overlayShown && tour == nil && !drawerOpen && !menusOpen && !windowPickerPresented
+            && !overlayShown && !tourOwnsInput && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
     }
 
@@ -1439,7 +1450,7 @@ struct StreamScreen: View {
         var takers: Set<HardwareKeyboardPolicy.Taker> = []
         if settingsOpen || fileReceiver.export != nil { takers.insert(.settings) }
         if overlayShown { takers.insert(.pairing) }
-        if tour != nil { takers.insert(.tour) }
+        if tourOwnsInput { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen { takers.insert(.menus) }
         if composerTarget != nil || windowPickerPresented || appleUpdatePresented || client.switchingWindow || client.macTerminal != nil {
@@ -1582,7 +1593,7 @@ struct StreamScreen: View {
                 AccessibilityNotification.ScreenChanged().post()
             }
         }
-        if reason.backToStream && keyboardBeforeSettings { overlay.setKeyboard(shown: true) }
+        if reason.backToStream && keyboardBeforeSettings && fileReceiver.state == .idle { overlay.setKeyboard(shown: true) }
         keyboardBeforeSettings = false
     }
 
@@ -1660,7 +1671,7 @@ struct StreamScreen: View {
                                    streaming: client.active != .none,
                                    somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil || scaleOpen
                                        || client.macTerminal != nil,
-                                   tour: tour != nil,
+                                   tour: tourOwnsInput,
                                    pairing: overlayShown,
                                    linkLine: linkReportLine != nil,
                                    lockCover: client.lockShade != nil,
@@ -1927,13 +1938,17 @@ struct StreamScreen: View {
     }
 
     private var tourUnavailable: Bool {
+        if fileReceiver.state != .idle || fileReceiver.export != nil { return true }
         if usesScopedViewer {
             return scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
-                || fileReceiver.state != .idle || client.scopedSecureFocused || client.quitSharedAppConfirmationID != nil
+                || client.scopedSecureFocused || client.quitSharedAppConfirmationID != nil
                 || chrome != .shown
         }
         return client.macLocked || client.lockShade != nil || client.lockView
     }
+
+    private var tourOwnsInput: Bool { tourHandoff != nil || tour != nil }
+    private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen }
 
     /// The tour gives way to pairing and lock UI.
     private var tourOnScreen: Bool {
@@ -1972,7 +1987,6 @@ struct StreamScreen: View {
         if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil {
             return "a scoped input notice was on screen"
         }
-        if fileReceiver.state != .idle || fileReceiver.export != nil { return "a file transfer was on screen" }
         if client.macTerminal != nil || sessionModalOpen {
             return "another session control was open"
         }
@@ -2095,7 +2109,7 @@ struct StreamScreen: View {
     private func considerTour() {
         tourWait?.cancel()
         tourWait = nil
-        guard tour == nil, let layout = tourLayout else { return }
+        guard !tourOwnsInput, let layout = tourLayout else { return }
         let now = ProcessInfo.processInfo.systemUptime
         // A touch anywhere, input sent to the Mac, or a control used by any means. VoiceOver's
         // swipes that only move its focus are reading, as a look around the screen is, and are not
@@ -2219,8 +2233,10 @@ struct StreamScreen: View {
     }
 
     private func replayTour(from step: TourTopic? = nil) {
-        guard !tourUnavailable else { return }
+        guard settingsOpen, !tourOwnsInput, !tourUnavailable, !sessionModalOpen else { return }
         let connection = client.connection
+        let session = client.connectedAt
+        let source = client.active
         let owner = scopedTourPicture
         let keyboard = keyboardBeforeSettings
         if owner != nil {
@@ -2229,11 +2245,26 @@ struct StreamScreen: View {
             scopedFieldKeyboard = false
         }
         tourLog(step == .whatsNew ? "What’s New" : "Take the Tour")
-        afterSettings(.tour) {
-            guard client.connection === connection, scopedTourPicture == owner else { return }
+        tourHandoff = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(reduceMotion ? 0.2 : SettingsPane.closeSeconds))
+            guard !Task.isCancelled else { return }
+            defer { tourHandoff = nil }
+            guard client.connection === connection, sameSession(session), client.active == source,
+                  scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen else { return }
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver,
                                         from: step, scoped: usesScopedViewer), keyboardAfter: keyboard)
         }
+        // Hand the keyboard to the tour before releasing Settings. Resign first so any
+        // held-key releases can still go to the current input owner.
+        overlay.update(takers: keyboardTakers)
+        overlay.setKeyboard(shown: false)
+        client.inputPaused = true
+        closeSettings(.tour)
+    }
+
+    private func cancelTourHandoff() {
+        tourHandoff?.cancel()
+        tourHandoff = nil
     }
 
     /// What's New's Open Settings: its card is passed, as by Done, and Settings opens, the keyboard put back
@@ -2244,16 +2275,14 @@ struct StreamScreen: View {
         tourLog("passed whatsNew; Open Settings")
         let keyboard = tourKeyboardAfter
         tourKeyboardAfter = false
-        endTour()
         setSettings(true)
+        endTour()
         keyboardBeforeSettings = keyboard
     }
 
     /// A card came on screen (the tour's first, the next, or the same one back from under the
     /// pairing overlay), or the tour went or was put aside under that overlay.
     private func tourCardChanged(_ card: TourTopic?) {
-        // Nothing reaches the Mac as input while a card shows (StreamClient.inputPaused).
-        client.inputPaused = card != nil
         guard let run = tour else { return }
         if card != nil {
             let since = pictureAt.map { String(format: ", %.2f s after the picture", ProcessInfo.processInfo.systemUptime - $0) } ?? ""
@@ -2407,7 +2436,7 @@ struct StreamScreen: View {
     /// and nothing open over the stream has it: only then does the keyboard take height from the picture.
     private var streamHoldsKeyboard: Bool {
         (inlineFieldKeyboard || scopedFieldKeyboard || keyboardShown || hardwareKeyboardAttached)
-            && !settingsOpen && !overlayShown && tour == nil && composerTarget == nil && !windowPickerPresented
+            && !settingsOpen && !overlayShown && !tourOwnsInput && composerTarget == nil && !windowPickerPresented
             && client.macTerminal == nil
     }
 
