@@ -17,6 +17,7 @@ struct HostSettingsPanel: View {
     var takeTour: () -> Void = {}
     /// What's New: the same, with What's New's one card (TourPolicy.whatsNewRun).
     let whatsNew: () -> Void
+    let tourAvailable: Bool
     /// Full Screen in This iPad (docs/full-screen-plan.md): the stream screen puts the panel away and hides
     /// its controls; nil where the panel shows no such row.
     var fullScreen: FullScreenRow? = nil
@@ -561,7 +562,8 @@ struct HostSettingsPanel: View {
         displaySettings
         inputSettings
         settingsHeading("About")
-        if !client.hostScopedWindow { tour }
+        tour
+            .disabled(!tourAvailable)
         versionLine
     }
 
@@ -628,7 +630,10 @@ struct HostSettingsPanel: View {
     /// footnote for both.
     @ViewBuilder private var tour: some View {
         Rows {
-            tourButton(TourPolicy.takeTourTitle, hint: TourPolicy.takeTourHint(device: device), action: takeTour)
+            tourButton(TourPolicy.takeTourTitle,
+                       hint: client.hostScopedWindow ? "Walks through the shared window and session controls."
+                                                     : TourPolicy.takeTourHint(device: device),
+                       action: takeTour)
             RowDivider()
             tourButton(TourPolicy.whatsNewTitle, hint: TourPolicy.whatsNewHint, action: whatsNew)
         }

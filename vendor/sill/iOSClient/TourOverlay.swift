@@ -148,6 +148,7 @@ struct TourOverlay: View {
     let run: TourRun
     let copy: TourCopy
     let layout: TourLayout
+    let scoped: Bool
     let targets: [TourTarget: CGRect]
     /// False for a phone with Larger Picture in effect (a window streaming with the switch on), whose
     /// thumbnails are hidden (TourPolicy.targets).
@@ -171,7 +172,9 @@ struct TourOverlay: View {
     @State private var card: TourCardReport? = nil
     @State private var nudges = 0
 
-    private var stepTargets: [CGRect] { TourPolicy.targets(run.at, layout, thumbnails: thumbnails).compactMap { targets[$0] } }
+    private var stepTargets: [CGRect] {
+        TourPolicy.targets(run.at, layout, thumbnails: thumbnails, scoped: scoped).compactMap { targets[$0] }
+    }
 
     private var geometry: TourGeometry {
         let found = stepTargets
@@ -180,7 +183,7 @@ struct TourOverlay: View {
                             room: room, bottomInset: bottomInset, targets: union, isStream: run.at == .touch,
                             width: TourPolicy.width(screen: screen, layout: layout, accessibilityText: typeSize.isAccessibilitySize,
                                                     fold: duoFold, targets: union),
-                            fold: duoFold)
+                            fold: duoFold, topAnchor: scoped)
     }
 
     var body: some View {
@@ -243,10 +246,13 @@ struct TourGeometry: Equatable {
     var isStream: Bool
     var width: CGFloat
     var fold: FoldInfo = .inferred
+    /// The scoped viewer's header is above the picture except in the laptop pose.
+    var topAnchor = false
 
     func place(height: CGFloat) -> TourPlacement {
         TourPolicy.place(card: CGSize(width: width, height: height), targets: targets, isStream: isStream,
-                         screen: screen, layout: layout, stream: stream, room: room, bottomInset: bottomInset, fold: fold)
+                         screen: screen, layout: layout, stream: stream, room: room, bottomInset: bottomInset, fold: fold,
+                         topAnchor: topAnchor)
     }
 }
 

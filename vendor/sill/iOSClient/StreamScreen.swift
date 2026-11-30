@@ -277,12 +277,13 @@ struct StreamScreen: View {
     // screen: the automatic reconnect's session goes on with it (TourPolicy.nextSession).
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
+    @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
     /// The Keyboard toggle on the Duo's inner display (#215), while it shows: the clipboard's chip keeps clear.
     @State private var keyboardToggleFrame: CGRect? = nil
     /// This session's first picture (the Mac's name, a frame size, a source), systemUptime.
-    @State private var pictureAt: Double? = nil
+    @State private var tourPictureStart: TourPictureStart?
     /// The layout on screen (nil until the screen has a size), and when it began.
     @State private var tourLayout: TourLayout? = nil
     @State private var layoutAt: Double = ProcessInfo.processInfo.systemUptime
@@ -691,7 +692,7 @@ struct StreamScreen: View {
                 if settingsOpen {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
                                       pairThisDevice: openPairingOverlay,
-                                      takeTour: takeTour, whatsNew: showWhatsNew,
+                                      takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable,
                                       fullScreen: fullScreenRow, bottomInset: insets.bottom)
                         .transition(settingsTransition)
                         .zIndex(1)
@@ -703,12 +704,14 @@ struct StreamScreen: View {
                     // upright stand in the picture's whole room, the black under a short picture. The
                     // words follow what this Mac and this device have now (TourFeatures).
                     let features = tourFeatures
-                    let copy = tourCopy(run, layout, keysOnItsSide: posture.onInnerDisplay,
-                                        thumbnails: largerKeyboard == nil, features: features)
+                    let copy = usesScopedViewer
+                        ? TourPolicy.scopedCopy(run.at, chooseApp: client.windowPicker != nil, trackpadShown: scopedTrackpadShown)
+                        : tourCopy(run, layout, keysOnItsSide: posture.onInnerDisplay,
+                                   thumbnails: largerKeyboard == nil, features: features)
                     TourOverlay(run: run, copy: copy,
-                                layout: layout, targets: tourTargets,
+                                layout: layout, scoped: usesScopedViewer, targets: tourTargets,
                                 thumbnails: largerKeyboard == nil,
-                                room: largerKeyboard.map { PhonePortraitLayout(size: geo.size, keyboard: $0).picture },
+                                room: usesScopedViewer ? nil : largerKeyboard.map { PhonePortraitLayout(size: geo.size, keyboard: $0).picture },
                                 screen: geo.size, bottomInset: geo.safeAreaInsets.bottom,
                                 next: tourNext, skip: tourSkip, openSettings: tourOpenSettings)
                         .transition(.opacity)
@@ -932,6 +935,17 @@ struct StreamScreen: View {
         .onChange(of: client.lockView) { _, on in if on { AccessibilityNotification.Announcement(LockedMac.viewLine).post() } }
         // The tour: the first picture starts its beat; an outside link puts it aside and back.
         .onChange(of: pictureReady, initial: true) { _, ready in if ready { pictureCame() } }
+        .onChange(of: scopedTourPicture, initial: true) { _, picture in
+            if tour != nil, tourOwner != picture { endTour() }
+            guard usesScopedViewer else { return }
+            if picture == nil {
+                tourPictureStart = nil
+                tourWait?.cancel()
+                tourWait = nil
+            } else {
+                pictureCame()
+            }
+        }
         // The bar's own controls used, by a tap or by VoiceOver, Switch Control, Voice Control or
         // Full Keyboard Access (none of which makes a touch): something happening, for its rule.
         .onChange(of: drawerOpen) { _, open in
@@ -1392,10 +1406,14 @@ struct StreamScreen: View {
         }
     }
 
-    private var terminalInputBlocked: Bool {
-        fileReceiver.export != nil || scenePhase != .active || settingsOpen || overlayShown || tour != nil || drawerOpen || menusOpen
+    private var sessionModalOpen: Bool {
+        fileReceiver.export != nil || overlayShown || drawerOpen || menusOpen
             || windowPickerPresented || windowPickerSheetShowing || appleUpdatePresented || composerTarget != nil || confirmDisconnect
             || client.windowPickerProblem != nil || client.macTerminalNotice != nil || client.switchingWindow
+    }
+
+    private var terminalInputBlocked: Bool {
+        sessionModalOpen || scenePhase != .active || settingsOpen || tour != nil
     }
 
     private var modalInputBlocked: Bool {
@@ -1899,10 +1917,28 @@ struct StreamScreen: View {
         !client.macName.isEmpty && client.videoSize != .zero && client.active != .none && !client.lockView
     }
 
-    private var tourUnavailable: Bool { usesScopedViewer || client.macLocked || client.lockShade != nil || client.lockView }
+    private var scopedTourPicture: ScopedTourPicture? {
+        guard pictureReady, scenePhase == .active else { return nil }
+        return client.scopedTourPicture
+    }
+
+    private var pictureAt: Double? {
+        tourPictureStart?.availableAt(scoped: usesScopedViewer, current: scopedTourPicture)
+    }
+
+    private var tourUnavailable: Bool {
+        if usesScopedViewer {
+            return scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
+                || fileReceiver.state != .idle || client.scopedSecureFocused || client.quitSharedAppConfirmationID != nil
+                || chrome != .shown
+        }
+        return client.macLocked || client.lockShade != nil || client.lockView
+    }
 
     /// The tour gives way to pairing and lock UI.
-    private var tourOnScreen: Bool { tour != nil && !overlayShown && !tourUnavailable }
+    private var tourOnScreen: Bool {
+        tour != nil && tourOwner == scopedTourPicture && !overlayShown && !tourUnavailable
+    }
 
     /// Whether the session a piece of the tour's delayed work began in (`client.connectedAt` then) is
     /// still the one on screen. A stream screen that has gone keeps its last state, and work it left
@@ -1928,12 +1964,16 @@ struct StreamScreen: View {
         if scaleOpen { return "the Aa ruler was open" }
         // The person's own keyboard: a hardware keyboard's hold is not theirs, so a person with a
         // keyboard attached still gets the tour (HardwareKeyboardPolicy).
-        if keyboardShown { return "the keyboard was up" }
-        if overlayShown || tourUnavailable { return "pairing or lock was on screen" }
+        if keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard { return "the keyboard was up" }
+        if overlayShown || tourUnavailable { return "another session control or onboarding took priority" }
+        if usesScopedViewer, tourTargets[.sessionControls] == nil || tourTargets[.stream] == nil {
+            return "the scoped viewer was still opening"
+        }
+        if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil {
+            return "a scoped input notice was on screen"
+        }
         if fileReceiver.state != .idle || fileReceiver.export != nil { return "a file transfer was on screen" }
-        if client.macTerminal != nil || composerTarget != nil || confirmDisconnect || client.switchingWindow
-            || windowPickerPresented || windowPickerSheetShowing || appleUpdatePresented
-            || client.windowPickerProblem != nil || client.macTerminalNotice != nil {
+        if client.macTerminal != nil || sessionModalOpen {
             return "another session control was open"
         }
         // Full screen: the tour points at the controls, which the person has just put away.
@@ -1983,23 +2023,24 @@ struct StreamScreen: View {
 
     /// The first picture: once per session. Its decision comes a beat later.
     private func pictureCame() {
-        guard pictureAt == nil else { return }
-        pictureAt = ProcessInfo.processInfo.systemUptime
+        let owner = scopedTourPicture
+        guard pictureAt == nil, !usesScopedViewer || owner != nil else { return }
+        tourPictureStart = TourPictureStart(time: ProcessInfo.processInfo.systemUptime, owner: owner)
         #if DEBUG
         let debug = TourDebug.current
         let mark = client.connectedAt
         if let step = debug.start {
             // A turn later, once the screen has said which layout it is.
             Task { @MainActor in
-                guard sameSession(mark) else { return }
-                startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver, from: step))
+                guard sameSession(mark), owner == scopedTourPicture else { return }
+                startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver, from: step, scoped: usesScopedViewer))
             }
         }
         if let s = debug.activityAt, !TourDebug.touchedOnce {
             TourDebug.touchedOnce = true
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(s))
-                guard sameSession(mark) else { return }
+                guard sameSession(mark), owner == scopedTourPicture else { return }
                 touches.lastTouchAt = ProcessInfo.processInfo.systemUptime
                 tourLog("a stand-in touch \(s) s after the picture")
                 considerTour()
@@ -2008,11 +2049,11 @@ struct StreamScreen: View {
         if let s = debug.takeTourAt {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(s))
-                guard sameSession(mark) else { return }
+                guard sameSession(mark), owner == scopedTourPicture else { return }
                 tourLog("a stand-in for Settings, then Take the Tour")
                 setSettings(true)
                 try? await Task.sleep(for: .seconds(1))
-                guard sameSession(mark) else { return }
+                guard sameSession(mark), owner == scopedTourPicture else { return }
                 takeTour()
             }
         }
@@ -2035,8 +2076,9 @@ struct StreamScreen: View {
     /// The run on screen as the layout (or VoiceOver) now has it; it ends, nothing more saved,
     /// when nothing of it is left here.
     private func carryTour(reason: String) {
-        guard let run = tour, let layout = tourLayout else { return }
-        guard let carried = TourPolicy.carry(run, to: layout, voiceOver: tourVoiceOver, memory: tourStore.memory) else {
+        guard let run = tour, tourOwner == scopedTourPicture, let layout = tourLayout else { return }
+        guard let carried = TourPolicy.carry(run, to: layout, voiceOver: tourVoiceOver,
+                                            memory: tourStore.memory, scoped: usesScopedViewer) else {
             tourLog("ended by \(reason): nothing of it here (\(layout.rawValue))")
             endTour()
             return
@@ -2051,7 +2093,6 @@ struct StreamScreen: View {
     /// The automatic tour's rule (TourPolicy.automatic), asked at the picture, at a layout change
     /// and when a wait runs out. One decision per session and layout.
     private func considerTour() {
-        guard !usesScopedViewer else { return }
         tourWait?.cancel()
         tourWait = nil
         guard tour == nil, let layout = tourLayout else { return }
@@ -2065,21 +2106,22 @@ struct StreamScreen: View {
                                 lastActivityAt: activity, touchesDown: touches.down, busy: tourBusy != nil,
                                 offered: session.offered.contains(layout), voiceOver: tourVoiceOver,
                                 enabled: tourStore.automatic)
-        switch TourPolicy.automatic(moment, layout, tourStore.memory) {
+        switch TourPolicy.automatic(moment, layout, tourStore.memory, scoped: usesScopedViewer) {
         case .wait(let until):
             guard let until else { return }
             #if DEBUG
             if tourWaitLogged != until {
                 tourWaitLogged = until
-                let owed = TourPolicy.owed(layout, voiceOver: tourVoiceOver, tourStore.memory)
+                let owed = TourPolicy.owed(layout, voiceOver: tourVoiceOver, tourStore.memory, scoped: usesScopedViewer)
                 tourLog("owed here: \(Self.names(owed.map(\.rawValue))) (\(layout.rawValue); seen: \(Self.names(tourStore.memory.names)))")
                 tourLog("waiting until 1.0 s after the \(session.decided && layoutAt > (pictureAt ?? 0) ? "turn" : "picture")")
             }
             #endif
             let mark = client.connectedAt
+            let owner = scopedTourPicture
             tourWait = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(max(0.01, until - ProcessInfo.processInfo.systemUptime)))
-                if !Task.isCancelled, sameSession(mark) { considerTour() }
+                if !Task.isCancelled, sameSession(mark), owner == scopedTourPicture { considerTour() }
             }
         case .pass(let reason):
             // A pass before the picture (the tour off) or once decided changes nothing.
@@ -2116,7 +2158,14 @@ struct StreamScreen: View {
         client.tourSession.running = true
         let keyboard = keyboardAfter ?? keyboardShown
         putAwayForOverlay()
-        tourKeyboardAfter = keyboard
+        tourOwner = scopedTourPicture
+        if tourOwner != nil {
+            // A scoped replay must not carry a field responder or held modifier into another share.
+            inlineFieldKeyboard = false
+            scopedFieldKeyboard = false
+            latched = []
+        }
+        tourKeyboardAfter = !usesScopedViewer && keyboard
         withAnimation(.easeOut(duration: 0.25)) { tour = run }
     }
 
@@ -2148,9 +2197,11 @@ struct StreamScreen: View {
     /// overlay, as the overlay leaves it at its own close.
     private func endTour() {
         let onScreen = tourOnScreen
+        let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable && !overlayShown
         withAnimation(.easeOut(duration: 0.2)) { tour = nil }
         client.tourSession.running = false
-        if tourKeyboardAfter && !overlayShown && !tourUnavailable { overlay.setKeyboard(shown: true) }
+        if tourKeyboardAfter && canRestoreKeyboard { overlay.setKeyboard(shown: true) }
+        tourOwner = nil
         tourKeyboardAfter = false
         // VoiceOver reads the stream screen afresh (not from under the pairing overlay).
         if onScreen { AccessibilityNotification.ScreenChanged().post() }
@@ -2159,19 +2210,29 @@ struct StreamScreen: View {
     /// Settings › Take the Tour: the panel closes without putting the keyboard back (the tour does,
     /// at its end, if it was up before the panel opened), then every step of the layout on screen.
     private func takeTour() {
-        let keyboard = keyboardBeforeSettings
-        tourLog("Take the Tour")
-        afterSettings(.tour) {
-            startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver), keyboardAfter: keyboard)
-        }
+        replayTour()
     }
 
     /// Settings › What's New: as Take the Tour, its one card.
     private func showWhatsNew() {
+        replayTour(from: .whatsNew)
+    }
+
+    private func replayTour(from step: TourTopic? = nil) {
+        guard !tourUnavailable else { return }
+        let connection = client.connection
+        let owner = scopedTourPicture
         let keyboard = keyboardBeforeSettings
-        tourLog("What’s New")
+        if owner != nil {
+            // Keep the field keyboard down during the Settings closing transition too.
+            inlineFieldKeyboard = false
+            scopedFieldKeyboard = false
+        }
+        tourLog(step == .whatsNew ? "What’s New" : "Take the Tour")
         afterSettings(.tour) {
-            startTour(TourPolicy.whatsNewRun, keyboardAfter: keyboard)
+            guard client.connection === connection, scopedTourPicture == owner else { return }
+            startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver,
+                                        from: step, scoped: usesScopedViewer), keyboardAfter: keyboard)
         }
     }
 
@@ -3038,6 +3099,7 @@ struct ScopedWindowHeader: View {
         }
         .menuOrder(.fixed)
         .accessibilityLabel(label)
+        .tourTarget(.sessionControls)
     }
 
     @ViewBuilder

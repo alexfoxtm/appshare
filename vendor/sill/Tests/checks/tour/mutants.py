@@ -9,8 +9,16 @@ LAYOUT = os.path.join(WT, "iOSClient/PhonePortraitLayout.swift")
 # Every file the check compiles but main.swift (run.sh's line).
 SOURCES = [F, LAYOUT] + [os.path.join(WT, p) for p in [
     "iOSClient/DuoPosture.swift", "iOSClient/TouchHold.swift", "iOSClient/PhoneKeyRow.swift", "iOSClient/PhoneKeyboardLift.swift",
-    "iOSClient/FullScreenPolicy.swift"]]
+    "iOSClient/FullScreenPolicy.swift", "Sources/StreamProtocol/AppShareSurfaces.swift"]]
 MUTANTS = [
+    ("scoped tour accepts an unrelated frame", "guard let grantedScope, grantedScope == pictureScope else { return nil }",
+     "guard let grantedScope else { return nil }"),
+    ("scoped tour reuses a stale picture time", "guard !scoped || current != nil, owner == current else { return nil }",
+     "guard !scoped || current != nil else { return nil }"),
+    ("scoped tour highlights the Desktop button", "if scoped { return topic == .touch ? [.stream] : [.sessionControls] }",
+     "if scoped { return topic == .touch ? [.stream] : [.desktop] }"),
+    ("scoped tour misses the phone's top header", "if layout == .landscape || (topAnchor && fold == nil) {",
+     "if layout == .landscape {"),
     # When it shows by itself.
     ("the beat dropped", "if m.now < opens + beat { return .wait(until: opens + beat) }", "if false { return .wait(until: opens + beat) }"),
     ("activity since the picture ignored", "if let activity = m.lastActivityAt, activity >= opens { return .pass(.used) }", "if let activity = m.lastActivityAt, activity >= opens, false { return .pass(.used) }"),
@@ -22,7 +30,7 @@ MUTANTS = [
     ("offered ignored", "guard !m.offered else { return .pass(.nothingOwed) }", "guard !m.offered || true else { return .pass(.nothingOwed) }"),
     ("skipped ignored", "let basics = m.skipped ? [] :", "let basics = m.skipped && false ? [] :"),
     ("enabled inverted", "guard m.enabled else { return .pass(.nothingOwed) }", "guard !m.enabled else { return .pass(.nothingOwed) }"),
-    ("a turn offers every owed step", "let list = m.decided ? owedHere.filter { only(layout).contains($0) } : owedHere", "let list = owedHere"),
+    ("a turn offers every owed step", "let list = m.decided ? owedHere.filter { !scoped && only(layout).contains($0) } : owedHere", "let list = owedHere"),
     # Steps and memory.
     ("touch kept under VoiceOver", "return voiceOver ? all.filter { $0 != .touch } : all", "return all"),
     ("laptop owed in landscape", "let all: [TourTopic] = layout == .landscape ? [.touch, .bar, .settings] : [.touch, .bar, .settings, .laptop]",
@@ -44,8 +52,8 @@ MUTANTS = [
      "static let whatsNewRun = TourRun(steps: [.whatsNew], at: .whatsNew, replay: false)"),
     ("a turn drops What's New from a run", "let all = basics + (run.steps.contains(.whatsNew) ? [.whatsNew] : [])", "let all = basics"),
     ("a turn adds What's New to every run", "let all = basics + (run.steps.contains(.whatsNew) ? [.whatsNew] : [])", "let all = basics + [.whatsNew]"),
-    ("Settings' What's New gains the basics at a turn", "let basics = run.steps == [.whatsNew] ? [] : steps(layout, voiceOver: voiceOver)",
-     "let basics = steps(layout, voiceOver: voiceOver)"),
+    ("Settings' What's New gains the basics at a turn", "let basics = run.steps == [.whatsNew] ? [] : steps(layout, voiceOver: voiceOver, scoped: scoped)",
+     "let basics = steps(layout, voiceOver: voiceOver, scoped: scoped)"),
     # Migration and stable preferences.
     ("the version not raised", "static let version = 3", "static let version = 2"),
     ("this version's memory migrated", "if let savedVersion, savedVersion >= version { return (saved, false) }",
@@ -155,7 +163,8 @@ MUTANTS = [
     ("the Settings button's place on a phone as the bar's", 'let settingsHint = layout == .phone ? "The last button in the row under the picture." : "The last button in the bar."',
      'let settingsHint = "The last button in the bar."'),
     # What's New's words.
-    ("What's New without its AppShare title", 'return TourCopy(title: "What’s New in AppShare"', 'return TourCopy(title: "What’s New"'),
+    ("What's New without its AppShare title", 'return TourCopy(title: "What’s New in AppShare", subtitle: nil,\n                            rows: whatsNewRows',
+     'return TourCopy(title: "What’s New", subtitle: nil,\n                            rows: whatsNewRows'),
     ("What's New's hint not the Settings button's", "rows: whatsNewRows(voiceOver: voiceOver, features: features), hint: settingsHint)",
      'rows: whatsNewRows(voiceOver: voiceOver, features: features), hint: "In the bar.")'),
     ("What's New's Hold, Then Drag under VoiceOver", "        if !voiceOver {\n            rows.append(f.holdThenDrag", "        if true {\n            rows.append(f.holdThenDrag"),

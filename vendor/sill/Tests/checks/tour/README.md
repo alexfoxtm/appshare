@@ -2,9 +2,9 @@
 
 Run `Tests/checks/tour/run.sh` from the Apple vendor tree. Add `--mutants` to check that the assertions catch individual regressions.
 
-**Checks:** Tour steps and gestures, upgrade preferences, first-picture timing, reconnects, card placement, and copy for each supported layout and setting.
+**Checks:** Tour steps and gestures, upgrade preferences, first-picture timing, reconnects, card placement, and copy for each supported layout and setting. The scoped tests cover the admitted frame, share ownership, and the Settings route from the shipping viewer.
 
-**Compiles:** `TourPolicy.swift`, `PhonePortraitLayout.swift`, `DuoPosture.swift`, `TouchHold.swift`, `PhoneKeyRow.swift`, `PhoneKeyboardLift.swift`, and `FullScreenPolicy.swift`.
+**Compiles:** `TourPolicy.swift`, `PhonePortraitLayout.swift`, `DuoPosture.swift`, `TouchHold.swift`, `PhoneKeyRow.swift`, `PhoneKeyboardLift.swift`, `FullScreenPolicy.swift`, and the shared menu catalog `AppShareSurfaces.swift`.
 
 ## Coverage
 

@@ -38,7 +38,8 @@ check([L, P, F].allSatisfy { TourPolicy.targets(.bar, $0) == [.strip, .menus, .d
 check([L, P, F].allSatisfy { TourPolicy.targets(.settings, $0) == [.settings] && TourPolicy.targets(.whatsNew, $0) == [.settings] },
       "Settings and What's New light the Settings button")
 check([L, P, F].allSatisfy { TourPolicy.targets(.laptop, $0) == [.keys, .trackpad] }, "laptop: the keys, then the trackpad")
-check(TourTarget.allCases == [.stream, .apps, .strip, .menus, .desktop, .settings, .keys, .trackpad], "eight targets: Desktop in, Aa and Keyboard out")
+check(TourTarget.allCases == [.stream, .apps, .strip, .menus, .desktop, .settings, .keys, .trackpad, .sessionControls],
+      "the whole-Mac targets and the scoped header's Session controls anchor")
 check(TourPolicy.steps(F, voiceOver: false) == all && TourPolicy.steps(F, voiceOver: true) == [.bar, .settings, .laptop],
       "a phone upright: four cards, three under VoiceOver")
 check(F.upright && P.upright && !L.upright, "upright")
@@ -1401,6 +1402,81 @@ check(TourPolicy.openSettingsTitle == "Open Settings" && TourPolicy.openSettings
 check(TourPolicy.takeTourTitle == "Take the Tour" && TourPolicy.whatsNewTitle == "What’s New", "the Settings rows")
 check(TourPolicy.takeTourFootnote(device: "iPad") == "Review the controls on this iPad or see what’s new in AppShare.", "their footnote")
 check(TourPolicy.takeTourHint(device: "iPhone") == "Walks through the Mac controls on this iPhone." && TourPolicy.whatsNewHint == "Shows recent AppShare controls and settings.", "their hints")
+
+// The scoped viewer has its own copy and anchors, with the v3 steps, memory and actions.
+do {
+    let connection = NSObject()
+    let otherConnection = NSObject()
+    let owner = ObjectIdentifier(connection)
+    let picture = ScopedTourPicture(owner: owner, window: 17, grantedScope: "share-a", pictureScope: "share-a")!
+    let start = TourPictureStart(time: 10, owner: picture)
+    let at = start.availableAt(scoped: true, current: picture)
+    let ready = moment(now: 11, picture: at, voiceOver: true)
+    let run = TourPolicy.replay(F, voiceOver: true, scoped: true)!
+    check(TourPolicy.automatic(ready, F, fresh, scoped: true) == .show(sidewaysSteps)
+          && TourPolicy.automatic(moment(now: 10.5, picture: at), F, fresh, scoped: true) == .wait(until: 11)
+          && TourPolicy.automatic(moment(now: 11, picture: at, busy: true), F, fresh, scoped: true) == .pass(.busy),
+          "the scoped prompt uses the admitted picture and the idle beat, after onboarding and other controls")
+    check(run.steps == sidewaysSteps && TourPolicy.carry(run, to: P, voiceOver: false, memory: fresh, scoped: true) == run
+          && TourPolicy.replay(F, voiceOver: true, from: .whatsNew, scoped: true) == TourPolicy.whatsNewRun
+          && TourPolicy.automatic(ready, F, v2Skipped, scoped: true) == .show([.whatsNew]),
+          "scoped replay, fold changes and skipped basics use the same v3 topic and memory semantics")
+    let changed = [
+        nil,
+        ScopedTourPicture(owner: owner, window: 17, grantedScope: "share-b", pictureScope: "share-a"),
+        ScopedTourPicture(owner: owner, window: 18, grantedScope: "share-a", pictureScope: "share-a"),
+        ScopedTourPicture(owner: ObjectIdentifier(otherConnection), window: 17, grantedScope: "share-a", pictureScope: "share-a")
+    ]
+    check(changed.allSatisfy {
+        let staleTime = start.availableAt(scoped: true, current: $0)
+        return TourPolicy.automatic(moment(now: 20, picture: staleTime), F, fresh, scoped: true) == .wait(until: nil)
+    } && changed[1] == nil && ScopedTourPicture(owner: owner, window: 17, grantedScope: nil, pictureScope: nil) == nil,
+          "no prompt before a granted frame or after revocation, window replacement or reconnect using an old timestamp")
+
+    let sessionMenu = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: ["window", "windowPicker"])
+    let labels = Set(sessionMenu.map(\.label))
+    let controls = TourPolicy.scopedCopy(.bar, chooseApp: true, trackpadShown: false).rows.flatMap(\.spans).filter(\.strong).map(\.text)
+    check(Set(controls).isSubset(of: labels) && controls.contains("Choose App")
+          && !TourPolicy.scopedCopy(.bar, chooseApp: false, trackpadShown: false).rows.contains { $0.text.contains("Choose App") }
+          && TourPolicy.scopedCopy(.whatsNew, chooseApp: true, trackpadShown: false).rows.first?.spans.first?.text == "Show Trackpad"
+          && TourPolicy.scopedCopy(.whatsNew, chooseApp: true, trackpadShown: true).rows.first?.spans.first?.text == "Hide Trackpad",
+          "scoped copy uses actual menu labels and names the chooser only while offered")
+    check(TourPolicy.targets(.touch, F, scoped: true) == [.stream]
+          && [.bar, .settings, .whatsNew].allSatisfy { TourPolicy.targets($0, F, scoped: true) == [.sessionControls] }
+          && run.steps.allSatisfy { !TourPolicy.scopedCopy($0, chooseApp: true, trackpadShown: false).rows.contains { $0.text.contains("Desktop") } },
+          "scoped cards coach the real window and menu, without whole-desktop actions")
+    let header = CGRect(x: 330, y: 5, width: 44, height: 44)
+    let top = TourPolicy.place(card: CGSize(width: 360, height: 160), targets: header, isStream: false,
+                               screen: CGSize(width: 393, height: 793), layout: F,
+                               stream: CGRect(x: 0, y: 56, width: 393, height: 700), bottomInset: 0, topAnchor: true)
+    check(top.tail?.edge == .up && top.card.minY == header.maxY + TourPolicy.gap,
+          "scoped phone header cards point up to the actual menu from below")
+
+    let stream = try String(contentsOfFile: "iOSClient/StreamScreen.swift", encoding: .utf8)
+    let client = try String(contentsOfFile: "iOSClient/StreamClient.swift", encoding: .utf8)
+    let settings = try String(contentsOfFile: "iOSClient/HostSettingsPanel.swift", encoding: .utf8)
+    let host = try String(contentsOfFile: "Sources/SillMenuBar/AppModel.swift", encoding: .utf8)
+    let menu = stream.components(separatedBy: "private func sessionControls(label:").last!
+        .components(separatedBy: "private var identity:").first!
+    let about = settings.components(separatedBy: "private var devicePart:").last!
+        .components(separatedBy: "private func settingsHeading").first!
+    let pictureGate = client.components(separatedBy: "var scopedTourPicture:").last!
+        .components(separatedBy: "@Published private(set) var scopedFrameRate:").first!
+    check(host.contains("usesScopedWindows = !CommandLine.arguments.contains(\"--synthetic\")")
+          && host.contains("scopedWindowMode: Self.usesScopedWindows")
+          && labels.contains("Settings") && menu.contains(".tourTarget(.sessionControls)")
+          && menu.contains("action: settings") && stream.contains("settings: { setSettings(true) }")
+          && stream.contains("takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable")
+          && about.contains("settingsHeading(\"About\")\n        tour\n            .disabled(!tourAvailable)")
+          && settings.contains("action: takeTour") && settings.contains("action: whatsNew"),
+          "shipping Session controls opens Settings with both active tour rows under About")
+    check(pictureGate.contains("pairedMacIsCurrent") && pictureGate.contains("connection.state == .ready")
+          && pictureGate.contains("grantedScope: scopedWindowSwitch") && pictureGate.contains("pictureScope: scopedPictureScope")
+          && stream.contains("guard client.connection === connection, scopedTourPicture == owner")
+          && stream.contains("fileReceiver.state != .idle || client.scopedSecureFocused")
+          && stream.contains("tourKeyboardAfter = !usesScopedViewer && keyboard"),
+          "the live tour is tied to the paired frame and Settings replay cannot cross into a different share")
+}
 
 print("\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

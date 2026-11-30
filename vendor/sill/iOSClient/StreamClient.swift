@@ -1021,6 +1021,15 @@ final class StreamClient: ObservableObject {
         didSet { if scopedWindowSwitch != oldValue { invalidateQuitSharedApp() } }
     }
     @Published private(set) var scopedPictureScope: String?
+    var scopedTourPicture: ScopedTourPicture? {
+        guard hostScopedWindow, connected, sceneInFront, !appInBackground, pairedMacIsCurrent,
+              goodbye == nil, lockWhy == nil, lockShade == nil, !lockView, macSignIn == nil,
+              !switchingWindow, pendingScopedSwitch == nil, let connection, connection.state == .ready,
+              case .window(let id) = active, windows.contains(where: { $0.id == id }) else { return nil }
+        return ScopedTourPicture(owner: ObjectIdentifier(connection), window: id, grantedScope: scopedWindowSwitch,
+                                 pictureScope: scopedPictureScope)
+    }
+
     @Published private(set) var scopedFrameRate: ScopedFrameRate?
     private weak var scopedFrameRateConnection: NWConnection?
 

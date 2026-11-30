@@ -8,7 +8,7 @@ import CoreGraphics
 // titles: TouchHold, PhoneKeyRow, PhoneKeyboardLift, FullScreenPolicy; Tests/checks/tour). TourOverlay.swift
 // draws it, StreamScreen feeds it.
 //
-// Version 3 has two parts: the basics of the whole-Mac viewer and one What's New card for updates.
+// Version 3 has two parts: the basics for the viewer in use and one What's New card for updates.
 // Replace the What's New rows and raise the tour version together when updating that card.
 
 // MARK: - Steps, layouts and targets
@@ -50,7 +50,31 @@ enum TourLayout: String, Hashable {
 /// version 3, which names Aa and the Keyboard button no more: they sit inside the bar card's one lit
 /// span, between the windows and Desktop, with no target of their own).
 enum TourTarget: String, CaseIterable, Hashable {
-    case stream, apps, strip, menus, desktop, settings, keys, trackpad
+    case stream, apps, strip, menus, desktop, settings, keys, trackpad, sessionControls
+}
+
+/// A scoped tour belongs to the connection that delivered a picture for the active share.
+struct ScopedTourPicture: Equatable {
+    let owner: ObjectIdentifier
+    let window: UInt32
+    let scope: String
+
+    init?(owner: ObjectIdentifier, window: UInt32, grantedScope: String?, pictureScope: String?) {
+        guard let grantedScope, grantedScope == pictureScope else { return nil }
+        self.owner = owner
+        self.window = window
+        scope = grantedScope
+    }
+}
+
+struct TourPictureStart {
+    let time: Double
+    let owner: ScopedTourPicture?
+
+    func availableAt(scoped: Bool, current: ScopedTourPicture?) -> Double? {
+        guard !scoped || current != nil, owner == current else { return nil }
+        return time
+    }
 }
 
 /// What this device remembers (UserDefaults `Sill.tourSeen`, `Sill.tourSkipped`): the steps passed
@@ -309,7 +333,8 @@ enum TourPolicy {
     /// The basics of a layout, in order: three sideways (the picture, the bar, Settings), four upright
     /// (and the keys with the trackpad). Under VoiceOver the picture's step goes: VoiceOver takes its
     /// gestures for itself, and the picture is no accessibility element. What's New is no basic.
-    static func steps(_ layout: TourLayout, voiceOver: Bool) -> [TourTopic] {
+    static func steps(_ layout: TourLayout, voiceOver: Bool, scoped: Bool = false) -> [TourTopic] {
+        if scoped { return [.touch, .bar, .settings] }
         let all: [TourTopic] = layout == .landscape ? [.touch, .bar, .settings] : [.touch, .bar, .settings, .laptop]
         return voiceOver ? all.filter { $0 != .touch } : all
     }
@@ -328,7 +353,8 @@ enum TourPolicy {
     /// PhonePortraitLayout.largerPicture(switchOn:streaming:)); with the Desktop streaming the switch changes
     /// nothing, and the thumbnails show. Settings and What's New light the Settings button: What's New is
     /// mostly its switches.
-    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true) -> [TourTarget] {
+    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true, scoped: Bool = false) -> [TourTarget] {
+        if scoped { return topic == .touch ? [.stream] : [.sessionControls] }
         switch topic {
         case .touch: return [.stream]
         case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .desktop]
@@ -339,14 +365,14 @@ enum TourPolicy {
     }
 
     /// What's New is offered once per tour version, separately from any remaining basic steps.
-    static func owed(_ layout: TourLayout, voiceOver: Bool, _ m: TourMemory) -> [TourTopic] {
-        let basics = m.skipped ? [] : steps(layout, voiceOver: voiceOver).filter { !m.seen.contains($0) }
+    static func owed(_ layout: TourLayout, voiceOver: Bool, _ m: TourMemory, scoped: Bool = false) -> [TourTopic] {
+        let basics = m.skipped ? [] : steps(layout, voiceOver: voiceOver, scoped: scoped).filter { !m.seen.contains($0) }
         return basics + (m.seen.contains(.whatsNew) ? [] : [.whatsNew])
     }
 
     /// The automatic tour's one decision per session and layout (§4): at the picture, or at the
     /// first turn after it, a beat later and only if nothing has happened since.
-    static func automatic(_ m: TourMoment, _ layout: TourLayout, _ memory: TourMemory) -> TourDecision {
+    static func automatic(_ m: TourMoment, _ layout: TourLayout, _ memory: TourMemory, scoped: Bool = false) -> TourDecision {
         guard m.enabled else { return .pass(.nothingOwed) }
         guard !m.offered else { return .pass(.nothingOwed) }
         guard let picture = m.pictureAt else { return .wait(until: nil) }
@@ -355,8 +381,8 @@ enum TourPolicy {
         // layout has alone, from the turn, or from the picture of a session that went on with an
         // earlier one's decision (the automatic reconnect's: `nextSession`) in a layout that one
         // never decided in.
-        let owedHere = owed(layout, voiceOver: m.voiceOver, memory)
-        let list = m.decided ? owedHere.filter { only(layout).contains($0) } : owedHere
+        let owedHere = owed(layout, voiceOver: m.voiceOver, memory, scoped: scoped)
+        let list = m.decided ? owedHere.filter { !scoped && only(layout).contains($0) } : owedHere
         let opens = max(picture, m.layoutAt)
         if list.isEmpty { return .pass(.nothingOwed) }
         if let activity = m.lastActivityAt, activity >= opens { return .pass(.used) }
@@ -432,9 +458,9 @@ enum TourPolicy {
 
     /// Take the Tour: the basics of the layout on screen (under VoiceOver, less what it leaves out),
     /// from `start` when the layout has it, else from the first. `start` What's New: its own run.
-    static func replay(_ layout: TourLayout, voiceOver: Bool, from start: TourTopic? = nil) -> TourRun? {
+    static func replay(_ layout: TourLayout, voiceOver: Bool, from start: TourTopic? = nil, scoped: Bool = false) -> TourRun? {
         if start == .whatsNew { return whatsNewRun }
-        let list = steps(layout, voiceOver: voiceOver)
+        let list = steps(layout, voiceOver: voiceOver, scoped: scoped)
         guard let first = list.first else { return nil }
         let at = start.flatMap { list.contains($0) ? $0 : nil } ?? first
         return TourRun(steps: list, at: at, replay: true)
@@ -458,8 +484,8 @@ enum TourPolicy {
     /// owed, and those this run passed, so the count goes on where it was), then What's New when the
     /// run holds it; Settings › What's New stays that card alone. The step on screen stays when the new
     /// layout has it; otherwise the next step after it that this run has not passed.
-    static func carry(_ run: TourRun, to layout: TourLayout, voiceOver: Bool, memory: TourMemory) -> TourRun? {
-        let basics = run.steps == [.whatsNew] ? [] : steps(layout, voiceOver: voiceOver)
+    static func carry(_ run: TourRun, to layout: TourLayout, voiceOver: Bool, memory: TourMemory, scoped: Bool = false) -> TourRun? {
+        let basics = run.steps == [.whatsNew] ? [] : steps(layout, voiceOver: voiceOver, scoped: scoped)
         let all = basics + (run.steps.contains(.whatsNew) ? [.whatsNew] : [])
         let list = run.replay ? all : all.filter { !memory.seen.contains($0) || run.passed.contains($0) }
         var carried = run
@@ -554,7 +580,8 @@ enum TourPolicy {
     /// - The book pose (the Duo half-folded sideways, `info` its fold): a card that would cross the
     ///   fold goes onto the page its middle is on, or the other when only that one holds it.
     static func place(card: CGSize, targets: CGRect?, isStream: Bool, screen: CGSize, layout: TourLayout,
-                      stream: CGRect, room: CGRect? = nil, bottomInset: CGFloat, fold info: FoldInfo = .inferred) -> TourPlacement {
+                      stream: CGRect, room: CGRect? = nil, bottomInset: CGFloat, fold info: FoldInfo = .inferred,
+                      topAnchor: Bool = false) -> TourPlacement {
         let w = card.width
         let h = max(0, card.height)
         let top = margin
@@ -591,8 +618,8 @@ enum TourPolicy {
 
         let cardX = x(centredOn: t.midX)
         let lit = t.insetBy(dx: -cutoutOutset, dy: -cutoutOutset)
-        if layout == .landscape {
-            // Below the bar's targets, as tall as its words or as the room down to the bottom
+        if layout == .landscape || (topAnchor && fold == nil) {
+            // Below a top header, as tall as its words or as the room down to the bottom
             // margin; only a room too small for a card makes it grow toward the top, over them.
             let below = t.maxY + gap
             let room = bottom - below
@@ -659,6 +686,37 @@ enum TourPolicy {
     /// The title as VoiceOver reads it: its place in the run, when the run has more than one card.
     static func spokenTitle(_ copy: TourCopy, index: Int, count: Int) -> String {
         count > 1 ? "\(copy.title), step \(index + 1) of \(count)" : copy.title
+    }
+
+    static func scopedCopy(_ topic: TourTopic, chooseApp: Bool, trackpadShown: Bool) -> TourCopy {
+        let menuHint = "Session controls is in the shared app’s header."
+        switch topic {
+        case .touch:
+            return TourCopy(title: "Shared Window", subtitle: nil, rows: [
+                row("macwindow", [strong("Shared window"), plain(" shows the Mac window approved for this session.")]),
+                row("hand.point.up.left", [strong("Input"), plain(" uses the permissions set for this share.")])
+            ], hint: "The large picture shows the shared window.")
+        case .bar, .laptop:
+            var rows: [TourRow] = []
+            if chooseApp {
+                rows.append(row("macwindow.on.rectangle", [strong("Choose App"), plain(" opens the Mac’s app list. The Mac checks what can be shared.")]))
+            }
+            rows.append(row("arrow.up.left.and.arrow.down.right", [strong("Fit Window"), plain(" fits the shared window in the viewer.")]))
+            rows.append(row("plus.magnifyingglass", [strong("Zoom In"), plain(" and "), strong("Zoom Out"), plain(" adjust your view.")]))
+            return TourCopy(title: "Session Controls", subtitle: nil, rows: rows, hint: menuHint)
+        case .settings:
+            return TourCopy(title: "Session Settings", subtitle: nil, rows: [
+                row("gearshape", [strong("Settings"), plain(" is in Session controls.")]),
+                row("questionmark.circle", [strong(takeTourTitle), plain(" and "), strong(whatsNewTitle), plain(" are under About.")]),
+                row("xmark.circle", [strong("Disconnect"), plain(" ends this connection after you confirm.")])
+            ], hint: menuHint)
+        case .whatsNew:
+            let trackpad = trackpadShown ? "Hide Trackpad" : "Show Trackpad"
+            return TourCopy(title: "What’s New in AppShare", subtitle: nil, rows: [
+                row("rectangle.dashed", [strong(trackpad), plain(" is in Session controls. The trackpad follows the share’s input permissions.")]),
+                row("keyboard", [strong("Soft Line Breaks"), plain(" is under Input in Settings. It applies to supported text fields.")])
+            ], hint: menuHint)
+        }
     }
 
     /// A step's card. ‹Mac› is the Mac's name ("your Mac" when there is none yet); ‹device› is
