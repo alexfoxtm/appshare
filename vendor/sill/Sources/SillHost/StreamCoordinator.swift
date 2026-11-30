@@ -5891,6 +5891,7 @@ extension StreamCoordinator {
     private func restoreSuspendedStageInPlace(_ share: ScopedWindowShare, cause: HeadlessWindowPolicy.Cause,
                                               claimed: HeadlessWithdrawalClaim?) async {
         let generation = share.publication.generation
+        let fingerprint = routes[share.publication.recipient]?.fingerprint
         func consent() -> Bool {
             lockReading == .unlocked && !shuttingDown && !switching
                 && !share.backgroundPaused && share.connection.state == .ready
@@ -5956,10 +5957,16 @@ extension StreamCoordinator {
                 if self.scopedStarting == generation { self.scopedStartingEpoch = $0 }
             })
             share.refitting = false
+            let boundsMatch = share.liveBounds() == share.frame
+            let recipientCurrent = fingerprint.map {
+                scopedRecipientIsCurrent(.init(connection: share.connection, fingerprint: $0,
+                                               label: deviceName(share.connection)))
+            } ?? false
             if let installed,
                HeadlessWindowPolicy.mayActivateInstalled(
                 restarted: restarted, epochMatches: share.captureEpoch == installed,
-                consent: consent(), frameReady: restarted && capture.hasCompleteFrame),
+                consent: held() && consent() && !Task.isCancelled && recipientCurrent && captureAllowed(),
+                frameReady: capture.hasCompleteFrame, boundsMatch: boundsMatch),
                publication.activateCapture(installed, generation: generation) {
                 headlessResumeSettled(share)
                 retireReservation()

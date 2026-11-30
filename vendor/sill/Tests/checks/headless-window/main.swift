@@ -1620,6 +1620,17 @@ check(!HeadlessWindowPolicy.mayActivateInstalled(
                               "frameReady: self.capture.hasCompleteFrame, boundsMatch: boundsMatch",
                               "self.publication.activateCapture(installed"]),
       "a restored window moved before its first recovery frame leaves delivery suspended")
+check(!HeadlessWindowPolicy.mayActivateInstalled(
+    restarted: true, epochMatches: true, consent: true, frameReady: true,
+    boundsMatch: frameBeforeRecoveryActivation == restoredFrame)
+        && HeadlessWindowPolicy.restoreTurn(hold: .none, held: true, consent: true,
+                                            installedIsCurrent: true, resumeOwed: true) == .stop
+        && ordered(driver, ["await restartScopedCapture(", "let boundsMatch = share.liveBounds() == share.frame",
+                            "let recipientCurrent = fingerprint.map", "!Task.isCancelled && recipientCurrent && captureAllowed()",
+                            "boundsMatch: boundsMatch", "publication.activateCapture(installed",
+                            "let turn = HeadlessWindowPolicy.restoreTurn(", "case .stop:", "stopScopedShare(",
+                            "retireReservation()"]),
+      "nested withdrawal rejects a moved or unavailable window before activation and retires its capture")
 check(ordered(restart, ["guard current(), !share.backgroundPaused else { return false }", "let epoch = UUID()",
                         "await capture.stop()", "let attemptCurrent = { current() && share.captureEpoch == epoch && !share.backgroundPaused }",
                         "awaitHeadlessWithdrawal(generation: share.publication.generation, current: attemptCurrent)",
