@@ -7358,7 +7358,9 @@ extension StreamCoordinator {
                 case "disconnect":
                     explicitDisconnects.insert(id)
                     fileTransfer.peerDisconnected(id)
-                    cancelBackgroundHold(restore: true)
+                    if let key = routes[id]?.fingerprint, backgroundHold?.fingerprint == key {
+                        cancelBackgroundHold(restore: true)
+                    }
                     if scopedShare?.publication.recipient == id {
                         stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
                     }
