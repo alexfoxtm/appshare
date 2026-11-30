@@ -41,11 +41,15 @@ package final class SessionLock: @unchecked Sendable {
 
     /// The reading the server, the doors and the coordinator go by: off console until the first look.
     let gate = LockGate(.offConsole, established: false)
-    /// The coordinator's: the gate changed. Called on whatever thread changed it, holding no lock. Set
-    /// before `start`.
-    var onChange: (@Sendable (LockPolicy.Change?) -> Void)?
+    /// The coordinator's callback, which may be replaced while the lock observer is running.
+    /// Copy the handler under the lock and invoke it on the publishing thread without the lock.
+    var onChange: (@Sendable (LockPolicy.Change?) -> Void)? {
+        get { state.withLockUnchecked { $0.onChange } }
+        set { state.withLockUnchecked { $0.onChange = newValue } }
+    }
 
     private struct Inner {
+        var onChange: (@Sendable (LockPolicy.Change?) -> Void)?
         var reader = LockPolicy.Reader()
         /// When the session read in flight started, nil for none: one at a time.
         var sessionReadStarted: Double?
