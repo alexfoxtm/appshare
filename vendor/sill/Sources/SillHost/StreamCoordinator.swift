@@ -936,7 +936,9 @@ package final class StreamCoordinator {
                 self.scopedFieldTapHellos[id] = nil
                 self.scopedFieldContinuationHellos[id] = nil
                 self.screenSignInGone(id)
-                let manualDisconnect = self.explicitDisconnects.remove(id) != nil || self.server.takeExplicitDisconnect(id)
+                let coordinatorDisconnect = self.explicitDisconnects.remove(id) != nil
+                let transportDisconnect = self.server.takeExplicitDisconnect(id)
+                let manualDisconnect = coordinatorDisconnect || transportDisconnect
                 let savedViewport = self.scopedViewports[id]?.viewport
                 if let share = self.scopedShare, share.publication.recipient == id {
                     let route = self.routes[id]
