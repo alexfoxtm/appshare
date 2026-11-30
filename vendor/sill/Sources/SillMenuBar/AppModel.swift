@@ -233,7 +233,6 @@ final class AppModel {
             settings.onAdaptiveAppFramesChange = { [settings, weak c] in
                 c?.adaptiveAppFrames = settings.adaptiveAppFrames
             }
-            c.allowsMacTerminal = settings.allowMacTerminal
             settings.onMacTerminalChange = { [settings, weak c] in c?.allowsMacTerminal = settings.allowMacTerminal }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             settings.onPickerPolicyChange = { [settings, weak c] in
@@ -247,6 +246,7 @@ final class AppModel {
         }
         remote.setAddressName(settings.remoteAddressName)
         settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
+        await c.prepareMacTerminals(enabled: settings.allowMacTerminal)
         await c.start(preselect: nil, promptForPermissions: false)
         return c
     }

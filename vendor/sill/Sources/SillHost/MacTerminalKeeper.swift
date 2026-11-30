@@ -1,0 +1,392 @@
+import Darwin
+import Foundation
+import MacTerminalBridge
+import Security
+import StreamProtocol
+
+/// Local IPC only. The peer's kernel audit token binds the code check to the connected process.
+enum MacTerminalKeeperIPC {
+    struct Shell: Codable, Hashable, Sendable {
+        let host: Data
+        let peer: Data
+        let pairedAt: Double
+        let session: UUID
+        var valid: Bool { host.count == 32 && peer.count == 32 && pairedAt.isFinite && pairedAt > 0 }
+    }
+
+    enum Operation: String, Codable, Sendable {
+        case start, reattach, pull, input, resize, detach, end, revoke, reconcile, clear, status
+    }
+
+    struct Request: Codable, Sendable {
+        let operation: Operation
+        var shell: Shell? = nil
+        var lease: UUID? = nil
+        var grid: [Int]? = nil
+        var bytes: Data? = nil
+        var host: Data? = nil
+        var peer: Data? = nil
+        var pairings: [String: Double]? = nil
+    }
+
+    enum Result: String, Codable, Sendable { case ok, missing, busy, failed, exited }
+
+    struct Reply: Codable, Sendable {
+        var result: Result = .ok
+        var lease: UUID? = nil
+        var output: [Data] = []
+        var count = 0
+    }
+
+    // Same signed executable in both roles. Match the product signing policy without relying
+    // on a process path, attacker-controlled Info.plist, or a peer PID that can be recycled.
+    static let requirement: SecRequirement? = {
+        let text = #"identifier "dev.appshare.mac" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[subject.OU] = "5H4D7574Z4""#
+        var requirement: SecRequirement?
+        return SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess ? requirement : nil
+    }()
+
+    private static let ownRequirement: SecRequirement? = {
+        var code: SecCode?
+        var diskCode: SecStaticCode?
+        var designated: SecRequirement?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code, valid(code),
+              SecCodeCopyStaticCode(code, [], &diskCode) == errSecSuccess, let diskCode,
+              SecCodeCopyDesignatedRequirement(diskCode, [], &designated) == errSecSuccess else { return nil }
+        return designated
+    }()
+
+    static var signedApp: Bool { ownRequirement != nil }
+
+    static func trusted(_ fd: Int32) -> Bool {
+        var token = audit_token_t()
+        let length = UInt32(MemoryLayout.size(ofValue: token))
+        guard appshare_terminal_peer(fd, &token, length) != 0 else { return false }
+        let data = withUnsafeBytes(of: &token) { Data($0) }
+        var code: SecCode?
+        let attributes = [kSecGuestAttributeAudit as String: data] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+              let code, valid(code), let ownRequirement else { return false }
+        return SecCodeCheckValidity(code, [], ownRequirement) == errSecSuccess
+    }
+
+    private static func valid(_ code: SecCode?) -> Bool {
+        var diskCode: SecStaticCode?
+        var info: CFDictionary?
+        guard geteuid() != 0, getuid() == geteuid(), let code, let requirement,
+              SecCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == errSecSuccess,
+              SecCodeCopyStaticCode(code, [], &diskCode) == errSecSuccess, let diskCode,
+              SecCodeCopySigningInformation(diskCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let flags = (info as? [String: Any])?[kSecCodeInfoFlags as String] as? NSNumber else { return false }
+        // Security/CSCommon.h's kSecCodeSignatureRuntime is not imported into Swift.
+        let hardenedRuntime: UInt32 = 0x10000
+        return flags.uint32Value & hardenedRuntime != 0
+    }
+
+    static let directory: String = {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 else { return "" }
+        return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+            .appendingPathComponent("appshare-pty-v1").path
+    }()
+    static let path = directory + "/pty"
+    private static let maxMessage = 384 * 1024 // 256 KiB replay plus base64 and JSON framing
+
+    static func send<T: Encodable>(_ value: T, to fd: Int32) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let body = try? encoder.encode(value), body.count <= maxMessage else { return false }
+        var length = UInt32(body.count).bigEndian
+        var wire = withUnsafeBytes(of: &length) { Data($0) }
+        wire.append(body)
+        return transfer(&wire, fd, writing: true)
+    }
+
+    static func receive<T: Decodable>(_ type: T.Type, from fd: Int32) -> T? {
+        var header = Data(count: 4)
+        guard transfer(&header, fd, writing: false) else { return nil }
+        let count = header.reduce(0) { ($0 << 8) | Int($1) }
+        guard (1...maxMessage).contains(count) else { return nil }
+        var body = Data(count: count)
+        guard transfer(&body, fd, writing: false) else { return nil }
+        return try? JSONDecoder().decode(type, from: body)
+    }
+
+    private static func transfer(_ data: inout Data, _ fd: Int32, writing: Bool) -> Bool {
+        let count = UInt32(data.count)
+        return data.withUnsafeMutableBytes {
+            appshare_terminal_transfer(fd, $0.baseAddress, count, writing ? 1 : 0, 600) != 0
+        }
+    }
+}
+
+/// Owns persistent PTYs and bounded filtered history in the detached AppShare process.
+@MainActor
+package final class MacTerminalKeeper {
+    typealias IPC = MacTerminalKeeperIPC
+
+    private final class Session {
+        let process: MacTerminalProcess
+        var filter = MacTerminal.OutputFilter()
+        var history: [Data] = []
+        var pending = 0
+        var lease: UUID?
+        var detachedUntil: ContinuousClock.Instant?
+        var leaseUntil: ContinuousClock.Instant?
+
+        init(_ process: MacTerminalProcess) { self.process = process }
+    }
+
+    private var sessions: [IPC.Shell: Session] = [:]
+    private let now: () -> ContinuousClock.Instant
+    private let makeProcess: @MainActor (Int, Int) -> MacTerminalProcess?
+
+    init(now: @escaping () -> ContinuousClock.Instant = { .now },
+         makeProcess: (@MainActor (Int, Int) -> MacTerminalProcess?)? = nil) {
+        self.now = now
+        self.makeProcess = makeProcess ?? { MacTerminalProcess(columns: $0, rows: $1) }
+    }
+
+    package static func run() -> Int32 {
+        guard !IPC.directory.isEmpty, IPC.signedApp else { return EXIT_FAILURE }
+        let keeper = MacTerminalKeeper()
+        var gate: Int32 = -1
+        let listener = appshare_terminal_listen(IPC.directory, IPC.path, &gate)
+        guard listener >= 0 else { return EXIT_FAILURE }
+        defer {
+            unlink(IPC.path)
+            close(listener)
+            close(gate)
+        }
+        return keeper.serve(listener: listener, trust: IPC.trusted)
+    }
+
+    /// One authenticated host channel at a time. EOF retires its leases even on host SIGKILL.
+    func serve(listener: Int32, trust: (Int32) -> Bool) -> Int32 {
+        var peer: Int32 = -1
+        var emptyUntil = now() + .seconds(5)
+        defer {
+            if peer >= 0 { close(peer) }
+            for key in Array(sessions.keys) { end(key) }
+        }
+        while true {
+            if !sessions.isEmpty { emptyUntil = now() + .seconds(5) }
+            else if now() >= emptyUntil { return EXIT_SUCCESS }
+            let waiting = appshare_terminal_readable(peer >= 0 ? peer : listener, sessions.isEmpty ? 100 : 20)
+            guard waiting >= 0 || errno == EINTR else { return EXIT_FAILURE }
+            // Process an already readable detach, revoke or EOF before draining PTY input.
+            guard waiting > 0 else { tick(); continue }
+            if peer < 0 {
+                let candidate = appshare_terminal_accept(listener)
+                if candidate >= 0 {
+                    if trust(candidate) { peer = candidate }
+                    else { close(candidate) }
+                }
+            } else if let request = IPC.receive(IPC.Request.self, from: peer),
+                      IPC.send(handle(request), to: peer) {
+                continue
+            } else {
+                peerEnded()
+                close(peer)
+                peer = -1
+            }
+        }
+    }
+
+    func peerEnded() {
+        for session in sessions.values where session.lease != nil { detach(session) }
+    }
+
+    private func tick() {
+        let instant = now()
+        for (key, session) in sessions {
+            if let deadline = session.leaseUntil, instant >= deadline { detach(session) }
+            if let deadline = session.detachedUntil, instant >= deadline {
+                end(key)
+                continue
+            }
+            if !collect(session, limit: 16) { end(key) }
+        }
+    }
+
+    private func collect(_ session: Session, limit: Int) -> Bool {
+        for _ in 0..<limit {
+            guard session.pending < 64 else { break }
+            switch session.process.readOutput() {
+            case .idle: return true
+            case .ended: return false
+            case .bytes(let data):
+                let filtered = Data(session.filter.filter(data))
+                guard !filtered.isEmpty else { continue }
+                session.history.append(filtered)
+                if session.history.count > 64 { session.history.removeFirst() }
+                if session.lease != nil { session.pending += 1 }
+            }
+        }
+        return true
+    }
+
+    func handle(_ request: IPC.Request) -> IPC.Reply {
+        tick()
+        let response = perform(request)
+        var counted = response
+        counted.count = sessions.count
+        return counted
+    }
+
+    private func perform(_ request: IPC.Request) -> IPC.Reply {
+        switch request.operation {
+        case .status: return .init()
+        case .clear:
+            for key in Array(sessions.keys) { end(key) }
+            return .init()
+        case .revoke:
+            for key in Array(sessions.keys) where key.host == request.host && key.peer == request.peer { end(key) }
+            return .init()
+        case .reconcile:
+            guard let host = request.host, host.count == 32, let pairings = request.pairings else { return .init(result: .failed) }
+            for key in Array(sessions.keys) where key.host != host || pairings[Base64URL.encode(key.peer)] != key.pairedAt {
+                end(key)
+            }
+            return .init()
+        default: break
+        }
+
+        guard let key = request.shell, key.valid else { return .init(result: .failed) }
+        let grid = request.grid.flatMap { $0.count == 2 && (2...360).contains($0[0]) && (2...120).contains($0[1]) ? $0 : nil }
+        if request.operation == .start || request.operation == .reattach {
+            guard let grid else { return .init(result: .failed) }
+            let session: Session
+            if request.operation == .start {
+                guard sessions[key] == nil, sessions.count < 4 else { return .init(result: .busy) }
+                guard let process = makeProcess(grid[0], grid[1]) else { return .init(result: .failed) }
+                session = Session(process)
+                sessions[key] = session
+            } else {
+                guard let existing = sessions[key] else { return .init(result: .missing) }
+                detach(existing)
+                // Include a bounded final PTY drain in the replay cutoff, even when replacing
+                // a lease whose unread window prevented the normal collector from draining.
+                guard collect(existing, limit: 64), existing.process.resize(columns: grid[0], rows: grid[1]) else {
+                    end(key)
+                    return .init(result: .failed)
+                }
+                session = existing
+            }
+            let lease = UUID()
+            session.lease = lease
+            session.leaseUntil = now() + .seconds(30)
+            session.detachedUntil = nil
+            return .init(lease: lease, output: session.history)
+        }
+
+        guard let session = sessions[key] else { return .init(result: .exited) }
+        guard let lease = request.lease, session.lease == lease else { return .init(result: .failed) }
+        session.leaseUntil = now() + .seconds(30)
+        switch request.operation {
+        case .pull:
+            // Only a live exact lease pumps queued input. A detached process still drains output.
+            guard session.process.drainInput() else { end(key); return .init(result: .failed) }
+            guard session.pending > 0 else { return .init() }
+            let output = session.history[session.history.count - session.pending]
+            session.pending -= 1
+            return .init(output: [output])
+        case .input:
+            guard let bytes = request.bytes, (1...MacTerminal.maxChunkBytes).contains(bytes.count),
+                  session.process.appendInput(bytes) else { end(key); return .init(result: .failed) }
+        case .resize:
+            guard let grid, session.process.resize(columns: grid[0], rows: grid[1]) else {
+                end(key)
+                return .init(result: .failed)
+            }
+        case .detach: detach(session)
+        case .end: end(key)
+        default: return .init(result: .failed)
+        }
+        return .init()
+    }
+
+    private func end(_ key: IPC.Shell) { sessions.removeValue(forKey: key)?.process.stop() }
+
+    private func detach(_ session: Session) {
+        session.lease = nil
+        session.leaseUntil = nil
+        session.pending = 0
+        session.detachedUntil = now() + .seconds(30 * 60)
+        session.process.discardPendingInput()
+    }
+}
+
+/// One serial channel per host. Network input liveness is checked again before writing IPC.
+final class MacTerminalKeeperClient: @unchecked Sendable {
+    typealias IPC = MacTerminalKeeperIPC
+    private let queue = DispatchQueue(label: "AppShare.TerminalKeeper")
+    private let executable: String
+    private var fd: Int32 = -1
+    private var endpointAbsent = false
+
+    init?() {
+        guard IPC.signedApp, !IPC.directory.isEmpty, let url = Bundle.main.executableURL else { return nil }
+        executable = url.path
+    }
+
+    deinit { if fd >= 0 { close(fd) } }
+
+    func enqueue(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true },
+                 received: @escaping @Sendable (IPC.Reply?) -> Void = { _ in }) {
+        queue.async {
+            guard live() else { received(nil); return }
+            let startsKeeper = message.operation == .start
+            guard self.connect(spawn: startsKeeper) else {
+                if self.endpointAbsent && message.operation == .reattach { received(.init(result: .missing)) }
+                else if self.endpointAbsent && message.operation == .status { received(.init()) }
+                else { received(nil) }
+                return
+            }
+            guard live() else { received(nil); return }
+            guard IPC.send(message, to: self.fd),
+                  let reply = IPC.receive(IPC.Reply.self, from: self.fd) else {
+                close(self.fd)
+                self.fd = -1
+                received(nil)
+                return
+            }
+            received(reply)
+        }
+    }
+
+    func request(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true }) async -> IPC.Reply? {
+        await withCheckedContinuation { continuation in
+            enqueue(message, live: live) { continuation.resume(returning: $0) }
+        }
+    }
+
+    private func connect(spawn: Bool) -> Bool {
+        if fd >= 0 && appshare_terminal_readable(fd, 0) != 0 {
+            close(fd)
+            fd = -1
+        }
+        if fd >= 0 { return true }
+        if connectOnce() { return true }
+        guard spawn, endpointAbsent else { return false }
+        let pid = appshare_terminal_spawn(executable)
+        guard pid > 0 else { return false }
+        DispatchQueue.global(qos: .utility).async {
+            while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
+        }
+        for _ in 0..<30 {
+            usleep(20_000)
+            if connectOnce() { return true }
+        }
+        return false
+    }
+
+    private func connectOnce() -> Bool {
+        let candidate = appshare_terminal_connect(IPC.path)
+        endpointAbsent = candidate < 0 && (errno == ENOENT || errno == ECONNREFUSED)
+        guard candidate >= 0 else { return false }
+        guard IPC.trusted(candidate) else { close(candidate); return false }
+        fd = candidate
+        return true
+    }
+}

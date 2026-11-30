@@ -17,14 +17,18 @@ final class MacTerminalProcess {
     private var waitingInput = Data()
     private let maxInputBytes = 8 * MacTerminal.maxChunkBytes
 
-    init?(columns: Int, rows: Int) {
+    convenience init?(columns: Int, rows: Int) {
         let home = NSHomeDirectory()
         let user = NSUserName()
-        var arguments = ["zsh", "-il"].map { value in value.withCString { strdup($0) } }
-        var environment = [
+        self.init(columns: columns, rows: rows, executable: "/bin/zsh", arguments: ["zsh", "-il"], environment: [
             "HOME=\(home)", "USER=\(user)", "LOGNAME=\(user)", "LANG=en_US.UTF-8",
             "TERM=xterm-256color", "SHELL=/bin/zsh", "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        ].map { value in value.withCString { strdup($0) } }
+        ], directory: home)
+    }
+
+    init?(columns: Int, rows: Int, executable: String, arguments: [String], environment: [String], directory: String) {
+        var arguments = arguments.map { value in value.withCString { strdup($0) } }
+        var environment = environment.map { value in value.withCString { strdup($0) } }
         defer {
             for pointer in arguments { free(pointer) }
             for pointer in environment { free(pointer) }
@@ -34,7 +38,7 @@ final class MacTerminalProcess {
         environment.append(nil)
 
         var fd: Int32 = -1
-        let child = appshare_open_pty(&fd, "/bin/zsh", &arguments, &environment, home, UInt16(columns), UInt16(rows))
+        let child = appshare_open_pty(&fd, executable, &arguments, &environment, directory, UInt16(columns), UInt16(rows))
         guard child > 0, fd >= 0 else { return nil }
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
             Self.retire(fd, child)

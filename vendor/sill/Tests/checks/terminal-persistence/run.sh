@@ -1,8 +1,14 @@
 #!/bin/bash
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-swiftc -emit-module -emit-library -module-name StreamProtocol Sources/StreamProtocol/MacTerminal.swift \
+swiftc -emit-module -emit-library -module-name StreamProtocol Sources/StreamProtocol/*.swift \
     -emit-module-path "$out/StreamProtocol.swiftmodule" -o "$out/libStreamProtocol.dylib"
-swiftc -I "$out" -L "$out" -lStreamProtocol -Xlinker -rpath -Xlinker "$out" -parse-as-library \
-    Sources/SillHost/HostMacTerminal.swift iOSClient/MacTerminalSessionStore.swift "$here/main.swift" -o "$out/check"
+bridge="$root/Sources/MacTerminalBridge"
+printf 'module MacTerminalBridge { header "%s/include/MacTerminalBridge.h" export * }\n' "$bridge" > "$out/module.modulemap"
+clang -c -I "$bridge/include" "$bridge/MacTerminalBridge.c" -o "$out/bridge.o"
+options=(-I "$out" -L "$out" -lStreamProtocol -Xlinker -rpath -Xlinker "$out" -parse-as-library -package-name AppShare)
+swiftc "${options[@]}" "$out/bridge.o" Sources/SillHost/{HostMacTerminal,MacTerminalKeeper}.swift \
+    iOSClient/{MacTerminalSessionStore,SavedMacs}.swift "$here/main.swift" -o "$out/check"
 "$out/check" "$out"
+swiftc "${options[@]}" "$out/bridge.o" Sources/SillHost/{MacTerminalKeeper,MacTerminalProcess}.swift "$here/restart.swift" -o "$out/restart"
+"$out/restart" "$out"

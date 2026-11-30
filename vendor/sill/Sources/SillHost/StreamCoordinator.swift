@@ -125,14 +125,15 @@ package final class StreamCoordinator {
     private lazy var fileTransfer = HostFileTransfer(server: server)
     private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool, persistence: Bool)] = [:]
     private var macTerminalPairings: [ObjectIdentifier: HostMacTerminal.ResumeOwner] = [:]
-    private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
+    private lazy var macTerminal = HostMacTerminal(server: server,
+        keeper: !synthetic && scopedWindowMode ? MacTerminalKeeperClient() : nil) { [weak self] count in
         self?.status.update { $0.activeTerminalCount = count }
     }
     private let macTerminalEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
     package var allowsMacTerminal = false {
         didSet {
             guard oldValue != allowsMacTerminal else { return }
-            endMacTerminals(reason: .unavailable)
+            if !allowsMacTerminal { endMacTerminals(reason: .unavailable) }
             republishPickers()
         }
     }
@@ -1115,7 +1116,7 @@ package final class StreamCoordinator {
             let live: @Sendable () -> Bool = {
                 terminalEpoch.withLock { $0 == epoch } && terminalLock.snapshot == arrived && isForeground()
             }
-            DispatchQueue.main.async { [weak self] in
+            Task { @MainActor [weak self] in
                 defer { done() }
                 guard let self else { return }
                 let id = ObjectIdentifier(connection)
@@ -1123,7 +1124,8 @@ package final class StreamCoordinator {
                 let owner = self.macTerminalResumeOwner(for: id, connection)
                 if frame.command == .detach, owner == nil { return }
                 if frame.command.requiresPersistence, self.macTerminalHellos[id]?.persistence != true { return }
-                self.macTerminal.receive(frame, from: connection, resumableOwner: owner, live: live) { [weak self] in
+                await self.macTerminal.receive(frame, from: connection, resumableOwner: owner,
+                                               hostIdentity: self.remote?.identity?.fingerprint, live: live) { [weak self] in
                     guard let self else { return false }
                     return self.currentMacTerminalPairing(for: id) == pairing && self.offersMacTerminal(to: id, connection)
                 }
@@ -3960,7 +3962,8 @@ package final class StreamCoordinator {
     /// by liveness.
     package func shutdownForExit() {
         fileTransfer.shutdown()
-        endMacTerminals(reason: .exited)
+        macTerminalEpoch.withLock { $0 &+= 1 }
+        macTerminal.quit()
         stopScopedShareAtMac()
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
@@ -6239,6 +6242,12 @@ extension StreamCoordinator {
         endMacTerminals(reason: .exited)
     }
 
+    package func prepareMacTerminals(enabled: Bool) async {
+        allowsMacTerminal = enabled && scopedWindowMode
+        await macTerminal.reconcileKeeper(host: remote?.identity?.fingerprint,
+                                          pairings: remote?.pairedAtByFingerprint ?? [:], enabled: allowsMacTerminal)
+    }
+
     private func endMacTerminals(reason: MacTerminal.EndReason) {
         macTerminalEpoch.withLock { $0 &+= 1 }
         macTerminal.stopAll(reason: reason)
@@ -7622,7 +7631,7 @@ extension StreamCoordinator {
     }
 
     private func pairingInvalidated(_ key: Data) {
-        macTerminal.revoke(key)
+        macTerminal.revoke(key, host: remote?.identity?.fingerprint)
         for id in macTerminalPairings.keys.filter({ macTerminalPairings[$0]?.fingerprint == key }) {
             macTerminal.stop(id, reason: .unavailable)
             macTerminalPairings[id] = nil

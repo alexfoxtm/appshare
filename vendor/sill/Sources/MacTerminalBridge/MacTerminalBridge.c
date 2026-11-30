@@ -1,9 +1,22 @@
 #include "MacTerminalBridge.h"
 
 #include <libproc.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mach/message.h>
+#include <poll.h>
 #include <signal.h>
+#include <spawn.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <util.h>
 
@@ -60,4 +73,121 @@ void appshare_end_pty(int master, pid_t leader) {
     }
     close(master);
     if (leader > 1) kill(leader, SIGKILL);
+}
+
+static int local_address(struct sockaddr_un *address, const char *path) {
+    size_t length = strlen(path);
+    if (!length || length >= sizeof(address->sun_path)) return -1;
+    memset(address, 0, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    address->sun_len = (unsigned char)(offsetof(struct sockaddr_un, sun_path) + length + 1);
+    memcpy(address->sun_path, path, length + 1);
+    return 0;
+}
+
+static int configure_socket(int fd) {
+    if (fd < 0) return -1;
+    int one = 1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK) ||
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int appshare_terminal_connect(const char *path) {
+    struct sockaddr_un address;
+    if (local_address(&address, path)) return -1;
+    int fd = configure_socket(socket(AF_UNIX, SOCK_STREAM, 0));
+    if (fd < 0) return -1;
+    if (!connect(fd, (struct sockaddr *)&address, address.sun_len)) return fd;
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+int appshare_terminal_listen(const char *directory, const char *path, int *lock) {
+    struct sockaddr_un address;
+    struct stat info;
+    if (local_address(&address, path) || (mkdir(directory, 0700) && errno != EEXIST) ||
+        lstat(directory, &info) || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
+        (info.st_mode & 0777) != 0700) return -1;
+    char name[sizeof(address.sun_path)];
+    int n = snprintf(name, sizeof(name), "%s/lock", directory);
+    if (n < 0 || (size_t)n >= sizeof(name)) return -1;
+    int gate = open(name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (gate < 0) return -1;
+    if (fstat(gate, &info) || !S_ISREG(info.st_mode) || info.st_uid != geteuid() ||
+        info.st_nlink != 1 || (info.st_mode & 0777) != 0600 || flock(gate, LOCK_EX | LOCK_NB)) {
+        close(gate);
+        return -1;
+    }
+    int fd = configure_socket(socket(AF_UNIX, SOCK_STREAM, 0));
+    if (fd >= 0) {
+        if (!lstat(path, &info) && (!S_ISSOCK(info.st_mode) || info.st_uid != geteuid())) goto fail;
+        if (unlink(path) && errno != ENOENT) goto fail;
+        if (!bind(fd, (struct sockaddr *)&address, address.sun_len) && !chmod(path, 0600) && !listen(fd, 4)) {
+            *lock = gate;
+            return fd;
+        }
+    }
+fail:
+    if (fd >= 0) close(fd);
+    close(gate);
+    return -1;
+}
+
+int appshare_terminal_accept(int listener) { return configure_socket(accept(listener, NULL, NULL)); }
+
+int appshare_terminal_peer(int fd, void *token, unsigned int length) {
+    uid_t uid;
+    gid_t gid;
+    socklen_t size = length;
+    return length == sizeof(audit_token_t) && !getpeereid(fd, &uid, &gid) && uid == geteuid() &&
+        !getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, token, &size) && size == length;
+}
+
+int appshare_terminal_readable(int fd, int timeout_ms) {
+    struct pollfd item = {.fd = fd, .events = POLLIN};
+    return poll(&item, 1, timeout_ms);
+}
+
+int appshare_terminal_transfer(int fd, void *buffer, unsigned int length, int writing, int timeout_ms) {
+    char *bytes = buffer;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint64_t deadline = now + (uint64_t)timeout_ms * 1000000;
+    while (length && now < deadline) {
+        struct pollfd item = {.fd = fd, .events = writing ? POLLOUT : POLLIN};
+        int ready = poll(&item, 1, (int)((deadline - now + 999999) / 1000000));
+        if (ready == 0 || (ready < 0 && errno != EINTR)) return 0;
+        if (ready > 0) {
+            ssize_t n = writing ? send(fd, bytes, length, 0) : recv(fd, bytes, length, 0);
+            if (!n || (n < 0 && errno != EINTR && errno != EAGAIN)) return 0;
+            if (n > 0) { bytes += n; length -= (unsigned int)n; }
+        }
+        now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
+    return length == 0;
+}
+
+pid_t appshare_terminal_spawn(const char *executable) {
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawnattr_init(&attributes)) return -1;
+    if (posix_spawn_file_actions_init(&actions)) {
+        posix_spawnattr_destroy(&attributes);
+        return -1;
+    }
+    int error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for (int fd = 0; fd < 3 && !error; ++fd)
+        error = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0);
+    char *const args[] = {(char *)executable, "--appshare-terminal-keeper", NULL};
+    char *const environment[] = {"PATH=/usr/bin:/bin", NULL};
+    pid_t pid = -1;
+    if (!error) error = posix_spawn(&pid, executable, &actions, &attributes, args, environment);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    return error ? -1 : pid;
 }

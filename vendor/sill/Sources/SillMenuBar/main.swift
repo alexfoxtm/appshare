@@ -12,6 +12,10 @@ setvbuf(stdout, nil, _IOLBF, 0)
 // A write to a closed pipe (stdout of a Terminal that went away) must not end the host.
 signal(SIGPIPE, SIG_IGN)
 
+if CommandLine.arguments.dropFirst().first == "--appshare-terminal-keeper" {
+    exit(MainActor.assumeIsolated { MacTerminalKeeper.run() })
+}
+
 if let operation = CommandLine.arguments.dropFirst().first,
    operation == "--register-sign-in-verifier" || operation == "--sign-in-verifier-status" {
     MainActor.assumeIsolated {

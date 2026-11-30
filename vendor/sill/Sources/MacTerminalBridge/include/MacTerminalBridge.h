@@ -13,4 +13,13 @@ int appshare_resize_pty(int master, uint16_t columns, uint16_t rows);
 /// Stops and closes only the owned PTY session. The caller must reap the leader.
 void appshare_end_pty(int master, pid_t leader);
 
+// Local keeper transport. Descriptors are nonblocking and close-on-exec.
+int appshare_terminal_connect(const char *path);
+int appshare_terminal_listen(const char *directory, const char *path, int *lock);
+int appshare_terminal_accept(int listener);
+int appshare_terminal_peer(int fd, void *token, unsigned int length);
+int appshare_terminal_transfer(int fd, void *bytes, unsigned int length, int write, int timeout_ms);
+int appshare_terminal_readable(int fd, int timeout_ms);
+pid_t appshare_terminal_spawn(const char *executable);
+
 #endif
