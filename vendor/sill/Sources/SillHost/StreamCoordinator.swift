@@ -2630,7 +2630,7 @@ package final class StreamCoordinator {
         // Mac still goes, in order: a gesture's chord held behind it, and the up of a key or a button
         // the Mac has down (DroppedInput: a modifier left down makes the next click a ⌘-click, a
         // button every move a drag), a button's where the pointer is (`.null`), not where the old
-        // source would have put it. The keys of devices that left meanwhile go up after them.
+        // source would have put it. A departure cleans up its remaining input in queue order.
         // A device the Mac no longer serves, or one that left meanwhile, gets only the up of what it
         // holds down itself (RevokedInput), and none of its gestures; so does an unpaired one while this
         // Mac is locked, and nobody's gesture goes then (LockPolicy).
@@ -2646,9 +2646,11 @@ package final class StreamCoordinator {
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }
                 injector.chord(keyCode: keyCode, flags: flags)
+            case .departure(let departure):
+                finishDepartedInput(departure)
             }
         }
-        releaseKeysOfDevicesThatLeft()
+        leftWhileHeld.removeAll()
         injector.stopRepeating()            // nor does a held key repeat into the next source (KeyRepeat)
         encoder = nil                  // deinit invalidates the VT session
         server.resetForNewStream()          // every client waits for the next parameter sets + keyframe
@@ -3267,7 +3269,11 @@ package final class StreamCoordinator {
     /// behind it, so a click just before the gesture lands first. A device the Mac no longer serves, or
     /// one that left while it waited (`gone`), gets only the up of what it holds down (RevokedInput)
     /// and none of its chords.
-    private enum Held { case input(InputEvent, CGRect, KeyStrokes.Device), chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device) }
+    private enum Held {
+        case input(InputEvent, CGRect, KeyStrokes.Device)
+        case chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device)
+        case departure(DepartedInput)
+    }
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
     /// Keep the old connection alive until its queued releases have been processed.
@@ -3303,9 +3309,11 @@ package final class StreamCoordinator {
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac
                 injector.chord(keyCode: keyCode, flags: flags)
+            case .departure(let departure):
+                finishDepartedInput(departure)
             }
         }
-        releaseKeysOfDevicesThatLeft()
+        leftWhileHeld.removeAll()
     }
 
     /// A device the Mac no longer serves (`revoked`), or one that left while input was held
@@ -3376,15 +3384,10 @@ package final class StreamCoordinator {
     private func releaseDepartedInput(_ departure: DepartedInput) {
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
             leftWhileHeld.append(departure)
+            heldInput.append(.departure(departure))
             return
         }
         finishDepartedInput(departure)
-    }
-
-    private func releaseKeysOfDevicesThatLeft() {
-        let left = leftWhileHeld
-        leftWhileHeld = []
-        for departure in left { finishDepartedInput(departure) }
     }
 
     private func finishDepartedInput(_ departure: DepartedInput) {

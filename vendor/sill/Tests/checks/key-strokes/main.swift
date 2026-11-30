@@ -919,7 +919,11 @@ struct Board {
 }
 
 /// What waits in the coordinator's hold for an activation: a device's input, or a gesture's shortcut.
-enum HeldItem { case input(InputEvent, ObjectIdentifier), chord(ObjectIdentifier) }
+enum HeldItem {
+    case input(InputEvent, ObjectIdentifier)
+    case chord(ObjectIdentifier)
+    case departure(ObjectIdentifier, successor: ObjectIdentifier?, revision: Int)
+}
 
 /// StreamServer's receive loop and StreamCoordinator's handling, hold, replay and a switch's drop, around
 /// RevokedInput (`fixed`), or as they were before it. What the receive loop hands on waits for the main
@@ -1001,12 +1005,13 @@ struct Host {
         switch item {
         case .input(let e, let d): board.apply(e, from: d, placed: placed)
         case .chord(let d): board.chord(for: d)
+        case .departure(let d, let successor, let revision): finishDeparture(d, successor: successor, revision: revision)
         }
     }
     func gone(_ d: ObjectIdentifier) -> Bool { fixed && (revoked.contains(d) || leftWhileHeld.contains { $0.device == d }) }
     /// The app came up, or the 0.6 s ran out (releaseHeldInput): what was held goes in order, a gone
-    /// device's only as the up of what it holds and none of its shortcuts; then the keys of the devices
-    /// that left meanwhile.
+    /// device's only as the up of what it holds and none of its shortcuts. A departure releases
+    /// remaining input at its queue position.
     mutating func replay() {
         drain()                                                          // what was read before it comes first
         holding = false
@@ -1020,13 +1025,15 @@ struct Host {
                 if unlockAfterHeldInput { unlockAfterHeldInput = false; setLocked(false) }
             case .chord(let d):
                 if gone(d) { drop(d) } else { board.chord(for: d) }
+            case .departure(let d, let successor, let revision):
+                finishDeparture(d, successor: successor, revision: revision)
             }
         }
-        releaseLeft()
+        leftWhileHeld.removeAll()
     }
     /// A switch drops what was held (StreamCoordinator.select): only the up of a key or a button the Mac
     /// has down goes (DroppedInput), a gone device's only if it holds it (RevokedInput), where the
-    /// pointer is; a shortcut unless its device is gone; then the keys of the devices that left meanwhile.
+    /// pointer is; a shortcut unless its device is gone; and queued departures clean up in order.
     mutating func switchDrop() {
         drain()
         holding = false
@@ -1037,16 +1044,11 @@ struct Host {
                 if gone(d) ? board.letsGo(e, from: d) : board.upOfSomethingDown(e) { board.apply(e, from: d, placed: false) }
             case .chord(let d):
                 if gone(d) { drop(d) } else { board.chord(for: d) }
+            case .departure(let d, let successor, let revision):
+                finishDeparture(d, successor: successor, revision: revision)
             }
         }
-        releaseLeft()
-    }
-    mutating func releaseLeft() {
-        let left = leftWhileHeld
-        leftWhileHeld = []
-        for departure in left {
-            finishDeparture(departure.device, successor: departure.successor, revision: departure.lockRevision)
-        }
+        leftWhileHeld.removeAll()
     }
     func handoffSuccessor(of device: ObjectIdentifier) -> ObjectIdentifier? {
         let successors = connected.filter { $0 != device && key($0) == key(device)
@@ -1086,6 +1088,7 @@ struct Host {
         let successor = fixed && !locked && !revoked.contains(d) ? handoffSuccessor(of: d) : nil
         if holding || !held.isEmpty {
             leftWhileHeld.append((d, successor, lockRevision))
+            held.append(.departure(d, successor: successor, revision: lockRevision))
         } else {
             finishDeparture(d, successor: successor, revision: lockRevision)
         }
@@ -1263,11 +1266,11 @@ do {
     h.holding = true
     h.leave(F)
     h.admitLate(newDevice(), as: F)
+    h.receive(move, from: B)
     mark = h.board.posted.count
     h.replay()
-    h.receive(move, from: B)
     check(whats(h.board.posted, from: mark) == ["right up where the pointer is", "move"] && h.board.rightOwner == nil,
-          "an unrevoked departure releases its orphaned button instead of gifting it to a late reconnect")
+          "a held move queued after departure stays a move, even with a late reconnect")
     // An authenticated route move preserves the drag and makes its live connection responsible for cleanup.
     let S1 = newDevice(), S2 = newDevice()
     h.connected.formUnion([S1, S2]); h.keyOf[S2] = S1
