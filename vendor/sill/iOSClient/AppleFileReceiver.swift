@@ -8,7 +8,7 @@ import StreamProtocol
 final class AppleFileReceiver: ObservableObject {
     enum State: Equatable {
         case idle
-        case offered(FileTransfer.Offer)
+        case offered(FileTransfer.Offer, UUID)
         case receiving(FileTransfer.Offer, UInt64)
         case ready(FileTransfer.Offer)
         case notice(String)
@@ -23,6 +23,7 @@ final class AppleFileReceiver: ObservableObject {
     @Published private(set) var export: Export?
 
     private final class Transfer {
+        let id = UUID()
         let offer: FileTransfer.Offer
         let owner: NWConnection
         // Main thread. Reserve incoming offsets before queueing disk work, so the outstanding
@@ -66,7 +67,7 @@ final class AppleFileReceiver: ObservableObject {
             }
             let current = Transfer(offer: offer, owner: owner)
             transfer = current
-            state = .offered(offer)
+            state = .offered(offer, current.id)
             scheduleDeadline(current, after: FileTransfer.offerTimeout)
         case .chunk(let chunk):
             receiveChunk(chunk, on: owner, handled: handled)
@@ -86,8 +87,14 @@ final class AppleFileReceiver: ObservableObject {
         finish(current, reason: FileTransfer.CancelReason.invalid, notice: "The transfer exceeded the receive queue.")
     }
 
-    func accept() {
-        guard case .offered = state, let current = transfer else { return }
+    private func offeredTransfer(_ id: UUID) -> Transfer? {
+        guard case .offered(_, let displayedID) = state, displayedID == id,
+              let current = transfer, current.id == id else { return nil }
+        return current
+    }
+
+    func accept(_ id: UUID) {
+        guard let current = offeredTransfer(id) else { return }
         guard client?.canReceiveFile(on: current.owner) == true else { finish(current); return }
         state = .receiving(current.offer, 0)
         scheduleDeadline(current, after: FileTransfer.transferIdleTimeout)
@@ -172,14 +179,15 @@ final class AppleFileReceiver: ObservableObject {
         state = .ready(current.offer)
     }
 
+    func decline(_ id: UUID) {
+        guard let current = offeredTransfer(id) else { return }
+        finish(current, reason: FileTransfer.CancelReason.declined)
+    }
+
     func cancel() {
         guard let current = transfer, export == nil else { return }
-        if current.verifiedURL != nil {
-            finish(current)
-        } else {
-            let reason = state == .offered(current.offer) ? FileTransfer.CancelReason.declined : FileTransfer.CancelReason.cancelled
-            finish(current, reason: reason)
-        }
+        if case .offered = state { return }
+        finish(current, reason: current.verifiedURL == nil ? FileTransfer.CancelReason.cancelled : nil)
     }
 
     func dismissNotice() { if case .notice = state { state = .idle } }

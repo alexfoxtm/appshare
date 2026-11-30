@@ -1527,6 +1527,7 @@ do {
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 
+    let firstOffer = UUID()
     for phase in ["Settings close", "visible card"] {
         var keyboard = HardwareKeyboardPolicy(attached: true)
         _ = keyboard.joined()
@@ -1534,10 +1535,10 @@ do {
         _ = keyboard.takers([.tour])
         keyboard.resigned()
 
-        let original = TourPolicy.fileConsentClaim(offer: "same-offer", retained: nil, interruptingTour: true)
-        let pending = TourPolicy.fileConsentClaim(offer: "same-offer", retained: original, interruptingTour: false)
+        let original = TourPolicy.fileConsentClaim(offer: firstOffer, retained: nil, interruptingTour: true)
+        let pending = TourPolicy.fileConsentClaim(offer: firstOffer, retained: original, interruptingTour: false)
         let commands = keyboard.takers(pending != nil ? [.tour] : [])
-        check(pending == "same-offer" && commands.isEmpty,
+        check(pending == firstOffer && commands.isEmpty,
               "\(phase): a file consent card keeps the hardware responder from returning to the stream")
         let focusedScopedField = true
         check(!(focusedScopedField && pending == nil),
@@ -1546,7 +1547,7 @@ do {
         check(decided == nil && keyboard.takers([]) == [.take(automatic: true)],
               "\(phase): a consent decision releases the inherited keyboard claim")
     }
-    check(TourPolicy.fileConsentClaim(offer: "other-offer", retained: "same-offer", interruptingTour: false) == nil,
+    check(TourPolicy.fileConsentClaim(offer: UUID(), retained: firstOffer, interruptingTour: false) == nil,
           "an unrelated file offer cannot inherit a completed tour's claim")
     check(stream.contains("private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen || tourFileClaim != nil }")
           && stream.contains("if tourOwnsInput { takers.insert(.tour) }")

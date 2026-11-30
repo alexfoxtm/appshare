@@ -14,9 +14,10 @@ struct IncomingFileCard: View {
             switch receiver.state {
             case .idle:
                 EmptyView()
-            case .offered(let offer):
+            case .offered(let offer, let id):
                 label("Receive file from \(sender)?", offer: offer)
-                actions("Accept", action: receiver.accept, secondary: "Decline")
+                actions("Accept", action: { receiver.accept(id) },
+                        secondary: "Decline", secondaryAction: { receiver.decline(id) })
             case .receiving(let offer, let received):
                 label("Receiving file", offer: offer)
                 if offer.size > 0 {
@@ -29,7 +30,7 @@ struct IncomingFileCard: View {
                     .frame(minHeight: AppShareDesign.MinTarget.ios)
             case .ready(let offer):
                 label("File ready", offer: offer)
-                actions("Save to Files…", action: save, secondary: "Discard")
+                actions("Save to Files…", action: save, secondary: "Discard", secondaryAction: receiver.cancel)
             case .notice(let message):
                 Text(message)
                 Button("Dismiss", action: receiver.dismissNotice)
@@ -56,18 +57,20 @@ struct IncomingFileCard: View {
         }
     }
 
-    private func actions(_ title: String, action: @escaping () -> Void, secondary: String) -> some View {
+    private func actions(_ title: String, action: @escaping () -> Void,
+                         secondary: String, secondaryAction: @escaping () -> Void) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: AppShareDesign.Space.sm) { buttons(title, action, secondary) }
-            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) { buttons(title, action, secondary) }
+            HStack(spacing: AppShareDesign.Space.sm) { buttons(title, action, secondary, secondaryAction) }
+            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) { buttons(title, action, secondary, secondaryAction) }
         }
     }
 
-    private func buttons(_ title: String, _ action: @escaping () -> Void, _ secondary: String) -> some View {
+    private func buttons(_ title: String, _ action: @escaping () -> Void,
+                         _ secondary: String, _ secondaryAction: @escaping () -> Void) -> some View {
         Group {
             Button(action: action) { Text(title).frame(minHeight: AppShareDesign.MinTarget.ios) }
                 .buttonStyle(.borderedProminent)
-            Button(role: .cancel, action: receiver.cancel) { Text(secondary).frame(minHeight: AppShareDesign.MinTarget.ios) }
+            Button(role: .cancel, action: secondaryAction) { Text(secondary).frame(minHeight: AppShareDesign.MinTarget.ios) }
                 .buttonStyle(.bordered)
         }
     }

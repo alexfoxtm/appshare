@@ -278,7 +278,7 @@ struct StreamScreen: View {
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
     @State private var tourHandoff: Task<Void, Never>?
-    @State private var tourFileConsentID: String?
+    @State private var tourFileConsentID: UUID?
     @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
@@ -1951,12 +1951,12 @@ struct StreamScreen: View {
         return client.macLocked || client.lockShade != nil || client.lockView
     }
 
-    private var offeredFileID: String? {
-        guard case .offered(let offer) = fileReceiver.state else { return nil }
-        return offer.id
+    private var offeredFileID: UUID? {
+        guard case .offered(_, let id) = fileReceiver.state else { return nil }
+        return id
     }
 
-    private var tourFileClaim: String? {
+    private var tourFileClaim: UUID? {
         TourPolicy.fileConsentClaim(offer: offeredFileID, retained: tourFileConsentID,
                                     interruptingTour: tourHandoff != nil || tour != nil)
     }

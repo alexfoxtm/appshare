@@ -328,7 +328,7 @@ struct TourCopy: Equatable {
 
 enum TourPolicy {
     /// File consent inherits an interrupted tour's input claim only for the current offer.
-    static func fileConsentClaim(offer: String?, retained: String?, interruptingTour: Bool) -> String? {
+    static func fileConsentClaim(offer: UUID?, retained: UUID?, interruptingTour: Bool) -> UUID? {
         guard let offer, interruptingTour || offer == retained else { return nil }
         return offer
     }
