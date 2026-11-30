@@ -81,8 +81,8 @@ def android(path, aapt, expected_build, expected_package=None):
     badging = subprocess.check_output([aapt, 'dump', 'badging', str(path)], text=True)
     package = re.search(r"^package: name='([^']*)' versionCode='([^']*)' versionName='([^']*)'", badging, re.M)
     require(package and package[1] in ('dev.appshare.android', GALAXY_PACKAGE), 'Unexpected APK ID')
-    name, build, version = package.groups()
-    require(expected_package is None or name == expected_package, f'APK ID must be {expected_package}')
+    package_name, build, version = package.groups()
+    require(expected_package is None or package_name == expected_package, f'APK ID must be {expected_package}')
     require("application-label:'AppShare'" in badging, 'Unexpected APK display name')
     require(version == RELEASE_VERSION, f'APK must report version {RELEASE_VERSION}')
     require(re.fullmatch(r'[1-9][0-9]{0,9}', build) and int(build) <= 2_100_000_000, 'Invalid Android build number')
@@ -98,7 +98,7 @@ def android(path, aapt, expected_build, expected_package=None):
         for abi in ('arm64-v8a', 'x86_64'):
             require(f'lib/{abi}/libappshare_net.so' in apk.namelist(), f'Embedded network missing for {abi}')
     print(f'Galaxy: AppShare {RELEASE_VERSION}, build {build} and native network libraries verified')
-    return {'packageName': name, 'versionName': version, 'build': int(build)}
+    return {'packageName': package_name, 'versionName': version, 'build': int(build)}
 
 def check_apk_size(apk):
     require(apk.is_file() and 0 < apk.stat().st_size <= MAX_APK_BYTES, 'APK must be a file up to 100 MiB')
@@ -121,6 +121,30 @@ def apk_sha256(apk):
             digest.update(chunk)
     return digest.hexdigest()
 
+def copy_apk_snapshot(apk, copy):
+    digest = hashlib.sha256()
+    size = 0
+    with apk.open('rb') as source, copy.open('xb') as target:
+        while True:
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            require(size <= MAX_APK_BYTES, 'APK exceeds 100 MiB')
+            digest.update(chunk)
+            target.write(chunk)
+    require(size > 0, "APK snapshot is empty")
+    copy.chmod(0o600)
+    return size, digest.hexdigest()
+
+def verify_signed_galaxy(apk, aapt, expected_build):
+    check_apk_size(apk)
+    with tempfile.TemporaryDirectory(prefix='appshare-apk-verify.') as work:
+        copy = Path(work) / 'AppShare.apk'
+        copy_apk_snapshot(apk, copy)
+        check_apk_signature(copy, apk_signer(aapt))
+        android(copy, aapt, expected_build, expected_package=GALAXY_PACKAGE)
+
 def stage_galaxy(apk, aapt, expected_build):
     """Validate a private copy and publish its metadata after the matching APK is in place."""
     signer = apk_signer(aapt)
@@ -131,21 +155,10 @@ def stage_galaxy(apk, aapt, expected_build):
     with tempfile.TemporaryDirectory(prefix='.stage-', dir=base) as stage:
         work = Path(stage)
         copy = work / 'AppShare.apk'
-        digest = hashlib.sha256()
-        size = 0
-        with apk.open('rb') as source, copy.open('xb') as target:
-            while True:
-                chunk = source.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                require(size <= MAX_APK_BYTES, 'APK exceeds 100 MiB')
-                digest.update(chunk)
-                target.write(chunk)
-        copy.chmod(0o600)
+        size, digest = copy_apk_snapshot(apk, copy)
         check_apk_signature(copy, signer)
         artifact = android(copy, aapt, expected_build)
-        artifact.update(size=size, sha256=digest.hexdigest())
+        artifact.update(size=size, sha256=digest)
         metadata = work / 'update.json'
         metadata.write_text(json.dumps(artifact, sort_keys=True) + '\n')
         metadata.chmod(0o600)
@@ -184,17 +197,17 @@ if a.apk:
     if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
     if a.stage_galaxy_update:
         stage_galaxy(a.apk, a.aapt2, a.android_build)
-    elif a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk:
-        apk = a.mac / BUNDLED_GALAXY_APK if a.verify_bundled_galaxy_apk else a.apk
+    elif a.verify_signed_galaxy_apk:
+        verify_signed_galaxy(a.apk, a.aapt2, a.android_build)
+    elif a.verify_bundled_galaxy_apk:
+        apk = a.mac / BUNDLED_GALAXY_APK
         check_apk_size(apk)
-        if a.verify_bundled_galaxy_apk:
-            require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
-            check_apk_size(a.apk)
-            digest = apk_sha256(apk)
-            require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
+        require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
+        check_apk_size(a.apk)
+        digest = apk_sha256(apk)
+        require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
         check_apk_signature(apk, apk_signer(a.aapt2))
         android(apk, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
-        if a.verify_bundled_galaxy_apk:
-            print(f'Bundled Galaxy APK SHA-256: {digest}')
+        print(f'Bundled Galaxy APK SHA-256: {digest}')
     else:
         android(a.apk, a.aapt2, a.android_build)
