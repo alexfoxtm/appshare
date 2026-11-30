@@ -214,7 +214,7 @@ internal object ChooserScreen {
                 val run = ArrayList<Surfaces.Slot>()
                 run.add(slot)
                 while (index < slots.size && slots[index].id in networkIds) run.add(slots[index++])
-                add(networkCard(context, run, model, scale, stacked), DesignTokens.Space.LG_DP)
+                add(networkCard(context, run, model, columnWidthPx, scale, stacked), DesignTokens.Space.LG_DP)
                 continue
             }
             when (slot.id) {
@@ -485,6 +485,7 @@ internal object ChooserScreen {
         context: Context,
         slots: List<Surfaces.Slot>,
         model: ChooserModel,
+        columnWidthPx: Int,
         density: Float,
         stacked: Boolean,
     ): View {
@@ -535,42 +536,63 @@ internal object ChooserScreen {
         head.addView(summary, summaryParams)
         val actions = slots.filter { it.id in actionIds }
         if (actions.isNotEmpty()) {
-            val box = LinearLayout(context)
-            box.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            box.gravity = if (stacked) Gravity.START else Gravity.CENTER_VERTICAL
-            for (slot in actions) {
-                val standbyLabel = if (slot.id == "signIn") model.networkConnectLabel else null
-                val isStandbyConnect = standbyLabel != null
-                val primary = slot.role == Surfaces.Role.PRIMARY && !isStandbyConnect
-                val label = standbyLabel ?: slot.label
-                val button = Button(context)
-                button.text = label
-                button.contentDescription = label
-                DiscoveryStyle.styleAction(button, primary = primary, compact = true, capsule = primary)
-                if (!primary) DiscoveryStyle.styleMuted(button)
-                button.isClickable = true
-                button.isFocusable = true
-                button.setOnClickListener {
-                    when (slot.id) {
-                        "signIn" -> if (isStandbyConnect) model.onConnectNetwork?.invoke() else model.onSignIn()
-                        "signOut", "signOutToo" -> model.onSignOut()
-                        "networkCancel" -> model.onCancelAuth()
+            val buttons = actions.map { slot ->
+                val connectLabel = if (slot.id == "signIn") model.networkConnectLabel else null
+                val primary = slot.role == Surfaces.Role.PRIMARY
+                val label = connectLabel ?: slot.label
+                Button(context).apply {
+                    text = label
+                    contentDescription = label
+                    DiscoveryStyle.styleAction(this, primary = primary, compact = true)
+                    setOnClickListener {
+                        when (slot.id) {
+                            "signIn" -> if (connectLabel != null) model.onConnectNetwork?.invoke() else model.onSignIn()
+                            "signOut", "signOutToo" -> model.onSignOut()
+                            "networkCancel" -> model.onCancelAuth()
+                        }
                     }
                 }
-                val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                if (box.childCount > 0) {
-                    if (stacked) params.topMargin = dp(DesignTokens.Space.XS_DP, density)
-                    else params.marginStart = dp(DesignTokens.Space.SM_DP, density)
+            }
+            val loose = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            buttons.forEach { it.measure(loose, loose) }
+            val actionGap = dp(DesignTokens.Space.SM_DP, density)
+            val available = (columnWidthPx - 2 * gutter).coerceAtLeast(0)
+            val equalRowWidth = buttons.maxOf { it.measuredWidth } * buttons.size + actionGap * (buttons.size - 1)
+            val verticalActions = equalRowWidth > available
+            val actionWidth = buttons.sumOf { it.measuredWidth } + actionGap * (buttons.size - 1)
+            val belowSummary = stacked || verticalActions ||
+                available - actionWidth - dp(DesignTokens.Space.MD_DP, density) < dp(200, density)
+            if (belowSummary && head.orientation != LinearLayout.VERTICAL) {
+                head.orientation = LinearLayout.VERTICAL
+                summary.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            val box = LinearLayout(context).apply {
+                orientation = if (verticalActions) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for ((index, button) in buttons.withIndex()) {
+                val params = when {
+                    verticalActions -> LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                    belowSummary -> LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    else -> LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                if (index > 0) {
+                    if (verticalActions) params.topMargin = actionGap else params.marginStart = actionGap
                 }
                 box.addView(button, params)
             }
-            val boxParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            if (stacked) {
-                boxParams.topMargin = dp(DesignTokens.Space.SM_DP, density)
-                boxParams.marginStart = dp(DesignTokens.Layout.TEXT_RAIL_DP - DesignTokens.Layout.GUTTER_DP, density)
-            } else {
-                boxParams.marginStart = dp(DesignTokens.Space.MD_DP, density)
-            }
+            val boxParams = LinearLayout.LayoutParams(
+                if (belowSummary) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            if (belowSummary) boxParams.topMargin = dp(DesignTokens.Space.MD_DP, density)
+            else boxParams.marginStart = dp(DesignTokens.Space.MD_DP, density)
             head.addView(box, boxParams)
         }
         card.addView(head)
