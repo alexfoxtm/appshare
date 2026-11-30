@@ -25,8 +25,13 @@ final class ScreenSignInFence: @unchecked Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Snapshot(epoch: 0, rawLocked: false))
-    /// Called on the caller's thread after a change to the epoch, the raw lock or the unlock.
-    var onChange: (@Sendable () -> Void)?
+    private let changeHandler = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
+    /// The publishing thread invokes a copied handler outside the locks.
+    var onChange: (@Sendable () -> Void)? {
+        get { changeHandler.withLock { $0 } }
+        set { changeHandler.withLock { $0 = newValue } }
+    }
 
     var snapshot: Snapshot { state.withLock { $0 } }
 
