@@ -7410,7 +7410,6 @@ extension StreamCoordinator {
             return
         }
         if message.kind == .windowPicker {
-            cancelBackgroundHold(restore: true)
             handlePicker(message, from: connection)
             return
         }
@@ -7865,6 +7864,9 @@ extension StreamCoordinator {
         guard scopedShare?.switchingSibling != true,
               pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               let request = WindowPickerMessage.parse(message.payload) else { return }
+        if backgroundHold?.fingerprint == key {
+            cancelBackgroundHold(restore: true)
+        }
         switch request.action {
         case .request:
             let includesIcons = request.icons == true
