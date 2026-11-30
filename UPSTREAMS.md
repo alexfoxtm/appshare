@@ -23,6 +23,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-30 — Adapted [Saffsanity/sill#455](https://github.com/Saffsanity/sill/pull/455), head `16a7d44230e5c13eaa79fd170a83b90825669885`, through AppShare `88ab18aed1c1`. The Apple viewer offers Basics and What’s New in both scoped and whole-Mac sessions. Scoped cards describe AppShare controls, retain onboarding and progress, and hand off input safely when an incoming file needs consent.
+
 - 2026-11-30 — Adapted home-link test profiles and comparison tooling from [draft Saffsanity/sill#450](https://github.com/Saffsanity/sill/pull/450), commits `96d036a9` and `1ccda4d6`. AppShare commits `7bd67dfc` and `89901d0f` exercise legacy and paired-credit connections with frame age, audio, and eviction reporting.
 
 - 2026-11-30 — Adapted the TypedText documentation from [Saffsanity/sill@ef1aa503](https://github.com/Saffsanity/sill/commit/ef1aa503) in AppShare `930f1d32`. The layout guide describes the existing CR, LF, and CRLF Return behavior.
