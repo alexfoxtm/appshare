@@ -6,6 +6,8 @@ import java.io.PipedOutputStream
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,6 +15,74 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class ViewerCreditSessionTest {
+    @Test fun flushesLastCreditWithoutAHeartbeatOrMoreData() = CreditFixture().use { fixture ->
+        fixture.acknowledge()
+        assertEquals(0L, fixture.nextAck())
+
+        fixture.updateCredit {
+            fixture.creditOffset.setLong(fixture.session, 4096)
+            fixture.acknowledgeInsideInterval()
+            fixture.creditOffset.setLong(fixture.session, 8192)
+            fixture.acknowledgeInsideInterval()
+            assertEquals(listOf(24_999_999L), fixture.scheduledDelays)
+        }
+        assertEquals(8192L, fixture.nextAck())
+        assertNull(fixture.sent.poll(80, TimeUnit.MILLISECONDS))
+    }
+
+    @Test fun endingSessionDiscardsPendingCredit() = CreditFixture().use { fixture ->
+        fixture.acknowledge()
+        assertEquals(0L, fixture.nextAck())
+
+        fixture.updateCredit {
+            fixture.creditOffset.setLong(fixture.session, 4096)
+            fixture.acknowledgeInsideInterval()
+            fixture.session.close()
+        }
+        assertNull(fixture.sent.poll(100, TimeUnit.MILLISECONDS))
+    }
+
+    /** Exercise the session's real timer and writer without starting its periodic ping. */
+    private class CreditFixture : AutoCloseable {
+        val sent = LinkedBlockingQueue<Long>()
+        val session = Session(Target("embedded", 1, ByteArray(32)), DeviceIdentity.generate(),
+            "Credit fixture", "0.1", "1", object : SessionListener {})
+        val scheduledDelays = mutableListOf<Long>()
+        private val lock = field("creditLock").get(session)
+        private val lastAck = field("creditLastAck")
+        val creditOffset = field("creditOffset")
+        private val flush = Session::class.java
+            .getDeclaredMethod("sendViewerCredit", Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+
+        init {
+            field("timers").set(session, object : ScheduledThreadPoolExecutor(1, { task ->
+                Thread(task, "credit-fixture-timer").apply { isDaemon = true }
+            }) {
+                override fun schedule(command: Runnable, delay: Long, unit: TimeUnit): ScheduledFuture<*> {
+                    scheduledDelays.add(unit.toNanos(delay))
+                    return super.schedule(command, delay, unit)
+                }
+            })
+            field("out").set(session, object : ByteArrayOutputStream() {
+                override fun flush() {
+                    val message = MessageReader(toByteArray().inputStream()).next()!!
+                    assertEquals(Kind.VIEWER_CREDIT, message.kind)
+                    sent.add(ByteBuffer.wrap(message.payload).long)
+                    reset()
+                }
+            })
+        }
+
+        fun acknowledge() = updateCredit { flush.invoke(session, System.nanoTime(), true) }
+        fun acknowledgeInsideInterval() { flush.invoke(session, lastAck.getLong(session) + 1, false) }
+        fun updateCredit(block: () -> Unit) = synchronized(lock, block)
+        fun nextAck() = assertNotNull(sent.poll(3, TimeUnit.SECONDS), "trailing byte credit")
+        override fun close() = session.close()
+
+        private fun field(name: String) = Session::class.java.getDeclaredField(name).apply { isAccessible = true }
+    }
+
     @Test fun confirmsEveryWireByteAndRecoversFromStaleDeltas() {
         val input = PipedInputStream(4096)
         val host = PipedOutputStream(input)

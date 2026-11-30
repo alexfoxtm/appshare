@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.Formatter
+import android.util.Log
 import sill.protocol.AppUpdate
 import sill.protocol.FileTransfer
 import sill.protocol.Session
@@ -33,12 +34,15 @@ internal class GalaxyUpdate(
         val expires: Long,
         val artifact: AppUpdate.Artifact?,
         val downloading: Boolean = false,
+        val downloadStartedAt: Long? = null,
     )
     @Volatile private var request: Request? = null
     private var dialog: AlertDialog? = null
     @Volatile private var verified: Pair<Request, File>? = null
     private var awaitingPermission = false
     private var preparingInstall = false
+    private var acceptedAt: Long? = null
+    private var installOfferedAt: Long? = null
     private var foreground = false
     private val presentConsent: (Intent) -> Boolean = { intent ->
         if (!foreground || activity.isFinishing || activity.isDestroyed) false
@@ -59,7 +63,7 @@ internal class GalaxyUpdate(
 
     fun check() {
         if (UpdateInstallReceiver.installing) {
-            UpdateInstallReceiver.attach(presentConsent)
+            UpdateInstallReceiver.attach(activity, presentConsent)
             tell("Finish the Android update confirmation first.")
             return
         }
@@ -116,7 +120,10 @@ internal class GalaxyUpdate(
         if (request !== shown) return
         if (current() !== shown.owner || !offered(shown.owner) || !ready()) { retire(); return }
         val artifact = shown.artifact ?: return
-        val r = Request(shown.owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, artifact, downloading = true)
+        val r = Request(
+            shown.owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS,
+            artifact, downloading = true, downloadStartedAt = SystemClock.elapsedRealtime(),
+        )
         request = r
         val payload = AppUpdate.download(r.id, artifact.sha256) ?: return
         if (!r.owner.sendFileTransfer(payload) { request === r && current() === r.owner && offered(r.owner) && ready() }) {
@@ -138,6 +145,11 @@ internal class GalaxyUpdate(
         }
         main.removeCallbacks(timeout)
         acceptedId = r.id
+        val now = SystemClock.elapsedRealtime()
+        acceptedAt = now
+        r.downloadStartedAt?.let { started ->
+            Log.i("AppShareUpdate", "download_offer_received elapsed_ms=${now - started}")
+        }
         return true
     }
 
@@ -148,15 +160,24 @@ internal class GalaxyUpdate(
             retire()
             return true
         }
+        r.downloadStartedAt?.let { started ->
+            val now = SystemClock.elapsedRealtime()
+            val transfer = acceptedAt?.let { " transfer_ms=${now - it}" }.orEmpty()
+            Log.i("AppShareUpdate", "download_complete elapsed_ms=${now - started}$transfer bytes=${offer.size}")
+        }
         verified = r to file
         io.execute {
+            val started = SystemClock.elapsedRealtime()
             val valid = validArchive(r, file)
+            val verificationMs = SystemClock.elapsedRealtime() - started
             main.post {
                 if (closed || verified?.first !== r) return@post
                 if (!valid || current() !== owner || !ready()) {
                     retire()
                     tell("This file is not a newer, correctly signed AppShare update.")
                 } else {
+                    Log.i("AppShareUpdate", "verification_complete elapsed_ms=$verificationMs")
+                    installOfferedAt = SystemClock.elapsedRealtime()
                     showInstall(r, file)
                 }
             }
@@ -188,12 +209,18 @@ internal class GalaxyUpdate(
             return
         }
         preparingInstall = true
+        installOfferedAt?.let { started ->
+            Log.i("AppShareUpdate", "install_requested consent_elapsed_ms=${SystemClock.elapsedRealtime() - started}")
+        }
         dialog?.dismiss()
         val installer = activity.packageManager.packageInstaller
         io.execute {
             var id: Int? = null
             try {
+                val verificationStarted = SystemClock.elapsedRealtime()
                 check(validArchive(r, file))
+                Log.i("AppShareUpdate", "install_verification_complete elapsed_ms=${SystemClock.elapsedRealtime() - verificationStarted}")
+                val stagingStarted = SystemClock.elapsedRealtime()
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                     setAppPackageName(activity.packageName)
                     setSize(file.length())
@@ -207,6 +234,7 @@ internal class GalaxyUpdate(
                         session.fsync(output)
                     }
                 }
+                Log.i("AppShareUpdate", "installer_staged elapsed_ms=${SystemClock.elapsedRealtime() - stagingStarted}")
                 main.post { commitInstall(installer, prepared, r) }
             } catch (_: Exception) {
                 id?.let { abandon(installer, it) }
@@ -226,7 +254,9 @@ internal class GalaxyUpdate(
             val intent = Intent(activity, UpdateInstallReceiver::class.java)
             val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
             val result = android.app.PendingIntent.getBroadcast(activity, id, intent, flags)
+            val started = SystemClock.elapsedRealtime()
             installer.openSession(id).use { it.commit(result.intentSender) }
+            Log.i("AppShareUpdate", "installer_commit_submitted elapsed_ms=${SystemClock.elapsedRealtime() - started}")
             retire()
         } catch (_: Exception) {
             UpdateInstallReceiver.finish(activity, id)
@@ -256,7 +286,7 @@ internal class GalaxyUpdate(
         if (UpdateInstallReceiver.recoverInterrupted(activity)) {
             tell("The previous update was interrupted. Check for an update again.")
         }
-        UpdateInstallReceiver.attach(presentConsent)
+        UpdateInstallReceiver.attach(activity, presentConsent)
         if (!awaitingPermission) return
         awaitingPermission = false
         val (r, file) = verified ?: return
@@ -302,6 +332,8 @@ internal class GalaxyUpdate(
         request = null
         awaitingPermission = false
         preparingInstall = false
+        installOfferedAt = null
+        acceptedAt = null
         acceptedId = null
         verified = null
         main.removeCallbacks(timeout)

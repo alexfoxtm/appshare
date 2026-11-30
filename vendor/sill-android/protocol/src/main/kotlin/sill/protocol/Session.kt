@@ -929,12 +929,13 @@ class Session(
         }
     }
 
-    // The reader owns the offset and clock samples. The ping timer only flushes
-    // the latest offset after a burst ends before the next acknowledgement.
+    // The reader owns the offset and clock samples. The timers flush the latest offset under this lock.
     private val creditLock = Any()
+    private val creditAckIntervalNanos = TimeUnit.MILLISECONDS.toNanos(25)
     private var creditOffset = 0L
     private var creditSent = 0L
     private var creditLastAck = 0L
+    private var creditFlushScheduled = false
     private var creditClockOffset = Double.NaN
     private var creditHasPicture = false
     private var creditLastBytesAt = 0L
@@ -943,10 +944,32 @@ class Session(
     private var creditLastKeyframeRequest: Long? = null
 
     private fun sendViewerCredit(now: Long, force: Boolean = false) {
-        if (!force && (creditOffset == creditSent || now - creditLastAck < 25_000_000)) return
+        if (ended.get()) return
+        if (!force) {
+            if (creditOffset == creditSent) return
+            val remaining = creditAckIntervalNanos - (now - creditLastAck)
+            if (remaining > 0) {
+                if (!creditFlushScheduled && !backgroundPaused) {
+                    try {
+                        // A burst can end here with its ACK suppressed. Flush at the next
+                        // allowed instant so the sender doesn't have to wait for the ping.
+                        timers.schedule({
+                            synchronized(creditLock) {
+                                creditFlushScheduled = false
+                                if (!backgroundPaused) sendViewerCredit(System.nanoTime())
+                            }
+                        }, remaining, TimeUnit.NANOSECONDS)
+                        creditFlushScheduled = true
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        // The session is ending.
+                    }
+                }
+                return
+            }
+        }
         creditSent = creditOffset
         creditLastAck = now
-        send(Kind.VIEWER_CREDIT, ByteBuffer.allocate(8).putLong(creditSent).array())
+        send(Kind.VIEWER_CREDIT, ByteBuffer.allocate(8).putLong(creditSent).array()) { !ended.get() }
     }
 
     private fun admitByViewerCredit(m: Message): Boolean = synchronized(creditLock) {
