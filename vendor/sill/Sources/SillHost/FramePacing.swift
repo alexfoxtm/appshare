@@ -51,22 +51,29 @@ enum FramePacing {
             awaitingFirst = true
             wantsKeyframe = false
             recoveryRequestedAt = nil
-            oneOffLoss = false
-            repeatsEarly = false
+            clearEarlyRecovery()
         }
 
         mutating func admittedKeyframe() {
             needsKeyframe = false
             wantsKeyframe = false
             recoveryRequestedAt = nil
+            clearEarlyRecovery()
+        }
+
+        mutating func clearEarlyRecovery() {
             oneOffLoss = false
             repeatsEarly = false
         }
 
+        func canRepeatEarly(legacyHome: Bool, backlog: Backlog) -> Bool {
+            legacyHome && repeatsEarly && backlog.frames == 0
+        }
+
         /// The encoder may drop a request without producing a frame. Keep the intent until a
         /// keyframe is admitted, with a slower retry than the first credit-based request.
-        func recoveryRequestDue(uptime: TimeInterval) -> Bool {
-            let delay = repeatsEarly ? FramePacing.earlyRepeatDelay : 2
+        func recoveryRequestDue(uptime: TimeInterval, early: Bool = false) -> Bool {
+            let delay = early ? FramePacing.earlyRepeatDelay : 2
             return needsKeyframe && wantsKeyframe && (recoveryRequestedAt.map { uptime - $0 >= delay } ?? true)
         }
 
@@ -141,9 +148,9 @@ enum FramePacing {
             return .send(parameterSets: false)
         }
         let oneOff = !away && !late && calm(state, now: now)
-        // A loss behind a keyframe the socket buffer should have hidden says the link is behind.
-        // Another keyframe so soon would wait as that one did.
-        let behindSmall = (1...awayBudget).contains(recentKeyframe(backlog))
+        // A small keyframe signals ordinary congestion even after its follower wake expires.
+        let lastKeyframe = backlog.keyframeBytes > 0 ? backlog.keyframeBytes : backlog.takenKeyframeBytes
+        let behindSmall = (1...awayBudget).contains(lastKeyframe)
         state.needsKeyframe = true
         state.wantsKeyframe = true
         state.oneOffLoss = oneOff && !behindSmall

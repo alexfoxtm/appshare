@@ -1514,6 +1514,7 @@ final class StreamServer {
             client.stampsCreditPongs = true
             client.credit = ViewerCredit(now: now, away: client.route.isAway)
             // A late hello can arrive after the first keyframe already went out.
+            client.pacing.clearEarlyRecovery()
             client.pacing.wantsKeyframe = client.pacing.needsKeyframe
         }
         let name = SafeText.label(hello.device ?? "")
@@ -2723,8 +2724,10 @@ final class StreamServer {
 
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
         let uptime = ProcessInfo.processInfo.systemUptime
+        let remote = client.route.isRemote
+        let early = client.pacing.canRepeatEarly(legacyHome: !remote && client.credit == nil, backlog: backlog)
         guard streaming, !client.evicted, !client.revoked, !client.backgroundPaused,
-              client.pacing.recoveryRequestDue(uptime: uptime) else { return false }
+              client.pacing.recoveryRequestDue(uptime: uptime, early: early) else { return false }
         let id = ObjectIdentifier(client.connection)
         if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
@@ -2744,14 +2747,13 @@ final class StreamServer {
             return true
         }
         guard FramePacing.readyToAsk(client.pacing, backlog: backlog) else { return false }
-        let remote = client.route.isRemote
         let beside = scopedPublication == nil && clients.values.contains {
             $0 !== client && !$0.evicted && !$0.backgroundPaused && !$0.route.isRemote
                 && $0.connection.state == .ready && (remote || FramePacing.calm($0.pacing, now: now))
         }
         let last = remote ? lastRemoteKeyframeRequest : lastHomeKeyframeRequest
         guard FramePacing.requestDue(now: uptime, lastRequest: last, lastKeyframe: lastKeyframeUptime,
-                                     besideHealthyHome: beside, early: client.pacing.repeatsEarly) else { return false }
+                                     besideHealthyHome: beside, early: early) else { return false }
         noteRecoveryRequest(for: client, uptime: uptime)
         return true
     }

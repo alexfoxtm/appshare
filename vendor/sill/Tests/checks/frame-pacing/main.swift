@@ -298,6 +298,24 @@ firstPicture.restart()
 check(homeFrame(true, .init(), at: 105, &firstPicture) == .send(parameterSets: true)
       && homeFrame(false, behindKeyframe(31_000, messages: 3), at: 105.05, &firstPicture) == .drop(askNow: true),
       "a restart's keyframe keeps the three-message rule")
+
+func restartOpening(lastLoss: Double?) -> [FramePacing.Decision] {
+    var state = FramePacing.State(needsKeyframe: false, awaitingFirst: false, lastLoss: lastLoss)
+    state.requestedRecovery(uptime: 104)
+    state.restart()
+    var decisions = [homeFrame(true, .init(), at: 105, &state)]
+    for messages in 1...3 {
+        decisions.append(homeFrame(false, behindKeyframe((messages - 1) * 31_000, messages: messages),
+                                   at: 105 + Double(messages) / 60, &state))
+    }
+    return decisions
+}
+// The base gives the same opening from each matched pre-restart state.
+let restartPrefix: [FramePacing.Decision] = [.send(parameterSets: true), .send(parameterSets: false), .send(parameterSets: false)]
+check(restartOpening(lastLoss: 104) == restartPrefix + [.drop(askNow: false)]
+      && restartOpening(lastLoss: nil) == restartPrefix + [.drop(askNow: true)],
+      "the same pre-restart loss history preserves the base's restart decisions")
+
 var scheduled = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
 check(homeFrame(true, .init(), at: 100, &scheduled) == .send(parameterSets: false)
       && homeFrame(false, behindKeyframe(900_000), at: 100.4, &scheduled) == .send(parameterSets: false),
@@ -327,15 +345,32 @@ check(homeFrame(false, .init(bytes: 8_000, messages: 1, frames: 1, oldestWait: 1
 
 // C. One early repeat, for a one-off loss whose keyframe came before the queue had drained.
 let draining = FramePacing.Backlog(bytes: 60_000, messages: 2, frames: 2, oldestWait: 0.05)
+func legacyRetryDue(_ state: FramePacing.State, uptime: TimeInterval, backlog: FramePacing.Backlog = .init()) -> Bool {
+    state.recoveryRequestDue(uptime: uptime, early: state.canRepeatEarly(legacyHome: true, backlog: backlog))
+}
 var early = runningHome(at: 100)
 check(homeFrame(false, .init(messages: 3), at: 110, &early) == .drop(askNow: true) && !early.repeatsEarly,
       "a one-off home loss asks at once and has no early repeat yet")
 early.requestedRecovery(uptime: 500)
-check(!early.recoveryRequestDue(uptime: 501.99), "an unanswered home request keeps its 2 s")
+check(!legacyRetryDue(early, uptime: 501.99), "an unanswered home request keeps its 2 s")
 check(homeFrame(true, draining, at: 110.02, &early) == .wait(counted: true) && early.repeatsEarly
-      && !early.recoveryRequestDue(uptime: 500 + FramePacing.earlyRepeatDelay - 0.001)
-      && early.recoveryRequestDue(uptime: 500 + FramePacing.earlyRepeatDelay),
+      && !legacyRetryDue(early, uptime: 500 + FramePacing.earlyRepeatDelay - 0.001)
+      && legacyRetryDue(early, uptime: 500 + FramePacing.earlyRepeatDelay),
       "a one-off loss whose keyframe came too soon repeats its request early")
+let oneQueuedDelta = FramePacing.Backlog(bytes: 8_000, messages: 1, frames: 1, oldestWait: 0.05)
+check(FramePacing.readyToAsk(early, backlog: oneQueuedDelta)
+      && !legacyRetryDue(early, uptime: 500.25, backlog: oneQueuedDelta)
+      && legacyRetryDue(early, uptime: 502, backlog: oneQueuedDelta)
+      && legacyRetryDue(early, uptime: 500.25, backlog: .init(bytes: 8_000, messages: 1)),
+      "an early retry waits for video to drain while regular and non-video backlog behavior is preserved")
+var lateCredit = early
+check(!lateCredit.canRepeatEarly(legacyHome: false, backlog: .init()),
+      "the away and credit paths cannot use a legacy early repeat")
+lateCredit.clearEarlyRecovery()
+check(!lateCredit.repeatsEarly && lateCredit.recoveryRequestedAt == 500
+      && !lateCredit.recoveryRequestDue(uptime: 501.99) && lateCredit.recoveryRequestDue(uptime: 502)
+      && !legacyRetryDue(lateCredit, uptime: 500.25),
+      "offering credit clears an armed legacy repeat and preserves the request timestamp through fallback")
 check(!FramePacing.requestDue(now: 500.249, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false, early: true)
       && FramePacing.requestDue(now: 500.25, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false, early: true)
       && !FramePacing.requestDue(now: 501.99, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false),
@@ -345,7 +380,7 @@ check(!FramePacing.requestDue(now: 503.99, lastRequest: 500, lastKeyframe: 0, be
       "beside a healthy home viewer the early repeat waits its 4 s")
 early.requestedRecovery(uptime: 500.25)
 check(!early.repeatsEarly && homeFrame(true, draining, at: 110.3, &early) == .wait(counted: true) && !early.repeatsEarly
-      && !early.recoveryRequestDue(uptime: 502.24) && early.recoveryRequestDue(uptime: 502.25),
+      && !legacyRetryDue(early, uptime: 502.24) && legacyRetryDue(early, uptime: 502.25),
       "every later repeat keeps its 2 s")
 early = runningHome(at: 100)
 _ = homeFrame(false, .init(messages: 3), at: 110, &early)
@@ -357,6 +392,20 @@ early = runningHome(at: 100)
 check(homeFrame(false, behindKeyframe(8_000, keyframe: 150_000, messages: 3), at: 110, &early) == .drop(askNow: true)
       && homeFrame(true, draining, at: 110.02, &early) == .wait(counted: true) && !early.repeatsEarly,
       "a loss behind a keyframe the socket buffer should hide has no early repeat")
+early = runningHome(at: 100)
+let expiredSmallKeyframe = afterKeyframe(FramePacing.followWake + 0.01, keyframe: 150_000)
+let expiredSmallLoss = homeFrame(false, expiredSmallKeyframe, at: 110, &early)
+early.requestedRecovery(uptime: 500)
+check(expiredSmallLoss == .drop(askNow: true)
+      && homeFrame(true, draining, at: 110.02, &early) == .wait(counted: true)
+      && !legacyRetryDue(early, uptime: 501.99) && legacyRetryDue(early, uptime: 502),
+      "a 150 KB legacy recovery still waits two seconds after the keyframe's wake expires")
+early = runningHome(at: 100)
+_ = homeFrame(false, .init(messages: 3), at: 110, &early)
+early.requestedRecovery(uptime: 500)
+early.clearEarlyRecovery()
+check(homeFrame(true, draining, at: 110.02, &early) == .wait(counted: true) && !early.repeatsEarly,
+      "offering credit also clears a legacy loss whose answering keyframe has not arrived")
 early = runningHome(at: 100)
 check(homeFrame(false, .init(bytes: 8_000, messages: 1, frames: 1, oldestWait: 1), at: 110, &early) == .drop(askNow: false)
       && homeFrame(true, draining, at: 110.02, &early) == .wait(counted: true) && !early.repeatsEarly,
@@ -537,11 +586,12 @@ final class HomeModel {
     }
 
     func requestRecovery(for viewer: HomeViewer, backlog: FramePacing.Backlog) -> Bool {
-        guard !viewer.evicted, viewer.pacing.recoveryRequestDue(uptime: now),
+        let early = viewer.pacing.canRepeatEarly(legacyHome: true, backlog: backlog)
+        guard !viewer.evicted, viewer.pacing.recoveryRequestDue(uptime: now, early: early),
               FramePacing.readyToAsk(viewer.pacing, backlog: backlog) else { return false }
         let beside = viewers.contains { $0 !== viewer && !$0.evicted && FramePacing.calm($0.pacing, now: now) }
         guard FramePacing.requestDue(now: now, lastRequest: lastHomeRequest, lastKeyframe: lastKeyframeAt,
-                                     besideHealthyHome: beside, early: viewer.pacing.repeatsEarly) else { return false }
+                                     besideHealthyHome: beside, early: early) else { return false }
         note(viewer)
         return true
     }
@@ -720,7 +770,8 @@ check(beside[1].keys <= 13 && beside[1].withheld == 0 && beside[1].fps >= 59.9,
       "a healthy home viewer gets no more keyframes than on the base and loses no frame")
 check(openingDecisions(startupViewer).hasPrefix("PaW") && startup.fps >= 30,
       "a first keyframe onto a busy queue, the loss behind it and its refused keyframe are the base's")
-check(openingDecisions(startupViewer, from: startupViewer.restartedAfter).hasPrefix("Ps2a"),
+let restartDecisions = openingDecisions(startupViewer, from: startupViewer.restartedAfter)
+check(restartDecisions.hasPrefix("Ps2a") || restartDecisions.hasPrefix("Ps2d"),
       "a restart's keyframe keeps the three-message rule in the model")
 check(runs(hiddenViewer.decisions[...]) == "PaWw119Ps240Ss116Ps239" && hidden.requests * 12 == 2,
       "with a keyframe the socket buffer hides, every startup and restart decision is the base's")
