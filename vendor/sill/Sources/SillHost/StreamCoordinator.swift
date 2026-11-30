@@ -8821,8 +8821,10 @@ extension StreamCoordinator {
                     if self.scopedStartingEpoch == installed { self.scopedStartingEpoch = nil }
                 }
                 guard current() else { break }
-                if restarted, let installed, share.captureEpoch == installed,
-                   hardwareReturn == nil || share.liveBounds() == share.frame,
+                let boundsMatch = share.liveBounds() == share.frame
+                if let installed, HeadlessWindowPolicy.mayActivateInstalled(
+                    restarted: restarted, epochMatches: share.captureEpoch == installed,
+                    consent: current(), frameReady: self.capture.hasCompleteFrame, boundsMatch: boundsMatch),
                    self.publication.activateCapture(installed, generation: share.publication.generation) {
                     retries.recovered(now: ProcessInfo.processInfo.systemUptime)
                     if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
@@ -8932,12 +8934,13 @@ extension StreamCoordinator {
             window = again.window
             inPlaceBounds = again.bounds
         }
-        if activateInstalled {
+        let activateDirectRefit = activateInstalled && !recovering
+        if activateDirectRefit {
             scopedStarting = share.publication.generation
             scopedStartingEpoch = epoch
         }
         defer {
-            let held = activateInstalled && scopedStarting == share.publication.generation
+            let held = activateDirectRefit && scopedStarting == share.publication.generation
             let ended = scopedShare == nil
             let matches = share.captureEpoch == epoch
             if HeadlessWindowPolicy.retiresOwnedReservation(
@@ -8964,7 +8967,7 @@ extension StreamCoordinator {
         if recovering || activateInstalled {
             // Withdrawal has cleared the live grant. A direct refit is still the reserved generation.
             guard HeadlessWindowPolicy.recoveryMayStart(
-                callerAllows: activateInstalled ? resumed() : current(),
+                callerAllows: activateDirectRefit ? resumed() : current(),
                 sameGeneration: publication.contains(share.publication.generation),
                 epochMatches: share.captureEpoch == epoch) else { return false }
         } else {
@@ -9035,8 +9038,9 @@ extension StreamCoordinator {
             }
             return false
         }
-        guard (activateInstalled ? resumed() : current()), share.captureEpoch == epoch else { return false }
-        if activateInstalled {
+        guard (activateDirectRefit ? resumed() : current()), share.captureEpoch == epoch else { return false }
+        // A recovery caller checks the replacement bounds before reactivating delivery itself.
+        if activateDirectRefit {
             guard HeadlessWindowPolicy.mayActivateInstalled(
                 restarted: true, epochMatches: share.captureEpoch == epoch,
                 consent: resumed(), frameReady: capture.hasCompleteFrame),

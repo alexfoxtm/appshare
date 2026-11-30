@@ -1606,6 +1606,20 @@ check(waitBody?.contains("HeadlessWindowPolicy.withdrawalWait(") == true
       "capture recovery has no deadline of its own for the withdrawal")
 let restart = body(of: coordinator, from: "private func restartScopedCapture(for share: ScopedWindowShare",
                    to: "private func handleScoped(")
+let restoredFrame = CGRect(x: 10, y: 10, width: 640, height: 480)
+let frameBeforeRecoveryActivation = restoredFrame.offsetBy(dx: 40, dy: 0)
+let recovery = body(of: coordinator, from: "private func restartInterruptedScopedCapture(",
+                    to: "private func restartScopedCapture(for share: ScopedWindowShare")
+check(!HeadlessWindowPolicy.mayActivateInstalled(
+    restarted: true, epochMatches: true, consent: true, frameReady: true,
+    boundsMatch: frameBeforeRecoveryActivation == restoredFrame)
+        && ordered(restart, ["let activateDirectRefit = activateInstalled && !recovering",
+                             "guard (activateDirectRefit ? resumed() : current())", "if activateDirectRefit {",
+                             "publication.activateCapture(epoch"])
+        && ordered(recovery, ["let restarted = await self.restartScopedCapture(", "let boundsMatch = share.liveBounds() == share.frame",
+                              "frameReady: self.capture.hasCompleteFrame, boundsMatch: boundsMatch",
+                              "self.publication.activateCapture(installed"]),
+      "a restored window moved before its first recovery frame leaves delivery suspended")
 check(ordered(restart, ["guard current(), !share.backgroundPaused else { return false }", "let epoch = UUID()",
                         "await capture.stop()", "let attemptCurrent = { current() && share.captureEpoch == epoch && !share.backgroundPaused }",
                         "awaitHeadlessWithdrawal(generation: share.publication.generation, current: attemptCurrent)",

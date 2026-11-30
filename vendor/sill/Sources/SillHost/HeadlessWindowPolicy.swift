@@ -299,8 +299,9 @@ enum HeadlessWindowPolicy {
     }
 
     /// A restored pipeline goes live only for the epoch it installed, after that epoch's complete frame, while consent still holds.
-    static func mayActivateInstalled(restarted: Bool, epochMatches: Bool, consent: Bool, frameReady: Bool) -> Bool {
-        restarted && epochMatches && consent && frameReady
+    static func mayActivateInstalled(restarted: Bool, epochMatches: Bool, consent: Bool, frameReady: Bool,
+                                     boundsMatch: Bool = true) -> Bool {
+        restarted && epochMatches && consent && frameReady && boundsMatch
     }
 
     /// Opt-out withdraws an owned stage when the matching generation is still reserved, including one whose capture is already suspended.
