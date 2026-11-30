@@ -165,10 +165,11 @@ check(coordinator.contains("await stage.leaveFullScreenIfNeeded(); await stage.r
       "Virtual Display turned off waits for the window too")
 check(coordinator.contains("if virtualDisplay { await stage.releaseHome() }   // nothing streams"), "a stream that did not start waits too")
 // The teardowns cannot wait: Quit and the signals keep the synchronous way out.
-if let quit = coordinator.range(of: "package func shutdownForExit() {") {
-    let body = coordinator[quit.upperBound...].prefix(600)
+if let quit = coordinator.range(of: "package func shutdownForExit() {"),
+   let end = coordinator.range(of: "\n    }\n", range: quit.upperBound..<coordinator.endIndex) {
+    let body = coordinator[quit.upperBound..<end.lowerBound]
     check(body.contains("stage.release()") && !body.contains("releaseHome"), "Quit keeps the synchronous way out")
-} else { check(false, "shutdownForExit not found") }
+} else { check(false, "complete shutdownForExit body not found") }
 check(coordinator.contains("guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }"),
       "a shutdown mid-switch keeps the synchronous way out")
 // A pick of another window keeps the display: the old window home, nothing removed.
