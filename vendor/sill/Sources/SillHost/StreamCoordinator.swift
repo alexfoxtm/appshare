@@ -966,8 +966,12 @@ package final class StreamCoordinator {
                         self.stopScopedShare(reason: "disconnect", windowSwitch: false)
                     }
                 }
-                let handoffKey = !manualDisconnect && !self.revoked.contains(id) && self.sessionPaired(id)
-                    ? self.routes[id]?.fingerprint : nil
+                var handoff: ButtonHandoff?
+                if !manualDisconnect, !self.revoked.contains(id), self.sessionPaired(id),
+                   let key = self.routes[id]?.fingerprint,
+                   let successor = self.buttonHandoffSuccessor(excluding: id, key: key) {
+                    handoff = (successor, key)
+                }
                 self.routes[id] = nil
                 self.scopedViewports[id] = nil
                 self.scopedFrameRates[id] = nil
@@ -984,7 +988,7 @@ package final class StreamCoordinator {
                 self.displayWake.forget(id)
                 // Retire this connection's held input. A route move can carry its buttons
                 // to the same paired device's live connection.
-                self.releaseDepartedInput((connection, handoffKey))
+                self.releaseDepartedInput((connection, handoff))
                 self.revoked.remove(id)
                 self.status.update { $0.devices.removeAll { $0.id == id } }
                 // The last device at home left devices away behind: the away quality, at once.
@@ -3266,7 +3270,8 @@ package final class StreamCoordinator {
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
     /// Keep the old connection alive until its queued releases have been processed.
-    private typealias DepartedInput = (connection: NWConnection, handoffKey: Data?)
+    private typealias ButtonHandoff = (connection: NWConnection, key: Data)
+    private typealias DepartedInput = (connection: NWConnection, handoff: ButtonHandoff?)
     private var leftWhileHeld: [DepartedInput] = []
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
     private static let activationTimeout: TimeInterval = 0.6
@@ -3383,16 +3388,22 @@ package final class StreamCoordinator {
 
     private func finishDepartedInput(_ departure: DepartedInput) {
         let device = ObjectIdentifier(departure.connection)
-        if let key = departure.handoffKey {
-            let successors = routes.keys.filter {
-                routes[$0]?.fingerprint == key && routes[$0]?.encrypted == true && !revoked.contains($0)
-                    && connections[$0]?.state == .ready
-            }
-            if successors.count == 1, let successor = successors.first, sessionPaired(successor) {
-                injector.transferButtons(from: device, to: successor)
-            }
+        if let handoff = departure.handoff,
+           buttonHandoffSuccessor(excluding: device, key: handoff.key) === handoff.connection {
+            injector.transferButtons(from: device, to: ObjectIdentifier(handoff.connection))
         }
         injector.releaseKeys(of: device, revoked: true)
+    }
+
+    private func buttonHandoffSuccessor(excluding device: KeyStrokes.Device, key: Data) -> NWConnection? {
+        // A locked replay may drop the successor's queued up, so release instead of transferring.
+        guard lockReading == .unlocked else { return nil }
+        let successors = routes.compactMap { id, route -> NWConnection? in
+            guard id != device, route.fingerprint == key, route.encrypted, !revoked.contains(id),
+                  sessionPaired(id), let connection = connections[id], connection.state == .ready else { return nil }
+            return connection
+        }
+        return successors.count == 1 ? successors.first : nil
     }
 
     /// Where a held key's repeat would land now (InputInjector.repeatLanding, KeyRepeat), as a

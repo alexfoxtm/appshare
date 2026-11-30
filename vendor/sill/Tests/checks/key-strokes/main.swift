@@ -946,7 +946,7 @@ struct Host {
     var revoked: Set<ObjectIdentifier> = []       // StreamCoordinator.revoked
     var holding = false                            // an activation's hold (holdUntil not passed yet)
     var held: [HeldItem] = []
-    var leftWhileHeld: [(device: ObjectIdentifier, handoffKey: ObjectIdentifier?)] = []
+    var leftWhileHeld: [(device: ObjectIdentifier, successor: ObjectIdentifier?)] = []
     var dropped: [ObjectIdentifier: Int] = [:]     // in.revoked, by device
     init(fixed: Bool) { self.fixed = fixed }
 
@@ -1035,12 +1035,15 @@ struct Host {
     mutating func releaseLeft() {
         let left = leftWhileHeld
         leftWhileHeld = []
-        for departure in left { finishDeparture(departure.device, handoffKey: departure.handoffKey) }
+        for departure in left { finishDeparture(departure.device, successor: departure.successor) }
     }
-    mutating func finishDeparture(_ device: ObjectIdentifier, handoffKey: ObjectIdentifier?) {
-        let successors = connected.filter { key($0) == handoffKey && !revoked.contains($0) && !unregistered.contains($0) }
-        let successor = successors.count == 1 ? successors.first : nil
-        board.leave(device, revoked: fixed, successor: successor)
+    func handoffSuccessor(of device: ObjectIdentifier) -> ObjectIdentifier? {
+        let successors = connected.filter { $0 != device && key($0) == key(device)
+            && !revoked.contains($0) && !unregistered.contains($0) }
+        return successors.count == 1 ? successors.first : nil
+    }
+    mutating func finishDeparture(_ device: ObjectIdentifier, successor: ObjectIdentifier?) {
+        board.leave(device, revoked: fixed, successor: handoffSuccessor(of: device) == successor ? successor : nil)
     }
     /// The Mac cuts the device off, deciding on the main actor (RemoteAccess): the coordinator marks it there
     /// and then (`onCutOff`, since the review); the server marks its session as it says goodbye
@@ -1068,11 +1071,11 @@ struct Host {
         drain()
         guard connected.remove(d) != nil else { return }
         marked.remove(d)
-        let handoffKey = fixed && !revoked.contains(d) ? key(d) : nil
+        let successor = fixed && !revoked.contains(d) ? handoffSuccessor(of: d) : nil
         if holding || !held.isEmpty {
-            leftWhileHeld.append((d, handoffKey))
+            leftWhileHeld.append((d, successor))
         } else {
-            finishDeparture(d, handoffKey: handoffKey)
+            finishDeparture(d, successor: successor)
         }
         revoked.remove(d)
     }
@@ -1247,11 +1250,12 @@ do {
     h.receive(.pointer(.rightDown, x: 0.5, y: 0.5), from: F)
     h.holding = true
     h.leave(F)
+    h.admitLate(newDevice(), as: F)
     mark = h.board.posted.count
     h.replay()
     h.receive(move, from: B)
     check(whats(h.board.posted, from: mark) == ["right up where the pointer is", "move"] && h.board.rightOwner == nil,
-          "an unrevoked departure releases its orphaned button before the next viewer moves")
+          "an unrevoked departure releases its orphaned button instead of gifting it to a late reconnect")
     // An authenticated route move preserves the drag and makes its live connection responsible for cleanup.
     let S1 = newDevice(), S2 = newDevice()
     h.connected.formUnion([S1, S2]); h.keyOf[S2] = S1

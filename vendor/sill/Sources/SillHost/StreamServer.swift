@@ -2229,6 +2229,12 @@ final class StreamServer {
                     self.receiveLoop(client)
                     return
                 }
+                if self.scopedPublication == nil, header.kind == .goodbye,
+                   client.route.fingerprint != nil, client.route.encrypted, !client.evicted,
+                   payload.count <= 1024, Wire.decode(Goodbye.self, from: payload)?.reason == "disconnect" {
+                    let id = ObjectIdentifier(c)
+                    if self.clients[id] === client { self.explicitDisconnects.withLock { _ = $0.insert(id) } }
+                }
                 if let publication = self.scopedPublication,
                    header.kind != .ping, header.kind != .clientStats, header.kind != .hello,
                    header.kind != .pairingWanted {
