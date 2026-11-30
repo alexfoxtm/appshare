@@ -1,11 +1,12 @@
 # Source tracking and attribution
 
-AppShare is developed and shipped under its own product identities. The reference revisions below record where development started. Developers can inspect later upstream changes for features and fixes. The app never fetches or installs code from these comparisons.
+AppShare is developed and shipped under its own product identities. The table records source baselines and comparison revisions. Developers can inspect later upstream changes for features and fixes. The app never fetches or installs code from these comparisons.
 
 | Reference | Baseline | Upstream | Notices retained with source |
 |---|---|---|---|
 | Mac host and Apple viewer | 22ab5a3e36ca59cf08dcdc1587010a735ac87a28 | [Saffsanity/sill](https://github.com/Saffsanity/sill) | [Apache-2.0](vendor/sill/LICENSE) |
-| Android viewer | 20ab07abd0688813456fc7d81286a29957f43bd5 | [aminehmida/sill-android](https://github.com/aminehmida/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
+| Android viewer source | 1c415deb1d4c3cd702283b97eef83bd68f2a40f9 | [rahimnathwani/sill-android](https://github.com/rahimnathwani/sill-android) | [Apache-2.0](vendor/sill-android/LICENSE) and [NOTICE](vendor/sill-android/NOTICE) |
+| Android comparison | 20ab07abd0688813456fc7d81286a29957f43bd5 | [aminehmida/sill-android](https://github.com/aminehmida/sill-android) | Apache-2.0 upstream. Ports are credited under Adopted changes. |
 | Microphone driver reference | dd9629ef97ab22031d74c8c1f1194cc2c6360b40 | [Glass](https://github.com/Ntarasiuk/glass) | [MIT](mic/LICENSE-Glass) |
 | Mac Screen Sharing sign-in | 63107bd06d9e1f6136ff21aeda8cd62cbf0d433e | [novnc/noVNC](https://github.com/novnc/noVNC) | [MPL-2.0 and upstream notices](network/signin/THIRD_PARTY_NOTICES.txt) |
 | Apple terminal renderer | 5c83a9d214e7354697624c11deb4e488bdcfabad | [SwiftTerm v1.10.1](https://github.com/migueldeicaza/SwiftTerm) | [MIT](vendor/sill/iOSClient/SwiftTerm-LICENSE.txt) |
@@ -15,7 +16,14 @@ The Apple viewer and Android viewer use AppShare's existing scoped focus protoco
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
 
+## Review coverage
+
+- 2026-11-30 — Reviewed Saffsanity/sill through `16a7d44230e5c13eaa79fd170a83b90825669885`. Ports are recorded under Adopted changes as they land.
+- 2026-11-30 — The initial Galaxy viewer import `c6011fc9` recorded Rahim Nathwani’s v0.1.0 source (`77e861d4`) with its README update (`1c415deb`). Reviewed canonical Sill Android through `20ab07ab`.
+
 ## Adopted changes
+
+- 2026-11-30 — Adapted the TypedText documentation from [Saffsanity/sill@ef1aa503](https://github.com/Saffsanity/sill/commit/ef1aa503) in AppShare `930f1d32`. The layout guide describes the existing CR, LF, and CRLF Return behavior.
 
 - 2026-11-29 — AppShare follows [Herdr’s detach and reattach model](https://herdr.dev/tui/docs/persistence-remote/) for Terminal. The Mac keeps the paired device’s PTY and recent filtered output in memory while its viewer is detached.
 
