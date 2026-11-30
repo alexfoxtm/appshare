@@ -657,15 +657,15 @@ package final class RemoteAccess {
         case .accept(let proofM):
             let name = SafeText.label(attempt.request.name)
             let model = attempt.request.model.map { SafeText.label($0) }.flatMap { $0.isEmpty ? nil : $0 }
-            var device = PairedDevice(fingerprint: Base64URL.encode(attempt.deviceFingerprint), name: name, model: model,
+            let device = PairedDevice(fingerprint: Base64URL.encode(attempt.deviceFingerprint), name: name, model: model,
                                       pairedAt: now, method: attempt.request.method)
-            // Re-pairing the same key replaces its record, keeping the iPhone or iPad it runs on.
-            device.cableDevice = paired.first { $0.fingerprint == device.fingerprint }?.cableDevice
-            // The snapshot is updated before kind 20 ok goes out, so the session dial that follows
-            // is admitted.
-            paired.removeAll { $0.fingerprint == device.fingerprint }
-            paired.append(device)
-            save()
+            do {
+                paired = try PairedDevice.savingReplacement(device, in: paired, store: store)
+            } catch {
+                print("Pairing: the paired devices could not be saved.")
+                windowClosed(.withdrawn, reopen: true)
+                return PairResult(ok: false, reason: PairResult.openOnMac)
+            }
             publishTrust()
             onPairingInvalidated?(attempt.deviceFingerprint)
             print("Paired \(device.displayName) (key \(RemoteIdentity.shortName(attempt.deviceFingerprint))…) from \(attempt.display), "

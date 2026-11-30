@@ -136,13 +136,15 @@ package final class MacTerminalKeeper {
         var detachedLease: UUID?
         var detachedUntil: ContinuousClock.Instant?
         var leaseUntil: ContinuousClock.Instant?
-        var inputClosed = false
         var ptyEnded = false
 
         init(_ process: MacTerminalProcess) { self.process = process }
     }
 
     private var sessions: [IPC.Shell: Session] = [:]
+    // A failed background PTY read stops immediately. Remember the exact lease long enough
+    // for its next pull to distinguish that error from an ordinary exit.
+    private var failedReads: [(shell: IPC.Shell, lease: UUID, until: ContinuousClock.Instant)] = []
     private let now: () -> ContinuousClock.Instant
     private let makeProcess: @MainActor (Int, Int) -> MacTerminalProcess?
 
@@ -207,6 +209,7 @@ package final class MacTerminalKeeper {
 
     private func tick() {
         let instant = now()
+        failedReads.removeAll { instant >= $0.until }
         for (key, session) in sessions {
             if let deadline = session.leaseUntil, instant >= deadline { detach(key, session, at: deadline) }
             guard sessions[key] != nil else { continue }
@@ -214,20 +217,28 @@ package final class MacTerminalKeeper {
                 end(key)
                 continue
             }
-            if !session.ptyEnded { collect(session, limit: 16) }
+            if !session.ptyEnded, !collect(session, limit: 16) {
+                if let lease = session.lease, let until = session.leaseUntil {
+                    if failedReads.count == 4 { failedReads.removeFirst() }
+                    failedReads.append((key, lease, until))
+                }
+                end(key)
+                continue
+            }
             if session.ptyEnded && session.lease == nil { end(key) }
         }
     }
 
-    private func collect(_ session: Session, limit: Int) {
+    private func collect(_ session: Session, limit: Int) -> Bool {
         for _ in 0..<limit {
             guard session.pending < 64 else { break }
             switch session.process.readOutput() {
-            case .idle: return
+            case .idle: return true
+            case .failed: return false
             case .ended:
                 session.ptyEnded = true
-                markInputClosed(session)
-                return
+                session.process.discardPendingInput()
+                return true
             case .bytes(let data):
                 let filtered = Data(session.filter.filter(data))
                 guard !filtered.isEmpty else { continue }
@@ -236,11 +247,7 @@ package final class MacTerminalKeeper {
                 if session.lease != nil { session.pending += 1 }
             }
         }
-    }
-
-    private func markInputClosed(_ session: Session) {
-        session.inputClosed = true
-        session.process.discardPendingInput()
+        return true
     }
 
     func handle(_ request: IPC.Request) -> IPC.Reply {
@@ -285,8 +292,8 @@ package final class MacTerminalKeeper {
                 guard sessions[key] != nil else { return .init(result: .missing) }
                 // Include a bounded final PTY drain in the replay cutoff, even when replacing
                 // a lease whose unread window prevented the normal collector from draining.
-                collect(existing, limit: 64)
-                guard !existing.inputClosed else { end(key); return .init(result: .missing) }
+                guard collect(existing, limit: 64) else { end(key); return .init(result: .failed) }
+                guard !existing.ptyEnded else { end(key); return .init(result: .missing) }
                 guard existing.process.resize(columns: grid[0], rows: grid[1]) else {
                     end(key)
                     return .init(result: .failed)
@@ -301,7 +308,10 @@ package final class MacTerminalKeeper {
             return .init(lease: lease, output: session.history)
         }
 
-        guard let session = sessions[key] else { return .init(result: .exited) }
+        guard let session = sessions[key] else {
+            let failed = request.operation != .end && failedReads.contains { $0.shell == key && $0.lease == request.lease }
+            return .init(result: failed ? .failed : .exited)
+        }
         if request.operation == .end {
             guard let lease = request.lease, lease == (session.lease ?? session.detachedLease) else {
                 return .init(result: .replaced)
@@ -314,32 +324,35 @@ package final class MacTerminalKeeper {
         switch request.operation {
         case .pull:
             // Only a live exact lease pumps queued input. A detached process still drains output.
-            if !session.inputClosed, !session.process.drainInput() { markInputClosed(session) }
+            if !session.ptyEnded, !session.process.drainInput() { end(key); return .init(result: .failed) }
             guard session.pending > 0 else {
                 if session.ptyEnded { end(key); return .init(result: .exited) }
                 return .init()
             }
             let output = session.history[session.history.count - session.pending]
             session.pending -= 1
-            return .init(output: [output], inputClosed: session.inputClosed)
+            return .init(output: [output], inputClosed: session.ptyEnded)
         case .input:
             guard let bytes = request.bytes, (1...MacTerminal.maxChunkBytes).contains(bytes.count) else {
                 return .init(result: .failed)
             }
-            if !session.inputClosed, !session.process.appendInput(bytes) { markInputClosed(session) }
+            if !session.ptyEnded, !session.process.appendInput(bytes) { end(key); return .init(result: .failed) }
         case .resize:
             guard let grid else { return .init(result: .failed) }
-            if !session.inputClosed, !session.process.resize(columns: grid[0], rows: grid[1]) { markInputClosed(session) }
+            if !session.ptyEnded, !session.process.resize(columns: grid[0], rows: grid[1]) {
+                end(key)
+                return .init(result: .failed)
+            }
         case .detach: detach(key, session, at: now())
         default: return .init(result: .failed)
         }
-        return .init(inputClosed: session.inputClosed)
+        return .init(inputClosed: session.ptyEnded)
     }
 
     private func end(_ key: IPC.Shell) { sessions.removeValue(forKey: key)?.process.stop() }
 
     private func detach(_ key: IPC.Shell, _ session: Session, at instant: ContinuousClock.Instant) {
-        if session.inputClosed { end(key); return }
+        if session.ptyEnded { end(key); return }
         guard let lease = session.lease else { return }
         // On suspension even EOF can be observed after the original lease deadline.
         let retired = session.leaseUntil.map { min($0, instant) } ?? instant
@@ -374,11 +387,13 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     private let queue = DispatchQueue(label: "AppShare.TerminalKeeper")
     private let directory: String
     private let path: String
+    private let journal: MacTerminalCleanupJournal
     private let executable: String?
     private let trust: @Sendable (Int32) -> Bool
     private var fd: Int32 = -1
     private var generation: Generation?
     private var cleanup: [IPC.Request] = []
+    private var unrecorded: [MacTerminalCleanupJournal.Intent] = []
     private var retryingCleanup = false
     private var endpointAbsent = false
 
@@ -390,6 +405,7 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     init(directory: String, executable: String? = nil, trust: @escaping @Sendable (Int32) -> Bool) {
         self.directory = directory
         self.path = directory + "/pty"
+        self.journal = MacTerminalCleanupJournal(directory: directory)
         self.executable = executable
         self.trust = trust
     }
@@ -400,11 +416,39 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
         !directory.isEmpty && appshare_terminal_absent(directory, directory + "/pty") != 0
     }
 
-    // The journal is control metadata only, with no PTY input or output. A replacement
-    // connection must settle it before even a status receipt can authorize a new shell.
-    func retire(_ message: IPC.Request, received: @escaping @Sendable (Receipt?) -> Void = { _ in }) {
+    /// End and clear are accepted only after their control record survives process death.
+    @discardableResult
+    func retire(_ message: IPC.Request, received: @escaping @Sendable (Receipt?) -> Void = { _ in }) -> Bool {
+        if let intent = MacTerminalCleanupJournal.Intent(message) {
+            guard let entry = try? journal.record(intent) else {
+                queue.async {
+                    if intent == .clear { self.unrecorded.removeAll() }
+                    if !self.unrecorded.contains(intent) { self.unrecorded.append(intent) }
+                    self.scheduleCleanup()
+                    received(nil)
+                }
+                return false
+            }
+            queue.async {
+                if intent == .clear {
+                    self.unrecorded.removeAll()
+                    self.cleanup.removeAll()
+                }
+                var confirmation: Receipt?
+                guard self.flushCleanup(onConfirmed: { id, receipt in
+                    if id == entry.id { confirmation = receipt }
+                }) else {
+                    self.scheduleCleanup()
+                    received(confirmation)
+                    return
+                }
+                // Another queued request may already have confirmed the record. An exact End
+                // can be checked again. A clear receipt must never clear a newer session.
+                received(confirmation ?? self.exchange(intent == .clear ? .init(operation: .status) : message))
+            }
+            return true
+        }
         queue.async {
-            if message.operation == .clear { self.cleanup.removeAll() }
             if self.flushCleanup(), let receipt = self.exchange(message), self.confirms(message, receipt) {
                 received(receipt)
             } else {
@@ -413,12 +457,18 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
                 received(nil)
             }
         }
+        return true
     }
 
     func enqueue(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true },
                  received: @escaping @Sendable (Receipt?) -> Void = { _ in }) {
         queue.async {
-            guard live(), self.flushCleanup() else { received(nil); return }
+            guard live() else { received(nil); return }
+            switch message.operation {
+            case .start, .reattach, .status:
+                guard self.flushCleanup() else { received(nil); return }
+            default: break
+            }
             received(self.exchange(message, live: live))
         }
     }
@@ -434,7 +484,33 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
             (message.operation == .end && [.exited, .replaced].contains(receipt.reply.result))
     }
 
-    private func flushCleanup() -> Bool {
+    private func flushCleanup(onConfirmed: ((UUID, Receipt) -> Void)? = nil) -> Bool {
+        do {
+            while let intent = unrecorded.first {
+                _ = try journal.record(intent)
+                unrecorded.removeFirst()
+            }
+            while let entry = try journal.first() {
+                // Recheck the entry once we have the keeper's single authenticated channel.
+                // A previous broker may have confirmed it while we were connecting.
+                guard let status = exchange(.init(operation: .status)), status.isCurrent,
+                      status.reply.result == .ok else { return false }
+                guard try journal.first() == entry else { continue }
+                let message = entry.intent.request
+                let receipt: Receipt?
+                if status.generation == nil {
+                    let result: IPC.Result = message.operation == .end ? .exited : .ok
+                    receipt = .init(reply: .init(result: result), generation: nil)
+                } else {
+                    receipt = exchange(message, live: { status.isCurrent })
+                }
+                guard let receipt, confirms(message, receipt) else { return false }
+                try journal.confirm(entry)
+                onConfirmed?(entry.id, receipt)
+            }
+        } catch {
+            return false
+        }
         while let message = cleanup.first {
             guard let receipt = exchange(message), confirms(message, receipt) else { return false }
             cleanup.removeFirst()

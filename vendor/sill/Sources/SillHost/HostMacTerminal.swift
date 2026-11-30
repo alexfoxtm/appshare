@@ -264,7 +264,7 @@ final class HostMacTerminal {
             if reply?.inputClosed == true { attachment.inputClosed = true }
             attachment.refreshKeeperFence()
         }
-        else { disconnect(ObjectIdentifier(attachment.connection)) }
+        else { detach(session, reason: reply?.result == .failed ? .failed : .disconnected) }
     }
 
     private func attach(_ existing: Session?, key: SessionKey, pairing: ResumeOwner?, id: UUID,
@@ -300,6 +300,10 @@ final class HostMacTerminal {
                     server.sendMacTerminalEnded(reason, id: id, to: connection)
                     return
                 }
+                if result == .failed {
+                    server.sendMacTerminalEnded(.failed, id: id, to: connection)
+                    return
+                }
                 if result == .idle { break }
             }
         } else {
@@ -321,20 +325,25 @@ final class HostMacTerminal {
     private var ownedCount: Int { keeperCount + sessions.values.filter { $0.kept == nil }.count }
 
     private func updateKeeperCount(_ count: Int) {
-        guard keeperCount != count else { return }
-        keeperCount = count
-        countChanged(ownedCount)
+        if keeperCount != count {
+            keeperCount = count
+            countChanged(ownedCount)
+        }
         if count == 0 {
             keeperStatusTask?.cancel()
             keeperStatusTask = nil
-        } else if keeperStatusTask == nil, let keeper {
-            keeperStatusTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled, self != nil else { return }
-                    if let receipt = await keeper.request(.init(operation: .status)), receipt.isCurrent {
-                        self?.updateKeeperCount(receipt.reply.count)
-                    }
+        } else { refreshKeeperStatus() }
+    }
+
+    private func refreshKeeperStatus() {
+        guard keeperStatusTask == nil, let keeper else { return }
+        keeperStatusTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, self != nil else { return }
+                if let receipt = await keeper.request(.init(operation: .status)), receipt.isCurrent,
+                   receipt.reply.result == .ok, !Task.isCancelled {
+                    self?.updateKeeperCount(receipt.reply.count)
                 }
             }
         }
@@ -351,15 +360,17 @@ final class HostMacTerminal {
         let receipt = await withCheckedContinuation { continuation in
             keeper.retire(request) { continuation.resume(returning: $0) }
         }
-        if let receipt, receipt.isCurrent { updateKeeperCount(receipt.reply.count) }
+        if let receipt, receipt.isCurrent, receipt.reply.result == .ok { updateKeeperCount(receipt.reply.count) }
+        else { refreshKeeperStatus() }
     }
 
     private func admin(_ request: MacTerminalKeeperIPC.Request, on keeper: MacTerminalKeeperClient) {
-        keeper.retire(request, received: { [weak self] receipt in
+        let accepted = keeper.retire(request, received: { [weak self] receipt in
             DispatchQueue.main.async { [weak self] in
                 if let receipt, receipt.isCurrent { self?.updateKeeperCount(receipt.reply.count) }
             }
         })
+        if !accepted { print("Terminal: the cleanup request could not be saved.") }
     }
 
     private func installAttachment(_ session: Session, to connection: NWConnection, id: UUID, replay: [Data],
@@ -419,8 +430,29 @@ final class HostMacTerminal {
     }
 
     func stopAll(reason: MacTerminal.EndReason) {
-        for session in Array(sessions.values) { finish(session, reason: reason) }
-        if let keeper { admin(.init(operation: .clear), on: keeper) }
+        var keptViewers: [(NWConnection, UUID)] = []
+        for session in Array(sessions.values) {
+            if session.kept != nil, let attachment = takeAttachment(session) {
+                sessions[session.key] = nil
+                session.pump?.cancel()
+                keptViewers.append((attachment.connection, attachment.id))
+            } else {
+                finish(session, reason: reason)
+            }
+        }
+        guard let keeper else { return }
+        let viewers = keptViewers
+        let accepted = keeper.retire(.init(operation: .clear)) { [weak self] receipt in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let receipt, receipt.isCurrent { self.updateKeeperCount(receipt.reply.count) }
+                for (connection, id) in viewers {
+                    self.server.sendMacTerminalEnded(receipt?.reply.result == .ok ? reason : .disconnected,
+                                                     id: id, to: connection)
+                }
+            }
+        }
+        if !accepted { print("Terminal: the cleanup request could not be saved.") }
     }
 
     func quit() {
@@ -512,7 +544,13 @@ final class HostMacTerminal {
                         let reply = receipt?.isCurrent == true ? receipt?.reply : nil
                         if let reply { updateKeeperCount(reply.count) }
                         guard reply?.result == .ok else {
-                            detach(session, reason: reply?.result == .exited ? .exited : .disconnected)
+                            let reason: MacTerminal.EndReason
+                            switch reply?.result {
+                            case .exited: reason = .exited
+                            case .failed: reason = .failed
+                            default: reason = .disconnected
+                            }
+                            detach(session, reason: reason)
                             return
                         }
                         if reply?.inputClosed == true { attachment.inputClosed = true }
@@ -520,7 +558,8 @@ final class HostMacTerminal {
                         attachment.pendingOutput = reply?.output.first
                     } else {
                         guard session.process?.drainInput() == true else { finish(session, reason: .failed); return }
-                        if readOutput(session, attached: attachment) == .ended { return }
+                        let result = readOutput(session, attached: attachment)
+                        if result == .ended || result == .failed { return }
                     }
                 }
                 if let data = attachment.pendingOutput {
@@ -544,7 +583,7 @@ final class HostMacTerminal {
                 // history survives, and it stays in this Mac process's memory.
                 for _ in 0..<16 {
                     let result = readOutput(session, attached: nil)
-                    if result == .ended { return }
+                    if result == .ended || result == .failed { return }
                     if result == .idle { break }
                 }
             }
@@ -552,7 +591,7 @@ final class HostMacTerminal {
         }
     }
 
-    private enum ReadResult { case idle, bytes, ended }
+    private enum ReadResult { case idle, bytes, ended, failed }
 
     private func readOutput(_ session: Session, attached: Attachment?) -> ReadResult {
         guard let process = session.process else { return .ended }
@@ -569,6 +608,9 @@ final class HostMacTerminal {
         case .ended:
             finish(session, reason: .exited)
             return .ended
+        case .failed:
+            finish(session, reason: .failed)
+            return .failed
         }
         return .bytes
     }

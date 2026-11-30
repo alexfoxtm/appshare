@@ -15,6 +15,11 @@ private typealias IPC = MacTerminalKeeperIPC
             initialBroker(session: UUID(uuidString: arguments[2])!, abrupt: arguments[3] == "abrupt")
             return
         }
+        if arguments[1] == "cleanup-broker" {
+            await dieAfterAcceptingCleanup(token: UUID(uuidString: arguments[2])!, keeperPID: Int32(arguments[3])!,
+                                           clear: arguments[4] == "clear")
+            return
+        }
         let root = URL(fileURLWithPath: arguments[1], isDirectory: true).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -86,11 +91,62 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(rpc(.init(operation: .reattach, shell: invalidated, grid: [80, 24]), afterExpiry).result == .missing)
         close(afterExpiry)
 
+        try await cleanupThroughProcessDeath(in: root, keeperPID: keeper.processIdentifier)
         try await repairCases(keeperPID: keeper.processIdentifier, clock: root.appendingPathComponent("clock"))
         await waitAsync(for: .seconds(8)) { !keeper.isRunning }
         precondition(keeper.terminationStatus == 0 && MacTerminalKeeperClient.isAbsent(directory: "."))
         print("PASS actual PTY across graceful and SIGKILL broker restart, replay, exact owner and lease, End, revoke and original idle deadline")
         print("PASS keeper exited on its own after the final shell")
+    }
+
+    private static func dieAfterAcceptingCleanup(token: UUID, keeperPID: Int32, clear: Bool) async {
+        let client = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+        let key = shell(token)
+        let attached = await client.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
+        let lease = attached!.reply.lease!
+        // The journal must be committed before this operation reports acceptance. The stopped
+        // fixture keeper cannot answer the status check that precedes the actual cleanup IPC.
+        precondition(kill(keeperPID, SIGSTOP) == 0)
+        let command: IPC.Request = clear ? .init(operation: .clear) : .init(operation: .end, shell: key, lease: lease)
+        precondition(client.retire(command))
+        kill(getpid(), SIGKILL)
+    }
+
+    private static func cleanupThroughProcessDeath(in root: URL, keeperPID: Int32) async throws {
+        for mode in ["end", "replacement", "clear"] {
+            let fd = connect()
+            let target = shell(UUID())
+            precondition(rpc(.init(operation: .start, shell: target, grid: [80, 24]), fd).result == .ok)
+            close(fd)
+            let broker = try child(["cleanup-broker", target.session.uuidString, String(keeperPID), mode], in: root)
+            broker.waitUntilExit()
+            // Always release the disposable keeper before asserting the broker's receipt.
+            precondition(kill(keeperPID, SIGCONT) == 0)
+            precondition(broker.terminationReason == .uncaughtSignal && broker.terminationStatus == SIGKILL)
+            let journal = MacTerminalCleanupJournal(directory: ".")
+            let entry = try journal.first()
+            precondition(entry != nil)
+            let beforeRetry = connect()
+            precondition(rpc(.init(operation: .status), beforeRetry).count == 1,
+                         "The keeper had already received the cleanup before broker death")
+            if mode == "replacement" {
+                // Represent a newer lease that already won. A retry of the old End must leave it alive.
+                precondition(rpc(.init(operation: .reattach, shell: target, grid: [80, 24]), beforeRetry).result == .ok)
+            }
+            close(beforeRetry)
+            let reopened = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+            let admitted = await requestEventually(.init(operation: .reattach, shell: target, grid: [80, 24]), on: reopened)
+            if mode == "replacement" {
+                precondition(admitted.reply.result == .ok)
+                let closed = await retire(.init(operation: .end, shell: target, lease: admitted.reply.lease), on: reopened)
+                precondition(closed?.reply.count == 0)
+            } else {
+                precondition(admitted.reply.result == .missing && admitted.reply.count == 0)
+            }
+            let remaining = try journal.first()
+            precondition(remaining == nil)
+        }
+        print("PASS durable End and clear survive whole-broker death before IPC, with exact replacement protection")
     }
 
     @MainActor private static func repairCases(keeperPID: Int32, clock: URL) async throws {
@@ -108,8 +164,15 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(provisional?.reply.count == 2)
         let pairings = [Base64URL.encode(backendOne.peer): backendOne.pairedAt,
                         Base64URL.encode(backendTwo.peer): backendTwo.pairedAt]
+        precondition(kill(keeperPID, SIGSTOP) == 0)
+        var resumed = false
+        defer { if !resumed { kill(keeperPID, SIGCONT) } }
         await host.reconcileKeeper(host: backendOne.host, pairings: pairings, enabled: true)
-        precondition(count == 2)
+        precondition(kill(keeperPID, SIGCONT) == 0)
+        resumed = true
+        precondition(count == 0)
+        // Only the coordinator's status task can update the count. No viewer or status RPC here.
+        await waitAsync { count == 2 }
 
         let routes = [NWConnection(host: "127.0.0.1", port: 9, using: .tcp),
                       NWConnection(host: "127.0.0.1", port: 9, using: .tcp)]
@@ -127,8 +190,7 @@ private typealias IPC = MacTerminalKeeperIPC
 
         // Only the disposable keeper is suspended. End cannot get an authenticated receipt.
         precondition(kill(keeperPID, SIGSTOP) == 0)
-        var resumed = false
-        defer { if !resumed { kill(keeperPID, SIGCONT) } }
+        resumed = false
         await host.receive(.init(id: ids[0], command: .close), from: routes[0], resumableOwner: owners[0],
                            hostIdentity: backendOne.host, live: { true }, allowed: { true })
         await waitAsync { !oldFences[1]() }
@@ -169,6 +231,7 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(sawClosedInput, "EOF did not fence input while returning pending output")
         precondition(didExit && finalOutput.contains("fixture-quit:"), "EOF did not deliver the final marker before exit")
         precondition(!finalOutput.contains("fixture-osc"))
+        try await verifyOverflow(on: client)
 
         let revoked = shell(UUID()), cleared = shell(UUID(), peer: 3)
         for key in [revoked, cleared] {
@@ -181,8 +244,14 @@ private typealias IPC = MacTerminalKeeperIPC
         ] {
             precondition(kill(keeperPID, SIGSTOP) == 0)
             resumed = false
-            let missed = await retire(request, on: client)
-            precondition(missed == nil)
+            if request.operation == .clear {
+                host.stopAll(reason: .exited)
+                let accepted = try MacTerminalCleanupJournal(directory: ".").first()
+                precondition(accepted?.intent == .clear)
+            } else {
+                let missed = await retire(request, on: client)
+                precondition(missed == nil)
+            }
             let blocked = await client.request(.init(operation: .reattach, shell: target, grid: [80, 24]))
             precondition(blocked == nil)
             precondition(kill(keeperPID, SIGCONT) == 0)
@@ -200,6 +269,33 @@ private typealias IPC = MacTerminalKeeperIPC
         let expired = await requestEventually(.init(operation: .status), on: client)
         precondition(expired.reply.count == 0)
         print("PASS provisional startup, uncertain End/revoke/clear, count and generation fences, replacement lease, final EOF output and overdue expiry")
+    }
+
+    private static func verifyOverflow(on client: MacTerminalKeeperClient) async throws {
+        let key = shell(UUID())
+        let opened = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
+        let lease = opened!.reply.lease!
+        let signal = await client.request(.init(operation: .input, shell: key, lease: lease,
+                                               bytes: Data("fixture-stall\n".utf8)))
+        precondition(signal?.reply.result == .ok)
+        var ready = false
+        for _ in 0..<100 where !ready {
+            let reply = await client.request(.init(operation: .pull, shell: key, lease: lease))!.reply
+            ready = text(reply).contains("fixture-ready")
+            if !ready { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        precondition(ready)
+        let chunk = Data(repeating: 0x78, count: MacTerminal.maxChunkBytes)
+        var failed = false
+        for _ in 0..<128 where !failed {
+            let reply = await client.request(.init(operation: .input, shell: key, lease: lease, bytes: chunk))!.reply
+            precondition(reply.result == .ok || reply.result == .failed)
+            failed = reply.result == .failed && reply.count == 0 && reply.inputClosed != true
+        }
+        precondition(failed, "Input overflow did not retire the live session as a failure")
+        let gone = await client.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
+        precondition(gone?.reply.result == .missing)
+        print("PASS live PTY overflow is reported as failure without an EOF drain")
     }
 
     private static func retire(_ message: IPC.Request, on client: MacTerminalKeeperClient) async -> MacTerminalKeeperClient.Receipt? {
@@ -226,7 +322,18 @@ private typealias IPC = MacTerminalKeeperIPC
             let seconds = (try? String(contentsOf: clock, encoding: .utf8)).flatMap(Int64.init) ?? 0
             return .now + .seconds(seconds)
         }, makeProcess: { columns, rows in
-            let script = #"stty -echo; while IFS= read -r line; do printf '\033]52;fixture-osc\007%s:%s\n' "$line" "$$"; if [ "$line" = fixture-quit ]; then exit; fi; done"#
+            let script = #"""
+            stty -echo
+            while IFS= read -r line; do
+                printf '\033]52;fixture-osc\007%s:%s\n' "$line" "$$"
+                if [ "$line" = fixture-quit ]; then exit; fi
+                if [ "$line" = fixture-stall ]; then
+                    stty -icanon
+                    printf 'fixture-ready\n'
+                    kill -STOP "$$"
+                fi
+            done
+            """#
             return MacTerminalProcess(columns: columns, rows: rows, executable: "/bin/sh",
                                       arguments: ["sh", "-c", script], environment: ["PATH=/bin:/usr/bin", "TERM=xterm-256color"],
                                       directory: FileManager.default.currentDirectoryPath)

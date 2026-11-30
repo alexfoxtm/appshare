@@ -50,6 +50,17 @@ package struct PairedDevice: Codable, Hashable, Sendable {
 
     /// The fingerprint's raw bytes; nil for a damaged record, which then trusts nothing.
     package var fingerprintData: Data? { Base64URL.decode(fingerprint).flatMap { $0.count == 32 ? $0 : nil } }
+
+    /// The returned list can become live only after the store accepts the new generation.
+    static func savingReplacement(_ device: PairedDevice, in current: [PairedDevice],
+                                  store: IdentityStore?) throws -> [PairedDevice] {
+        guard let store else { throw IdentityStoreError("The paired devices store is unavailable.") }
+        var replacement = device
+        replacement.cableDevice = current.first { $0.fingerprint == device.fingerprint }?.cableDevice
+        let next = current.filter { $0.fingerprint != device.fingerprint } + [replacement]
+        try store.savePaired(next)
+        return next
+    }
 }
 
 /// The Mac's remote identity: its P-256 key, the certificate rebuilt from it at every launch, its

@@ -137,6 +137,16 @@ final class AppModel {
             return false
         }
         updater.hold = { [weak self] on in self?.coordinator?.holdNewSessions(on) ?? 0 }
+        if scopedApp {
+            settings.onMacTerminalChange = { [weak self, weak settings] in
+                guard let settings else { return }
+                if let coordinator = self?.coordinator {
+                    coordinator.allowsMacTerminal = settings.allowMacTerminal
+                } else if Self.bundled, !settings.allowMacTerminal {
+                    StreamCoordinator.recordTerminalDisableBeforeStartup()
+                }
+            }
+        }
     }
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
@@ -233,7 +243,6 @@ final class AppModel {
             settings.onAdaptiveAppFramesChange = { [settings, weak c] in
                 c?.adaptiveAppFrames = settings.adaptiveAppFrames
             }
-            settings.onMacTerminalChange = { [settings, weak c] in c?.allowsMacTerminal = settings.allowMacTerminal }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             settings.onPickerPolicyChange = { [settings, weak c] in
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)

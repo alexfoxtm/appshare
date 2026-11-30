@@ -3,19 +3,23 @@ import Network
 import StreamProtocol
 
 @MainActor final class MacTerminalProcess {
-    enum Output { case idle, bytes(Data), ended }
+    enum Output { case idle, bytes(Data), ended, failed }
     static var created: [MacTerminalProcess] = []
     var output: [Data] = []
     var received: [Data] = []
     var discarded = 0
     var stopped = false
+    var readFailed = false
 
     init?(columns: Int, rows: Int) { Self.created.append(self) }
     func resize(columns: Int, rows: Int) -> Bool { !stopped }
     func discardPendingInput() { discarded += 1 }
     func drainInput() -> Bool { !stopped }
     func appendInput(_ bytes: Data) -> Bool { received.append(bytes); return !stopped }
-    func readOutput() -> Output { output.isEmpty ? .idle : .bytes(output.removeFirst()) }
+    func readOutput() -> Output {
+        if readFailed { return .failed }
+        return output.isEmpty ? .idle : .bytes(output.removeFirst())
+    }
     func stop() { stopped = true }
 }
 
@@ -60,7 +64,50 @@ import StreamProtocol
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
         try await continuity(scratch)
+        try pairingSaveFailure(scratch)
         await lifecycleFences()
+        liveReadFailure()
+    }
+
+    @MainActor static func liveReadFailure() {
+        typealias IPC = MacTerminalKeeperIPC
+        let keeper = MacTerminalKeeper()
+        let key = IPC.Shell(host: Data(repeating: 0, count: 32), peer: Data(repeating: 1, count: 32),
+                            pairedAt: 1, session: UUID())
+        let reply = keeper.handle(.init(operation: .start, shell: key, grid: [80, 24]))
+        let process = MacTerminalProcess.created.last!
+        process.readFailed = true
+        let failed = keeper.handle(.init(operation: .pull, shell: key, lease: reply.lease))
+        precondition(failed.result == .failed && failed.count == 0 && process.stopped)
+        print("PASS live PTY read failure retires the exact shell and reports failure")
+    }
+
+    static func pairingSaveFailure(_ scratch: URL) throws {
+        let folder = scratch.appendingPathComponent("pairing-fixture")
+        let store = try FileIdentityStore(directory: folder)
+        let old = PairedDevice(fingerprint: "fixture", name: "Old", model: nil, pairedAt: 1,
+                               method: PairRequest.code, cableDevice: "fixture-cable")
+        let newer = PairedDevice(fingerprint: old.fingerprint, name: "New", model: nil, pairedAt: 2, method: PairRequest.qr)
+        try store.savePaired([old])
+        var live = try store.loadPaired()
+        let records = folder.appendingPathComponent("paired.json")
+        let backup = folder.appendingPathComponent("original.json")
+        try FileManager.default.moveItem(at: records, to: backup)
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: false)
+        do {
+            live = try PairedDevice.savingReplacement(newer, in: live, store: store)
+            preconditionFailure("Re-pair was accepted despite a failed save")
+        } catch {
+            precondition(live == [old])
+        }
+        try FileManager.default.removeItem(at: records)
+        try FileManager.default.moveItem(at: backup, to: records)
+        let persisted = try store.loadPaired()
+        precondition(persisted == [old])
+        live = try PairedDevice.savingReplacement(newer, in: live, store: store)
+        let committed = try store.loadPaired()
+        precondition(live == committed && live.first?.pairedAt == 2 && live.first?.cableDevice == old.cableDevice)
+        print("PASS failed same-key pairing save retains live and stored generation")
     }
 
     @MainActor static func continuity(_ scratch: URL) async throws {

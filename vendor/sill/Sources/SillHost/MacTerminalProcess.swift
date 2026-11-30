@@ -10,6 +10,7 @@ final class MacTerminalProcess {
         case idle
         case bytes(Data)
         case ended
+        case failed
     }
 
     private var master: Int32
@@ -75,6 +76,7 @@ final class MacTerminalProcess {
         var bytes = Data(count: MacTerminal.maxChunkBytes - MacTerminal.OutputFilter.maxSequenceBytes)
         let count = bytes.withUnsafeMutableBytes { Darwin.read(master, $0.baseAddress, $0.count) }
         if count < 0 && (errno == EAGAIN || errno == EINTR) { return .idle }
+        if count < 0 { return .failed }
         guard count > 0 else { return .ended }
         bytes.removeLast(bytes.count - count)
         return .bytes(bytes)

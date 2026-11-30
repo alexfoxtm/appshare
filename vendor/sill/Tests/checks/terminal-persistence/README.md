@@ -9,3 +9,6 @@ A test-only injection admits the unsigned fixture brokers to exercise the keeper
 It also suspends the disposable keeper to check lost cleanup replies, generation invalidation
 and authoritative counts. The fixture checks final PTY output at process exit, overdue leases,
 and the keeper's unassisted exit when its last shell is gone.
+The restart fixture kills an entire broker after it records End or clear and before the keeper receives
+the command. It also checks delayed startup counts without a viewer and actual PTY input overflow.
+A separate filesystem fixture forces a same-key pairing save to fail before live trust can change.

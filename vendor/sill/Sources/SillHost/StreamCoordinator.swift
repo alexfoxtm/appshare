@@ -6245,6 +6245,13 @@ extension StreamCoordinator {
         endMacTerminals(reason: .exited)
     }
 
+    /// Settings can be used before the identity and host coordinator finish starting.
+    package static func recordTerminalDisableBeforeStartup() {
+        if let keeper = MacTerminalKeeperClient.standard, !keeper.retire(.init(operation: .clear)) {
+            print("Terminal: the cleanup request could not be saved.")
+        }
+    }
+
     package func prepareMacTerminals(enabled: Bool) async {
         allowsMacTerminal = enabled && scopedWindowMode
         await macTerminal.reconcileKeeper(host: remote?.identity?.fingerprint,
