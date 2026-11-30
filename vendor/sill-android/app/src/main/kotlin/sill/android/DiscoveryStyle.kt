@@ -1,6 +1,7 @@
 package sill.android
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Insets
@@ -10,6 +11,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.util.TypedValue
@@ -180,7 +182,7 @@ internal object DiscoveryStyle {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    fun styleTitle(view: TextView) = style(view, palette.ink, 24f, 700, heading = true)
+    fun styleTitle(view: TextView) = style(view, palette.ink, 28f, 700, heading = true)
     fun styleSection(view: TextView, strong: Boolean) =
         style(view, if (strong) palette.ink else palette.muted, 16f, 600, heading = true)
     fun styleBody(view: TextView) = style(view, palette.ink, 16f, 400, heading = false)
@@ -215,15 +217,16 @@ internal object DiscoveryStyle {
             view.gravity = Gravity.CENTER_VERTICAL or Gravity.START
             view.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         }
-        // Account actions are capsules (iPad borderedProminent). Other actions keep the 8dp control radius.
-        val radius = if (capsule) 999f * density else DesignTokens.Layout.CONTROL_RADIUS_DP * density
+        val radius = if (capsule || compact || primary) DesignTokens.Space.XL_DP * density
+            else DesignTokens.Layout.CONTROL_RADIUS_DP * density
         val ring = if (primary) palette.actionInk else palette.accent
         if (primary) {
             view.setTextColor(palette.actionInk)
-            view.background = buttonFaces(palette.accent, palette.accentPressed, radius, density, ring)
+            view.background = buttonFaces(palette.accent, radius, density, ring)
         } else {
             view.setTextColor(palette.accent)
-            view.background = buttonFaces(Color.TRANSPARENT, palette.wash, radius, density, ring)
+            val fill = if (compact) DesignTokens.Neutral.CONTROL else Color.TRANSPARENT
+            view.background = buttonFaces(fill, radius, density, ring)
         }
         // A themed Button tints and elevates its background. The token drawable is the face.
         view.backgroundTintList = null
@@ -237,7 +240,7 @@ internal object DiscoveryStyle {
         view.minHeight = (MIN_TOUCH_DP * density).toInt()
         view.setTextColor(palette.ink)
         view.setHintTextColor(palette.muted)
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         view.gravity = Gravity.CENTER_VERTICAL or Gravity.START
         val padX = DesignTokens.Layout.GUTTER_DP * density
         val padY = DesignTokens.Space.MD_DP * density
@@ -279,27 +282,28 @@ internal object DiscoveryStyle {
         }, inset)
         view.isFocusableInTouchMode = false
         view.defaultFocusHighlightEnabled = false
-        view.foreground = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused, android.R.attr.state_pressed), face(palette.wash, focused = true))
+        val focus = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_focused), face(Color.TRANSPARENT, focused = true))
-            addState(intArrayOf(android.R.attr.state_pressed), face(palette.wash))
             addState(intArrayOf(android.R.attr.state_hovered), face(palette.wash))
             addState(intArrayOf(), face(Color.TRANSPARENT))
         }
+        view.foreground = RippleDrawable(ColorStateList.valueOf(palette.wash), focus, face(palette.accent))
     }
 
-    private fun buttonFaces(fill: Int, pressed: Int, radius: Float, density: Float, ringColor: Int): StateListDrawable {
+    private fun buttonFaces(fill: Int, radius: Float, density: Float, ringColor: Int): Drawable {
         val width = (2f * density).toInt().coerceAtLeast(1)
         fun shape(color: Int, ring: Boolean) = GradientDrawable().apply {
             setColor(color)
             cornerRadius = radius
             if (ring) setStroke(width, ringColor)
         }
-        return StateListDrawable().apply {
+        val faces = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_focused), shape(fill, true))
-            addState(intArrayOf(android.R.attr.state_pressed), shape(pressed, false))
             addState(intArrayOf(), shape(fill, false))
         }
+        val ripple = if (fill == palette.accent) ColorStateList.valueOf(palette.accentPressed)
+            else ColorStateList.valueOf(palette.wash)
+        return RippleDrawable(ripple, faces, shape(palette.accent, false))
     }
 
     fun windowMark(density: Float): Drawable = OffsetWindowMark(palette.muted, palette.ink, density)
@@ -571,6 +575,18 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             posted = false
             place()
         }
+    }
+
+    fun dialogWorkspace(): android.graphics.Rect? {
+        if (!isAttachedToWindow || width <= 0 || height <= 0) return null
+        val hinge = FoldWatch.hingeIn(this, feature) ?: return null
+        val page = DiscoveryStyle.arrange(width, height, resources.displayMetrics.density, hinge)
+        if (page.pageWidth == width && page.pageHeight == height) return null
+        val origin = IntArray(2)
+        getLocationOnScreen(origin)
+        return android.graphics.Rect(
+            page.pageLeft, page.pageTop, page.pageLeft + page.pageWidth, page.pageTop + page.pageHeight,
+        ).apply { offset(origin[0], origin[1]) }
     }
 
     private fun place() {

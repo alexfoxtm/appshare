@@ -28,22 +28,20 @@ class MicConsentRow(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        background = GalaxyChrome.surface(context)
         val gutter = dp(DesignTokens.Layout.GUTTER_DP)
         val verticalInset = dp(DesignTokens.Space.MD_DP)
         setPadding(gutter, verticalInset, gutter, verticalInset)
         minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
 
         val text = LinearLayout(context).apply { orientation = VERTICAL }
-        title.setTextColor(DesignTokens.Neutral.TEXT)
-        title.textSize = 16f
-        detail.setTextColor(DesignTokens.Neutral.SUPPORTING)
-        detail.textSize = 13f
+        DiscoveryStyle.styleStatus(title)
+        DiscoveryStyle.styleMuted(detail)
         detail.setPadding(0, dp(DesignTokens.Space.XS_DP), 0, 0)
         text.addView(title)
         text.addView(detail)
         chooseApp.text = "Choose App"
-        DiscoveryStyle.styleAction(chooseApp, primary = false)
+        GalaxyChrome.action(chooseApp, GalaxyChrome.Tone.TONAL)
         chooseApp.setOnClickListener { onChooseApp() }
         chooseApp.visibility = View.GONE
         text.addView(chooseApp, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {

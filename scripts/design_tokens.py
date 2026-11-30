@@ -31,6 +31,7 @@ OWNED = [
     "vendor/sill/Sources/SillMenuBar/ScopedShareWindow.swift",
     "vendor/sill/iOSClient/EmbeddedNetworkSection.swift",
     "vendor/sill-android/app/src/main/kotlin/sill/android/DiscoveryStyle.kt",
+    "vendor/sill-android/app/src/main/kotlin/sill/android/GalaxyChrome.kt",
     "vendor/sill-android/app/src/main/kotlin/sill/android/StreamView.kt",
 ]
 # Swept by --report only.

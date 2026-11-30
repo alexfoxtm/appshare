@@ -23,7 +23,7 @@ Owned files may not contain `Color(white:)`, `Color(hex: 0x…)`, `NSColor(white
 | Mac | `AppShareAppearance` in `Sources/SillMenuBar/StatusGlyph.swift` | `canvas surface control outline(divider) secondary(supporting) ink(text) action onAction`, `divider` view, `apply(to:)`, `.appSharePrimaryAction()`, `.appShareSecondaryAction()`, `VerticalAlignment.appShareControlCenter`, `checkboxTextInset` |
 | iPhone/iPad, workspace | `WorkspacePalette` in `iOSClient/EmbeddedNetworkSection.swift` | `canvas surface control divider supporting text action onAction` (old names `accent actionInk rule muted` alias them), `rowSeparator` (one pixel), `MacWorkspaceRow` |
 | iPhone/iPad, live viewer | `Palette` in `iOSClient/StreamScreen.swift` | Viewer roles mapped to the same neutrals |
-| Galaxy | `DiscoveryStyle.palette` and constants, `StreamView` colours | Read `DesignTokens` directly |
+| Galaxy | `GalaxyChrome`, `DiscoveryStyle.palette` | Native Android Views with the shared neutral roles |
 
 Lengths are not wrapped. Read `AppShareDesign.Space/Layout/MinTarget` or `DesignTokens.Space/Layout/MinTarget` at the call site, and never copy the number.
 
@@ -72,6 +72,23 @@ One per view, always the trailing button of the action row:
 - Android: `DiscoveryStyle.styleAction(view, primary = true)`.
 
 Secondary actions are native bordered or plain buttons at the same control size.
+
+## Galaxy presentation
+
+The Galaxy viewer uses [Material 3 patterns for Android Views](https://github.com/material-components/material-components-android/blob/master/docs/getting-started.md) with AppShare's neutral tokens. Use `GalaxyChrome` for action states and app-owned sheets. The cover screen uses a single-column Mac list at narrow widths. The app chooser keeps catalog tabs and search together and reserves a disclosure indicator for entries that open another list. Use the current unobstructed pane for sheets when the hinge divides the window. [Samsung large-screen and foldable layout guidance](https://developer.samsung.com/one-ui/largescreen-and-foldable/large_screen_layout.html)
+
+File and update downloads show progress above the system or keyboard inset without taking focus from the app chooser or viewer. An update identifies its version and build. The **Install Update** action hands off to Android's package confirmation.
+
+| Galaxy surface | Where to verify it |
+| --- | --- |
+| Your Macs, empty and paired states, list and tiles, AppShare Network | `ChooserScreen` and `DiscoveryScaffold` |
+| Add a Mac, pairing code, permissions, and pairing QR scanner | `MainActivity` and `NetworkPairScanner` |
+| Running and All Apps, search, app window list, and the active-session chooser | `WindowChoiceDialog` |
+| Viewer toolbar, menus, connection states, session controls, Settings, and device microphone | `StreamView`, `MainActivity`, and `MicUi` |
+| Full-screen Terminal and its text, keyboard, link, and end-session controls | `MacTerminalPane` |
+| Incoming file consent, progress, and save, plus Galaxy update check, download, verification, and install | `FileTransferHost` and `GalaxyUpdate` |
+
+For rendered acceptance, exercise the cover and open screen plus book and tabletop postures. Check larger text, TalkBack focus, keyboard-visible sheets, pairing without camera access, an update across a posture change, and Lock or Disconnect during a transfer.
 
 ## Surface parity
 

@@ -27,6 +27,9 @@ internal class GalaxyUpdate(
     private val ready: () -> Boolean,
     private val tell: (String) -> Unit,
     private val discard: (String) -> Unit,
+    private val receiving: (String) -> Boolean,
+    private val dialogPane: () -> android.graphics.Rect?,
+    private val onProgressChanged: () -> Unit,
 ) {
     private data class Request(
         val owner: Session,
@@ -37,7 +40,10 @@ internal class GalaxyUpdate(
         val downloadStartedAt: Long? = null,
     )
     @Volatile private var request: Request? = null
+    private val retiredDownloads = LinkedHashSet<String>()
     private var dialog: AlertDialog? = null
+    var progressBanner: GalaxyTransferBanner? = null
+        private set
     @Volatile private var verified: Pair<Request, File>? = null
     private var awaitingPermission = false
     private var preparingInstall = false
@@ -53,13 +59,20 @@ internal class GalaxyUpdate(
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "appshare-update").apply { isDaemon = true } }
     private val timeout = Runnable {
         if (request != null && verified == null) {
-            request = null
-            dialog?.dismiss()
+            retire()
             tell("The Mac didn’t answer the update request. Check that both apps support updates.")
         }
     }
 
-    fun owns(id: String): Boolean = request?.id == id
+    // A cancelled download's offer may already be on the wire.
+    fun owns(id: String): Boolean = request?.id == id || id in retiredDownloads
+
+    fun downloadVersion(id: String): String? {
+        val r = request ?: return null
+        if (acceptedId != id || r.id != id) return null
+        val artifact = r.artifact ?: return null
+        return "Version ${artifact.versionName} (${artifact.build})"
+    }
 
     fun check() {
         if (UpdateInstallReceiver.installing) {
@@ -71,6 +84,9 @@ internal class GalaxyUpdate(
         if (!ready()) { tell("Connect to your paired Mac to check for updates."); return }
         val owner = current() ?: return
         if (!offered(owner)) { tell("This Mac does not offer Galaxy updates."); return }
+        val pending = request
+        if (pending?.owner === owner && pending.downloading &&
+            (acceptedId == null || receiving(pending.id) || verified?.first === pending)) return
         retire()
         val r = Request(owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis() + AppUpdate.TIMEOUT_MS, null)
         request = r
@@ -82,7 +98,7 @@ internal class GalaxyUpdate(
         }
         dialog = AlertDialog.Builder(activity).setTitle("Update from your Mac")
             .setMessage("Checking for an AppShare update…")
-            .setNegativeButton("Cancel") { _, _ -> cancel(r) }.setOnCancelListener { cancel(r) }.show()
+            .setNegativeButton("Cancel") { _, _ -> cancel(r) }.setOnCancelListener { cancel(r) }.showSheet()
         main.postDelayed(timeout, AppUpdate.TIMEOUT_MS)
     }
 
@@ -112,7 +128,7 @@ internal class GalaxyUpdate(
         dialog = AlertDialog.Builder(activity).setTitle("AppShare ${artifact.versionName} (${artifact.build})")
             .setMessage("${Formatter.formatShortFileSize(activity, artifact.size)} from your paired Mac.")
             .setPositiveButton("Download") { _, _ -> download(shown) }
-            .setNegativeButton("Cancel") { _, _ -> cancel(shown) }.setOnCancelListener { cancel(shown) }.show()
+            .setNegativeButton("Cancel") { _, _ -> cancel(shown) }.setOnCancelListener { cancel(shown) }.showSheet()
         return true
     }
 
@@ -131,6 +147,7 @@ internal class GalaxyUpdate(
             tell("The Mac is no longer connected.")
             return
         }
+        showProgress(r, "Downloading AppShare update", "Waiting for your Mac", "Cancel")
         main.postDelayed(timeout, AppUpdate.TIMEOUT_MS)
     }
 
@@ -145,6 +162,7 @@ internal class GalaxyUpdate(
         }
         main.removeCallbacks(timeout)
         acceptedId = r.id
+        dismissProgress()
         val now = SystemClock.elapsedRealtime()
         acceptedAt = now
         r.downloadStartedAt?.let { started ->
@@ -166,6 +184,7 @@ internal class GalaxyUpdate(
             Log.i("AppShareUpdate", "download_complete elapsed_ms=${now - started}$transfer bytes=${offer.size}")
         }
         verified = r to file
+        showProgress(r, "Verifying AppShare update", "Checking signature", "Discard")
         io.execute {
             val started = SystemClock.elapsedRealtime()
             val valid = validArchive(r, file)
@@ -178,6 +197,7 @@ internal class GalaxyUpdate(
                 } else {
                     Log.i("AppShareUpdate", "verification_complete elapsed_ms=$verificationMs")
                     installOfferedAt = SystemClock.elapsedRealtime()
+                    dismissProgress()
                     showInstall(r, file)
                 }
             }
@@ -185,13 +205,31 @@ internal class GalaxyUpdate(
         return true
     }
 
+    private fun showProgress(r: Request, title: String, status: String, cancelLabel: String) {
+        val artifact = r.artifact ?: return
+        progressBanner = GalaxyTransferBanner(
+            activity, title, "Version ${artifact.versionName} (${artifact.build})", status,
+            cancelLabel, "$cancelLabel AppShare update",
+        ) { cancel(r) }
+        onProgressChanged()
+    }
+
+    private fun dismissProgress() {
+        if (progressBanner == null) return
+        progressBanner = null
+        onProgressChanged()
+    }
+
+    private fun AlertDialog.Builder.showSheet(): AlertDialog =
+        GalaxyChrome.show(create(), sheet = true, anchor = activity.window.decorView, workspace = dialogPane)
+
     private fun showInstall(r: Request, file: File) {
         val artifact = r.artifact ?: return
         dialog = AlertDialog.Builder(activity).setTitle("AppShare update ready")
             .setMessage("Install AppShare ${artifact.versionName} (${artifact.build})? Android will ask you to confirm.")
             .setPositiveButton("Install Update") { _, _ -> install(r, file) }
             .setNegativeButton("Discard") { _, _ -> cancel(r) }
-            .setOnCancelListener { cancel(r) }.show()
+            .setOnCancelListener { cancel(r) }.showSheet()
     }
 
     private fun install(r: Request, file: File) {
@@ -329,6 +367,10 @@ internal class GalaxyUpdate(
     }
 
     private fun clear() {
+        request?.takeIf { it.downloading }?.let { retired ->
+            if (retiredDownloads.size >= 32) retiredDownloads.remove(retiredDownloads.first())
+            retiredDownloads.add(retired.id)
+        }
         request = null
         awaitingPermission = false
         preparingInstall = false
@@ -336,6 +378,7 @@ internal class GalaxyUpdate(
         acceptedAt = null
         acceptedId = null
         verified = null
+        dismissProgress()
         main.removeCallbacks(timeout)
         dialog?.setOnCancelListener(null)
         dialog?.dismiss()

@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -45,7 +46,6 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.doOnLayout
@@ -180,6 +180,7 @@ class StreamView(
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
+    private val barRule = View(context)
     private val appIcon = ImageView(context)
     private val titleGroup = LinearLayout(context)
     private val minimumWindowTabWidth get() = dp(96)
@@ -197,7 +198,7 @@ class StreamView(
     private var macTerminalPane: MacTerminalPane? = null
     private val heldSharedKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val sessionButton = ImageButton(context)
-    private var controlsMenu: PopupMenu? = null
+    private var controlsMenu: AlertDialog? = null
     private var settingsDialog: AlertDialog? = null
     private val keyRow = LinearLayout(context)
     private val keyRowScroll = HorizontalScrollView(context)
@@ -217,6 +218,20 @@ class StreamView(
     private val accessory = LinearLayout(context)
     private val padHint = TextView(context)
     private val waitBox = LinearLayout(context)
+    private val waitCard = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            if (inlineListShowing()) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                return
+            }
+            val cap = dp(420)
+            val mode = MeasureSpec.getMode(widthMeasureSpec)
+            val size = MeasureSpec.getSize(widthMeasureSpec)
+            val width = if (mode == MeasureSpec.UNSPECIFIED) cap else min(size, cap)
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), heightMeasureSpec)
+        }
+    }
+    private val lockMark = LockMark(context)
     private val waitLabel = TextView(context)
     private val signInNotice = TextView(context)
     private val chooseWindowButton = Button(context)
@@ -225,6 +240,8 @@ class StreamView(
     private val unlockButton = Button(context)
     private val unlockDisclosure = TextView(context)
     private val signInSlot = FrameLayout(context)
+    /** One non-modal transfer card. It never changes the picture slot. */
+    private var transferBanner: View? = null
     private val status = TextView(context)
     private val main = Handler(Looper.getMainLooper())
     private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -337,6 +354,7 @@ class StreamView(
         val vertical = dp(if (show) DesignTokens.Space.SM_DP else DesignTokens.Layout.WINDOW_PADDING_DP)
         waitBox.setPadding(horizontal, vertical, horizontal, vertical)
         waitBox.gravity = if (show) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        refreshWaitChrome()
         if (changed && isAttachedToWindow) updateAppBar()
     }
     private var unlockOffered = false
@@ -414,20 +432,33 @@ class StreamView(
         waitBox.visibility = GONE
         waitBox.isClickable = true
         waitBox.setPadding(dp(24), dp(24), dp(24), dp(24))
+        waitCard.orientation = LinearLayout.VERTICAL
+        waitCard.gravity = Gravity.CENTER_HORIZONTAL
+        val cardPad = dp(DesignTokens.Layout.GUTTER_DP)
+        waitCard.setPadding(cardPad, cardPad, cardPad, cardPad)
+        lockMark.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        lockMark.visibility = GONE
+        waitCard.addView(lockMark, LinearLayout.LayoutParams(
+            dp(DesignTokens.Layout.ICON_SLOT_DP), dp(DesignTokens.Layout.ICON_SLOT_DP),
+        ).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(DesignTokens.Space.SM_DP)
+        })
         waitLabel.setTextColor(DesignTokens.Neutral.TEXT)
         waitLabel.textSize = 18f
         waitLabel.gravity = Gravity.CENTER
         waitLabel.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-        waitBox.addView(waitLabel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        waitCard.addView(waitLabel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val chooseLabel = Surfaces.SESSION_MORE.firstOrNull { it.id == "chooseWindow" }?.label ?: "Choose App"
         initEditorButton(chooseWindowButton, chooseLabel, primary = true) { onChooseWindow() }
+        GalaxyChrome.action(chooseWindowButton, GalaxyChrome.Tone.FILLED)
         chooseWindowButton.visibility = GONE
-        waitBox.addView(chooseWindowButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(16)
+        waitCard.addView(chooseWindowButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.LG_DP)
             gravity = Gravity.CENTER_HORIZONTAL
         })
         inlinePicker.visibility = GONE
-        waitBox.addView(inlinePicker, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+        waitCard.addView(inlinePicker, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
         signInNotice.setTextColor(DesignTokens.Neutral.TEXT)
@@ -435,8 +466,15 @@ class StreamView(
         signInNotice.gravity = Gravity.CENTER
         signInNotice.visibility = GONE
         signInNotice.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-        waitBox.addView(signInNotice, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(12)
+        waitCard.addView(signInNotice, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.MD_DP)
+        })
+        initEditorButton(unlockButton, ScreenSignIn.UNLOCK, primary = true) { onUnlockMac() }
+        GalaxyChrome.action(unlockButton, GalaxyChrome.Tone.FILLED)
+        unlockButton.visibility = GONE
+        waitCard.addView(unlockButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.LG_DP)
+            gravity = Gravity.CENTER_HORIZONTAL
         })
         unlockDisclosure.setTextColor(DesignTokens.Neutral.SUPPORTING)
         unlockDisclosure.textSize = 14f
@@ -444,14 +482,10 @@ class StreamView(
         unlockDisclosure.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         unlockDisclosure.maxWidth = dp(560)
         unlockDisclosure.visibility = GONE
-        waitBox.addView(unlockDisclosure, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        waitCard.addView(unlockDisclosure, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
-        initEditorButton(unlockButton, ScreenSignIn.UNLOCK, primary = true) { onUnlockMac() }
-        unlockButton.visibility = GONE
-        waitBox.addView(unlockButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(16)
-        })
+        waitBox.addView(waitCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(waitBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         buildAppBar()
@@ -503,7 +537,7 @@ class StreamView(
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.minimumHeight = dp(DesignTokens.MinTarget.ANDROID + 2 * DesignTokens.Space.XS_DP)
-        bar.setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        bar.background = GalaxyChrome.surface(context, radiusDp = 0)
         val barPadding = dp(DesignTokens.Space.XS_DP)
         val barInset = dp(DesignTokens.Space.MD_DP)
         bar.setPadding(barInset, barPadding, barInset, barPadding)
@@ -581,6 +615,11 @@ class StreamView(
             }
         }
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        barRule.setBackgroundColor(DesignTokens.Neutral.DIVIDER)
+        barRule.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        barRule.isClickable = false
+        barRule.isFocusable = false
+        addView(barRule, LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)))
         updateAppBar()
     }
 
@@ -1706,6 +1745,23 @@ class StreamView(
         unlockButton.visibility = if (onLock && unlockOffered) VISIBLE else GONE
         unlockDisclosure.visibility = if (onLock && unlockOffered && interactiveSignInOffered) VISIBLE else GONE
         signInNotice.visibility = if (onLock && signInNotice.text.isNotBlank()) VISIBLE else GONE
+        refreshWaitChrome()
+    }
+
+    /** Centered lock and wait card. The inline app list keeps the full pane instead. */
+    private fun refreshWaitChrome() {
+        val list = inlineListShowing()
+        val onLock = waiting && hostList?.locked == true && hostList?.offConsole != true && !signInOpen
+        lockMark.visibility = if (onLock && !list) VISIBLE else GONE
+        val pad = if (list) 0 else dp(DesignTokens.Layout.GUTTER_DP)
+        if (waitCard.paddingLeft != pad) waitCard.setPadding(pad, pad, pad, pad)
+        waitCard.background = if (!list && waiting) GalaxyChrome.surface(context, outlined = true) else null
+        waitCard.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER_HORIZONTAL
+        val params = waitCard.layoutParams as? LinearLayout.LayoutParams ?: return
+        params.width = if (list) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
+        params.height = if (list) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
+        params.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        waitCard.layoutParams = params
     }
 
     fun setRemoteMenusAvailable(available: Boolean) {
@@ -1887,10 +1943,17 @@ class StreamView(
     /** A window change is in flight, so a cadence toggle would name a grant that is leaving. */
     fun frameRateChangeAllowed(): Boolean = !switching && !opening && pendingScopedSwitch == null
 
+    private fun sessionSheetWorkspace(): Rect? {
+        val panes = dockPanes()
+        val pane = panes.firstOrNull { it.height >= dp(160) } ?: panes.maxByOrNull { it.height } ?: return null
+        val origin = IntArray(2)
+        getLocationOnScreen(origin)
+        return Rect(pane.left + origin[0], pane.top + origin[1],
+            pane.right + origin[0], pane.bottom + origin[1])
+    }
+
     private fun showAppControls() {
-        val popup = PopupMenu(context, sessionButton, Gravity.END)
-        popup.setForceShowIcon(true)
-        popup.menu.setGroupDividerEnabled(true)
+        controlsMenu?.dismiss()
         val list = hostList
         val renderedStamp = fieldStamp
         val windows = WindowPicker.scopedWindows(list)
@@ -1909,56 +1972,117 @@ class StreamView(
             if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
             if (frameOffer != null) add("fullFrameRate")
         }
-        for ((order, slot) in Surfaces.visible(Surfaces.SESSION_MORE, caps).withIndex()) {
-            fun item(icon: ViewerGlyph, action: () -> Unit) {
-                popup.menu.add(slot.group, android.view.Menu.NONE, order, slot.label).apply {
-                    setIcon(viewerIcon(icon))
-                    setOnMenuItemClickListener { action(); true }
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val gap = dp(DesignTokens.Space.SM_DP)
+            setPadding(0, gap, 0, gap)
+        }
+        val sheet = AlertDialog.Builder(context).setView(ScrollView(context).apply { addView(body) }).create()
+        fun current() = hostList?.launchID == list?.launchID &&
+            hostList?.active == list?.active && hostList?.scopedWindowSwitch == list?.scopedWindowSwitch &&
+            hostList?.locked == list?.locked && hostList?.offConsole == list?.offConsole
+        fun row(label: String, icon: ViewerGlyph, action: () -> Unit) {
+            val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+                text = label
+                contentDescription = label
+                GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                val glyph = viewerIcon(icon).apply { setBounds(0, 0, dp(24), dp(24)) }
+                setCompoundDrawablesRelative(glyph, null, null, null)
+                compoundDrawablePadding = dp(DesignTokens.Layout.ICON_GAP_DP)
+                setOnClickListener {
+                    sheet.dismiss()
+                    action()
                 }
             }
+            body.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        fun windowChoices() {
+            if (list == null || !current()) return
+            val choices = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val picker = AlertDialog.Builder(context).setTitle("Switch Window")
+                .setView(ScrollView(context).apply { addView(choices) })
+                .setNegativeButton("Back") { _, _ -> if (current()) showAppControls() }
+                .create()
+            for (window in windows) {
+                val active = list.active == Source.Window(window.id)
+                val button = android.widget.CheckBox(context).apply {
+                    text = window.title.ifBlank { "Untitled Window" }
+                    textSize = 16f
+                    setTextColor(DesignTokens.Neutral.TEXT)
+                    buttonTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
+                    isChecked = active
+                    isEnabled = !active
+                    minHeight = dp(DesignTokens.MinTarget.ANDROID)
+                    val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                    setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                    setOnClickListener {
+                        if (!current()) { picker.dismiss(); return@setOnClickListener }
+                        picker.dismiss()
+                        requestScopedSwitch(list, window.id)
+                    }
+                }
+                choices.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            controlsMenu = picker
+            picker.setOnDismissListener { if (controlsMenu === picker) controlsMenu = null }
+            GalaxyChrome.show(picker, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
+        }
+        var previousGroup: Int? = null
+        for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
+            if (previousGroup != null && previousGroup != slot.group) {
+                body.addView(View(context).apply {
+                    setBackgroundColor(DesignTokens.Neutral.DIVIDER)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)).apply {
+                    val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                    marginStart = gutter
+                    marginEnd = gutter
+                    topMargin = dp(DesignTokens.Space.XS_DP)
+                    bottomMargin = dp(DesignTokens.Space.XS_DP)
+                })
+            }
+            previousGroup = slot.group
             when (slot.id) {
-                "chooseWindow" -> item(ViewerGlyph.WINDOW, onChooseWindow)
-                "switchWindow" -> if (list != null) {
-                    val submenu = popup.menu.addSubMenu(slot.group, android.view.Menu.NONE, order, slot.label)
-                    submenu.item.setIcon(viewerIcon(ViewerGlyph.WINDOW))
-                    for (window in windows) {
-                        val active = list.active == Source.Window(window.id)
-                        submenu.add(window.title.ifBlank { "Untitled Window" }).apply {
-                            isCheckable = true
-                            isChecked = active
-                            isEnabled = !active
-                            setOnMenuItemClickListener { requestScopedSwitch(list, window.id); true }
-                        }
-                    }
-                }
-                "fitWindow" -> item(ViewerGlyph.FIT, ::resetZoom)
-                "zoomIn" -> item(ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
-                "zoomOut" -> item(ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
-                "showTrackpad", "hideTrackpad" -> item(ViewerGlyph.TRACKPAD, ::toggleTrackpad)
+                "chooseWindow" -> row(slot.label, ViewerGlyph.WINDOW, onChooseWindow)
+                "switchWindow" -> row(slot.label, ViewerGlyph.WINDOW, ::windowChoices)
+                "fitWindow" -> row(slot.label, ViewerGlyph.FIT, ::resetZoom)
+                "zoomIn" -> row(slot.label, ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
+                "zoomOut" -> row(slot.label, ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
+                "showTrackpad", "hideTrackpad" -> row(slot.label, ViewerGlyph.TRACKPAD, ::toggleTrackpad)
                 "fullFrameRate" -> if (frameOffer != null) {
-                    popup.menu.add(slot.group, android.view.Menu.NONE, order, slot.label).apply {
-                        isCheckable = true
+                    val toggle = android.widget.CheckBox(context).apply {
+                        text = slot.label
+                        contentDescription = slot.label
+                        textSize = 16f
+                        setTextColor(DesignTokens.Neutral.TEXT)
+                        buttonTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
                         isChecked = frameOffer.full
-                        setOnMenuItemClickListener {
+                        minHeight = dp(DesignTokens.MinTarget.ANDROID)
+                        val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                        setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                        setOnClickListener {
+                            if (!current()) { sheet.dismiss(); return@setOnClickListener }
+                            sheet.dismiss()
                             onFullFrameRate(frameOffer, !frameOffer.full)
-                            true
                         }
                     }
+                    body.addView(toggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                 }
-                "settings" -> item(ViewerGlyph.SETTINGS, ::showSettings)
-                "update" -> item(ViewerGlyph.DOWNLOAD, onUpdateFromMac)
-                "closeWindow" -> item(ViewerGlyph.CLOSE) {
+                "settings" -> row(slot.label, ViewerGlyph.SETTINGS, ::showSettings)
+                "update" -> row(slot.label, ViewerGlyph.DOWNLOAD, onUpdateFromMac)
+                "closeWindow" -> row(slot.label, ViewerGlyph.CLOSE) {
                     if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
                 }
-                "quitApp" -> item(ViewerGlyph.POWER) {
+                "quitApp" -> row(slot.label, ViewerGlyph.POWER) {
                     if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
                 }
-                "disconnect" -> item(ViewerGlyph.DISCONNECT, onDisconnect)
+                "disconnect" -> row(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
             }
         }
-        controlsMenu = popup
-        popup.setOnDismissListener { if (controlsMenu === popup) controlsMenu = null }
-        popup.show()
+        controlsMenu = sheet
+        sheet.setOnDismissListener { if (controlsMenu === sheet) controlsMenu = null }
+        GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
     }
 
     fun chooseAppFromSettings() {
@@ -1990,7 +2114,7 @@ class StreamView(
         fun section(title: String, content: LinearLayout.() -> Unit): LinearLayout {
             val rows = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = pill(DesignTokens.Neutral.SURFACE, dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat())
+                background = GalaxyChrome.surface(context, outlined = true)
             }
             rows.content()
             if (rows.childCount > 0) {
@@ -2003,8 +2127,7 @@ class StreamView(
         fun LinearLayout.item(title: String, action: () -> Unit) {
             val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
                 text = title
-                textSize = 16f
-                isAllCaps = false
+                GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
                 setTextColor(DesignTokens.Neutral.TEXT)
@@ -2022,6 +2145,8 @@ class StreamView(
                 text = title
                 textSize = 16f
                 isChecked = checked
+                thumbTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
+                trackTintList = ColorStateList.valueOf(DesignTokens.Neutral.DIVIDER)
                 minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
                 setTextColor(DesignTokens.Neutral.TEXT)
                 setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
@@ -2080,7 +2205,7 @@ class StreamView(
             if (accessory.parent === audioSection) audioSection.removeView(accessory)
             if (settingsDialog === dialog) settingsDialog = null
         }
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
     }
 
     private fun scrollStep(dy: Double) {
@@ -2094,11 +2219,12 @@ class StreamView(
         val terminalChanged = terminalFoldLayout != terminalLayout
         terminalFoldLayout = terminalLayout
         if (foldLayout == layout) {
-            if (terminalChanged && macTerminalPane != null) requestLayout()
+            if (terminalChanged) requestLayout()
             return
         }
         val before = if (width > 0) panelSizeDp() else null
         controlsMenu?.dismiss()
+        settingsDialog?.dismiss()
         foldLayout = layout
         updateChrome()
         requestLayout()
@@ -2328,6 +2454,7 @@ class StreamView(
         }
         positionStatus()
         positionPadHint()
+        positionTransferBanner()
         invalidate()
         if (signInSlot.visibility == VISIBLE) {
             signInSlot.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
@@ -2382,8 +2509,15 @@ class StreamView(
         val barRect = if (paneRight > paneLeft && bottom > top) {
             measureChrome(bar, paneRight - paneLeft, bottom - top)
             bar.layout(paneLeft, top, paneRight, top + bar.measuredHeight)
+            val rule = dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)
+            barRule.visibility = VISIBLE
+            barRule.layout(bar.left, bar.bottom - rule, bar.right, bar.bottom)
             PixelRect(bar.left, bar.top, bar.right, bar.bottom)
-        } else null
+        } else {
+            barRule.visibility = GONE
+            barRule.layout(0, 0, 0, 0)
+            null
+        }
         val keys = if (showTerminalKeys) {
             controls?.let { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
                 ?: StreamPicture.terminalKeyStrip(picturePane(), safe, barRect, keysHeight, target, verticalGap)
@@ -2410,6 +2544,97 @@ class StreamView(
     private fun measureChrome(view: View, width: Int, height: Int) {
         view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height.coerceAtLeast(0), MeasureSpec.AT_MOST))
+    }
+
+    /**
+     * Docks one wrap-content transfer card in the safe pane: above the bottom inset and the
+     * keyboard, off a book or tabletop hinge. The picture slot is unchanged. Touches outside the
+     * card fall through. Terminal, secure sign-in, and the locked wait hide it from drawing and
+     * from accessibility.
+     */
+    internal fun setTransferBanner(view: View?) {
+        if (transferBanner === view) {
+            requestLayout()
+            return
+        }
+        transferBanner?.let { removeView(it) }
+        transferBanner = view
+        if (view == null) {
+            syncTransferInset(0)
+            requestLayout()
+            return
+        }
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.isClickable = true
+        view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        val params = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        val sign = indexOfChild(signInSlot)
+        if (sign >= 0) addView(view, sign, params) else addView(view, params)
+        requestLayout()
+    }
+
+    /** One physical pane inside the safe area. Never the whole window when a hinge is present. */
+    private fun clipPane(pane: PixelRect, safe: PixelRect): PixelRect? {
+        val left = max(safe.left, pane.left)
+        val top = max(safe.top, pane.top)
+        val right = min(safe.right, pane.right)
+        val bottom = min(safe.bottom, pane.bottom)
+        return if (right > left && bottom > top) PixelRect(left, top, right, bottom) else null
+    }
+
+    /**
+     * The pane chrome already uses. When the keyboard covers the preferred pane, the other
+     * physical pane is used. A failed clip does not fall back to a rect that crosses the hinge.
+     */
+    private fun dockPanes(): List<PixelRect> {
+        val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
+        if (safe.width <= 0 || safe.height <= 0) return emptyList()
+        val layout = terminalFoldLayout
+        val controls = layout.controls ?: return listOf(safe)
+        val picture = layout.picture
+        val primary = if (layout.pose == FoldPose.TABLETOP || !chromeInPicture) controls else picture
+        val secondary = if (primary === controls) picture else controls
+        return listOfNotNull(clipPane(primary, safe), clipPane(secondary, safe))
+    }
+
+    private fun transferSuppressed() =
+        macTerminalPane != null || signInOpen || (waiting && hostList?.locked == true)
+
+    private fun positionTransferBanner() {
+        val banner = transferBanner ?: return
+        val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+        if (!transferSuppressed()) for (pane in dockPanes()) {
+            val contentWidth = minOf(pane.width - 2 * gutter, dp(420))
+            if (contentWidth <= 0) continue
+            val keysTop = terminalKeysBounds?.takeIf { terminalKeys.visibility == VISIBLE && it.overlaps(pane) }?.top
+            val composerTop = if (composerOpen && chrome.visibility == VISIBLE &&
+                chrome.left < pane.right && chrome.right > pane.left &&
+                chrome.top < pane.bottom && chrome.bottom > pane.top) chrome.top else null
+            val bottom = minOf(pane.bottom, keysTop ?: pane.bottom, composerTop ?: pane.bottom) - gutter
+            banner.measure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            val top = bottom - banner.measuredHeight
+            if (top < pane.top) continue
+            banner.visibility = VISIBLE
+            banner.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            val left = pane.left + (pane.width - contentWidth) / 2
+            val right = left + contentWidth
+            banner.layout(left, top, right, bottom)
+            val overlapsList = inlineListShowing() && top < waitBox.bottom && bottom > waitBox.top &&
+                left < waitBox.right && right > waitBox.left
+            syncTransferInset(if (overlapsList) waitBox.bottom - top else 0)
+            return
+        }
+        banner.visibility = INVISIBLE
+        banner.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        banner.layout(0, 0, 0, 0)
+        syncTransferInset(0)
+    }
+
+    /** Keeps the last inline app row above the card. The picture size stays the one already fitted. */
+    private fun syncTransferInset(inset: Int) {
+        if (inlinePicker.paddingBottom == inset) return
+        inlinePicker.setPadding(0, 0, 0, inset)
     }
 
     private fun positionStatus() {
@@ -3931,4 +4156,26 @@ class StreamView(
     }
 
     fun addSurfaceCallback(cb: SurfaceHolder.Callback) = surface.holder.addCallback(cb)
+
+    private class LockMark(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = DesignTokens.Neutral.SUPPORTING
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * resources.displayMetrics.density
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val unit = min(width, height) / 24f
+            val save = canvas.save()
+            canvas.translate((width - 24f * unit) / 2f, (height - 24f * unit) / 2f)
+            canvas.scale(unit, unit)
+            paint.strokeWidth = 1.8f
+            canvas.drawRoundRect(5f, 10f, 19f, 21f, 2f, 2f, paint)
+            canvas.drawArc(8f, 3f, 16f, 17f, 180f, 180f, false, paint)
+            canvas.drawLine(12f, 14f, 12f, 17f, paint)
+            canvas.restoreToCount(save)
+        }
+    }
+
 }

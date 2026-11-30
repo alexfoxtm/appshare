@@ -44,8 +44,9 @@ available to save again while the session stays connected.
 ## Update Galaxy from the Mac
 
 With Galaxy connected to its paired Mac over AppShare Network or the local network, open
-**Session controls → Update from your Mac**. AppShare checks for a staged build. Tap **Download**
-and then **Install Update**. Android confirms the install and may ask you to allow this app as an
+**Session controls → Update from your Mac**. AppShare checks for a staged build. Tap **Download**.
+The progress card stays visible while you use the app chooser or shared window. After AppShare
+verifies the download, tap **Install Update**. Android confirms the install and may ask you to allow this app as an
 installation source. The update must match the installed AppShare package and signing certificate
 and have a higher Galaxy build number.
 

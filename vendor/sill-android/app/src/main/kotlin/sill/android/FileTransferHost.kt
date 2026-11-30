@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import sill.protocol.DesignTokens
@@ -46,6 +47,9 @@ internal class FileTransferHost(
     private val acceptsUpdate: (Session, FileTransfer.Offer) -> Boolean = { _, _ -> false },
     private val receivedUpdate: (Session, FileTransfer.Offer, File) -> Boolean = { _, _, _ -> false },
     private val updateOwns: (String) -> Boolean = { false },
+    private val updateVersion: (String) -> String?,
+    private val onProgressChanged: () -> Unit,
+    private val dialogPane: () -> android.graphics.Rect?,
 ) {
     private class StagingWriter(val id: String, val file: File) {
         val stream = BufferedOutputStream(FileOutputStream(file), FileTransfer.CHUNK_SIZE)
@@ -75,9 +79,8 @@ internal class FileTransferHost(
     private var activeWriter: StagingWriter? = null
 
     private var offerDialog: AlertDialog? = null
-    private var progressDialog: AlertDialog? = null
-    private var progressBar: ProgressBar? = null
-    private var progressText: TextView? = null
+    var progressBanner: GalaxyTransferBanner? = null
+        private set
     private var savePromptDialog: AlertDialog? = null
     private var savingDialog: AlertDialog? = null
     private var timeoutTick: Runnable? = null
@@ -128,7 +131,7 @@ internal class FileTransferHost(
             transferSession = null
             cancelTimeout()
             dismissOfferDialog()
-            dismissProgressDialog()
+            dismissProgressBanner()
         }
     }
 
@@ -142,7 +145,7 @@ internal class FileTransferHost(
         transferSession = null
         cancelTimeout()
         dismissOfferDialog()
-        dismissProgressDialog()
+        dismissProgressBanner()
     }
 
     fun onWire(session: Session, payload: ByteArray) {
@@ -302,7 +305,7 @@ internal class FileTransferHost(
             discardStaging()
             transferSession = null
             cancelTimeout()
-            dismissProgressDialog()
+            dismissProgressBanner()
             if (!activity.isFinishing && !activity.isDestroyed) tell("File transfer stopped.")
             return
         }
@@ -343,7 +346,7 @@ internal class FileTransferHost(
                     discardStaging()
                     transferSession = null
                     cancelTimeout()
-                    dismissProgressDialog()
+                    dismissProgressBanner()
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         tell("Couldn’t receive the file due to a storage error.")
                     }
@@ -355,17 +358,17 @@ internal class FileTransferHost(
                     discardStaging()
                     transferSession = null
                     cancelTimeout()
-                    dismissProgressDialog()
+                    dismissProgressBanner()
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         tell("The received file couldn’t be verified.")
                     }
                     return@post
                 }
                 when (val next = state.phase) {
-                    is FileReceiveSession.Phase.Receiving -> updateProgress(next.receivedBytes, next.offer.size)
+                    is FileReceiveSession.Phase.Receiving -> progressBanner?.setProgress(next.receivedBytes, next.offer.size)
                     is FileReceiveSession.Phase.Verified -> {
                         cancelTimeout()
-                        dismissProgressDialog()
+                        dismissProgressBanner()
                         finishVerified(session, next.offer)
                     }
                     else -> Unit
@@ -384,7 +387,7 @@ internal class FileTransferHost(
             transferSession = null
             cancelTimeout()
             dismissOfferDialog()
-            dismissProgressDialog()
+            dismissProgressBanner()
             if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
                 val msg = when (cancel.reason) {
                     FileTransfer.REASON_LOCKED -> "${macName()} locked before the transfer finished."
@@ -424,7 +427,7 @@ internal class FileTransferHost(
                             discardStaging()
                             transferSession = null
                             cancelTimeout()
-                            dismissProgressDialog()
+                            dismissProgressBanner()
                             if (!activity.isFinishing && !activity.isDestroyed) {
                                 tell("Couldn’t prepare temporary storage for the file.")
                             }
@@ -432,7 +435,7 @@ internal class FileTransferHost(
                     }
                 }
                 sendMessages(session, effect.outgoing)
-                showProgressDialog(offer)
+                showProgressBanner(offer)
             }
             is FileReceiveSession.Phase.Verified -> {
                 stagedFile = file
@@ -484,6 +487,9 @@ internal class FileTransferHost(
         }
     }
 
+    fun receiving(id: String): Boolean =
+        (state.phase as? FileReceiveSession.Phase.Receiving)?.offer?.id == id
+
     fun cancelUpdate(id: String) {
         val activeId = when (val phase = state.phase) {
             is FileReceiveSession.Phase.Offered -> phase.offer.id
@@ -497,7 +503,7 @@ internal class FileTransferHost(
 
     private fun cancelActiveByUser() {
         dismissOfferDialog()
-        dismissProgressDialog()
+        dismissProgressBanner()
         dismissSavePromptDialog()
         dismissSavingDialog()
         saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
@@ -648,59 +654,27 @@ internal class FileTransferHost(
 
         val dialog = AlertDialog.Builder(activity)
             .setTitle("Receive file from ${macName()}?")
-            .setView(box)
+            .setView(ScrollView(activity).apply { addView(box) })
             .setOnCancelListener { declineOffer(offer.id) }
             .create()
         offerDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = activity.window.decorView, workspace = dialogPane)
     }
 
-    private fun showProgressDialog(offer: FileTransfer.Offer) {
-        dismissProgressDialog()
+    private fun showProgressBanner(offer: FileTransfer.Offer) {
+        dismissProgressBanner()
         if (activity.isFinishing || activity.isDestroyed) return
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(DesignTokens.Layout.GUTTER_DP)
-            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
-        }
-        val nameView = TextView(activity).apply {
-            DiscoveryStyle.styleBody(this)
-            text = offer.name
-        }
-        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = offer.size == 0L
-            max = 1000
-            progress = 0
-        }
-        val statusView = TextView(activity).apply {
-            DiscoveryStyle.styleMuted(this)
-            text = "0 B of ${Formatter.formatShortFileSize(activity, offer.size)}"
-        }
-        val cancel = button("Cancel", primary = false) { cancelActiveByUser() }
-        box.addView(nameView)
-        box.addView(bar, lp(top = DesignTokens.Space.MD_DP))
-        box.addView(statusView, lp(top = DesignTokens.Space.XS_DP))
-        box.addView(cancel, lp(top = DesignTokens.Space.MD_DP))
-
-        progressBar = bar
-        progressText = statusView
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("Receiving file")
-            .setView(box)
-            .setCancelable(false)
-            .create()
-        progressDialog = dialog
-        dialog.show()
-    }
-
-    private fun updateProgress(received: Long, total: Long) {
-        val bar = progressBar ?: return
-        val label = progressText ?: return
-        if (total > 0L) {
-            bar.isIndeterminate = false
-            bar.progress = ((received * 1000L) / total).toInt().coerceIn(0, 1000)
-        }
-        label.text = "${Formatter.formatShortFileSize(activity, received)} of ${Formatter.formatShortFileSize(activity, total)}"
+        val version = updateVersion(offer.id)
+        progressBanner = GalaxyTransferBanner(
+            activity,
+            title = if (version != null) "Downloading AppShare update" else "Receiving file",
+            detail = version ?: offer.name,
+            status = "",
+            cancelLabel = "Cancel",
+            cancelDescription = if (version != null) "Cancel update download" else "Cancel file download",
+            onCancel = ::cancelActiveByUser,
+        ).apply { setProgress(received = 0, total = offer.size) }
+        onProgressChanged()
     }
 
     private fun showSavePromptDialog(offer: FileTransfer.Offer) {
@@ -726,11 +700,11 @@ internal class FileTransferHost(
 
         val dialog = AlertDialog.Builder(activity)
             .setTitle("File ready")
-            .setView(box)
+            .setView(ScrollView(activity).apply { addView(box) })
             .setOnCancelListener { cancelActiveByUser() }
             .create()
         savePromptDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = activity.window.decorView, workspace = dialogPane)
     }
 
     private fun showSavingDialog(name: String) {
@@ -750,11 +724,11 @@ internal class FileTransferHost(
         box.addView(label, lp(top = DesignTokens.Space.SM_DP))
         val dialog = AlertDialog.Builder(activity)
             .setTitle("Saving file")
-            .setView(box)
+            .setView(ScrollView(activity).apply { addView(box) })
             .setCancelable(false)
             .create()
         savingDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = activity.window.decorView, workspace = dialogPane)
     }
 
     private fun scheduleTimeout() {
@@ -775,7 +749,7 @@ internal class FileTransferHost(
                     transferSession = null
                     timeoutTick = null
                     dismissOfferDialog()
-                    dismissProgressDialog()
+                    dismissProgressBanner()
                     if (isForeground() && !activity.isFinishing && !activity.isDestroyed) {
                         Toast.makeText(activity, "File transfer timed out.", Toast.LENGTH_SHORT).show()
                     }
@@ -829,12 +803,10 @@ internal class FileTransferHost(
         d?.dismiss()
     }
 
-    private fun dismissProgressDialog() {
-        val d = progressDialog
-        progressDialog = null
-        progressBar = null
-        progressText = null
-        d?.dismiss()
+    private fun dismissProgressBanner() {
+        if (progressBanner == null) return
+        progressBanner = null
+        onProgressChanged()
     }
 
     private fun dismissSavePromptDialog() {
@@ -852,7 +824,7 @@ internal class FileTransferHost(
 
     private fun dismissAllDialogs() {
         dismissOfferDialog()
-        dismissProgressDialog()
+        dismissProgressBanner()
         dismissSavePromptDialog()
         dismissSavingDialog()
     }
@@ -862,8 +834,7 @@ internal class FileTransferHost(
             text = label
             contentDescription = label
             isAllCaps = false
-            if (primary) DiscoveryStyle.styleAction(this, primary = true, compact = true, capsule = true)
-            else DiscoveryStyle.stylePlain(this)
+            GalaxyChrome.action(this, if (primary) GalaxyChrome.Tone.FILLED else GalaxyChrome.Tone.TEXT)
             setOnClickListener { onTap() }
         }
 

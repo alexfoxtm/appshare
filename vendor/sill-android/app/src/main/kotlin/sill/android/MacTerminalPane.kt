@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.ActionMode
 import android.view.Gravity
@@ -30,7 +31,6 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -39,11 +39,9 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.view.WindowCompat
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
@@ -82,6 +80,14 @@ internal class MacTerminalPane(
         setPadding(dp(DesignTokens.Layout.GUTTER_DP), 0, dp(DesignTokens.Layout.GUTTER_DP), 0)
         visibility = GONE
     }
+    private val sessionStatus = TextView(context).apply {
+        text = "Opening…"
+        textSize = 12f
+        setTextColor(DesignTokens.Neutral.SUPPORTING)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+    }
     private val keyboardButton: ImageButton
     private val terminal = TerminalDisplay(context)
     private val target = dp(DesignTokens.MinTarget.ANDROID)
@@ -98,11 +104,12 @@ internal class MacTerminalPane(
     private var outputOverflow = false
     private var acceptsOutput = true
     private var textDialog: AlertDialog? = null
-    private var textMenu: PopupMenu? = null
+    private var textMenu: AlertDialog? = null
     private var selectionActions: ActionMode? = null
     private var menuWorkspace: Rect? = null
     private var dialogWorkspace: Rect? = null
     private var dialogFillsWorkspace = false
+    private var dialogIsSheet = false
 
     private val flushOutput = Runnable { drainOutput() }
     private val openTimeout = Runnable {
@@ -116,38 +123,48 @@ internal class MacTerminalPane(
         accessibilityPaneTitle = "Terminal"
         val header = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
             setBackgroundColor(DesignTokens.Neutral.SURFACE)
+            setPadding(dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP),
+                dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP))
         }
-        val headerActionInset = dp(DesignTokens.Space.SM_DP)
         val close = Button(context).apply {
             text = if (resumable) "Hide" else "Close"
-            isAllCaps = false
-            isSingleLine = true
+            GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
             contentDescription = if (resumable) "Hide Terminal and keep it running on the Mac"
                 else "Close Terminal and return to AppShare"
-            setTextColor(DesignTokens.Neutral.TEXT)
-            background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
-            setPadding(headerActionInset, 0, headerActionInset, 0)
+            isSingleLine = true
             setOnClickListener { onFinished(this@MacTerminalPane, null) }
         }
         val title = TextView(context).apply {
             text = "Terminal"
-            textSize = 16f
-            gravity = Gravity.CENTER
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(DesignTokens.Neutral.TEXT)
             isAccessibilityHeading = true
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
         }
-        val closeTextWidth = ceil(close.paint.measureText(close.text.toString())).toInt()
-        val headerActionWidth = maxOf(target, closeTextWidth) + 2 * headerActionInset
-        close.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        header.addView(close, LayoutParams(2 * headerActionWidth, target))
-        header.addView(title, LayoutParams(0, target, 1f))
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, target + 2 * dp(DesignTokens.Space.XS_DP)))
+        val titleColumn = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), 0)
+            addView(title)
+            addView(sessionStatus)
+        }
+        val closeWidth = maxOf(target, ceil(close.paint.measureText(close.text.toString())).toInt() +
+            close.compoundPaddingLeft + close.compoundPaddingRight)
+        header.addView(close, LayoutParams(closeWidth, LayoutParams.WRAP_CONTENT))
+        header.addView(titleColumn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)))
         addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         val bar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(DesignTokens.Neutral.SURFACE)
+            setPadding(dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP),
+                dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP))
         }
         bar.addView(rail, LayoutParams(0, target, 1f))
         bar.addView(endLabel, LayoutParams(0, target, 1f))
@@ -182,19 +199,26 @@ internal class MacTerminalPane(
             val button = ImageButton(context).apply {
                 contentDescription = label
                 tooltipText = label
-                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+                val face = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(DesignTokens.Neutral.CONTROL)
+                }
+                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+                    InsetDrawable(face, dp(DesignTokens.Space.XS_DP)), null)
                 scaleType = android.widget.ImageView.ScaleType.CENTER
                 setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
                 setOnClickListener { click(it) }
             }
-            header.addView(button, LayoutParams(headerActionWidth, target))
+            header.addView(button, LayoutParams(target, target))
             return button
         }
         keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
         }
         action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(it) }
-        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, target))
+        addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)))
+        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         updateControl()
         terminal.requestFocus()
     }
@@ -259,6 +283,7 @@ internal class MacTerminalPane(
                     // all replay is consumed, then process live output with the shell attached.
                     if (replay.isNotEmpty()) terminal.append(replay)
                     opened = true
+                    sessionStatus.text = if (resumable) "Running on your Mac" else "Connected"
                     terminal.contentDescription = "Terminal"
                     terminal.invalidate()
                     main.removeCallbacks(openTimeout)
@@ -293,6 +318,7 @@ internal class MacTerminalPane(
                     rail.visibility = GONE
                     keyboardButton.visibility = INVISIBLE
                     endLabel.visibility = VISIBLE
+                    sessionStatus.text = "Session ended"
                 } else onFinished(this, event.reason)
             }
         }
@@ -383,30 +409,58 @@ internal class MacTerminalPane(
     private fun showTextActions(anchor: View) {
         if (!textActionsAllowed()) return
         textMenu?.dismiss()
-        menuWorkspace = workspaceBounds()
+        val workspace = workspaceBounds()
+        if (workspace.isEmpty) return
+        menuWorkspace = workspace
         val selecting = terminal.hasSelection()
-        textMenu = PopupMenu(context, anchor).apply {
-            if (selecting) menu.add("Copy").setOnMenuItemClickListener { copySelection(); true }
-            if (!selecting) menu.add("Select").setOnMenuItemClickListener { selectAtCursor(); true }
-            menu.add("Copy Line").setOnMenuItemClickListener { copyLine(selecting); true }
-            menu.add("Select in Transcript…").setOnMenuItemClickListener { selectInTranscript(); true }
-            menu.add("Select All").setOnMenuItemClickListener {
-                if (terminal.selectAllText()) post { showSelectionActions() }
-                true
-            }
-            menu.add("Paste").apply {
-                isEnabled = !session.hasMacTerminalExited(requestId)
-                setOnMenuItemClickListener { pasteClipboard(); true }
-            }
-            menu.add("Links…").setOnMenuItemClickListener { chooseLink(); true }
-            if (resumable && !session.hasMacTerminalExited(requestId)) {
-                menu.add("End Terminal…").setOnMenuItemClickListener { confirmEndTerminal(); true }
-            }
-            setOnDismissListener {
-                if (textMenu === this) { textMenu = null; menuWorkspace = null }
-            }
-            show()
+        val column = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.SM_DP))
         }
+        var sheet: AlertDialog? = null
+        fun action(label: String, enabled: Boolean = true, run: () -> Unit) {
+            val row = Button(context).apply {
+                text = label
+                contentDescription = label
+                GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                isEnabled = enabled
+                setOnClickListener {
+                    sheet?.dismiss()
+                    if (textActionsAllowed()) run()
+                }
+            }
+            column.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        if (selecting) action("Copy") { copySelection() }
+        else action("Select") { selectAtCursor() }
+        action("Copy Line") { copyLine(selecting) }
+        action("Select in Transcript…") { selectInTranscript() }
+        action("Select All") {
+            if (terminal.selectAllText()) post { showSelectionActions() }
+        }
+        action("Paste", enabled = !session.hasMacTerminalExited(requestId)) { pasteClipboard() }
+        action("Links…") { chooseLink() }
+        if (resumable && !session.hasMacTerminalExited(requestId)) {
+            column.addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
+                LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)).apply {
+                    topMargin = dp(DesignTokens.Space.SM_DP)
+                    bottomMargin = dp(DesignTokens.Space.SM_DP)
+                })
+            action("End Terminal…") { confirmEndTerminal() }
+        }
+        val scroll = ScrollView(context).apply {
+            isFillViewport = false
+            addView(column)
+        }
+        val dialog = AlertDialog.Builder(context).setTitle("Terminal actions").setView(scroll).create()
+        sheet = dialog
+        textMenu = dialog
+        dialog.setOnDismissListener {
+            if (textMenu === dialog) { textMenu = null; menuWorkspace = null }
+            if (!closed && anchor.isAttachedToWindow) anchor.requestFocus()
+        }
+        GalaxyChrome.show(dialog, sheet = true, anchor = anchor, pane = workspace)
     }
 
     private fun dismissTextMenu() {
@@ -495,7 +549,7 @@ internal class MacTerminalPane(
         }
         val scroll = ScrollView(context).apply { addView(text) }
         showDialog(AlertDialog.Builder(context).setTitle("Terminal Transcript")
-            .setView(scroll).setPositiveButton("Done", null).create(), fullWorkspace = true)
+            .setView(scroll).setPositiveButton("Done", null).create(), fullWorkspace = true, sheet = true)
     }
 
     private fun workspaceBounds(): Rect {
@@ -518,7 +572,7 @@ internal class MacTerminalPane(
         }
     }
 
-    private fun showDialog(dialog: AlertDialog, fullWorkspace: Boolean = false) {
+    private fun showDialog(dialog: AlertDialog, fullWorkspace: Boolean = false, sheet: Boolean = false) {
         if (!textActionsAllowed()) return
         val workspace = workspaceBounds()
         if (workspace.isEmpty) return
@@ -526,10 +580,10 @@ internal class MacTerminalPane(
         textDialog = dialog
         dialogWorkspace = workspace
         dialogFillsWorkspace = fullWorkspace
+        dialogIsSheet = sheet
         dialog.setOnDismissListener {
             if (textDialog === dialog) { textDialog = null; dialogWorkspace = null }
         }
-        dialog.show()
         positionDialog(dialog)
     }
 
@@ -537,21 +591,14 @@ internal class MacTerminalPane(
         val workspace = workspaceBounds()
         if (workspace.isEmpty) { dialog.dismiss(); return }
         dialogWorkspace = workspace
-        dialog.window?.let { window ->
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-            val dialogWidth = minOf(workspace.width(), dp(560))
-            window.decorView.measure(MeasureSpec.makeMeasureSpec(dialogWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(workspace.height(), MeasureSpec.AT_MOST))
-            val dialogHeight = if (dialogFillsWorkspace) workspace.height()
-                else window.decorView.measuredHeight.coerceAtMost(workspace.height())
-            val attributes = window.attributes
-            attributes.gravity = Gravity.TOP or Gravity.LEFT
-            attributes.x = workspace.left + (workspace.width() - dialogWidth) / 2
-            attributes.y = workspace.top + (workspace.height() - dialogHeight) / 2
-            attributes.width = dialogWidth
-            attributes.height = dialogHeight
-            window.attributes = attributes
+        GalaxyChrome.show(dialog, sheet = dialogIsSheet, anchor = this, pane = workspace)
+        if (dialogFillsWorkspace) {
+            dialog.window?.let { window ->
+                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                val params = window.attributes
+                params.height = (workspace.height() - 2 * gutter).coerceAtLeast(1)
+                window.attributes = params
+            }
         }
     }
 
@@ -561,7 +608,7 @@ internal class MacTerminalPane(
         if (urls.isEmpty()) { notice("No web links in Terminal yet."); return }
         showDialog(AlertDialog.Builder(context).setTitle("Terminal Links")
             .setItems(urls.toTypedArray()) { _, index -> showLinkActions(urls[index]) }
-            .setNegativeButton("Cancel", null).create())
+            .setNegativeButton("Cancel", null).create(), sheet = true)
     }
 
     private fun confirmEndTerminal() {

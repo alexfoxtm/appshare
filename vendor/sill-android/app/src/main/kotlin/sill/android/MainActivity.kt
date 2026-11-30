@@ -248,7 +248,7 @@ class MainActivity : Activity() {
     private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
     private var userEnded = false
     private val windowChoice = WindowChoice()
-    private val choiceDialog by lazy { WindowChoiceDialog(this) }
+    private val choiceDialog by lazy { WindowChoiceDialog(this, ::dialogWorkspace) }
     private var chooserOpen = false
     private var queuedPickerRefresh: Pair<Session, String?>? = null
     /** All Apps tab. A new session starts on Running. */
@@ -284,7 +284,9 @@ class MainActivity : Activity() {
                 bound != null && !bound.isEnded && bound.target.pin != null && !bound.target.plain &&
                     inForeground && !stopped && listedSession === bound && windowList?.locked != true &&
                     windowList?.offConsole != true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
-            }, tell = ::tell, discard = { id -> if (::fileTransfer.isInitialized) fileTransfer.cancelUpdate(id) })
+            }, tell = ::tell, discard = { id -> if (::fileTransfer.isInitialized) fileTransfer.cancelUpdate(id) },
+            receiving = { id -> ::fileTransfer.isInitialized && fileTransfer.receiving(id) },
+            dialogPane = ::dialogWorkspace, onProgressChanged = ::refreshTransferBanner)
         fileTransfer = FileTransferHost(
             this,
             main,
@@ -300,6 +302,9 @@ class MainActivity : Activity() {
             acceptsUpdate = galaxyUpdate::accepts,
             receivedUpdate = galaxyUpdate::received,
             updateOwns = galaxyUpdate::owns,
+            updateVersion = galaxyUpdate::downloadVersion,
+            onProgressChanged = ::refreshTransferBanner,
+            dialogPane = ::dialogWorkspace,
         )
         hub = EmbeddedHub.get(this)
         hub.attach(this, ::onAccount, ::openLogin)
@@ -703,7 +708,7 @@ class MainActivity : Activity() {
         }
         if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
             streamView?.dismissScopedKeyboard(manual = true) == true ||
-            streamView?.dismissComposer() == true) return
+            streamView?.dismissComposer() == true || choiceDialog.navigateBack()) return
         if (streamView != null) confirmDisconnect() else finish()
     }
 
@@ -931,7 +936,7 @@ class MainActivity : Activity() {
             }
         }
         refreshPermissionGuide()
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
     }
 
     private fun refreshPermissionGuide() {
@@ -1054,11 +1059,11 @@ class MainActivity : Activity() {
         }
         dialog = AlertDialog.Builder(this)
             .setTitle(DiscoveryStyle.Copy.ADD_MAC)
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .create()
         dialog.setOnDismissListener { if (addMacDialog === dialog) addMacDialog = null }
         addMacDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace, keyboardInput = typed)
     }
 
     /** Account-style sheet control. The primary scan action is a capsule; the others are plain. */
@@ -1066,9 +1071,7 @@ class MainActivity : Activity() {
         val button = Button(this)
         button.text = label
         button.contentDescription = label
-        button.isAllCaps = false
-        if (primary) DiscoveryStyle.styleAction(button, primary = true, compact = true, capsule = true)
-        else DiscoveryStyle.stylePlain(button)
+        GalaxyChrome.action(button, if (primary) GalaxyChrome.Tone.FILLED else GalaxyChrome.Tone.TEXT)
         button.setOnClickListener { if (!busy) onTap() }
         return button
     }
@@ -1186,7 +1189,8 @@ class MainActivity : Activity() {
         val cancel = actionButton("Cancel", primary = false) {}
         box.addView(pair, lp(top = DesignTokens.Space.MD_DP))
         box.addView(cancel, lp(top = DesignTokens.Space.SM_DP))
-        val dialog = AlertDialog.Builder(this).setTitle(title).setView(box).create()
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setView(ScrollView(this).apply { addView(box) }).create()
         if (onCancel != null) dialog.setOnCancelListener { onCancel() }
         pair.setOnClickListener {
             val (code, problem) = PairingCode.check(field.text.toString())
@@ -1202,9 +1206,15 @@ class MainActivity : Activity() {
         field.setOnEditorActionListener { _, _, _ -> pair.performClick(); true }
         dialog.setOnShowListener {
             field.requestFocus()
-            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+            dialog.window?.let { dialogWindow ->
+                val previous = dialogWindow.attributes.softInputMode
+                dialogWindow.setSoftInputMode(
+                    (previous and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE,
+                )
+            }
         }
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace, keyboardInput = true)
     }
 
     private fun cancelAsk(host: String, port: Int, macFp: ByteArray?) {
@@ -1252,7 +1262,7 @@ class MainActivity : Activity() {
             .setMessage("Only pair with a Mac you own, from a code it is showing now.")
             .setPositiveButton("Pair") { _, _ -> pairWithLink(link) }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showSheet()
     }
 
     private fun pairWithLink(link: PairLink) {
@@ -1336,7 +1346,7 @@ class MainActivity : Activity() {
                 hub.logout()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showSheet()
     }
 
     private fun selectedOnlineNode(): String? {
@@ -1503,7 +1513,7 @@ class MainActivity : Activity() {
             .setMessage("Scan the code on this Mac, or type the 12 digits it shows.")
             .setPositiveButton("Scan") { _, _ -> pairTarget = peer.id; scanMacQr() }
             .setNegativeButton("Enter a code") { _, _ -> pairTarget = peer.id; pairEmbedded(peer) }
-            .show()
+            .showSheet()
     }
 
     private fun holdOffer(qr: NetworkPairQr, node: String) {
@@ -1554,7 +1564,7 @@ class MainActivity : Activity() {
             .setOnCancelListener { clearOffer() }
             .create()
         offerDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
     }
 
     private fun redeemOffer(qr: NetworkPairQr, node: String) {
@@ -1657,7 +1667,7 @@ class MainActivity : Activity() {
             .setTitle("Forget a Mac")
             .setItems(names) { _, i -> confirmForget(paired[i]) }
             .setNegativeButton("Done", null)
-            .show()
+            .showSheet()
     }
 
     private fun confirmForget(mac: PairedMac) {
@@ -1678,7 +1688,7 @@ class MainActivity : Activity() {
                 renderList()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showSheet()
     }
 
     private fun networkWords(e: Exception, name: String): String = when (e) {
@@ -2798,7 +2808,7 @@ class MainActivity : Activity() {
             .create()
         disconnectDialog = dialog
         dialog.setOnDismissListener { if (disconnectDialog === dialog) disconnectDialog = null }
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
     }
 
     // ---------------------------------------------------------------- Screens
@@ -2913,6 +2923,7 @@ class MainActivity : Activity() {
         micRow = row
         sv.placeAccessory(row)
         streamView = sv
+        refreshTransferBanner()
         setContentView(sv)
         syncMacTerminal()
         val bound = session
@@ -3018,6 +3029,7 @@ class MainActivity : Activity() {
         releaseSignIn(ScreenSignInLink.Cause.DISCONNECT)
         val sv = streamView ?: return
         sv.setRemoteMenusAvailable(false)
+        sv.setTransferBanner(null)
         streamView = null
         foldWatch?.stop()
         foldWatch = null
@@ -3047,7 +3059,7 @@ class MainActivity : Activity() {
     private fun pickWindow() {
         val s = session ?: return
         if (windowList?.scopedWindow == true) {
-            AlertDialog.Builder(this).setMessage(HostScope.WAITING).setPositiveButton("OK", null).show()
+            AlertDialog.Builder(this).setMessage(HostScope.WAITING).setPositiveButton("OK", null).showSheet()
             return
         }
         val wl = windowList
@@ -3092,19 +3104,19 @@ class MainActivity : Activity() {
             r.setOnClickListener { dialog.dismiss(); item.third() }
             listView.addView(r)
         }
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
     }
 
     private fun pickApp() {
         if (windowList?.scopedWindow == true) return
         val s = session ?: return
         val list = apps.sortedBy { it.name.lowercase() }
-        if (list.isEmpty()) { AlertDialog.Builder(this).setMessage("The Mac hasn't sent its apps yet.").setPositiveButton("OK", null).show(); return }
+        if (list.isEmpty()) { AlertDialog.Builder(this).setMessage("The Mac hasn't sent its apps yet.").setPositiveButton("OK", null).showSheet(); return }
         AlertDialog.Builder(this)
             .setTitle("Open an app")
             .setItems(list.map { it.name }.toTypedArray()) { _, i -> s.launchApp(list[i].bundleID) }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showSheet()
     }
 
     // ---------------------------------------------------------------- Clipboard, menus, microphone, fold
@@ -3585,6 +3597,28 @@ class MainActivity : Activity() {
         sv.applyTrackpadMode(on)
     }
 
+    private fun refreshTransferBanner() {
+        streamView?.setTransferBanner(fileTransfer.progressBanner ?: galaxyUpdate.progressBanner)
+    }
+
+    private fun dialogWorkspace(): android.graphics.Rect? {
+        val view = streamView ?: return if (::connectRoot.isInitialized) connectRoot.dialogWorkspace() else null
+        if (view.width <= 0 || view.streamWindowHeight <= 0) return null
+        val hinge = FoldWatch.hingeIn(view, foldFeature) ?: return null
+        val layout = FoldPosture.layout(view.width, view.streamWindowHeight, hinge, directTouch = false)
+        val other = layout.controls ?: return null
+        val safeBottom = view.height
+        val pane = listOf(layout.picture, other).maxBy {
+            it.width.toLong() * (minOf(it.bottom, safeBottom) - it.top).coerceAtLeast(0)
+        }
+        if (pane.top >= safeBottom) return null
+        val origin = IntArray(2)
+        view.getLocationOnScreen(origin)
+        return android.graphics.Rect(pane.left, pane.top, pane.right, minOf(pane.bottom, safeBottom)).apply {
+            offset(origin[0], origin[1])
+        }
+    }
+
     private fun applyFold() {
         val sv = streamView ?: return
         if (sv.width <= 0 || sv.height <= 0) return
@@ -3869,7 +3903,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setMessage(ClipboardWire.shareLabel(windowList?.scopedWindow == true, clipboard.hostLevel))
                 .setPositiveButton("OK", null)
-                .show()
+                .showSheet()
             return
         }
         val cm = getSystemService(ClipboardManager::class.java)
@@ -3909,7 +3943,7 @@ class MainActivity : Activity() {
         layout.addView(paste)
         AlertDialog.Builder(this)
             .setTitle(if (scoped) "Clipboard for this window" else "Clipboard")
-            .setView(layout)
+            .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save") { _, _ ->
                 store.shareClipboard = share.isChecked
                 store.pasteRightAway = paste.isChecked
@@ -3919,7 +3953,7 @@ class MainActivity : Activity() {
                 if (thenPaste && share.isChecked) pasteFromDevice()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showSheet()
     }
 
     private fun schedulePasteV() {
@@ -4033,7 +4067,7 @@ class MainActivity : Activity() {
             listView.addView(t)
         }
         menuDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
         if (!top) {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
                 dialog.dismiss()
@@ -4200,7 +4234,7 @@ class MainActivity : Activity() {
             }
             .create()
         quitDialog = dialog
-        dialog.show()
+        GalaxyChrome.show(dialog, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
     }
 
     private fun sendQuitPress(captured: QuitSharedApp.Capture, row: MenuRow, body: Map<String, Any?>) {
@@ -4259,8 +4293,10 @@ class MainActivity : Activity() {
         dialog.dismiss()
     }
 
+    private fun AlertDialog.Builder.showSheet() = GalaxyChrome.show(create(), sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
+
     private fun tell(message: String) {
-        AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show()
+        AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).showSheet()
     }
 
     // ---------------------------------------------------------------- Helpers

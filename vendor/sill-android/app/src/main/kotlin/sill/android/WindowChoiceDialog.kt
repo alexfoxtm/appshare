@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -22,9 +23,12 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
@@ -40,7 +44,10 @@ import sill.protocol.WindowPicker
  * A host that advertised `allApps:1` shows Running and All Apps in this same list, either inline
  * under the session header or in the Choose App dialog. An older host keeps the dialog only.
  */
-internal class WindowChoiceDialog(private val activity: Activity) {
+internal class WindowChoiceDialog(
+    private val activity: Activity,
+    private val dialogWorkspace: () -> android.graphics.Rect?,
+) {
     private var dialog: AlertDialog? = null
     private var inlineHost: FrameLayout? = null
     private var inline = false
@@ -67,8 +74,8 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private var onQuery: (String) -> Unit = {}
     private var cancel: () -> Unit = {}
     private var queryField: EditText? = null
-    private var clearSearch: Button? = null
-    private var searchButton: Button? = null
+    private var clearSearch: ImageButton? = null
+    private var searchButton: ImageButton? = null
     private var searchRow: LinearLayout? = null
     private var dialogContainer: FrameLayout? = null
     private var chooserColumn: LinearLayout? = null
@@ -136,6 +143,14 @@ internal class WindowChoiceDialog(private val activity: Activity) {
 
     /** The search field has focus, so a hardware key belongs to it rather than the shared Mac. */
     fun searchFocused(): Boolean = queryField?.isFocused == true
+
+    /** System Back pops the inline app's window list before leaving the connected session. */
+    fun navigateBack(): Boolean {
+        if (!inline || inlineHost?.isShown != true || drill == null) return false
+        drill = null
+        present()
+        return true
+    }
 
     fun clearInline() {
         if (!inline) return
@@ -321,7 +336,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         host.addView(catalogTabs(loading = loading), FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
-        ))
+        ).apply { bottomMargin = dp(DesignTokens.Space.SM_DP) })
     }
 
     private fun refreshSearch() {
@@ -340,7 +355,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             host.addView(row, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-            ))
+            ).apply { bottomMargin = dp(DesignTokens.Space.SM_DP) })
         }
         val busy = searching || phase != WindowPicker.Phase.READY || requestedPage != null
         queryField?.isEnabled = !busy
@@ -364,12 +379,8 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             setTextColor(DesignTokens.Neutral.TEXT)
             setHintTextColor(DesignTokens.Neutral.SUPPORTING)
             textSize = 16f
-            background = GradientDrawable().apply {
-                setColor(DesignTokens.Neutral.CONTROL)
-                cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
-            }
-            val inset = dp(DesignTokens.Space.SM_DP)
-            setPadding(inset, 0, inset, 0)
+            background = null
+            setPadding(0, dp(DesignTokens.Space.XS_DP), 0, dp(DesignTokens.Space.XS_DP))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     submitQuery()
@@ -387,45 +398,44 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             })
         }
         queryField = field
-        val clear = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
-            text = "Clear"
-            contentDescription = "Clear search"
-            isAllCaps = false
-            minHeight = dp(DesignTokens.MinTarget.ANDROID)
-            setTextColor(DesignTokens.Neutral.SUPPORTING)
+        val search = searchAction(android.R.drawable.ic_menu_search, "Search") { submitQuery() }
+        searchButton = search
+        val clear = searchAction(android.R.drawable.ic_menu_close_clear_cancel, "Clear search") {
+            field.setText("")
+            submitQuery()
+        }.apply {
             visibility = if (field.text.isNullOrEmpty()) View.GONE else View.VISIBLE
-            setOnClickListener {
-                field.setText("")
-                submitQuery()
-            }
         }
         clearSearch = clear
-        val search = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
-            text = "Search"
-            contentDescription = "Search"
-            isAllCaps = false
-            minHeight = dp(DesignTokens.MinTarget.ANDROID)
-            setTextColor(DesignTokens.Neutral.TEXT)
-            setOnClickListener { submitQuery() }
-        }
-        searchButton = search
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-            val gap = dp(DesignTokens.Space.XS_DP)
-            setPadding(0, gap, 0, gap)
+            background = GalaxyChrome.surface(
+                activity, color = DesignTokens.Neutral.CONTROL,
+                radiusDp = DesignTokens.Space.XL_DP, outlined = true,
+            )
+            val size = dp(DesignTokens.MinTarget.ANDROID)
+            addView(search, LinearLayout.LayoutParams(size, size))
             addView(field, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(clear, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ))
-            addView(search, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ))
+            addView(clear, LinearLayout.LayoutParams(size, size))
         }
     }
+
+    private fun searchAction(image: Int, label: String, action: () -> Unit): ImageButton =
+        ImageButton(activity).apply {
+            setImageResource(image)
+            imageTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
+            contentDescription = label
+            tooltipText = label
+            background = RippleDrawable(
+                ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+                GalaxyChrome.surface(activity, radiusDp = DesignTokens.Space.XL_DP),
+            )
+            val padding = dp(DesignTokens.Space.MD_DP)
+            setPadding(padding, padding, padding, padding)
+            setOnClickListener { action() }
+        }
 
     /** Sends the field text to the host. The list itself is not filtered on this phone. */
     private fun submitQuery() {
@@ -516,58 +526,70 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             .setOnCancelListener { cancel() }
             .create()
         dialog = created
-        created.show()
+        GalaxyChrome.show(
+            created, sheet = true, anchor = activity.window.decorView, workspace = dialogWorkspace, keyboardInput = true,
+        )
         created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
     }
 
     private fun catalogTabs(loading: Boolean): View {
-        val track = LinearLayout(activity).apply {
+        val track = RadioGroup(activity).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+            background = GalaxyChrome.surface(
+                activity, radiusDp = DesignTokens.Space.XL_DP, outlined = true,
+            )
             val inset = dp(DesignTokens.Space.XS_DP)
             setPadding(inset, inset, inset, inset)
-            background = GradientDrawable().apply {
-                setColor(DesignTokens.Neutral.SURFACE)
-                cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
-            }
         }
-        for (slot in Surfaces.SESSION_APP_CATALOG.take(2)) {
+        for (slot in Surfaces.SESSION_APP_CATALOG.filter { it.id == "running" || it.id == "allApps" }) {
             val allApps = slot.id == "allApps"
-            track.addView(
-                tabButton(slot.label, selected = installed == allApps, enabled = !loading) { onCatalog(allApps) },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (allApps) marginStart = dp(DesignTokens.Space.XS_DP)
-                },
-            )
+            val selected = installed == allApps
+            val button = RadioButton(activity).apply {
+                id = View.generateViewId()
+                text = slot.label
+                contentDescription = slot.label
+                buttonDrawable = null
+                gravity = Gravity.CENTER
+                isAllCaps = false
+                maxLines = 2
+                textSize = 14f
+                isChecked = selected
+                isSelected = selected
+                isEnabled = !loading
+                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                minimumWidth = dp(DesignTokens.MinTarget.ANDROID)
+                setPadding(dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP),
+                    dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP))
+                setTextColor(ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(DesignTokens.Neutral.TEXT, DesignTokens.Neutral.SUPPORTING),
+                ))
+                val fill = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_checked), GalaxyChrome.surface(
+                        activity, color = DesignTokens.Neutral.CONTROL,
+                        radiusDp = DesignTokens.Space.XL_DP,
+                    ))
+                    addState(intArrayOf(), GalaxyChrome.surface(
+                        activity, color = DesignTokens.Neutral.SURFACE,
+                        radiusDp = DesignTokens.Space.XL_DP,
+                    ))
+                }
+                background = RippleDrawable(
+                    ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), fill,
+                    GalaxyChrome.surface(activity, radiusDp = DesignTokens.Space.XL_DP),
+                )
+                setOnCheckedChangeListener { _, checked ->
+                    isSelected = checked
+                    if (checked && !loading && installed != allApps) onCatalog(allApps)
+                }
+            }
+            track.addView(button, RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (allApps) marginStart = dp(DesignTokens.Space.XS_DP)
+            })
         }
         return track
-    }
-
-    private fun tabButton(label: String, selected: Boolean, enabled: Boolean, action: () -> Unit): Button {
-        val button = Button(activity, null, android.R.attr.borderlessButtonStyle)
-        button.text = label
-        button.contentDescription = label
-        button.isAllCaps = false
-        button.isSingleLine = true
-        button.textSize = 16f
-        button.isSelected = selected
-        button.isEnabled = enabled
-        button.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-        button.setTextColor(if (selected) DesignTokens.Neutral.TEXT else DesignTokens.Neutral.SUPPORTING)
-        val radius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
-        val fill = if (selected) {
-            GradientDrawable().apply {
-                setColor(DesignTokens.Neutral.DIVIDER)
-                cornerRadius = radius
-            }
-        } else null
-        button.background = RippleDrawable(
-            ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
-            fill,
-            null,
-        )
-        button.setOnClickListener { if (enabled && !selected) action() }
-        return button
     }
 
     private fun appList(body: LinearLayout, capturedOffer: String?) {
@@ -595,10 +617,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private fun card(rows: List<View>): View {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(DesignTokens.Neutral.SURFACE)
-                cornerRadius = dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat()
-            }
+            background = GalaxyChrome.surface(activity)
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
         }
@@ -611,7 +630,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(DesignTokens.Layout.HAIRLINE_DP),
                 ).apply {
-                    marginStart = dp(DesignTokens.Space.SM_DP + DesignTokens.Layout.ICON_SLOT_DP + DesignTokens.Layout.ICON_GAP_DP)
+                    marginStart = dp(DesignTokens.Layout.TEXT_RAIL_DP)
                 })
             }
             box.addView(row)
@@ -622,7 +641,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
     private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
         val only = group.windows.singleOrNull()?.id
         val key = group.key
-        return row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG))) {
+        return row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)), accessory = only == null) {
             if (only != null) {
                 val token = capturedOffer ?: return@row
                 choose(only, token)
@@ -650,11 +669,12 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
             val id = window.id
-            row(window.rowTitle(), null, iconView(icon)) {
+            row(window.rowTitle(), null, iconView(icon), accessory = false) {
                 val token = capturedOffer ?: return@row
                 choose(id, token)
             }
         }
+        body.addView(sectionHeader(group.name, topSpace = DesignTokens.Space.SM_DP))
         body.addView(card(windowRows))
     }
 
@@ -676,7 +696,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             button.text = "Refresh List"
             button.contentDescription = "Refresh List"
             button.isAllCaps = false
-            button.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+            GalaxyChrome.action(button, GalaxyChrome.Tone.TONAL)
             button.setOnClickListener { request() }
             body.addView(button, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -713,7 +733,7 @@ internal class WindowChoiceDialog(private val activity: Activity) {
         button.contentDescription = description
         button.isAllCaps = false
         button.isEnabled = enabled
-        button.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+        GalaxyChrome.action(button, GalaxyChrome.Tone.TEXT)
         button.setOnClickListener { if (enabled) action() }
         return button
     }
@@ -723,8 +743,9 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             orientation = LinearLayout.HORIZONTAL
             minimumHeight = dp(DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
             gravity = Gravity.CENTER_VERTICAL
-            val inset = dp(DesignTokens.Space.SM_DP)
-            setPadding(inset, inset, inset, inset)
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            val vertical = dp(DesignTokens.Space.SM_DP)
+            setPadding(gutter, vertical, gutter, vertical)
             isClickable = true
             isFocusable = true
             contentDescription = if (detail.isNullOrEmpty()) title else "$title, $detail"
@@ -768,6 +789,10 @@ internal class WindowChoiceDialog(private val activity: Activity) {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageBitmap(bitmap)
+            background = GalaxyChrome.surface(activity, color = DesignTokens.Neutral.CONTROL,
+                radiusDp = DesignTokens.Layout.CONTROL_RADIUS_DP)
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
         return FrameLayout(activity).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS

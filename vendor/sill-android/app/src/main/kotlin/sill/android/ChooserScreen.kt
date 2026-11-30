@@ -299,9 +299,11 @@ internal object ChooserScreen {
         val row = LinearLayout(context)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
+        row.minimumHeight = dp(DiscoveryStyle.ROW_MIN_DP, density)
         val title = TextView(context)
         title.text = DiscoveryStyle.Copy.YOUR_MACS
         DiscoveryStyle.styleTitle(title)
+        title.setPadding(0, dp(DesignTokens.Space.SM_DP, density), 0, dp(DesignTokens.Space.SM_DP, density))
         row.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (toggle) {
             val label = ChooserContract.styleLabel(model.tiles)
@@ -358,7 +360,7 @@ internal object ChooserScreen {
 
     private fun macBlock(context: Context, model: ChooserModel, columnWidthPx: Int, density: Float, fontScale: Float): View {
         val widthDp = if (density > 0f) columnWidthPx / density else columnWidthPx.toFloat()
-        val columns = if (model.macs.size > 1 && fontScale < 1.3f && widthDp >= 340f) 2 else 1
+        val columns = if (model.macs.size > 1 && fontScale < 1.3f && widthDp >= 480f) 2 else 1
         if (!model.tiles) return listCard(context, model.macs, density)
         val grid = LinearLayout(context)
         grid.orientation = LinearLayout.VERTICAL
@@ -397,7 +399,7 @@ internal object ChooserScreen {
         card.orientation = LinearLayout.VERTICAL
         DiscoveryStyle.applyCard(card)
         val band = FrameLayout(context)
-        band.setBackgroundColor(DiscoveryStyle.palette.canvas)
+        band.setBackgroundColor(DesignTokens.Neutral.CONTROL)
         band.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         val mark = icon(context, DiscoveryStyle.desktopMark(density, entry.available), density)
         band.addView(mark, FrameLayout.LayoutParams(
@@ -405,7 +407,7 @@ internal object ChooserScreen {
             dp(DiscoveryStyle.ICON_DP, density),
             Gravity.CENTER,
         ))
-        card.addView(band, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92, density)))
+        card.addView(band, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(DiscoveryStyle.ROW_MIN_DP, density)))
         val text = LinearLayout(context)
         text.orientation = LinearLayout.VERTICAL
         val inset = dp(DesignTokens.Space.MD_DP, density)
