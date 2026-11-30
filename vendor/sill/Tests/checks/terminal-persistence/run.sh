@@ -8,7 +8,8 @@ printf 'module MacTerminalBridge { header "%s/include/MacTerminalBridge.h" expor
 clang -c -I "$bridge/include" "$bridge/MacTerminalBridge.c" -o "$out/bridge.o"
 options=(-I "$out" -L "$out" -lStreamProtocol -Xlinker -rpath -Xlinker "$out" -parse-as-library -package-name AppShare)
 swiftc "${options[@]}" "$out/bridge.o" Sources/SillHost/{HostMacTerminal,MacTerminalKeeper}.swift \
-    iOSClient/{MacTerminalSessionStore,SavedMacs}.swift "$here/main.swift" -o "$out/check"
+    iOSClient/{MacTerminalSessionStore,SavedMacs}.swift "$here"/{stream-fixture,main}.swift -o "$out/check"
 "$out/check" "$out"
-swiftc "${options[@]}" "$out/bridge.o" Sources/SillHost/{MacTerminalKeeper,MacTerminalProcess}.swift "$here/restart.swift" -o "$out/restart"
+swiftc "${options[@]}" "$out/bridge.o" Sources/SillHost/{HostMacTerminal,MacTerminalKeeper,MacTerminalProcess}.swift \
+    "$here"/{stream-fixture,restart}.swift -o "$out/restart"
 "$out/restart" "$out"

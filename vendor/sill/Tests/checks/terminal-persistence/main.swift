@@ -2,27 +2,6 @@ import Foundation
 import Network
 import StreamProtocol
 
-@MainActor final class StreamServer {
-    enum TerminalSend { case sent, deferred, closed }
-    var sent: [MacTerminal.Frame] = []
-
-    func sendMacTerminal(_ frame: MacTerminal.Frame, to connection: NWConnection,
-                         live: @escaping @Sendable () -> Bool) async -> TerminalSend {
-        guard live() else { return .closed }
-        precondition(frame.encoded() != nil)
-        sent.append(frame)
-        return .sent
-    }
-
-    func sendMacTerminalEnded(_ reason: MacTerminal.EndReason, id: UUID, to connection: NWConnection) {
-        sent.append(.init(id: id, command: .ended(reason)))
-    }
-
-    func commands(_ id: UUID) -> [MacTerminal.Command] {
-        sent.filter { $0.id == id }.map(\.command)
-    }
-}
-
 @MainActor final class MacTerminalProcess {
     enum Output { case idle, bytes(Data), ended }
     static var created: [MacTerminalProcess] = []
@@ -157,6 +136,12 @@ import StreamProtocol
 
     @MainActor static func lifecycleFences() async {
         let f = Fixture()
+        let unavailable = HostMacTerminal(server: f.server, requiresKeeper: true) { _ in }
+        precondition(!unavailable.offersPersistence && f.host.offersPersistence)
+        let rejected = UUID()
+        await unavailable.receive(.init(id: rejected, command: f.start(f.token)), from: f.route(),
+                                  resumableOwner: f.first, live: { true }, allowed: { true })
+        precondition(f.server.commands(rejected) == [.ended(.unavailable)] && MacTerminalProcess.created.isEmpty)
         defer { f.host.stopAll(reason: .exited) }
         let original = f.route(), foreign = f.route(), newRoute = f.route()
         let firstID = await f.send(f.start(f.token), from: original, as: f.first)

@@ -125,8 +125,10 @@ package final class StreamCoordinator {
     private lazy var fileTransfer = HostFileTransfer(server: server)
     private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool, persistence: Bool)] = [:]
     private var macTerminalPairings: [ObjectIdentifier: HostMacTerminal.ResumeOwner] = [:]
+    private let bundledTerminalHost: Bool
     private lazy var macTerminal = HostMacTerminal(server: server,
-        keeper: !synthetic && scopedWindowMode ? MacTerminalKeeperClient() : nil) { [weak self] count in
+        keeper: !synthetic && scopedWindowMode ? MacTerminalKeeperClient.standard : nil,
+        requiresKeeper: bundledTerminalHost) { [weak self] count in
         self?.status.update { $0.activeTerminalCount = count }
     }
     private let macTerminalEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
@@ -615,6 +617,7 @@ package final class StreamCoordinator {
                  homePairing: Bool = false, testHooks: Bool = true, hostVersion: String? = nil,
                  scopedWindowMode: Bool = false, advertisedName: String? = nil) throws {
         self.scopedWindowMode = scopedWindowMode
+        bundledTerminalHost = !testHooks
         macName = advertisedName ?? Host.current().localizedName ?? "Mac"
         var config = config.validated()
         if !appKitLoop || scopedWindowMode { config.virtualDisplay = false }
@@ -6272,6 +6275,7 @@ extension StreamCoordinator {
 
     private func offersMacTerminal(to id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
         allowsMacTerminal && scopedWindowMode && !synthetic && !shuttingDown
+            && remote?.identity != nil
             && lockGate.established && lockReading == .unlocked && !revoked.contains(id)
             && sessionPaired(id) && routes[id]?.encrypted == true && currentMacTerminalPairing(for: id) != nil
             && connections[id] === connection && macTerminalHellos[id]?.connection === connection && connection.state == .ready
@@ -6293,7 +6297,7 @@ extension StreamCoordinator {
             list.macTerminal = MacTerminal.generation
             if macTerminalResumeOwner(for: id, connection) != nil {
                 list.macTerminalResume = MacTerminal.resumeGeneration
-                if macTerminalHellos[id]?.persistence == true {
+                if macTerminalHellos[id]?.persistence == true, macTerminal.offersPersistence {
                     list.macTerminalPersistence = MacTerminal.persistenceGeneration
                 }
             }

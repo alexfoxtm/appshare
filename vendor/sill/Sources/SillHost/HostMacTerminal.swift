@@ -21,25 +21,28 @@ final class HostMacTerminal {
         let id: UUID
         let authorized: @Sendable () -> Bool
         let allowed: () -> Bool
+        let generation: MacTerminalKeeperClient.Generation?
         let live = OSAllocatedUnfairLock(initialState: true)
         let keeperFence = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
         var replay: [Data]
         var opened = false
+        var inputClosed = false
         var pendingOutput: Data?
 
-        init(connection: NWConnection, id: UUID, replay: [Data],
+        init(connection: NWConnection, id: UUID, replay: [Data], generation: MacTerminalKeeperClient.Generation?,
              authorized: @escaping @Sendable () -> Bool, allowed: @escaping () -> Bool) {
             self.connection = connection
             self.id = id
             self.replay = replay
+            self.generation = generation
             self.authorized = authorized
             self.allowed = allowed
         }
 
         var stillLive: @Sendable () -> Bool {
-            let live = live, authorized = authorized, keeperFence = keeperFence
+            let live = live, authorized = authorized, keeperFence = keeperFence, generation = generation
             return {
-                live.withLock { $0 } && authorized() && keeperFence.withLock { deadline in
+                live.withLock { $0 } && (generation?.isCurrent ?? true) && authorized() && keeperFence.withLock { deadline in
                     deadline.map { ContinuousClock.now < $0 } ?? true
                 }
             }
@@ -89,22 +92,26 @@ final class HostMacTerminal {
     private let detachedLifetime: Duration
     private let now: () -> ContinuousClock.Instant
     private let keeper: MacTerminalKeeperClient?
+    private let requiresKeeper: Bool
     private var keeperCount = 0
     private var keeperStatusTask: Task<Void, Never>?
-    private var openingKeptShell = false
+    private var openingShell = false
     private var sessions: [SessionKey: Session] = [:]
     private var attachments: [ObjectIdentifier: Session] = [:]
 
     init(server: StreamServer, detachedLifetime: Duration = .seconds(30 * 60),
          now: @escaping () -> ContinuousClock.Instant = { .now },
-         keeper: MacTerminalKeeperClient? = nil,
+         keeper: MacTerminalKeeperClient? = nil, requiresKeeper: Bool = false,
          countChanged: @escaping (Int) -> Void) {
         self.server = server
         self.detachedLifetime = detachedLifetime
         self.now = now
         self.keeper = keeper
+        self.requiresKeeper = requiresKeeper
         self.countChanged = countChanged
     }
+
+    var offersPersistence: Bool { keeper != nil || !requiresKeeper }
 
     func receive(_ frame: MacTerminal.Frame, from connection: NWConnection,
                  resumableOwner: ResumeOwner? = nil, hostIdentity: Data? = nil,
@@ -120,10 +127,27 @@ final class HostMacTerminal {
                     return false
                 }
             }
+            if legacy == nil {
+                guard !openingShell else {
+                    server.sendMacTerminalEnded(.busy, id: frame.id, to: connection)
+                    return
+                }
+                openingShell = true
+                let countIsKnown = await checkCapacity(live: live)
+                openingShell = false
+                guard live(), allowed() else { return }
+                guard countIsKnown else {
+                    server.sendMacTerminalEnded(.unavailable, id: frame.id, to: connection)
+                    return
+                }
+            }
             attach(legacy, key: .legacy(UUID()), pairing: resumableOwner, id: frame.id,
                    to: connection, columns: columns, rows: rows, live: live, allowed: allowed)
         case let .start(token, columns, rows), let .reattach(token, columns, rows):
-            guard let resumableOwner else { return }
+            guard let resumableOwner, offersPersistence else {
+                server.sendMacTerminalEnded(.unavailable, id: frame.id, to: connection)
+                return
+            }
             reapExpired()
             let key = SessionKey.persistent(resumableOwner, token)
             if let keeper {
@@ -150,12 +174,13 @@ final class HostMacTerminal {
             attach(existing, key: key, pairing: resumableOwner, id: frame.id,
                    to: connection, columns: columns, rows: rows, live: live, allowed: allowed)
         case let .input(bytes):
-            guard let session = current(owner, id: frame.id), session.attachment?.opened == true else { return }
+            guard let session = current(owner, id: frame.id), let attachment = session.attachment,
+                  attachment.opened, !attachment.inputClosed else { return }
             if let kept = session.kept {
                 await sendKept(.init(operation: .input, shell: kept.shell, lease: kept.lease, bytes: bytes), for: session)
             } else if session.process?.appendInput(bytes) != true { finish(session, reason: .failed) }
         case let .resize(columns, rows):
-            guard let session = current(owner, id: frame.id) else { return }
+            guard let session = current(owner, id: frame.id), session.attachment?.inputClosed == false else { return }
             if let kept = session.kept {
                 await sendKept(.init(operation: .resize, shell: kept.shell, lease: kept.lease, grid: [columns, rows]), for: session)
             } else if session.process?.resize(columns: columns, rows: rows) != true { finish(session, reason: .failed) }
@@ -171,6 +196,14 @@ final class HostMacTerminal {
         }
     }
 
+    private func checkCapacity(live: @escaping @Sendable () -> Bool) async -> Bool {
+        guard let keeper else { return !requiresKeeper || MacTerminalKeeperClient.isAbsent() }
+        guard let receipt = await keeper.request(.init(operation: .status), live: live),
+              receipt.isCurrent, receipt.reply.result == .ok else { return false }
+        updateKeeperCount(receipt.reply.count)
+        return true
+    }
+
     private func attachKept(_ keeper: MacTerminalKeeperClient, shell: MacTerminalKeeperIPC.Shell,
                             key: SessionKey, pairing: ResumeOwner, start: Bool, id: UUID, to connection: NWConnection,
                             grid: [Int], live: @escaping @Sendable () -> Bool, allowed: @escaping () -> Bool) async {
@@ -184,20 +217,29 @@ final class HostMacTerminal {
                 return
             }
         }
-        guard !openingKeptShell, !start || ownedCount < 4 else {
+        guard !openingShell else {
             server.sendMacTerminalEnded(.busy, id: id, to: connection)
             return
         }
-        openingKeptShell = true
-        defer { openingKeptShell = false }
+        openingShell = true
+        defer { openingShell = false }
+        if start {
+            let countIsKnown = await checkCapacity(live: live)
+            guard live(), allowed() else { return }
+            guard countIsKnown, ownedCount < 4 else {
+                server.sendMacTerminalEnded(countIsKnown ? .busy : .unavailable, id: id, to: connection)
+                return
+            }
+        }
         if !start, let previous = sessions[key] { detach(previous, reason: .disconnected) }
-        let reply = await keeper.request(.init(operation: start ? .start : .reattach, shell: shell, grid: grid), live: live)
+        let receipt = await keeper.request(.init(operation: start ? .start : .reattach, shell: shell, grid: grid), live: live)
+        let reply = receipt?.isCurrent == true ? receipt?.reply : nil
         if let reply { updateKeeperCount(reply.count) }
         guard live(), allowed(), attachments[route] == nil else {
             if let lease = reply?.lease { keeper.enqueue(.init(operation: .detach, shell: shell, lease: lease)) }
             return
         }
-        guard let reply, reply.result == .ok, let lease = reply.lease else {
+        guard let reply, reply.result == .ok, let lease = reply.lease, let generation = receipt?.generation else {
             let reason: MacTerminal.EndReason
             switch reply?.result {
             case .missing: reason = .missing
@@ -209,15 +251,19 @@ final class HostMacTerminal {
         }
         let session = Session(key: key, resumeOwner: pairing, kept: (shell, lease))
         sessions[key] = session
-        installAttachment(session, to: connection, id: id, replay: reply.output, live: live, allowed: allowed)
+        installAttachment(session, to: connection, id: id, replay: reply.output, generation: generation, live: live, allowed: allowed)
     }
 
     private func sendKept(_ request: MacTerminalKeeperIPC.Request, for session: Session) async {
         guard let attachment = session.attachment else { return }
-        let reply = await keeper?.request(request, live: attachment.stillLive)
+        let receipt = await keeper?.request(request, live: attachment.stillLive)
         guard session.attachment === attachment else { return }
+        let reply = receipt?.isCurrent == true ? receipt?.reply : nil
         if let reply { updateKeeperCount(reply.count) }
-        if reply?.result == .ok { attachment.refreshKeeperFence() }
+        if reply?.result == .ok {
+            if reply?.inputClosed == true { attachment.inputClosed = true }
+            attachment.refreshKeeperFence()
+        }
         else { disconnect(ObjectIdentifier(attachment.connection)) }
     }
 
@@ -257,7 +303,7 @@ final class HostMacTerminal {
                 if result == .idle { break }
             }
         } else {
-            guard ownedCount < 4, !openingKeptShell else {
+            guard ownedCount < 4 else {
                 server.sendMacTerminalEnded(.busy, id: id, to: connection)
                 return
             }
@@ -286,8 +332,8 @@ final class HostMacTerminal {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, self != nil else { return }
-                    if let reply = await keeper.request(.init(operation: .status)) {
-                        self?.updateKeeperCount(reply.count)
+                    if let receipt = await keeper.request(.init(operation: .status)), receipt.isCurrent {
+                        self?.updateKeeperCount(receipt.reply.count)
                     }
                 }
             }
@@ -297,23 +343,31 @@ final class HostMacTerminal {
     func reconcileKeeper(host: Data?, pairings: [String: Double], enabled: Bool) async {
         guard let keeper else { return }
         let request: MacTerminalKeeperIPC.Request
-        if enabled, let host { request = .init(operation: .reconcile, host: host, pairings: pairings) }
-        else { request = .init(operation: .clear) }
-        if let reply = await keeper.request(request) { updateKeeperCount(reply.count) }
+        if enabled {
+            // A provisional coordinator has neither authoritative identity nor pairing state.
+            guard let host else { return }
+            request = .init(operation: .reconcile, host: host, pairings: pairings)
+        } else { request = .init(operation: .clear) }
+        let receipt = await withCheckedContinuation { continuation in
+            keeper.retire(request) { continuation.resume(returning: $0) }
+        }
+        if let receipt, receipt.isCurrent { updateKeeperCount(receipt.reply.count) }
     }
 
     private func admin(_ request: MacTerminalKeeperIPC.Request, on keeper: MacTerminalKeeperClient) {
-        keeper.enqueue(request, received: { [weak self] reply in
+        keeper.retire(request, received: { [weak self] receipt in
             DispatchQueue.main.async { [weak self] in
-                if let reply { self?.updateKeeperCount(reply.count) }
+                if let receipt, receipt.isCurrent { self?.updateKeeperCount(receipt.reply.count) }
             }
         })
     }
 
     private func installAttachment(_ session: Session, to connection: NWConnection, id: UUID, replay: [Data],
+                                   generation: MacTerminalKeeperClient.Generation? = nil,
                                    live: @escaping @Sendable () -> Bool, allowed: @escaping () -> Bool) {
         session.detachedUntil = nil
-        let attachment = Attachment(connection: connection, id: id, replay: replay, authorized: live, allowed: allowed)
+        let attachment = Attachment(connection: connection, id: id, replay: replay, generation: generation,
+                                    authorized: live, allowed: allowed)
         if session.kept != nil { attachment.refreshKeeperFence() }
         session.attachment = attachment
         attachments[ObjectIdentifier(connection)] = session
@@ -378,15 +432,22 @@ final class HostMacTerminal {
         }
     }
 
-    private func detach(_ session: Session, reason: MacTerminal.EndReason, ending: Bool = false) {
-        guard let attachment = session.attachment else { return }
+    private func takeAttachment(_ session: Session) -> Attachment? {
+        guard let attachment = session.attachment else { return nil }
         attachment.live.withLock { $0 = false }
         attachments[ObjectIdentifier(attachment.connection)] = nil
         session.attachment = nil
+        return attachment
+    }
+
+    private func detach(_ session: Session, reason: MacTerminal.EndReason) {
+        guard let attachment = takeAttachment(session) else { return }
         if let kept = session.kept, let keeper {
             sessions[session.key] = nil
             session.pump?.cancel()
-            admin(.init(operation: ending ? .end : .detach, shell: kept.shell, lease: kept.lease), on: keeper)
+            let generation = attachment.generation
+            keeper.enqueue(.init(operation: .detach, shell: kept.shell, lease: kept.lease),
+                           live: { generation?.isCurrent == true })
         } else {
             session.detachedUntil = now().advanced(by: detachedLifetime)
             session.process?.discardPendingInput()
@@ -396,8 +457,20 @@ final class HostMacTerminal {
 
     private func finish(_ session: Session, reason: MacTerminal.EndReason) {
         guard sessions.removeValue(forKey: session.key) === session else { return }
-        detach(session, reason: reason, ending: true)
         session.pump?.cancel()
+        if let kept = session.kept, let keeper, let attachment = takeAttachment(session) {
+            let connection = attachment.connection, id = attachment.id
+            keeper.retire(.init(operation: .end, shell: kept.shell, lease: kept.lease)) { [weak self] receipt in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if let receipt, receipt.isCurrent { self.updateKeeperCount(receipt.reply.count) }
+                    let stopped = receipt?.reply.result == .ok || receipt?.reply.result == .exited
+                    self.server.sendMacTerminalEnded(stopped ? reason : .disconnected, id: id, to: connection)
+                }
+            }
+            return
+        }
+        detach(session, reason: reason)
         session.process?.stop()
         countChanged(ownedCount)
     }
@@ -433,14 +506,16 @@ final class HostMacTerminal {
                 }
                 if attachment.pendingOutput == nil {
                     if let kept = session.kept {
-                        let reply = await keeper?.request(.init(operation: .pull, shell: kept.shell, lease: kept.lease),
-                                                          live: attachment.stillLive)
+                        let receipt = await keeper?.request(.init(operation: .pull, shell: kept.shell, lease: kept.lease),
+                                                            live: attachment.stillLive)
                         guard session.attachment === attachment else { return }
+                        let reply = receipt?.isCurrent == true ? receipt?.reply : nil
                         if let reply { updateKeeperCount(reply.count) }
                         guard reply?.result == .ok else {
                             detach(session, reason: reply?.result == .exited ? .exited : .disconnected)
                             return
                         }
+                        if reply?.inputClosed == true { attachment.inputClosed = true }
                         attachment.refreshKeeperFence()
                         attachment.pendingOutput = reply?.output.first
                     } else {

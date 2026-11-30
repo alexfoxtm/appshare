@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import MacTerminalBridge
 import Security
 import StreamProtocol
@@ -18,7 +19,7 @@ enum MacTerminalKeeperIPC {
         case start, reattach, pull, input, resize, detach, end, revoke, reconcile, clear, status
     }
 
-    struct Request: Codable, Sendable {
+    struct Request: Codable, Sendable, Equatable {
         let operation: Operation
         var shell: Shell? = nil
         var lease: UUID? = nil
@@ -29,13 +30,14 @@ enum MacTerminalKeeperIPC {
         var pairings: [String: Double]? = nil
     }
 
-    enum Result: String, Codable, Sendable { case ok, missing, busy, failed, exited }
+    enum Result: String, Codable, Sendable { case ok, missing, busy, failed, exited, replaced }
 
     struct Reply: Codable, Sendable {
         var result: Result = .ok
         var lease: UUID? = nil
         var output: [Data] = []
         var count = 0
+        var inputClosed: Bool? = nil
     }
 
     // Same signed executable in both roles. Match the product signing policy without relying
@@ -131,8 +133,11 @@ package final class MacTerminalKeeper {
         var history: [Data] = []
         var pending = 0
         var lease: UUID?
+        var detachedLease: UUID?
         var detachedUntil: ContinuousClock.Instant?
         var leaseUntil: ContinuousClock.Instant?
+        var inputClosed = false
+        var ptyEnded = false
 
         init(_ process: MacTerminalProcess) { self.process = process }
     }
@@ -194,27 +199,35 @@ package final class MacTerminalKeeper {
     }
 
     func peerEnded() {
-        for session in sessions.values where session.lease != nil { detach(session) }
+        let instant = now()
+        for (key, session) in sessions where session.lease != nil {
+            detach(key, session, at: instant)
+        }
     }
 
     private func tick() {
         let instant = now()
         for (key, session) in sessions {
-            if let deadline = session.leaseUntil, instant >= deadline { detach(session) }
+            if let deadline = session.leaseUntil, instant >= deadline { detach(key, session, at: deadline) }
+            guard sessions[key] != nil else { continue }
             if let deadline = session.detachedUntil, instant >= deadline {
                 end(key)
                 continue
             }
-            if !collect(session, limit: 16) { end(key) }
+            if !session.ptyEnded { collect(session, limit: 16) }
+            if session.ptyEnded && session.lease == nil { end(key) }
         }
     }
 
-    private func collect(_ session: Session, limit: Int) -> Bool {
+    private func collect(_ session: Session, limit: Int) {
         for _ in 0..<limit {
             guard session.pending < 64 else { break }
             switch session.process.readOutput() {
-            case .idle: return true
-            case .ended: return false
+            case .idle: return
+            case .ended:
+                session.ptyEnded = true
+                markInputClosed(session)
+                return
             case .bytes(let data):
                 let filtered = Data(session.filter.filter(data))
                 guard !filtered.isEmpty else { continue }
@@ -223,7 +236,11 @@ package final class MacTerminalKeeper {
                 if session.lease != nil { session.pending += 1 }
             }
         }
-        return true
+    }
+
+    private func markInputClosed(_ session: Session) {
+        session.inputClosed = true
+        session.process.discardPendingInput()
     }
 
     func handle(_ request: IPC.Request) -> IPC.Reply {
@@ -264,10 +281,13 @@ package final class MacTerminalKeeper {
                 sessions[key] = session
             } else {
                 guard let existing = sessions[key] else { return .init(result: .missing) }
-                detach(existing)
+                if existing.lease != nil { detach(key, existing, at: now()) }
+                guard sessions[key] != nil else { return .init(result: .missing) }
                 // Include a bounded final PTY drain in the replay cutoff, even when replacing
                 // a lease whose unread window prevented the normal collector from draining.
-                guard collect(existing, limit: 64), existing.process.resize(columns: grid[0], rows: grid[1]) else {
+                collect(existing, limit: 64)
+                guard !existing.inputClosed else { end(key); return .init(result: .missing) }
+                guard existing.process.resize(columns: grid[0], rows: grid[1]) else {
                     end(key)
                     return .init(result: .failed)
                 }
@@ -275,44 +295,59 @@ package final class MacTerminalKeeper {
             }
             let lease = UUID()
             session.lease = lease
+            session.detachedLease = nil
             session.leaseUntil = now() + .seconds(30)
             session.detachedUntil = nil
             return .init(lease: lease, output: session.history)
         }
 
         guard let session = sessions[key] else { return .init(result: .exited) }
+        if request.operation == .end {
+            guard let lease = request.lease, lease == (session.lease ?? session.detachedLease) else {
+                return .init(result: .replaced)
+            }
+            end(key)
+            return .init()
+        }
         guard let lease = request.lease, session.lease == lease else { return .init(result: .failed) }
         session.leaseUntil = now() + .seconds(30)
         switch request.operation {
         case .pull:
             // Only a live exact lease pumps queued input. A detached process still drains output.
-            guard session.process.drainInput() else { end(key); return .init(result: .failed) }
-            guard session.pending > 0 else { return .init() }
+            if !session.inputClosed, !session.process.drainInput() { markInputClosed(session) }
+            guard session.pending > 0 else {
+                if session.ptyEnded { end(key); return .init(result: .exited) }
+                return .init()
+            }
             let output = session.history[session.history.count - session.pending]
             session.pending -= 1
-            return .init(output: [output])
+            return .init(output: [output], inputClosed: session.inputClosed)
         case .input:
-            guard let bytes = request.bytes, (1...MacTerminal.maxChunkBytes).contains(bytes.count),
-                  session.process.appendInput(bytes) else { end(key); return .init(result: .failed) }
-        case .resize:
-            guard let grid, session.process.resize(columns: grid[0], rows: grid[1]) else {
-                end(key)
+            guard let bytes = request.bytes, (1...MacTerminal.maxChunkBytes).contains(bytes.count) else {
                 return .init(result: .failed)
             }
-        case .detach: detach(session)
-        case .end: end(key)
+            if !session.inputClosed, !session.process.appendInput(bytes) { markInputClosed(session) }
+        case .resize:
+            guard let grid else { return .init(result: .failed) }
+            if !session.inputClosed, !session.process.resize(columns: grid[0], rows: grid[1]) { markInputClosed(session) }
+        case .detach: detach(key, session, at: now())
         default: return .init(result: .failed)
         }
-        return .init()
+        return .init(inputClosed: session.inputClosed)
     }
 
     private func end(_ key: IPC.Shell) { sessions.removeValue(forKey: key)?.process.stop() }
 
-    private func detach(_ session: Session) {
+    private func detach(_ key: IPC.Shell, _ session: Session, at instant: ContinuousClock.Instant) {
+        if session.inputClosed { end(key); return }
+        guard let lease = session.lease else { return }
+        // On suspension even EOF can be observed after the original lease deadline.
+        let retired = session.leaseUntil.map { min($0, instant) } ?? instant
+        session.detachedLease = lease
         session.lease = nil
         session.leaseUntil = nil
         session.pending = 0
-        session.detachedUntil = now() + .seconds(30 * 60)
+        session.detachedUntil = retired + .seconds(30 * 60)
         session.process.discardPendingInput()
     }
 }
@@ -320,55 +355,134 @@ package final class MacTerminalKeeper {
 /// One serial channel per host. Network input liveness is checked again before writing IPC.
 final class MacTerminalKeeperClient: @unchecked Sendable {
     typealias IPC = MacTerminalKeeperIPC
-    private let queue = DispatchQueue(label: "AppShare.TerminalKeeper")
-    private let executable: String
-    private var fd: Int32 = -1
-    private var endpointAbsent = false
 
-    init?() {
-        guard IPC.signedApp, !IPC.directory.isEmpty, let url = Bundle.main.executableURL else { return nil }
-        executable = url.path
+    /// Never reused after EOF, a framing timeout, or any other loss of this descriptor.
+    final class Generation: Sendable {
+        private let live = OSAllocatedUnfairLock(initialState: true)
+        var isCurrent: Bool { live.withLock { $0 } }
+        fileprivate func retire() { live.withLock { $0 = false } }
     }
 
-    deinit { if fd >= 0 { close(fd) } }
+    struct Receipt: Sendable {
+        let reply: IPC.Reply
+        let generation: Generation?
+        var isCurrent: Bool { generation?.isCurrent ?? true }
+    }
 
-    func enqueue(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true },
-                 received: @escaping @Sendable (IPC.Reply?) -> Void = { _ in }) {
+    static let standard = MacTerminalKeeperClient()
+
+    private let queue = DispatchQueue(label: "AppShare.TerminalKeeper")
+    private let directory: String
+    private let path: String
+    private let executable: String?
+    private let trust: @Sendable (Int32) -> Bool
+    private var fd: Int32 = -1
+    private var generation: Generation?
+    private var cleanup: [IPC.Request] = []
+    private var retryingCleanup = false
+    private var endpointAbsent = false
+
+    private convenience init?() {
+        guard IPC.signedApp, !IPC.directory.isEmpty, let url = Bundle.main.executableURL else { return nil }
+        self.init(directory: IPC.directory, executable: url.path, trust: { IPC.trusted($0) })
+    }
+
+    init(directory: String, executable: String? = nil, trust: @escaping @Sendable (Int32) -> Bool) {
+        self.directory = directory
+        self.path = directory + "/pty"
+        self.executable = executable
+        self.trust = trust
+    }
+
+    deinit { discardChannel() }
+
+    static func isAbsent(directory: String = IPC.directory) -> Bool {
+        !directory.isEmpty && appshare_terminal_absent(directory, directory + "/pty") != 0
+    }
+
+    // The journal is control metadata only, with no PTY input or output. A replacement
+    // connection must settle it before even a status receipt can authorize a new shell.
+    func retire(_ message: IPC.Request, received: @escaping @Sendable (Receipt?) -> Void = { _ in }) {
         queue.async {
-            guard live() else { received(nil); return }
-            let startsKeeper = message.operation == .start
-            guard self.connect(spawn: startsKeeper) else {
-                if self.endpointAbsent && message.operation == .reattach { received(.init(result: .missing)) }
-                else if self.endpointAbsent && message.operation == .status { received(.init()) }
-                else { received(nil) }
-                return
-            }
-            guard live() else { received(nil); return }
-            guard IPC.send(message, to: self.fd),
-                  let reply = IPC.receive(IPC.Reply.self, from: self.fd) else {
-                close(self.fd)
-                self.fd = -1
+            if message.operation == .clear { self.cleanup.removeAll() }
+            if self.flushCleanup(), let receipt = self.exchange(message), self.confirms(message, receipt) {
+                received(receipt)
+            } else {
+                if !self.cleanup.contains(message) { self.cleanup.append(message) }
+                self.scheduleCleanup()
                 received(nil)
-                return
             }
-            received(reply)
         }
     }
 
-    func request(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true }) async -> IPC.Reply? {
+    func enqueue(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true },
+                 received: @escaping @Sendable (Receipt?) -> Void = { _ in }) {
+        queue.async {
+            guard live(), self.flushCleanup() else { received(nil); return }
+            received(self.exchange(message, live: live))
+        }
+    }
+
+    func request(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true }) async -> Receipt? {
         await withCheckedContinuation { continuation in
             enqueue(message, live: live) { continuation.resume(returning: $0) }
         }
     }
 
-    private func connect(spawn: Bool) -> Bool {
-        if fd >= 0 && appshare_terminal_readable(fd, 0) != 0 {
-            close(fd)
-            fd = -1
+    private func confirms(_ message: IPC.Request, _ receipt: Receipt) -> Bool {
+        receipt.reply.result == .ok ||
+            (message.operation == .end && [.exited, .replaced].contains(receipt.reply.result))
+    }
+
+    private func flushCleanup() -> Bool {
+        while let message = cleanup.first {
+            guard let receipt = exchange(message), confirms(message, receipt) else { return false }
+            cleanup.removeFirst()
         }
+        return true
+    }
+
+    private func scheduleCleanup() {
+        guard !retryingCleanup else { return }
+        retryingCleanup = true
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.retryingCleanup = false
+            if !self.flushCleanup() { self.scheduleCleanup() }
+        }
+    }
+
+    private func exchange(_ message: IPC.Request, live: () -> Bool = { true }) -> Receipt? {
+        guard live() else { return nil }
+        if fd >= 0 && appshare_terminal_readable(fd, 0) != 0 { discardChannel() }
+        guard live() else { return nil }
+        guard connect(spawn: message.operation == .start) else {
+            guard endpointAbsent else { return nil }
+            switch message.operation {
+            case .status, .clear, .revoke, .reconcile, .detach: return .init(reply: .init(), generation: nil)
+            case .reattach: return .init(reply: .init(result: .missing), generation: nil)
+            case .end: return .init(reply: .init(result: .exited), generation: nil)
+            default: return nil
+            }
+        }
+        guard live() else { return nil }
+        guard IPC.send(message, to: fd), let reply = IPC.receive(IPC.Reply.self, from: fd) else {
+            discardChannel()
+            return nil
+        }
+        return .init(reply: reply, generation: generation)
+    }
+
+    private func discardChannel() {
+        generation?.retire()
+        generation = nil
+        if fd >= 0 { close(fd); fd = -1 }
+    }
+
+    private func connect(spawn: Bool) -> Bool {
         if fd >= 0 { return true }
         if connectOnce() { return true }
-        guard spawn, endpointAbsent else { return false }
+        guard spawn, let executable, endpointAbsent else { return false }
         let pid = appshare_terminal_spawn(executable)
         guard pid > 0 else { return false }
         DispatchQueue.global(qos: .utility).async {
@@ -382,10 +496,15 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     }
 
     private func connectOnce() -> Bool {
-        let candidate = appshare_terminal_connect(IPC.path)
-        endpointAbsent = candidate < 0 && (errno == ENOENT || errno == ECONNREFUSED)
-        guard candidate >= 0 else { return false }
-        guard IPC.trusted(candidate) else { close(candidate); return false }
+        let candidate = appshare_terminal_connect(path)
+        if candidate < 0 {
+            let missing = errno == ENOENT || errno == ECONNREFUSED
+            endpointAbsent = missing && Self.isAbsent(directory: directory)
+            return false
+        }
+        endpointAbsent = false
+        guard trust(candidate) else { close(candidate); return false }
+        generation = Generation()
         fd = candidate
         return true
     }

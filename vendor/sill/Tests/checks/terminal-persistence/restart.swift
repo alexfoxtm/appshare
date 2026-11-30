@@ -1,12 +1,13 @@
 import Darwin
 import Foundation
 import MacTerminalBridge
+import Network
 import StreamProtocol
 
 private typealias IPC = MacTerminalKeeperIPC
 
 @main struct RestartCheck {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
         precondition(IPC.requirement != nil, "Invalid production signing requirement")
         if arguments[1] == "keeper" { exit(serve()) }
@@ -84,7 +85,139 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(rpc(.init(operation: .reconcile, host: invalidated.host, pairings: staleEpoch), afterExpiry).count == 0)
         precondition(rpc(.init(operation: .reattach, shell: invalidated, grid: [80, 24]), afterExpiry).result == .missing)
         close(afterExpiry)
+
+        try await repairCases(keeperPID: keeper.processIdentifier, clock: root.appendingPathComponent("clock"))
+        await waitAsync(for: .seconds(8)) { !keeper.isRunning }
+        precondition(keeper.terminationStatus == 0 && MacTerminalKeeperClient.isAbsent(directory: "."))
         print("PASS actual PTY across graceful and SIGKILL broker restart, replay, exact owner and lease, End, revoke and original idle deadline")
+        print("PASS keeper exited on its own after the final shell")
+    }
+
+    @MainActor private static func repairCases(keeperPID: Int32, clock: URL) async throws {
+        let client = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+        let backendOne = shell(UUID()), backendTwo = shell(UUID(), peer: 3)
+        for key in [backendOne, backendTwo] {
+            let reply = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
+            precondition(reply?.reply.lease != nil)
+        }
+        let server = StreamServer()
+        var count = 0
+        let host = HostMacTerminal(server: server, keeper: client, requiresKeeper: true) { count = $0 }
+        await host.reconcileKeeper(host: nil, pairings: [:], enabled: true)
+        let provisional = await client.request(.init(operation: .status))
+        precondition(provisional?.reply.count == 2)
+        let pairings = [Base64URL.encode(backendOne.peer): backendOne.pairedAt,
+                        Base64URL.encode(backendTwo.peer): backendTwo.pairedAt]
+        await host.reconcileKeeper(host: backendOne.host, pairings: pairings, enabled: true)
+        precondition(count == 2)
+
+        let routes = [NWConnection(host: "127.0.0.1", port: 9, using: .tcp),
+                      NWConnection(host: "127.0.0.1", port: 9, using: .tcp)]
+        let keys = [backendOne, backendTwo]
+        let owners = keys.map { HostMacTerminal.ResumeOwner(fingerprint: $0.peer, pairedAt: $0.pairedAt) }
+        let ids = [UUID(), UUID()]
+        for index in keys.indices {
+            await host.receive(.init(id: ids[index], command: .reattach(session: keys[index].session, columns: 80, rows: 24)),
+                               from: routes[index], resumableOwner: owners[index], hostIdentity: keys[index].host,
+                               live: { true }, allowed: { true })
+        }
+        await waitAsync { ids.allSatisfy { server.commands($0).contains(.opened) } }
+        let oldFences = ids.map { server.sendFences[$0]! }
+        precondition(oldFences.allSatisfy { $0() })
+
+        // Only the disposable keeper is suspended. End cannot get an authenticated receipt.
+        precondition(kill(keeperPID, SIGSTOP) == 0)
+        var resumed = false
+        defer { if !resumed { kill(keeperPID, SIGCONT) } }
+        await host.receive(.init(id: ids[0], command: .close), from: routes[0], resumableOwner: owners[0],
+                           hostIdentity: backendOne.host, live: { true }, allowed: { true })
+        await waitAsync { !oldFences[1]() }
+        await waitAsync { server.commands(ids[0]).contains(.ended(.disconnected)) }
+        precondition(!server.commands(ids[0]).contains(.ended(.exited)))
+        let blocked = UUID()
+        await host.receive(.init(id: blocked, command: .open(columns: 80, rows: 24)), from: routes[0],
+                           resumableOwner: owners[0], live: { true }, allowed: { true })
+        precondition(server.commands(blocked) == [.ended(.unavailable)])
+        precondition(kill(keeperPID, SIGCONT) == 0)
+        resumed = true
+        let recovered = await requestEventually(.init(operation: .status), on: client)
+        precondition(recovered.reply.count == 1)
+        let ended = await client.request(.init(operation: .reattach, shell: backendOne, grid: [80, 24]))
+        precondition(ended?.reply.result == .missing)
+
+        let renewed = await client.request(.init(operation: .reattach, shell: backendTwo, grid: [80, 24]))
+        let earlierLease = renewed!.reply.lease!
+        let latest = await client.request(.init(operation: .reattach, shell: backendTwo, grid: [80, 24]))
+        let stale = await retire(.init(operation: .end, shell: backendTwo, lease: earlierLease), on: client)
+        precondition(stale?.reply.result == .replaced && stale?.reply.count == 1)
+        let lease = latest!.reply.lease!
+        let wrote = await client.request(.init(operation: .input, shell: backendTwo, lease: lease,
+                                                bytes: Data("fixture-quit\n".utf8)))
+        precondition(wrote?.reply.result == .ok)
+        // Let the collector observe EOF with final output still waiting for its viewer.
+        try await Task.sleep(for: .milliseconds(150))
+        var finalOutput = ""
+        var didExit = false
+        var sawClosedInput = false
+        for _ in 0..<100 where !didExit {
+            let reply = await client.request(.init(operation: .pull, shell: backendTwo, lease: lease))!.reply
+            finalOutput += text(reply)
+            sawClosedInput = sawClosedInput || (reply.inputClosed == true)
+            didExit = reply.result == .exited
+            if !didExit { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        precondition(sawClosedInput, "EOF did not fence input while returning pending output")
+        precondition(didExit && finalOutput.contains("fixture-quit:"), "EOF did not deliver the final marker before exit")
+        precondition(!finalOutput.contains("fixture-osc"))
+
+        let revoked = shell(UUID()), cleared = shell(UUID(), peer: 3)
+        for key in [revoked, cleared] {
+            let started = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
+            precondition(started?.reply.lease != nil)
+        }
+        for (request, target, expected) in [
+            (IPC.Request(operation: .revoke, host: revoked.host, peer: revoked.peer), revoked, 1),
+            (IPC.Request(operation: .clear), cleared, 0),
+        ] {
+            precondition(kill(keeperPID, SIGSTOP) == 0)
+            resumed = false
+            let missed = await retire(request, on: client)
+            precondition(missed == nil)
+            let blocked = await client.request(.init(operation: .reattach, shell: target, grid: [80, 24]))
+            precondition(blocked == nil)
+            precondition(kill(keeperPID, SIGCONT) == 0)
+            resumed = true
+            let settled = await requestEventually(.init(operation: .status), on: client)
+            precondition(settled.reply.count == expected)
+            let absent = await client.request(.init(operation: .reattach, shell: target, grid: [80, 24]))
+            precondition(absent?.reply.result == .missing)
+        }
+
+        let overdue = shell(UUID())
+        let leased = await client.request(.init(operation: .start, shell: overdue, grid: [80, 24]))
+        precondition(leased?.reply.count == 1)
+        try Data("3633".utf8).write(to: clock, options: .atomic)
+        let expired = await requestEventually(.init(operation: .status), on: client)
+        precondition(expired.reply.count == 0)
+        print("PASS provisional startup, uncertain End/revoke/clear, count and generation fences, replacement lease, final EOF output and overdue expiry")
+    }
+
+    private static func retire(_ message: IPC.Request, on client: MacTerminalKeeperClient) async -> MacTerminalKeeperClient.Receipt? {
+        await withCheckedContinuation { continuation in client.retire(message) { continuation.resume(returning: $0) } }
+    }
+
+    private static func requestEventually(_ message: IPC.Request, on client: MacTerminalKeeperClient) async -> MacTerminalKeeperClient.Receipt {
+        for _ in 0..<10 {
+            if let receipt = await client.request(message), receipt.isCurrent { return receipt }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        preconditionFailure("Keeper did not reconnect")
+    }
+
+    @MainActor private static func waitAsync(for timeout: Duration = .seconds(4), _ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), .now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        precondition(condition(), "Keeper fixture timed out")
     }
 
     @MainActor private static func serve() -> Int32 {
@@ -93,7 +226,7 @@ private typealias IPC = MacTerminalKeeperIPC
             let seconds = (try? String(contentsOf: clock, encoding: .utf8)).flatMap(Int64.init) ?? 0
             return .now + .seconds(seconds)
         }, makeProcess: { columns, rows in
-            let script = #"stty -echo; while IFS= read -r line; do printf '\033]52;fixture-osc\007%s:%s\n' "$line" "$$"; done"#
+            let script = #"stty -echo; while IFS= read -r line; do printf '\033]52;fixture-osc\007%s:%s\n' "$line" "$$"; if [ "$line" = fixture-quit ]; then exit; fi; done"#
             return MacTerminalProcess(columns: columns, rows: rows, executable: "/bin/sh",
                                       arguments: ["sh", "-c", script], environment: ["PATH=/bin:/usr/bin", "TERM=xterm-256color"],
                                       directory: FileManager.default.currentDirectoryPath)

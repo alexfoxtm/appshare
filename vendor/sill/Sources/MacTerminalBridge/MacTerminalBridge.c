@@ -108,6 +108,24 @@ int appshare_terminal_connect(const char *path) {
     return -1;
 }
 
+int appshare_terminal_absent(const char *directory, const char *path) {
+    struct stat info;
+    if (lstat(directory, &info)) return errno == ENOENT;
+    if (!S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0777) != 0700) return 0;
+    char name[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int n = snprintf(name, sizeof(name), "%s/lock", directory);
+    if (n < 0 || (size_t)n >= sizeof(name)) return 0;
+    int gate = open(name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (gate < 0) return errno == ENOENT && lstat(path, &info) && errno == ENOENT;
+    int absent = 0;
+    if (!fstat(gate, &info) && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
+        info.st_nlink == 1 && (info.st_mode & 0777) == 0600 && !flock(gate, LOCK_EX | LOCK_NB)) {
+        absent = lstat(path, &info) ? errno == ENOENT : S_ISSOCK(info.st_mode) && info.st_uid == geteuid();
+    }
+    close(gate);
+    return absent;
+}
+
 int appshare_terminal_listen(const char *directory, const char *path, int *lock) {
     struct sockaddr_un address;
     struct stat info;
