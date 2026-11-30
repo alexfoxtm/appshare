@@ -153,6 +153,7 @@ async def session(ctx, deadline, number):
                     credit_clock = now - ts
                     credit_last_bytes_at = now
                     ack(force=True)
+                    say(f"credit enabled {number}")
                     credit_offset += len(buf)
                     continue
                 if credit_clock is not None:
@@ -288,5 +289,6 @@ async def main():
             say(f"error: {e}"); why = "error"
         if why == "done" or not RECONNECT: break
         await asyncio.sleep(RETRY_DELAY)
+    say(f"run ended at {time.monotonic():.6f}")
 
 asyncio.run(main())

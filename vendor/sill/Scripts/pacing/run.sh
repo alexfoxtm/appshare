@@ -23,6 +23,11 @@
 #   Scripts/pacing/run.sh --cases real24,dip [--repeat 3]
 #   Scripts/pacing/run.sh --mobile --new-only --follow-targets
 #                                          the new host on six mobile profiles, seeds 1–3 on thin links
+#   Scripts/pacing/run.sh --home442 --base REF [--cases names]
+#                                          #442 profiles, three paired trials per viewer mode
+#                                          (legacy TCP and paired TLS with credit); home442.tsv in the run dir
+#   Scripts/pacing/summarize.py DIR --home442
+#                                          rebuild that TSV from its raw logs, including the seed samples
 #   Scripts/pacing/run.sh --base 8b0d418   compare with another commit (default origin/main)
 #   Scripts/pacing/run.sh --sound --cases real24,kf25m32,restartkf,stillend
 #                                          the working tree without the Mac's sound (as "base") against
@@ -80,7 +85,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="${PACING_OUT:-$root/.build/pacing}"
-base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 base_only=0 base_follow=0 mobile_matrix=0
+base=origin/main full=0 repeat=1 only="" list=0 sound=0 follow=0 new_only=0 base_only=0 base_follow=0 mobile_matrix=0 home442=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) base="$2"; shift 2 ;;
@@ -89,13 +94,14 @@ while [ $# -gt 0 ]; do
         --cases) only="$2"; shift 2 ;;
         --list) list=1; shift ;;
         --mobile) mobile_matrix=1; shift ;;
+        --home442) home442=1; shift ;;
         --follow-targets) follow=1; shift ;;
         --new-only) new_only=1; shift ;;
         --base-only) base_only=1; shift ;;
         --base-follow-targets) base_follow=1; shift ;;
         --sound) sound=1; shift ;;
-        -h|--help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "usage: Scripts/pacing/run.sh [--full] [--cases a,b] [--repeat N] [--base REF] [--sound] [--mobile] [--new-only|--base-only] [--follow-targets] [--base-follow-targets] [--list]" >&2; exit 2 ;;
+        -h|--help) sed -n '/^set /q; 2,$p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "usage: Scripts/pacing/run.sh [--full|--mobile|--home442] [--cases a,b] [--repeat N] [--base REF] [--sound] [--new-only|--base-only] [--follow-targets] [--base-follow-targets] [--list]" >&2; exit 2 ;;
     esac
 done
 
@@ -142,7 +148,36 @@ mobile_cases=(
   "bg|50|1|Remote|bottleneck|$mobile -- $ok -- --reconnect --liveness-bytes --pause-read-at 15:15"
 )
 all=("${cases[@]}" "${full_cases[@]}" "${mobile_cases[@]}")
+# Saffsanity/sill #450's #442 and pause profiles (b5336c52). homefive uses five viewers.
+home442_cases=(
+  "homeslow|45|1|Home|bottleneck|--kf 100000 --delta 25000 --home -- --rate-mbps 6 --delay-ms 10 --queue-bytes 262144 --blackhole-at 35 -- --plain --reconnect"
+  "homefive|30|1|Home|bottleneck|--kf 100000 --delta 25000 --home -- --rate-mbps 6 --delay-ms 10 --queue-bytes 262144 --blackhole-at 22 -- --plain --reconnect"
+  "homecable|30|1|Home|bottleneck|--kf 1500000 --delta 83000 --home -- --rate-mbps 400 --delay-ms 2 --queue-bytes 262144 -- --plain"
+  "homestall|30|1|Home|bottleneck|--kf 250000 --delta 31000 --home -- --rate-mbps 50 --delay-ms 5 --queue-bytes 262144 --rate-at 12:0,13.5:50 -- --plain --reconnect"
+  "h442k25at20low|40|1|Home|bottleneck|--kf 2500000 --delta 8000 --icons 190 --home -- --rate-mbps 20 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "h442k05at20mid|40|1|Home|bottleneck|--kf 500000 --delta 31000 --icons 190 --home -- --rate-mbps 20 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "h442k15at30mid|40|1|Home|bottleneck|--kf 1500000 --delta 31000 --icons 190 --home -- --rate-mbps 30 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "h442k05at40low|40|1|Home|bottleneck|--kf 500000 --delta 8000 --icons 190 --home -- --rate-mbps 40 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "h442k25at40mid|40|1|Home|bottleneck|--kf 2500000 --delta 31000 --icons 190 --home -- --rate-mbps 40 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "h442pause30mid|45|1|Home|bottleneck|--kf 1500000 --delta 31000 --icons 190 --home -- --rate-mbps 30 --delay-ms 5 --queue-bytes 262144 --rate-at 15:0,15.3:30,30:0,31:30 -- --plain --reconnect"
+  "h442pause20low|45|1|Home|bottleneck|--kf 500000 --delta 8000 --icons 190 --home -- --rate-mbps 20 --delay-ms 5 --queue-bytes 262144 --rate-at 15:0,15.3:20,30:0,31:20 -- --plain --reconnect"
+  "h442fps120at40|40|1|Home|bottleneck|--kf 1500000 --delta 15600 --fps 120 --icons 190 --home -- --rate-mbps 40 --delay-ms 5 --queue-bytes 262144 -- --plain --reconnect"
+  "gpause300|48|1|Home|bottleneck|--kf 1500000 --delta 83000 --home -- --rate-mbps 300 --delay-ms 4 --queue-bytes 262144 --rate-at 10:0,10.1:300,20:0,20.2:300,30:0,30.3:300,40:0,40.15:300 -- --plain --reconnect"
+  "gpause50|48|1|Home|bottleneck|--kf 250000 --delta 31000 --home -- --rate-mbps 50 --delay-ms 5 --queue-bytes 262144 --rate-at 10:0,10.1:50,20:0,20.2:50,30:0,30.3:50,40:0,40.15:50 -- --plain --reconnect"
+  "gpause300x120|48|1|Home|bottleneck|--kf 2000000 --delta 156000 --fps 120 --home -- --rate-mbps 300 --delay-ms 4 --queue-bytes 262144 --rate-at 10:0,10.1:300,20:0,20.2:300,30:0,30.3:300,40:0,40.15:300 -- --plain --reconnect"
+  "gpause600x120|48|1|Home|bottleneck|--kf 2000000 --delta 312500 --fps 120 --home -- --rate-mbps 600 --delay-ms 2 --queue-bytes 262144 --rate-at 10:0,10.1:600,20:0,20.2:600,30:0,30.3:600,40:0,40.15:600 -- --plain --reconnect"
+  "homeext|25|1|Home|bottleneck|--kf 2000000 --delta 312500 --fps 120 --home -- --rate-mbps 600 --delay-ms 2 --queue-bytes 262144 -- --plain"
+  "snd4|45|1|Home|bottleneck|--kf 150000 --delta 8000 --home --audio -- --rate-mbps 4 --delay-ms 10 --queue-bytes 262144 -- --plain --audio"
+)
+if [ "$home442" = 1 ]; then
+    if (( full || mobile_matrix || sound || follow || base_follow || new_only || base_only )); then
+        echo "run.sh: --home442 compares both builds in both viewer modes and uses its own sound profile" >&2
+        exit 2
+    fi
+    all=("${home442_cases[@]}")
+fi
 if [ "$list" = 1 ]; then
+    if [ "$home442" = 0 ]; then all+=("${home442_cases[@]}"); fi
     for c in "${all[@]}"; do IFS='|' read -r name secs reps door relay rest <<< "$c"; printf '%-9s %3s s  %-6s %-10s %s\n' "$name" "$secs" "$door" "$relay" "$rest"; done
     exit 0
 fi
@@ -157,7 +192,7 @@ if [ -n "$only" ]; then
     done
 elif [ "$mobile_matrix" = 1 ]; then
     selected=("${mobile_cases[@]}")
-elif [ "$full" = 1 ]; then
+elif [ "$full" = 1 ] || [ "$home442" = 1 ]; then
     selected=("${all[@]}")
 else
     selected=("${cases[@]}")
@@ -165,15 +200,16 @@ fi
 
 "$here/build.sh" "$base" || exit 1
 
-runs="$out/runs/$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$runs"
+mkdir -p "$out/runs"
+runs="$(mktemp -d "$out/runs/$(date +%Y%m%d-%H%M%S).XXXXXX")" || exit 1
 export PACING_OUT="$out" PACING_RUNS="$runs"
 {
     echo "Pacing harness, $(date '+%Y-%m-%d %H:%M')"
-    echo "base: $base = $(git -C "$root" rev-parse --short "$base"), StreamServer.swift md5 $(md5 -q "$out/base/Sources/Harness/StreamServer.swift")"
+    echo "base: $base = $(git -C "$root" rev-parse --short "$base"), StreamServer.swift md5 $(cat "$out/base/stream-server.md5")"
     dirty=""; git -C "$root" diff --quiet HEAD -- Sources/SillHost Sources/StreamProtocol Scripts/pacing || dirty=" with uncommitted changes"
-    echo "new:  the working tree at $(git -C "$root" rev-parse --short HEAD)$dirty, StreamServer.swift md5 $(md5 -q "$out/new/Sources/Harness/StreamServer.swift")"
+    echo "new:  the working tree at $(git -C "$root" rev-parse --short HEAD)$dirty, StreamServer.swift md5 $(cat "$out/new/stream-server.md5")"
     echo "target-following and viewer credit: base=$base_follow new=$follow"
+    if [ "$home442" = 1 ]; then echo "#442: plain TCP and paired TLS with credit, seeds 1–3 on both builds"; fi
     if [ "$sound" = 1 ]; then echo "--sound: both runs are new's build; base's without the Mac's sound, new's with it (--audio on the host and the device)"; fi
 } > "$runs/matrix.txt"
 
@@ -189,21 +225,41 @@ calm() {
 }
 missed=0
 trap 'exit 130' INT TERM
+if [ "$home442" = 1 ]; then
+    printf '%s\n' "${selected[@]}" | cut -d'|' -f1 > "$runs/home442-cases.txt"
+fi
 for c in "${selected[@]}"; do
     IFS='|' read -r name secs reps door relay rest <<< "$c"
     n="$repeat"; if { [ "$full" = 1 ] || [ "$mobile_matrix" = 1 ]; } && [ -z "$only" ]; then n="$reps"; fi
     read -r -a argv <<< "$rest"
+    modes=(default)
+    devices=1
+    if [ "$home442" = 1 ]; then
+        n=3
+        modes=(legacy paired)
+        if [ "$name" = homefive ]; then devices=5; fi
+    fi
     for i in $(seq 1 "$n"); do
+      for mode in "${modes[@]}"; do
         for side in base new; do
             if [ "$side" = base ] && [ "$new_only" = 1 ]; then continue; fi
             if [ "$side" = new ] && [ "$base_only" = 1 ]; then continue; fi
             run="$name-$i-$side"
             build="$side" args=("${argv[@]}")
+            if [ "$mode" != default ]; then run="$name-$mode-$i-$side"; fi
+            if [ "$mode" = paired ]; then
+                for j in "${!args[@]}"; do
+                    case "${args[j]}" in
+                        --home) args[j]=--home-paired ;;
+                        --plain) args[j]=--viewer-credit ;;
+                    esac
+                done
+            fi
             # --sound: new's build both times; the sound on the host (its args come first) and the device (last).
             if [ "$sound" = 1 ]; then build=new; [ "$side" = new ] && args=(--audio "${argv[@]}" --audio); fi
             if [ "$side" = new ] && [ "$follow" = 1 ]; then args=(--follow-targets "${args[@]}" --viewer-credit); fi
             if [ "$side" = base ] && [ "$base_follow" = 1 ]; then args=(--follow-targets --legacy-targets "${args[@]}" --viewer-credit --legacy-credit-reader); fi
-            if [ "$mobile_matrix" = 1 ]; then
+            if [ "$mobile_matrix" = 1 ] || [ "$home442" = 1 ]; then
                 for j in "${!args[@]}"; do
                     if [ "${args[j]}" = -- ]; then
                         args=("${args[@]:0:j+1}" --seed "$i" "${args[@]:j+1}")
@@ -218,7 +274,7 @@ for c in "${selected[@]}"; do
                 fi
                 start="$(load1)"
                 echo "$(date +%T) $run (${secs} s, load $start)" | tee -a "$runs/load.txt"
-                if ! DOOR="$door" RELAY="$relay" python3 "$here/run.py" "$run" "$build" "$secs" "${args[@]}" > "$runs/$run.run.txt" 2>&1; then
+                if ! DOOR="$door" RELAY="$relay" DEVICES="$devices" python3 "$here/run.py" "$run" "$build" "$secs" "${args[@]}" > "$runs/$run.run.txt" 2>&1; then
                     echo "    $run did not run: $(tail -n 1 "$runs/$run.run.txt")" | tee -a "$runs/load.txt"
                     missed=$((missed + 1)); break
                 fi
@@ -230,11 +286,13 @@ for c in "${selected[@]}"; do
                 break
             done
         done
+      done
     done
 done
 echo
 report_args=()
 if [ "$mobile_matrix" = 1 ]; then report_args=(--mobile); fi
+if [ "$home442" = 1 ]; then report_args=(--home442); fi
 python3 "$here/summarize.py" "$runs" "${report_args[@]}" | tee "$runs/summary.txt"
 status=$?
 echo

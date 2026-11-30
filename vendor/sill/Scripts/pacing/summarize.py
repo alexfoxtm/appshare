@@ -3,7 +3,7 @@
 device's per-second lines (fps, frame age, rtt, liveness) and its relay (rate changes), then each
 case's base and new side by side with the new build's gate. run.sh prints it at the end of a
 matrix; run it again on a runs folder to read one later.
-usage: summarize.py RUNS_DIR [--skip S] [--mobile]
+usage: summarize.py RUNS_DIR [--skip S] [--mobile | --home442]
 Runs are named CASE-I-BUILD (real24-1-base, real24-1-new, …). The first S seconds after the device
 connected (default 5: the catalog and the first keyframe) are left out of every figure except
 fpsK (the fps from the second after the first keyframe arrived), gap (the longest run of seconds
@@ -13,6 +13,8 @@ is back at 45 ms or less) and still (the host's still spells, --still-at: how ma
 device showing the last frame before the spell or a later one, and the longest it took). Then the
 new build's Link lines (LinkJudge, docs/remote-bundle-plan.md §6, H11): each run's link changes,
 seconds from the device's first connection, and each case's link gate."""
+import csv
+import math
 import os, re, statistics, sys
 from collections import defaultdict
 
@@ -21,10 +23,12 @@ if not args or args[0].startswith("-"): sys.exit(__doc__)
 RUNS = args.pop(0)
 SKIP = 5.0
 MOBILE = False
+HOME442 = False
 while args:
     k = args.pop(0)
     if k == "--skip": SKIP = float(args.pop(0))
     elif k == "--mobile": MOBILE = True
+    elif k == "--home442": HOME442 = True
     else: sys.exit(f"summarize.py: unknown argument {k}")
 
 def secs(hms):
@@ -37,6 +41,129 @@ def pct(xs, p):
 def read(name, suffix):
     p = os.path.join(RUNS, f"{name}.{suffix}")
     return open(p, errors="replace").read().splitlines() if os.path.exists(p) else []
+
+# Compare worst-viewer metrics for homefive so four healthy viewers cannot hide a stalled fifth.
+# A terminal blackhole is deliberate. Exclude it from picture/rate metrics, but still count
+# sound skips, queue peaks and host evictions through the end of the run.
+def home_viewer(log, blackhole, paired):
+    connected = next((m for line in log if (m := re.match(
+        r"(\d\d:\d\d:\d\d\.\d+) \S+: connected 1 at ([\d.]+)$", line))), None)
+    ended = next((float(m[1]) for line in log if (m := re.search(r"run ended at ([\d.]+)$", line))), None)
+    if connected is None or ended is None:
+        raise ValueError("viewer did not connect and finish")
+    if paired and not any(re.search(r"\bcredit enabled 1$", line) for line in log):
+        raise ValueError("paired viewer did not negotiate credit")
+    start = float(connected[2])
+    end = min(ended, blackhole) if blackhole is not None else ended
+    if end <= start:
+        raise ValueError("viewer connected after the measurement window")
+    frames = [(float(m[1]), m[2] == "1", float(m[3])) for line in log if (m := re.search(
+        r"frame \d+ at ([\d.]+) key ([01]) age ([\d.]+)$", line)) and float(m[1]) <= end]
+    first = next((i for i, (_, key, _) in enumerate(frames) if key), None)
+    if first is None:
+        return {"duration": ended - start, "fps": 0, "p50": None, "p95": None,
+                "age_growth": None, "gap": None}
+    frames = [(t, age) for t, _, age in frames[first:]]
+    steady = max(start + SKIP, frames[0][0])
+    ages = [age for t, age in frames if t >= steady]
+    third = (end - steady) / 3
+    early = [age for t, age in frames if steady <= t < steady + third]
+    late = [age for t, age in frames if t >= end - third]
+    times = [t for t, _ in frames] + [end]
+    return {"duration": ended - start, "fps": len(ages) / (end - steady) if end > steady else 0,
+            "p50": statistics.median(ages) if ages else None, "p95": pct(ages, 95) if ages else None,
+            "age_growth": statistics.median(late) - statistics.median(early) if early and late else None,
+            "gap": math.floor(max(b - a for a, b in zip(times, times[1:])))}
+
+
+def home_run(name, count, paired, sound):
+    if not any(line.startswith(f"run {name}: ") for line in read(name, "run.txt")):
+        raise ValueError("run did not complete")
+    host = read(name, "host.log")
+    relay = read(name, "relay.txt")
+    blackhole = next((float(m[1]) for line in relay if
+                     (m := re.search(r"blackhole both ways at ([\d.]+)$", line))), None)
+    viewers = [home_viewer(read(name, "device.txt" if i == 1 else f"device-{i}.txt"), blackhole, paired)
+               for i in range(1, count + 1)]
+    peaks = [int(m[1]) for line in host if (m := re.search(r"\bHXQ peak (\d+)$", line))]
+    stats = [(k, int(value)) for line in host if " [1s] " in line
+             for k, value in re.findall(r"\b(hx\.ask|aud\.drop|aud\.sent) (\d+)", line)]
+    if not peaks or (sound and not any(k == "aud.sent" for k, _ in stats)):
+        raise ValueError("missing host queue or sound evidence")
+    drain = any("Client not draining" in line and "dropping:" in line for line in host)
+    evicted = any("dropping:" in line and any(reason in line for reason in
+                  ("silent for", "not draining", "too far behind")) for line in host)
+
+    def worst(key):
+        samples = [v[key] for v in viewers]
+        return max(samples) if all(sample is not None for sample in samples) else None
+
+    return (min(v["fps"] for v in viewers), worst("p50"), worst("p95"),
+            sum(v for k, v in stats if k == "hx.ask") / max(v["duration"] for v in viewers),
+            worst("gap"), sum(v for k, v in stats if k == "aud.drop"), max(peaks),
+            int(evicted), int(drain), worst("age_growth"))
+
+
+def report_home442():
+    columns = ("fps", "age_p50_ms", "age_p95_ms", "keyframe_requests_per_s", "whole_gap_s",
+               "audio_skipped", "queue_peak_bytes", "evicted", "drain_evicted", "age_growth_ms")
+    with open(os.path.join(RUNS, "home442-cases.txt")) as manifest:
+        cases = list(dict.fromkeys(manifest.read().splitlines()))
+    if not cases:
+        sys.exit("summarize.py: no #442 cases selected")
+    path = os.path.join(RUNS, "home442.tsv")
+    # Only publish a complete matrix as home442.tsv. Preserve available rows for diagnosis.
+    partial = os.path.join(RUNS, "home442-partial.tsv")
+    failed = False
+    rows = []
+    peaks = {"whole_gap_s", "audio_skipped", "queue_peak_bytes", "evicted", "drain_evicted"}
+
+    def format_sample(value):
+        if value is None:
+            return ""
+        return str(value) if isinstance(value, int) else f"{value:.9g}"
+
+    for case in cases:
+        for mode in ("legacy", "paired"):
+            for build in ("base", "new"):
+                trials = []
+                for seed in range(1, 4):
+                    name = f"{case}-{mode}-{seed}-{build}"
+                    try:
+                        trials.append(home_run(name, 5 if case == "homefive" else 1,
+                                               mode == "paired", case == "snd4"))
+                    except ValueError as error:
+                        print(f"{name}: {error}", file=sys.stderr)
+                        failed = True
+                if len(trials) != 3:
+                    continue
+                row = [case, mode, build, "1,2,3"]
+                for column, samples in zip(columns, zip(*trials)):
+                    # Rates and ages use the median trial. Report the worst observed gap,
+                    # audio count, queue and eviction so an intermittent failure stays visible.
+                    aggregate = spread = None
+                    if all(sample is not None for sample in samples):
+                        aggregate = max(samples) if column in peaks else statistics.median(samples)
+                        spread = max(samples) - min(samples)
+                    row.extend([format_sample(aggregate), format_sample(spread),
+                                ",".join(format_sample(v) for v in samples)])
+                rows.append(row)
+    with open(partial, "w", newline="") as output:
+        tsv = csv.writer(output, delimiter="\t", lineterminator="\n")
+        tsv.writerow(["case", "mode", "build", "seeds"] + [
+            field for column in columns for field in (column, column + "_spread", column + "_samples")])
+        tsv.writerows(rows)
+    if not failed:
+        os.replace(partial, path)
+    print(" | ".join(("case", "mode", "build", *columns)))
+    for row in rows:
+        print(" | ".join((*row[:3], *row[4::3])))
+    print(f"{len(rows)} / {4 * len(cases)} case/mode/build rows: {partial if failed else path}")
+    return int(failed)
+
+
+if HOME442:
+    sys.exit(report_home442())
 
 DEV = re.compile(r"(\d\d:\d\d:\d\d\.\d+) \S+:\s+(\d+) fps\s+age\s+(\S+)\s+rtt\s+(\S+)\s+in\s+(\d+) kB\s+keys (\d+)(?:\s+newest ([\d.]+))?")
 STILL = re.compile(r"\S+ (\d\d:\d\d:\d\d\.\d+) Still: for (\S+) s after the frame of ([\d.]+)")

@@ -2,8 +2,8 @@
 # Builds the pacing harness's two hosts (run.sh's first step; see its header): BASE's
 # Sources/SillHost/StreamServer.swift and the working tree's, each with the neighbours it compiles
 # with, its own Sources/StreamProtocol and Scripts/pacing/main.swift (the fake encoder), as two
-# throwaway SwiftPM packages under .build/pacing/{base,new} (git-ignored). Nothing is copied into
-# the repository, so nothing drifts. A file is rewritten only when it changed, so a second build is
+# throwaway SwiftPM packages under .build/pacing/{base,new} (git-ignored). Both harness copies
+# get the same queue telemetry. A file is rewritten only when it changed, so a second build is
 # quick. Refuses a binary that links VideoToolbox, ScreenCaptureKit, CoreMedia or AVFoundation: the
 # harness never touches the Mac's encoder.
 #   Scripts/pacing/build.sh [BASE]     BASE: a commit, branch or tag (default origin/main)
@@ -22,7 +22,7 @@ git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh:
 # AskLimits; the harness never builds one (its own door serves every session). Since away from home
 # (PR #39) it judges each device's link (LinkJudge). Since a revoked session's receive loop hands on
 # only what lets go of a key or a button (security scan finding 10), it reads RevokedInput (KeyStrokes).
-host_files=(StreamServer CableLink ClientLink DeviceGate Door DoorPolicy FramePacing HostIdentity HostLog InterfaceSnapshot KeyStrokes
+host_files=(StreamServer CableLink ClientLink DeviceGate Door DoorPolicy FileTransferCreditPolicy FramePacing HostIdentity HostLog InterfaceSnapshot KeyStrokes
             LinkJudge LockPolicy OriginPolicy PairingWindow PointerControl PointerWatch RefusalSummary ScreenSignInPolicy ScreenSignInScreen ScreenSignInService ScopedPublication Stats)
 # The Mac's sound (docs/audio-plan.md H6): where a side has these, they are compiled in with SILL_AUDIO
 # defined, and main.swift's --audio runs the test tone through the real pipeline and send path. A side
@@ -65,19 +65,26 @@ side() {
             done < <(git ls-tree --name-only "$ref" "Sources/$dir/")
         fi
     done
-    local files=("${host_files[@]}")
+    local files=("${host_files[@]}") server_md5
     [ "$sound" = 1 ] && files+=("${sound_files[@]}")
     for f in "${files[@]}"; do
         local src="Sources/SillHost/$f.swift" dest="$pkg/Sources/Harness/$f.swift"
+        local input="$dest"
+        if [ "$f" = StreamServer ]; then input="$pkg/StreamServer.uninstrumented"; fi
         if [ -z "$ref" ]; then
             [ -f "$src" ] || continue
-            put "$dest" < "$src"
+            put "$input" < "$src"
         else
             git cat-file -e "$ref:$prefix$src" 2> /dev/null || continue
-            git show "$ref:$prefix$src" | put "$dest"
+            git show "$ref:$prefix$src" | put "$input"
+        fi
+        if [ "$f" = StreamServer ]; then
+            server_md5="$(md5 -q "$input")"
+            python3 "$here/instrument.py" < "$input" | put "$dest"
         fi
         keep+=("$dest")
     done
+    printf '%s\n' "$server_md5" | put "$pkg/stream-server.md5"
     put "$pkg/Sources/Harness/main.swift" < "$here/main.swift"
     keep+=("$pkg/Sources/Harness/main.swift")
     # A StreamServer from before pairing at home (PR #37) serves a session as `serve(_:route:)`, its
@@ -88,6 +95,9 @@ side() {
     local defines="" settings=""
     if ! grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines='.define("PACING_SERVE_BEFORE_HOME_PAIRING")'
+    fi
+    if grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?, pairedAt:' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines="${defines:+$defines, }.define(\"PACING_PAIRING_TIMESTAMP\")"
     fi
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"
@@ -123,7 +133,7 @@ SWIFT
         for k in "${keep[@]}"; do [ "$k" = "$f" ] && found=1 && break; done
         [ "$found" = 1 ] || rm -f "$f"
     done < <(find "$pkg/Sources" -name '*.swift')
-    echo "==> $name: StreamServer.swift of ${ref:-the working tree} (md5 $(md5 -q "$pkg/Sources/Harness/StreamServer.swift"))$([ "$sound" = 1 ] && echo ", with the sound")$([ "$lib" = 1 ] && echo " (SillAudio)")"
+    echo "==> $name: StreamServer.swift of ${ref:-the working tree} (md5 $server_md5)$([ "$sound" = 1 ] && echo ", with the sound")$([ "$lib" = 1 ] && echo " (SillAudio)")"
     if ! swift build -c release --package-path "$pkg" > "$out/$name-build.log" 2>&1; then
         grep -E 'error:' "$out/$name-build.log" | head -20 >&2 || true
         echo "build.sh: the $name harness did not build; the log is $out/$name-build.log" >&2

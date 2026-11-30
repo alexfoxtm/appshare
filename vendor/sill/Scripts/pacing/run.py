@@ -4,8 +4,9 @@ seconds. run.sh runs the cases; this is one of them.
 usage: run.py NAME BUILD SECONDS [host args...] -- [relay args...] -- [device args...]
 BUILD is base or new (build.sh's), or any other package made the same way under .build/pacing.
 Writes NAME.host.log (the host's lines with Sill.log's timestamps), NAME.host.out (its stdout),
-NAME.relay.txt and NAME.device.txt into $PACING_RUNS (default .build/pacing/runs). DOOR=Home waits
-for the host's home door (give the host --home and the device --plain) instead of its remote door;
+NAME.relay.txt and NAME.device.txt into $PACING_RUNS (default .build/pacing/runs). DEVICES adds more
+viewers behind the same relay (NAME.device-2.txt and so on). DOOR=Home waits for the host's home
+door (give the host --home and the device --plain, or --home-paired and --viewer-credit);
 RELAY=sillrelay puts Scripts/sillrelay.py on the path instead of bottleneck.py. Every door and
 relay listens on 127.0.0.1 only. Every process is started in its own session and killed by PID at
 the end: none is left running."""
@@ -77,10 +78,18 @@ try:
     relay = start([sys.executable, relay_py, "--listen", "0", "--to", f"127.0.0.1:{port}"] + relay_args,
                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     rport = wait_for(follow(relay, relay_out), r"listening on 127\.0\.0\.1:(\d+)", "relay")
-    with open(path("device.txt"), "w") as dev_out:
-        dev = start([sys.executable, os.path.join(HERE, "device.py"), str(rport), "--seconds", str(seconds)] + dev_args,
-                    stdout=dev_out, stderr=subprocess.STDOUT, text=True)
-        dev.wait(timeout=seconds + 60)
+    devices = []
+    for i in range(1, int(os.environ.get("DEVICES", "1")) + 1):
+        suffix = "device.txt" if i == 1 else f"device-{i}.txt"
+        with open(path(suffix), "w") as dev_out:
+            devices.append(start([sys.executable, os.path.join(HERE, "device.py"), str(rport),
+                                  "--seconds", str(seconds)] + dev_args,
+                                 stdout=dev_out, stderr=subprocess.STDOUT, text=True))
+    deadline = time.monotonic() + seconds + 60
+    for dev in devices:
+        code = dev.wait(timeout=max(0, deadline - time.monotonic()))
+        if code:
+            sys.exit(f"run.py {name}: viewer exited with status {code}")
     time.sleep(1.5)
 finally:
     stop_all()

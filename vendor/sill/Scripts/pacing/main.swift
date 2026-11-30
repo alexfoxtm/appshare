@@ -162,7 +162,10 @@ var picking = false     // network queue, for the idle-connect fixture's one pic
 var picked = false      // capture queue
 let psPayload = ParameterSets(nalUnitHeaderLength: 4, sets: [Data(count: 24), Data(count: 40), Data(count: 8)]).encoded()
 
-server.onKeyframeNeeded = { encoder.requestKeyframe() }
+server.onKeyframeNeeded = {
+    Stats.shared.bump("hx.ask")
+    encoder.requestKeyframe()
+}
 server.onMessage = { message, _, _ in
     if message.kind == .keyframeRequest { encoder.requestKeyframe() }
     if idleConnect, !picking, message.kind == .selectSource,
@@ -257,9 +260,14 @@ func sendFixtureCatalog(to connection: NWConnection) {
     }
 }
 
-server.onClientConnected = { connection, _, _ in
+func sendCatalogOnConnect(_ connection: NWConnection) {
     if !creditCheck && !idleConnect { sendFixtureCatalog(to: connection) }
 }
+#if PACING_PAIRING_TIMESTAMP
+server.onClientConnected = { connection, _, _, _ in sendCatalogOnConnect(connection) }
+#else
+server.onClientConnected = { connection, _, _ in sendCatalogOnConnect(connection) }
+#endif
 if creditCheck || idleConnect {
     let onClientHello = server.onClientHello
     server.onClientHello = { connection, hello in
@@ -314,13 +322,19 @@ door.newConnectionHandler = { c in
                 server.serve(c, route: .home(.loopback))
                 #else
                 let peer = pairedHome ? ClientRoute.Peer(fingerprint: Data([1, 2, 3]), name: "harness", cableDevice: nil) : nil
+                #if PACING_PAIRING_TIMESTAMP
+                server.serve(c, route: .home(.loopback, peer: peer), hello: nil, pairedAt: nil)
+                #else
                 server.serve(c, route: .home(.loopback, peer: peer), hello: nil)
+                #endif
                 #endif
                 print("Home client connected: \(c.endpoint)")
             } else {
                 let route = ClientRoute.remote(origin: .vpn, label: "through Tailscale", fingerprint: Data([1, 2, 3]), name: "harness")
                 #if PACING_SERVE_BEFORE_HOME_PAIRING
                 server.serve(c, route: route)
+                #elseif PACING_PAIRING_TIMESTAMP
+                server.serve(c, route: route, hello: nil, pairedAt: nil)
                 #else
                 server.serve(c, route: route, hello: nil)
                 #endif
