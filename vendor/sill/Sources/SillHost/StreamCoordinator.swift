@@ -966,11 +966,12 @@ package final class StreamCoordinator {
                         self.stopScopedShare(reason: "disconnect", windowSwitch: false)
                     }
                 }
+                let departureLock = self.lockGate.snapshot
                 var handoff: ButtonHandoff?
-                if !manualDisconnect, !self.revoked.contains(id), self.sessionPaired(id),
+                if departureLock.reading == .unlocked, !manualDisconnect, !self.revoked.contains(id), self.sessionPaired(id),
                    let key = self.routes[id]?.fingerprint,
                    let successor = self.buttonHandoffSuccessor(excluding: id, key: key) {
-                    handoff = (successor, key)
+                    handoff = (successor, key, departureLock)
                 }
                 self.routes[id] = nil
                 self.scopedViewports[id] = nil
@@ -3270,7 +3271,7 @@ package final class StreamCoordinator {
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
     /// Keep the old connection alive until its queued releases have been processed.
-    private typealias ButtonHandoff = (connection: NWConnection, key: Data)
+    private typealias ButtonHandoff = (connection: NWConnection, key: Data, lock: LockGate.Snapshot)
     private typealias DepartedInput = (connection: NWConnection, handoff: ButtonHandoff?)
     private var leftWhileHeld: [DepartedInput] = []
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
@@ -3389,7 +3390,8 @@ package final class StreamCoordinator {
     private func finishDepartedInput(_ departure: DepartedInput) {
         let device = ObjectIdentifier(departure.connection)
         if let handoff = departure.handoff,
-           buttonHandoffSuccessor(excluding: device, key: handoff.key) === handoff.connection {
+           buttonHandoffSuccessor(excluding: device, key: handoff.key) === handoff.connection,
+           lockGate.snapshot == handoff.lock {
             injector.transferButtons(from: device, to: ObjectIdentifier(handoff.connection))
         }
         injector.releaseKeys(of: device, revoked: true)

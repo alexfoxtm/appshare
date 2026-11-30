@@ -946,7 +946,15 @@ struct Host {
     var revoked: Set<ObjectIdentifier> = []       // StreamCoordinator.revoked
     var holding = false                            // an activation's hold (holdUntil not passed yet)
     var held: [HeldItem] = []
-    var leftWhileHeld: [(device: ObjectIdentifier, successor: ObjectIdentifier?)] = []
+    var leftWhileHeld: [(device: ObjectIdentifier, successor: ObjectIdentifier?, lockRevision: Int)] = []
+    var locked = false
+    var lockRevision = 0
+    var unlockAfterHeldInput = false
+
+    mutating func setLocked(_ value: Bool) {
+        if locked != value { lockRevision += 1 }
+        locked = value
+    }
     var dropped: [ObjectIdentifier: Int] = [:]     // in.revoked, by device
     init(fixed: Bool) { self.fixed = fixed }
 
@@ -1006,9 +1014,10 @@ struct Host {
         for item in h {
             switch item {
             case .input(let e, let d):
-                if !gone(d) { board.apply(e, from: d) }
+                if !gone(d) && !locked { board.apply(e, from: d) }
                 else if board.letsGo(e, from: d) { board.apply(e, from: d, placed: false) }
                 else { drop(d) }
+                if unlockAfterHeldInput { unlockAfterHeldInput = false; setLocked(false) }
             case .chord(let d):
                 if gone(d) { drop(d) } else { board.chord(for: d) }
             }
@@ -1035,15 +1044,18 @@ struct Host {
     mutating func releaseLeft() {
         let left = leftWhileHeld
         leftWhileHeld = []
-        for departure in left { finishDeparture(departure.device, successor: departure.successor) }
+        for departure in left {
+            finishDeparture(departure.device, successor: departure.successor, revision: departure.lockRevision)
+        }
     }
     func handoffSuccessor(of device: ObjectIdentifier) -> ObjectIdentifier? {
         let successors = connected.filter { $0 != device && key($0) == key(device)
             && !revoked.contains($0) && !unregistered.contains($0) }
         return successors.count == 1 ? successors.first : nil
     }
-    mutating func finishDeparture(_ device: ObjectIdentifier, successor: ObjectIdentifier?) {
-        board.leave(device, revoked: fixed, successor: handoffSuccessor(of: device) == successor ? successor : nil)
+    mutating func finishDeparture(_ device: ObjectIdentifier, successor: ObjectIdentifier?, revision: Int) {
+        let current = revision == lockRevision && !locked && handoffSuccessor(of: device) == successor
+        board.leave(device, revoked: fixed, successor: current ? successor : nil)
     }
     /// The Mac cuts the device off, deciding on the main actor (RemoteAccess): the coordinator marks it there
     /// and then (`onCutOff`, since the review); the server marks its session as it says goodbye
@@ -1071,11 +1083,11 @@ struct Host {
         drain()
         guard connected.remove(d) != nil else { return }
         marked.remove(d)
-        let successor = fixed && !revoked.contains(d) ? handoffSuccessor(of: d) : nil
+        let successor = fixed && !locked && !revoked.contains(d) ? handoffSuccessor(of: d) : nil
         if holding || !held.isEmpty {
-            leftWhileHeld.append((d, successor))
+            leftWhileHeld.append((d, successor, lockRevision))
         } else {
-            finishDeparture(d, successor: successor)
+            finishDeparture(d, successor: successor, revision: lockRevision)
         }
         revoked.remove(d)
     }
@@ -1267,6 +1279,20 @@ do {
     h.leave(S2)
     check(carried && whats(h.board.posted, from: mark) == ["left drag", "left up where the pointer is"] && h.board.leftOwner == nil,
           "a paired replacement carries the drag and releases it if that connection later leaves")
+
+    let T1 = newDevice(), T2 = newDevice()
+    h.connected.formUnion([T1, T2]); h.keyOf[T2] = T1
+    h.receive(.pointer(.leftDown, x: 0.5, y: 0.5), from: T1)
+    h.holding = true
+    h.leave(T1)
+    h.receive(.pointer(.leftUp, x: 0.5, y: 0.5), from: T2)
+    h.setLocked(true)
+    h.unlockAfterHeldInput = true
+    mark = h.board.posted.count
+    h.replay()
+    h.receive(move, from: T2)
+    check(whats(h.board.posted, from: mark) == ["left up where the pointer is", "move"] && h.board.leftOwner == nil,
+          "unlock after a dropped queued up cannot hand the retired button to the successor")
     check(RevokedInput.buttonsLetGo(by: F, revoked: true, leftOwner: F, rightOwner: F) == [.leftUp, .rightUp]
           && RevokedInput.buttonsLetGo(by: F, revoked: true, leftOwner: nil, rightOwner: nil).isEmpty
           && RevokedInput.buttonsLetGo(by: F, revoked: false, leftOwner: F, rightOwner: F).isEmpty
