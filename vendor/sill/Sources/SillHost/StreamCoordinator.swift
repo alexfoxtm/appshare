@@ -91,6 +91,7 @@ package final class StreamCoordinator {
     private var scopedStarting: UUID?
     private var scopedWatch: Task<Void, Never>?
     private var scopedCaptureRecovery: UUID?
+    private var scopedHardwareReturn: (generation: UUID, attempt: UUID, task: Task<Void, Never>)?
     private var scopedCaptureRetryPolicy: [UUID: ScopedCaptureRecovery] = [:]
     /// AppShare: the connections whose hello said they play a one-window share's app sound
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
@@ -4399,9 +4400,13 @@ package final class StreamCoordinator {
             // At the size the stream would have on the hardware, and fast enough for it: a small
             // frame answers even while a busy engine starves a stream (EncoderProbe), and a large
             // one is asked no more than a free engine gives at its size (`returnBar`).
-            let size = hardwareProbeSize
+            let requested = hardwareProbeSizeAsked
+            let size = Self.hardwareFit(requested.width, requested.height)
+            let probedGeneration = scopedShare?.publication.generation
+            let probedEpoch = scopedShare?.captureEpoch
+            let probedFPS = wantedFPS
             let pixels = size.width * size.height
-            let needed = EncoderProbe.returnBar(streamFPS: wantedFPS, pixels: pixels, enginePixelRate: enginePixelRate)
+            let needed = EncoderProbe.returnBar(streamFPS: probedFPS, pixels: pixels, enginePixelRate: enginePixelRate)
             let result = await withCheckedContinuation { (c: CheckedContinuation<(ok: Bool, fps: Double?, ms: Int), Never>) in
                 // The probe waits on a semaphore, up to 1 s a frame: a GCD thread, not the main
                 // actor or a Swift concurrency thread. Not utility: the software encoder keeps the
@@ -4416,10 +4421,17 @@ package final class StreamCoordinator {
             if result.ok, let fps = result.fps { enginePixelRate = max(enginePixelRate, fps * Double(pixels)) }
             let measured = result.fps.map { "\(Int($0.rounded())) fps at \(size.width)×\(size.height)" } ?? "answered at \(size.width)×\(size.height)"
             if result.ok, (result.fps ?? .infinity) >= needed {
-                // Taken even if the last device left meanwhile: the next stream then starts on it.
+                // A scoped result only applies to the workload it measured.
                 // In a task of its own, which cancelling the re-check cannot reach: the restart's
                 // own waits (Task.sleep in the stage and here) must not end early.
-                let back = await Task { @MainActor in await self.hardwareIsBack(measured: measured, needed: needed) }.value
+                let back = await Task { @MainActor in
+                    await self.hardwareIsBack(measured: measured, needed: needed, probeStillCurrent: {
+                        guard self.scopedWindowMode || probedGeneration != nil else { return true }
+                        return self.scopedShare?.publication.generation == probedGeneration
+                            && self.scopedShare?.captureEpoch == probedEpoch
+                            && self.wantedFPS == probedFPS && self.hardwareProbeSizeAsked == requested
+                    })
+                }.value
                 // Back: the loop ends, unless the restart's new session already hung and set the
                 // flag and the next check again (then it goes on). A later hang starts a new
                 // re-check (startRecheck).
@@ -4451,13 +4463,6 @@ package final class StreamCoordinator {
         return held
     }
 
-    /// The size a hardware stream would have now (`hardwareProbeSizeAsked`), as `startPipeline` holds it:
-    /// a re-check at a size the hardware refuses would get a quiet software session and never return.
-    private var hardwareProbeSize: (width: Int, height: Int) {
-        let size = hardwareProbeSizeAsked
-        return Self.hardwareFit(size.width, size.height)
-    }
-
     /// The size a hardware stream would ask for now: the running one's at the full capture scale, or
     /// the Desktop's while nothing streams (a device asks for the Desktop first); either held to its
     /// display's own scale (CaptureScale), as the stream would be.
@@ -4483,7 +4488,7 @@ package final class StreamCoordinator {
     /// restarts on it now (one restart, like a settings change: Mac focus is left alone). Waits out
     /// a switch in flight first, which may be building a software encoder; false when it never
     /// settled, and the re-check tries again later.
-    private func hardwareIsBack(measured: String, needed: Double) async -> Bool {
+    private func hardwareIsBack(measured: String, needed: Double, probeStillCurrent: () -> Bool) async -> Bool {
         var waited = 0
         while switching {
             guard waited < 50 else { return false }
@@ -4491,21 +4496,26 @@ package final class StreamCoordinator {
             waited += 1
         }
         guard useSoftwareEncoder, !shuttingDown else { return true }
+        guard probeStillCurrent() else { return false }
         var scopedRestart: ScopedWindowShare?
-        if let share = scopedShare, !share.backgroundPaused, encoder?.software == true {
-            let generation = share.publication.generation
-            guard scopedStarting == nil, scopedCaptureRecovery == nil,
-                  !share.refitting, !share.switchingSibling,
-                  lockReading == .unlocked, captureAllowed(),
-                  let fingerprint = routes[share.publication.recipient]?.fingerprint,
-                  scopedRecipientIsCurrent(.init(connection: share.connection, fingerprint: fingerprint,
-                                                 label: deviceName(share.connection))),
-                  share.liveBounds() == share.frame, publication.grant == share.publication,
-                  let captureEpoch = share.captureEpoch,
-                  publication.endCapture(captureEpoch, generation: generation, recoverable: true) else {
-                return false
+        if let share = scopedShare, !share.backgroundPaused {
+            // A foreground resume can be starting its software encoder without having installed it yet.
+            guard let encoder else { return false }
+            if encoder.software {
+                let generation = share.publication.generation
+                guard scopedStarting == nil, scopedCaptureRecovery == nil,
+                      !share.refitting, !share.switchingSibling,
+                      lockReading == .unlocked, captureAllowed(),
+                      let fingerprint = routes[share.publication.recipient]?.fingerprint,
+                      scopedRecipientIsCurrent(.init(connection: share.connection, fingerprint: fingerprint,
+                                                     label: deviceName(share.connection))),
+                      share.liveBounds() == share.frame, publication.grant == share.publication,
+                      let captureEpoch = share.captureEpoch,
+                      publication.endCapture(captureEpoch, generation: generation, recoverable: true) else {
+                    return false
+                }
+                scopedRestart = share
             }
-            scopedRestart = share
         }
         useSoftwareEncoder = false
         softwareRestarts = 0
@@ -4517,7 +4527,7 @@ package final class StreamCoordinator {
         let test = "\(measured) in a test, \(Int(needed.rounded())) needed"
         if let scopedRestart {
             print("Hardware encoder is back (\(test)); restarting the approved window on it.")
-            restartInterruptedScopedCapture(scopedRestart, note: "The Mac’s hardware encoder is back. Reconnecting the shared window…")
+            startScopedHardwareReturn(scopedRestart)
         } else if !scopedWindowMode, active != .none {
             print("Hardware encoder is back (\(test)); restarting the stream on it.")
             await select(active)   // nothing awaited since `switching` read false: this select runs
@@ -5996,12 +6006,20 @@ extension StreamCoordinator {
     private func pauseScopedShareForBackground(_ share: ScopedWindowShare, id: ObjectIdentifier) {
         guard !share.backgroundPaused, let route = routes[id], let fp = route.fingerprint,
               sessionPaired(id), !revoked.contains(id) else { return }
-        if scopedCaptureRecovery == share.publication.generation {
+        let generation = share.publication.generation
+        let hardwareReturn = scopedHardwareReturn.flatMap { $0.generation == generation ? $0 : nil }
+        if scopedCaptureRecovery == generation, hardwareReturn == nil {
             stopClosedScopedShare(share, reason: "background.captureRecovery")
             return
         }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         share.backgroundPaused = true
+        if let hardwareReturn {
+            if let epoch = share.captureEpoch {
+                _ = publication.endCapture(epoch, generation: generation, recoverable: true)
+            }
+            hardwareReturn.task.cancel()
+        }
         share.captureEpoch = nil
         share.focusedKeyboard?.refresh()
         share.divider?.stop()
@@ -6018,6 +6036,8 @@ extension StreamCoordinator {
         lastParameterSets = nil
         server.resetForNewStream()
         startBackgroundHold(for: share, fingerprint: fp, route: route, viewport: scopedViewports[id]?.viewport)
+        // A voluntary restart retires its own capture. Foreground waits for that retirement.
+        if hardwareReturn != nil { return }
         Task { @MainActor [weak self, weak share] in
             guard let self, let share, self.scopedShare === share, share.backgroundPaused else { return }
             await self.capture.stop()
@@ -6035,8 +6055,10 @@ extension StreamCoordinator {
                             preserveOnScreenLock: reading == .screenLocked)
             return
         }
-        // Capture may have ended while paused, after publication was already withdrawn.
-        guard publication.grant == share.publication else {
+        let generation = share.publication.generation
+        let hardwareReturn = scopedHardwareReturn.flatMap { $0.generation == generation ? $0 : nil }
+        guard publication.grant == share.publication
+                || (hardwareReturn != nil && publication.contains(generation)) else {
             stopClosedScopedShare(share, reason: "resume.captureEnded")
             return
         }
@@ -6048,6 +6070,16 @@ extension StreamCoordinator {
         fits.updateSettled(share.window.windowID, to: bounds)
         share.actions?.frame = bounds
         share.divider?.rebind(frame: bounds)
+        if let hardwareReturn {
+            Task { @MainActor [weak self, weak share] in
+                await hardwareReturn.task.value
+                guard let self, let share, self.scopedShare === share, !share.backgroundPaused,
+                      self.scopedHardwareReturn?.attempt == hardwareReturn.attempt,
+                      self.publication.contains(generation) else { return }
+                self.startScopedHardwareReturn(share)
+            }
+            return
+        }
         clipboard.setEnabled(share.publication.clipboard)
         startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
         audioFollow()
@@ -6164,6 +6196,10 @@ extension StreamCoordinator {
         sessionLog.notice("share.stop reason=\(reason, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=\(cutConnection, privacy: .public)")
         publication.revoke(share.publication.generation)
         if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }
+        if scopedHardwareReturn?.generation == share.publication.generation {
+            scopedHardwareReturn?.task.cancel()
+            scopedHardwareReturn = nil
+        }
         scopedCaptureRetryPolicy[share.publication.generation] = nil
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if windowSwitch {
@@ -7529,17 +7565,26 @@ extension StreamCoordinator {
         return await restartScopedCapture(for: share, bounds: bounds, current: current)
     }
 
-    /// An unexpected ScreenCaptureKit stop suspended publication before this reaches the main actor.
+    private func startScopedHardwareReturn(_ share: ScopedWindowShare) {
+        let attempt = UUID()
+        if let task = restartInterruptedScopedCapture(share, hardwareReturn: attempt) {
+            scopedHardwareReturn = (share.publication.generation, attempt, task)
+        }
+    }
+
     /// Keep the approved window reserved and input fenced until a fresh first frame is ready.
+    @discardableResult
     private func restartInterruptedScopedCapture(
-        _ share: ScopedWindowShare, note: String = "The Mac’s screen capture stopped. Reconnecting the shared window…"
-    ) {
+        _ share: ScopedWindowShare, hardwareReturn: UUID? = nil
+    ) -> Task<Void, Never>? {
+        let note = hardwareReturn == nil ? "The Mac’s screen capture stopped. Reconnecting the shared window…"
+            : "The Mac’s hardware encoder is back. Reconnecting the shared window…"
         let lock = lockGate.snapshot
         let epoch = grantEpoch
         let id = share.publication.recipient
         guard let fingerprint = routes[id]?.fingerprint else {
             stopScopedShare(reason: "capture.restartRecipient", windowSwitch: false)
-            return
+            return nil
         }
         let recipient = ScopedRecipientChoice(connection: share.connection, fingerprint: fingerprint,
                                               label: deviceName(share.connection))
@@ -7553,11 +7598,16 @@ extension StreamCoordinator {
         share.actions?.inlineEditor?.revoke()
         microphone?.fence()
         audioFollow()
-        Task { @MainActor [weak self, weak share] in
+        return Task { @MainActor [weak self, weak share] in
             guard let self, let share else { return }
             defer {
                 if self.scopedCaptureRecovery == share.publication.generation { self.scopedCaptureRecovery = nil }
+                if let hardwareReturn, self.scopedHardwareReturn?.attempt == hardwareReturn, !Task.isCancelled {
+                    self.scopedHardwareReturn = nil
+                }
             }
+            guard self.scopedShare === share,
+                  self.scopedCaptureRecovery == share.publication.generation else { return }
             let current = {
                 !Task.isCancelled && self.scopedShare === share && self.grantEpoch == epoch
                     && self.scopedCaptureRecovery == share.publication.generation
@@ -7566,10 +7616,13 @@ extension StreamCoordinator {
                     && !self.switching && !share.backgroundPaused && !share.switchingSibling
                     && self.scopedRecipientIsCurrent(recipient) && self.captureAllowed()
             }
-            var retries = self.scopedCaptureRetryPolicy[share.publication.generation] ?? ScopedCaptureRecovery()
+            // A voluntary return canceled by backgrounding does not spend the loss-recovery budget.
+            var retries = hardwareReturn == nil
+                ? self.scopedCaptureRetryPolicy[share.publication.generation] ?? ScopedCaptureRecovery()
+                : ScopedCaptureRecovery()
             await self.capture.stop()
             while let delay = retries.nextDelay(current: current()) {
-                self.scopedCaptureRetryPolicy[share.publication.generation] = retries
+                if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                 try? await Task.sleep(for: .seconds(delay))
                 guard current() else { break }
                 guard let bounds = share.liveBounds(), bounds == share.frame, bounds.width >= 1, bounds.height >= 1 else { break }
@@ -7589,14 +7642,16 @@ extension StreamCoordinator {
                                                                 captureWindow: window, current: current)
                 if self.scopedStarting == share.publication.generation { self.scopedStarting = nil }
                 guard current() else { break }
-                if restarted, let captureEpoch = share.captureEpoch,
+                if restarted, hardwareReturn == nil || share.liveBounds() == bounds,
+                   let captureEpoch = share.captureEpoch,
                    self.publication.activateCapture(captureEpoch, generation: share.publication.generation) {
                     retries.recovered(now: ProcessInfo.processInfo.systemUptime)
-                    self.scopedCaptureRetryPolicy[share.publication.generation] = retries
+                    if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                     share.refitting = false
                     if self.scopedWindowNote == note {
                         self.scopedWindowNote = nil
                     }
+                    if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
                     self.sendScopedCatalog()
                     self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.isRouted == true,
                                                pickedOnDevice: self.microphoneRouteFromPicker)
@@ -7613,6 +7668,11 @@ extension StreamCoordinator {
                 if let failure = self.capture.lastScopedFailure, !failure.canRestart { break }
             }
             share.refitting = false
+            if let hardwareReturn, Task.isCancelled, self.scopedShare === share,
+               self.scopedHardwareReturn?.attempt == hardwareReturn {
+                await self.capture.stop()
+                return
+            }
             if self.scopedShare === share, self.publication.grant == nil {
                 let reading = self.lockReading
                 let recovery = DarkenPolicy.captureRecovery(locked: reading.locked,
