@@ -450,7 +450,6 @@ struct PortraitStreamScreen: View {
                              radius: metrics.buttonRadius, pointsPerStep: 36,
                              offered: client.textScaleOffersOff, available: client.textScaleSelectable,
                              unavailableHint: client.textScaleUnavailableHint)
-                .tourTarget(.textSize)
 
             if !client.hostScopedWindow {
                 desktopButton()
@@ -588,7 +587,6 @@ struct PortraitStreamScreen: View {
                              iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
                              offered: client.textScaleOffersOff, available: client.textScaleSelectable,
                              unavailableHint: client.textScaleUnavailableHint)
-                .tourTarget(.textSize)
 
             if !client.hostScopedWindow || client.scopedComposerLabel != nil {
                 barButton(open: keyboardShown, symbol: "keyboard", label: client.hostScopedWindow ? "Compose" : "Keyboard",
@@ -600,7 +598,6 @@ struct PortraitStreamScreen: View {
                           })
                     .opacity(scaleOpen ? 0 : 1)
                     .allowsHitTesting(!scaleOpen)
-                    .tourTarget(.keyboard)
             }
 
             if !client.hostScopedWindow {
@@ -774,6 +771,7 @@ struct PortraitStreamScreen: View {
                          action: { client.tapDesktop() })
             .desktopStops(desktop, inset: metrics.phone ? 1.5 : metrics.buttonHeight >= 58 ? 3.5 : 2.5,
                           dot: metrics.phone ? 3 : 4)
+            .tourTarget(.desktop)
     }
 
     /// Leave's old slot: Disconnect is the Settings panel's pinned last row now.

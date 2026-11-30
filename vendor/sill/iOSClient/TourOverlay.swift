@@ -1,9 +1,10 @@
 import SwiftUI
+import StreamProtocol
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 // The first-run tour over the stream screen (docs/first-run-walkthrough-plan.md): the dim with the
-// lit part cut out of it, the card, what reports where the lit parts are, what the tour remembers,
+// lit part cut out of it, the card, what reports where the lit parts are,
 // and the watcher that tells the rule whether anything was touched. The rules themselves are
 // TourPolicy's. A view in the stream screen's hierarchy, like the Settings panel and the pairing
 // overlay: never a sheet, a popover or TipKit (the Duo harness could not hold a presentation, and
@@ -39,85 +40,6 @@ extension View {
             }
         }
     }
-}
-
-// MARK: - What it remembers
-
-/// `Sill.tourSeen` (the topics passed with Next or Done) and `Sill.tourSkipped`, in the app's own
-/// defaults: per device, not per Mac (the privacy manifest's UserDefaults reason covers them); and
-/// `Sill.tourVersion`, the tour's version they are of (an Int; 0.5 and 0.5.1 stored none). A memory
-/// of an older version, or of none, is cleared once and stored with this version
-/// (TourPolicy.upgraded), so the tour shows once more for everyone who launches it. SwiftUI makes a
-/// TourStore at every StreamScreen init (`@State`'s initial value) and keeps the first, so the
-/// upgrade writes only while what is stored is older, and every later one reads it back as it is.
-///
-/// DEBUG: the automatic tour runs only with `-SillTourState fresh|landscape|done|skipped|saved`
-/// (otherwise no harness photo and no other feature's live test ever gets a tour over it); `fresh`
-/// is nothing seen, `landscape` the sideways steps seen, `done` all of them, `skipped` Skip tapped,
-/// each for this run only and never written back; `saved` reads and writes the saved keys, as a
-/// Release build does, the version and its upgrade included. Without `saved` a Debug build never
-/// upgrades the memory nor writes the version, so it never uses up the once more that a TestFlight
-/// or App Store build gives. The mock harness writes nothing unless `saved` says so.
-final class TourStore {
-    static let seenKey = "Sill.tourSeen"
-    static let skippedKey = "Sill.tourSkipped"
-    static let versionKey = "Sill.tourVersion"
-
-    private(set) var memory: TourMemory
-    /// Whether the automatic tour runs at all (Release: always).
-    let automatic: Bool
-    private let persists: Bool
-
-    init(defaults: UserDefaults = .standard) {
-        let saved = TourMemory(names: defaults.stringArray(forKey: Self.seenKey) ?? [],
-                               skipped: defaults.bool(forKey: Self.skippedKey))
-        let savedVersion: Int? = defaults.object(forKey: Self.versionKey) == nil ? nil : defaults.integer(forKey: Self.versionKey)
-        #if DEBUG
-        let state = defaults.string(forKey: "SillTourState")
-        let mock = defaults.string(forKey: "SillLayout") != nil && !defaults.bool(forKey: "SillLive")
-        automatic = state != nil
-        switch state {
-        case "fresh": memory = TourMemory(); persists = false
-        case "landscape": memory = TourMemory(seen: Set(TourPolicy.steps(.landscape, voiceOver: false))); persists = false
-        case "done": memory = TourMemory(seen: Set(TourTopic.allCases)); persists = false
-        case "skipped": memory = TourMemory(skipped: true); persists = false
-        case "saved": memory = Self.upgrade(saved, version: savedVersion, defaults); persists = true
-        default: memory = saved; persists = !mock
-        }
-        #else
-        automatic = true
-        memory = Self.upgrade(saved, version: savedVersion, defaults)
-        persists = true
-        #endif
-    }
-
-    /// The memory as this tour version reads it; a cleared one is written back at once with the
-    /// version, before any card shows (TourPolicy.upgraded).
-    private static func upgrade(_ saved: TourMemory, version: Int?, _ defaults: UserDefaults) -> TourMemory {
-        let (memory, write) = TourPolicy.upgraded(saved, savedVersion: version)
-        guard write else { return memory }
-        defaults.set(memory.names, forKey: seenKey)
-        defaults.set(memory.skipped, forKey: skippedKey)
-        defaults.set(TourPolicy.version, forKey: versionKey)
-        #if DEBUG
-        let was = version.map { "tour version \($0)" } ?? "tour version 1 (none stored)"
-        let seen = saved.names.isEmpty ? "none" : saved.names.joined(separator: ", ")
-        print("tour: memory of \(was) (seen: \(seen)\(saved.skipped ? "; skipped" : "")) cleared: version \(TourPolicy.version) shows once")
-        #endif
-        return memory
-    }
-
-    /// Next, Done and Skip save as they go, so a session that ends mid-tour keeps what was passed.
-    /// The version is the upgrade's alone.
-    func save(_ m: TourMemory) {
-        memory = m
-        guard persists else { return }
-        UserDefaults.standard.set(m.names, forKey: Self.seenKey)
-        UserDefaults.standard.set(m.skipped, forKey: Self.skippedKey)
-    }
-
-    /// Whether what is saved outlives this run, for the console.
-    var writes: Bool { persists }
 }
 
 // MARK: - Every touch, taken by none
@@ -238,6 +160,8 @@ struct TourOverlay: View {
     let bottomInset: CGFloat
     let next: () -> Void
     let skip: () -> Void
+    /// What's New's Open Settings: its card passed, then Settings.
+    let openSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -270,7 +194,7 @@ struct TourOverlay: View {
                 .id(reduceMotion ? run.at.rawValue : "dim")
                 .transition(.opacity)
             TourCardLayout {
-                TourCard(copy: copy, run: run, geometry: g, nudges: nudges, next: next, skip: skip)
+                TourCard(copy: copy, run: run, geometry: g, nudges: nudges, next: next, skip: skip, openSettings: openSettings)
                     .layoutValue(key: TourGeometryKey.self, value: g)
                     .id(reduceMotion ? run.at.rawValue : "card")
                     .transition(.opacity)
@@ -477,10 +401,10 @@ private struct TapArea: Shape {
 
 // MARK: - The card
 
-/// One step's card, in the drawer's and the panel's material: the title, a subtitle on two cards,
-/// the rows (a symbol, then words with the control's name semibold), and Skip, the dots and Next
-/// or Done. Only the title and rows scroll, when the card is taller than its room; the footer stays
-/// in reach. Every text size, the accessibility sizes included.
+/// One step's card, in the drawer's and the panel's material: the title, a subtitle on some cards,
+/// the rows (a symbol, then words with the control's name semibold), and Skip (What's New: Open
+/// Settings), the dots and Next or Done. Only the title and rows scroll, when the card is taller than
+/// its room; the footer stays in reach. Every text size, the accessibility sizes included.
 private struct TourCard: View {
     let copy: TourCopy
     let run: TourRun
@@ -488,6 +412,7 @@ private struct TourCard: View {
     let nudges: Int
     let next: () -> Void
     let skip: () -> Void
+    let openSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -621,15 +546,13 @@ private struct TourCard: View {
             .accessibilityHidden(true)
     }
 
-    /// The row's words with its control's name semibold, and the "New:" of a row about what this
-    /// version adds semibold in the accent: attributes on plain text, never Markdown, so the Mac's name
-    /// is shown as it is. One Text, so "New:" wraps with its row at every text size.
+    /// The row's words with its controls' names semibold: attributes on plain text, never Markdown, so
+    /// the Mac's name is shown as it is.
     static func attributed(_ row: TourRow) -> AttributedString {
         var out = AttributedString()
         for span in row.spans {
             var piece = AttributedString(span.text)
             if span.strong { piece.font = .subheadline.weight(.semibold) }
-            if span.isNew { piece.foregroundColor = Palette.accent }
             out += piece
         }
         return out
@@ -638,54 +561,72 @@ private struct TourCard: View {
     // MARK: Footer
 
     /// Skip, the dots and Next or Done on one line while it fits; else Next over Skip, full width.
-    /// The buttons' words never wrap (fixed size), so the line is measured as it would draw, and a
-    /// line that would squeeze them gives way to the stack.
+    /// The one-line buttons give way to a stack with wrapping text at large type sizes.
     private var footer: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                // Kept on the last card, hidden, so the dots stay where they were.
-                skipButton
-                    .opacity(run.isLast ? 0 : 1)
-                    .disabled(run.isLast)
-                    .accessibilityHidden(run.isLast)
-                Spacer(minLength: 4)
+            HStack(spacing: AppShareDesign.Space.md) {
+                if run.at == .whatsNew {
+                    openSettingsButton
+                } else {
+                    // Kept on the last card, hidden, so the dots stay where they were.
+                    skipButton
+                        .opacity(run.isLast ? 0 : 1)
+                        .disabled(run.isLast)
+                        .accessibilityHidden(run.isLast)
+                }
+                Spacer(minLength: AppShareDesign.Space.xs)
                 dots
-                Spacer(minLength: 4)
+                Spacer(minLength: AppShareDesign.Space.xs)
                 nextButton(wide: false)
             }
-            VStack(spacing: 4) {
+            VStack(spacing: AppShareDesign.Space.xs) {
                 nextButton(wide: true)
-                if !run.isLast { skipButton.frame(maxWidth: .infinity) }
+                if run.at == .whatsNew {
+                    textButton(TourPolicy.openSettingsTitle, hint: TourPolicy.openSettingsHint, wide: true, action: openSettings)
+                } else if !run.isLast {
+                    textButton(TourPolicy.skipTitle, hint: TourPolicy.skipHint, wide: true, action: skip)
+                }
             }
         }
     }
 
     private var skipButton: some View {
-        Button(action: skip) {
-            Text(TourPolicy.skipTitle)
+        textButton(TourPolicy.skipTitle, hint: TourPolicy.skipHint, action: skip)
+    }
+
+    private var openSettingsButton: some View {
+        textButton(TourPolicy.openSettingsTitle, hint: TourPolicy.openSettingsHint, action: openSettings)
+    }
+
+    private func textButton(_ title: String, hint: String, wide: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
                 .font(.body)
                 .foregroundStyle(Palette.accent)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(minWidth: 44, minHeight: 44)
+                .multilineTextAlignment(.center)
+                .lineLimit(wide ? nil : 1)
+                .fixedSize(horizontal: !wide, vertical: true)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, maxWidth: wide ? .infinity : nil,
+                       minHeight: AppShareDesign.MinTarget.ios)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint(TourPolicy.skipHint)
+        .accessibilityHint(hint)
     }
 
     private func nextButton(wide: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius, style: .continuous)
         return Button(action: next) {
             Text(run.isLast ? TourPolicy.doneTitle : TourPolicy.nextTitle)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(Color.black)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.vertical, 4)
-                .frame(minWidth: 88, minHeight: 44)
-                .frame(maxWidth: wide ? .infinity : nil)
-                .padding(.horizontal, 12)
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.onAction))
+                .multilineTextAlignment(.center)
+                .lineLimit(wide ? nil : 1)
+                .fixedSize(horizontal: !wide, vertical: true)
+                .padding(.vertical, AppShareDesign.Space.xs)
+                .frame(minWidth: 2 * AppShareDesign.MinTarget.ios, maxWidth: wide ? .infinity : nil,
+                       minHeight: AppShareDesign.MinTarget.ios)
+                .padding(.horizontal, AppShareDesign.Space.md)
                 .background(shape.fill(Palette.accent))
                 .contentShape(shape)
         }
@@ -783,8 +724,9 @@ private struct TailEdge: Shape {
 #if DEBUG
 /// The harness's stand-ins for what the gates may not do (tap, touch, turn on VoiceOver), read once
 /// from the launch arguments (ContentView's contract):
-/// `-SillTour touch|bar|sharing|settings|laptop` starts the tour at that step, as Take the Tour does, at the
-/// first picture (the mock's is at once); `-SillTourPress next@S|skip@S` presses Next (Done on the
+/// `-SillTour touch|bar|settings|laptop` starts the tour at that step, as Take the Tour does, and `whatsNew`
+/// What's New, as Settings › What's New does, at the first picture (the mock's is at once);
+/// `-SillTourPress next@S|skip@S` presses Next (Done on the
 /// last card) S seconds after each card appears, or Skip once; `-SillTourActivityAt S` is a touch S
 /// seconds after the picture of the app run's first session (so the automatic reconnect's session
 /// after it has none of its own); `-SillTakeTourAt S` opens the Settings panel S seconds after the
