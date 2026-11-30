@@ -14,7 +14,7 @@ for away in [false, true] {
     let busy = FramePacing.Backlog(bytes: 600_000, messages: 7, oldestWait: 1)
     func frame(_ key: Bool, _ backlog: FramePacing.Backlog, at now: Double, hasFormat: Bool = true)
         -> FramePacing.Decision {
-        FramePacing.frame(away: away, keyframe: key, hasFormat: hasFormat, backlog: backlog,
+        FramePacing.frame(away: away, keyframe: key, hasFormat: hasFormat, frameBytes: 8_000, backlog: backlog,
                           now: now, state: &state)
     }
     check(frame(false, busy, at: 0) == .wait(counted: false), "initial deltas are uncounted")
@@ -32,7 +32,7 @@ for away in [false, true] {
 }
 
 var home = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
-check(FramePacing.frame(away: false, keyframe: false, hasFormat: true, backlog: .init(messages: 3),
+check(FramePacing.frame(away: false, keyframe: false, hasFormat: true, frameBytes: 8_000, backlog: .init(messages: 3),
                         now: 0, state: &home) == .drop(askNow: true), "one-off home jam requests at once")
 home.requestedRecovery(uptime: 100)
 let stalled = FramePacing.Backlog(bytes: 600_000, messages: 7, oldestWait: 1)
@@ -40,17 +40,17 @@ check(!home.recoveryRequestDue(uptime: 101.99) && !FramePacing.readyToAsk(home, 
       "an unanswered home request respects its retry delay and cannot force frames into a stalled queue")
 check(home.recoveryRequestDue(uptime: 102) && FramePacing.readyToAsk(home, backlog: .init()),
       "the drain sweep can retry an unanswered request while the picture is still")
-check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, backlog: .init(),
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, frameBytes: 150_000, backlog: .init(),
                         now: 2, state: &home) == .send(parameterSets: true)
       && !home.recoveryRequestDue(uptime: 104), "admitting the recovery keyframe stops retries")
 
 var pausedHome = FramePacing.State(needsKeyframe: true, awaitingFirst: false, wantsKeyframe: true)
-check(FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, frameBytes: 150_000,
                         backlog: .init(bytes: 80_000, frames: 1, oldestWait: 0.3), now: 1, state: &pausedHome) == .wait(counted: true)
-      && FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+      && FramePacing.frame(away: false, keyframe: true, hasFormat: true, frameBytes: 150_000,
                            backlog: .init(bytes: 300_000, oldestWait: 0.3), now: 1.1, state: &pausedHome) == .wait(counted: true),
       "a short hotspot pause cannot stack recovery behind queued video or a large non-video prefix")
-check(FramePacing.frame(away: false, keyframe: true, hasFormat: true,
+check(FramePacing.frame(away: false, keyframe: true, hasFormat: true, frameBytes: 150_000,
                         backlog: .init(bytes: 256 << 10), now: 1.2, state: &pausedHome) == .send(parameterSets: true),
       "the same home viewer receives its recovery after the picture drains and the prefix fits")
 
@@ -81,7 +81,7 @@ creditRecovery.wantsKeyframe = true
 check(creditRecovery.recoveryRequestDue(uptime: 101), "a new credit loss can request promptly")
 
 var away = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
-check(FramePacing.frame(away: true, keyframe: false, hasFormat: true,
+check(FramePacing.frame(away: true, keyframe: false, hasFormat: true, frameBytes: 8_000,
                         backlog: .init(bytes: 2_000_000, keyframeBytes: 1_800_000),
                         now: 0, state: &away) == .send(parameterSets: false), "deltas follow a large away keyframe")
 
@@ -232,9 +232,9 @@ for (rttMs, expected) in pickerGraces {
 
 // MARK: A home viewer without credit, one decision at a time (the loss that remains of Saffsanity/sill#442)
 
-func homeFrame(_ key: Bool, _ backlog: FramePacing.Backlog, at now: Double, _ state: inout FramePacing.State)
+func homeFrame(_ key: Bool, _ backlog: FramePacing.Backlog, at now: Double, _ state: inout FramePacing.State, bytes: Int = 8_000)
     -> FramePacing.Decision {
-    FramePacing.frame(away: false, keyframe: key, hasFormat: true, backlog: backlog, now: now, state: &state)
+    FramePacing.frame(away: false, keyframe: key, hasFormat: true, frameBytes: bytes, backlog: backlog, now: now, state: &state)
 }
 
 /// A home viewer whose picture runs: its first keyframe, a loss, and the keyframe that recovered
@@ -266,13 +266,15 @@ func afterKeyframe(_ since: Double, keyframe: Int = largeKeyframe, took: Double 
 var follower = runningHome(at: 100)
 check(homeFrame(false, behindKeyframe(900_000), at: 100.4, &follower) == .send(parameterSets: false),
       "deltas follow a large home keyframe that is still being taken")
-check(homeFrame(false, behindKeyframe(FramePacing.followSlack), at: 100.4, &follower) == .send(parameterSets: false)
-      && homeFrame(false, behindKeyframe(FramePacing.followSlack + 1), at: 100.4, &follower) == .drop(askNow: true),
+let nearCappedSlack = behindKeyframe(FramePacing.followSlack - 8_000)
+check(homeFrame(false, nearCappedSlack, at: 100.4, &follower) == .send(parameterSets: false)
+      && homeFrame(false, nearCappedSlack, at: 100.4, &follower, bytes: 8_001) == .drop(askNow: true),
       "what waits beyond a home keyframe never passes the follow slack")
 follower = runningHome(at: 100)
-check(homeFrame(false, behindKeyframe(500_000, keyframe: 1_000_000), at: 100.4, &follower) == .send(parameterSets: false)
-      && homeFrame(false, behindKeyframe(500_001, keyframe: 1_000_000), at: 100.4, &follower) == .drop(askNow: true),
-      "no more than half a home keyframe waits beyond it")
+let nearHalfKeyframe = behindKeyframe(400_000, keyframe: 1_000_000)
+check(homeFrame(false, nearHalfKeyframe, at: 100.4, &follower, bytes: 100_000) == .send(parameterSets: false)
+      && homeFrame(false, nearHalfKeyframe, at: 100.4, &follower, bytes: 100_001) == .drop(askNow: true),
+      "the legacy follower exception counts the incoming delta against half the keyframe size")
 follower = runningHome(at: 100)
 check(homeFrame(false, behindKeyframe(8_000, keyframe: hiddenKeyframe + 1, messages: 3), at: 100.1, &follower)
       == .send(parameterSets: false)
@@ -322,7 +324,7 @@ check(homeFrame(true, .init(), at: 100, &scheduled) == .send(parameterSets: fals
       && homeFrame(false, behindKeyframe(900_000), at: 100.4, &scheduled) == .send(parameterSets: false),
       "deltas follow a scheduled home keyframe as they do a recovery's")
 var awayFollower = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
-check(FramePacing.frame(away: true, keyframe: false, hasFormat: true,
+check(FramePacing.frame(away: true, keyframe: false, hasFormat: true, frameBytes: 8_000,
                         backlog: behindKeyframe(600_000), now: 100, state: &awayFollower) == .drop(askNow: false),
       "away from home the hold behind a keyframe is unchanged")
 
@@ -383,6 +385,16 @@ early.requestedRecovery(uptime: 500.25)
 check(!early.repeatsEarly && homeFrame(true, draining, at: 110.3, &early) == .wait(counted: true) && !early.repeatsEarly
       && !legacyRetryDue(early, uptime: 502.24) && legacyRetryDue(early, uptime: 502.25),
       "every later repeat keeps its 2 s")
+var lateAnswer = runningHome(at: 100)
+let lateAnswerLoss = homeFrame(false, .init(messages: 3), at: 110, &lateAnswer)
+lateAnswer.requestedRecovery(uptime: 500)
+let ordinaryRetry = legacyRetryDue(lateAnswer, uptime: 502)
+lateAnswer.requestedRecovery(uptime: 502)
+let refusal = homeFrame(true, .init(bytes: 300_000, messages: 3), at: 112.02, &lateAnswer)
+check(lateAnswerLoss == .drop(askNow: true) && ordinaryRetry && refusal == .wait(counted: true)
+      && !lateAnswer.repeatsEarly && !legacyRetryDue(lateAnswer, uptime: 502.25)
+      && !legacyRetryDue(lateAnswer, uptime: 503.999) && legacyRetryDue(lateAnswer, uptime: 504),
+      "a refused answer after the ordinary retry cannot shorten the third request")
 early = runningHome(at: 100)
 _ = homeFrame(false, .init(messages: 3), at: 110, &early)
 _ = homeFrame(true, .init(), at: 110.5, &early)
@@ -586,7 +598,7 @@ final class HomeModel {
     func pace(_ viewer: HomeViewer, key: Bool, bytes: Int) -> Bool {
         guard !exceedsLimits(viewer) else { return false }
         let queue = backlog(viewer)
-        let decision = FramePacing.frame(away: false, keyframe: key, hasFormat: true, backlog: queue, now: now,
+        let decision = FramePacing.frame(away: false, keyframe: key, hasFormat: true, frameBytes: bytes, backlog: queue, now: now,
                                          state: &viewer.pacing)
         func log(_ letter: String) { viewer.decisions += key ? letter.uppercased() : letter }
         switch decision {
@@ -754,7 +766,7 @@ for sizes in [[500_000, 150_000], [150_000, 500_000], [115_000, 150_000]] {
 }
 overlap.bytes = 700_000
 var awayOverlap = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
-check(FramePacing.frame(away: true, keyframe: false, hasFormat: true, backlog: overlap,
+check(FramePacing.frame(away: true, keyframe: false, hasFormat: true, frameBytes: 8_000, backlog: overlap,
                         now: overlapModel.now, state: &awayOverlap) == .send(parameterSets: false),
       "away pacing retains its combined keyframe byte budget")
 

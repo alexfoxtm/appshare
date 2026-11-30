@@ -2802,8 +2802,8 @@ final class StreamServer {
             return requestRecovery(for: client, backlog: queue, now: now)
         }
         let decision = FramePacing.frame(away: client.route.isRemote, keyframe: message.isKeyframe,
-                                         hasFormat: lastParameterSets != nil, backlog: queue, now: now,
-                                         state: &client.pacing)
+                                         hasFormat: lastParameterSets != nil, frameBytes: data.count,
+                                         backlog: queue, now: now, state: &client.pacing)
         switch decision {
         case .send(let format):
             if format, let sets = lastParameterSets { send(sets, to: client) }

@@ -8,9 +8,11 @@ F = os.path.join(ROOT, "Sources/SillHost/FramePacing.swift")
 WIRE = os.path.join(ROOT, "Sources/StreamProtocol/StreamMessage.swift")
 M = [
     ("A removed: no delta follows a keyframe",
-     "let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes <= $0 } ?? false", "let follows = false"),
+     "let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0 } ?? false", "let follows = false"),
     ("A: no bound on what waits beyond the keyframe",
-     "let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes <= $0 } ?? false", "let follows = slack != nil"),
+     "let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0 } ?? false", "let follows = slack != nil"),
+    ("A: the incoming follower does not count toward the bound",
+     "backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0", "backlog.bytes - backlog.homeKeyframeBytes <= $0"),
     ("A: the whole keyframe as slack", "min(followSlack, keyframe / 2)", "min(followSlack, keyframe)"),
     ("A: no cap on the slack", "min(followSlack, keyframe / 2)", "keyframe / 2"),
     ("A: small keyframes followed too", "return keyframe > awayBudget ? min(", "return keyframe > 0 ? min("),
@@ -34,6 +36,8 @@ M = [
     ("C removed: no early repeat", "                        state.repeatsEarly = true\n", ""),
     ("C: every repeat early", "            recoveryRequestedAt = uptime\n            repeatsEarly = false\n",
      "            recoveryRequestedAt = uptime\n"),
+    ("C: an ordinary retry can still leave the one-off loss armed",
+     "            if recoveryRequestedAt != nil { oneOffLoss = false }\n", ""),
     ("C: an unanswered request repeats early", "let delay = early ? FramePacing.earlyRepeatDelay : 2",
      "let delay = early || oneOffLoss ? FramePacing.earlyRepeatDelay : 2"),
     ("C: a repeated loss repeats early", "state.oneOffLoss = oneOff && !behindSmall", "state.oneOffLoss = !late && !behindSmall"),

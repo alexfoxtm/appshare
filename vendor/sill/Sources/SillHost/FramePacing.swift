@@ -78,6 +78,8 @@ enum FramePacing {
         }
 
         mutating func requestedRecovery(uptime: TimeInterval) {
+            // Spending either retry uses the one-off loss's early-retry eligibility.
+            if recoveryRequestedAt != nil { oneOffLoss = false }
             recoveryRequestedAt = uptime
             repeatsEarly = false
         }
@@ -108,7 +110,7 @@ enum FramePacing {
         case drop(askNow: Bool)
     }
 
-    static func frame(away: Bool, keyframe: Bool, hasFormat: Bool, backlog: Backlog,
+    static func frame(away: Bool, keyframe: Bool, hasFormat: Bool, frameBytes: Int, backlog: Backlog,
                       now: TimeInterval, state: inout State) -> Decision {
         let slack = followSlack(away: away, backlog: backlog, state: state)
         // The keyframe's time allowance only applies to it and its followers.
@@ -145,7 +147,7 @@ enum FramePacing {
                 ? backlog.bytes - backlog.keyframeBytes > awayKeyframeHold
                 : backlog.bytes > max(awayBudget, state.backlogFloor + awaySlack)
         } else {
-            let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes <= $0 } ?? false
+            let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0 } ?? false
             overBudget = late || (!keyframe && backlog.messages > 2 && !follows)
         }
         guard overBudget else {
