@@ -17,10 +17,7 @@ import QuartzCore
 //                                                   asked for 5, 20 or 40 ms after the last, then
 //                                                   still for 0.5 s: does a keyframe come out?
 //
-// The copy of HEVCEncoder.swift compiled here has one line added at the top of `handle(_:)`:
-// `harnessOutputPTS = CMSampleBufferGetPresentationTimeStamp(sb)`.
-
-var harnessOutputPTS = CMTime.invalid
+// The standalone encoder copy passes each delivered sample's timestamp to the harness callback.
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = Array(CommandLine.arguments.dropFirst())
 
@@ -72,7 +69,7 @@ if args.first == "keyframe" {
         let e = try! HEVCEncoder(width: w, height: h, fps: 60, bitrate: rate, prioritizeSpeed: false, software: false)
         let klock = NSLock()
         var keys: [CFTimeInterval] = []
-        e.onEncoded = { _, isKey, _ in if isKey { klock.lock(); keys.append(CACurrentMediaTime()); klock.unlock() } }
+        e.harnessOnEncoded = { isKey, _ in if isKey { klock.lock(); keys.append(CACurrentMediaTime()); klock.unlock() } }
         var lastAt: CFTimeInterval = 0
         let t0 = CACurrentMediaTime() + 0.01
         for k in 0..<12 {
@@ -115,9 +112,8 @@ var secLatencies: [Double] = [], allLatencies: [(Double, Double)] = []   // (sec
 var secIn = 0
 var hung = false
 let start = CACurrentMediaTime()
-enc.onEncoded = { _, _, _ in
+enc.harnessOnEncoded = { _, pts in
     lock.lock(); active += 1; if active > 1 { overlaps += 1 }; lock.unlock()
-    let pts = harnessOutputPTS
     let now = CMClockGetTime(CMClockGetHostTimeClock())
     let ms = CMTimeGetSeconds(CMTimeSubtract(now, pts)) * 1000
     lock.lock()
