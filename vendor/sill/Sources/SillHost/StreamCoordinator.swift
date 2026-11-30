@@ -7864,19 +7864,19 @@ extension StreamCoordinator {
         guard scopedShare?.switchingSibling != true,
               pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               let request = WindowPickerMessage.parse(message.payload) else { return }
-        if backgroundHold?.fingerprint == key {
-            cancelBackgroundHold(restore: true)
-        }
         switch request.action {
         case .request:
             let includesIcons = request.icons == true
             let includesReopenLast = request.offer == nil && request.reopenLast == true
             let includesAllApps = request.allApps == true
             guard !includesAllApps || !synthetic else { return }
-            switch pickerBroker.request(from: id, key: key, page: Int(request.page ?? 0), offer: request.offer,
-                                        includesIcons: includesIcons, includesReopenLast: includesReopenLast,
-                                        includesAllApps: includesAllApps, query: request.query,
-                                        now: pickerNow) {
+            let outcome = pickerBroker.request(from: id, key: key, page: Int(request.page ?? 0), offer: request.offer,
+                                               includesIcons: includesIcons, includesReopenLast: includesReopenLast,
+                                               includesAllApps: includesAllApps, query: request.query, now: pickerNow)
+            if outcome != .ignored, backgroundHold?.fingerprint == key {
+                cancelBackgroundHold(restore: true)
+            }
+            switch outcome {
             case .ignored:
                 return
             case .paged:
@@ -7917,6 +7917,9 @@ extension StreamCoordinator {
                 print("Choose App: rejected an expired or invalid selection.")
                 pickerChanged()   // a stale choose: `denied`
                 return
+            }
+            if backgroundHold?.fingerprint == key {
+                cancelBackgroundHold(restore: true)
             }
             print("Choose App: selection accepted.")
             pickerChanged()       // the offer is spent: its titles go nowhere from here on
