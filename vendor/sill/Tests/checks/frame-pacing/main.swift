@@ -252,7 +252,8 @@ let hiddenKeyframe = 256 << 10
 /// `extra` bytes of deltas waiting behind a keyframe that is still being taken.
 func behindKeyframe(_ extra: Int, keyframe: Int = largeKeyframe, wait: Double = 0.4, messages: Int = 6)
     -> FramePacing.Backlog {
-    .init(bytes: keyframe + extra, messages: messages, frames: messages, oldestWait: wait, keyframeBytes: keyframe)
+    .init(bytes: keyframe + extra, messages: messages, frames: messages, oldestWait: wait,
+          keyframeBytes: keyframe, homeKeyframeBytes: keyframe)
 }
 /// Deltas still waiting `since` seconds after that keyframe was taken, which took `took`.
 func afterKeyframe(_ since: Double, keyframe: Int = largeKeyframe, took: Double = 0.1, wait: Double = 0.4)
@@ -453,11 +454,7 @@ final class HomeViewer {
     var pendingBytes = 0
     var inflight = 0
     var audioUnsent = 0
-    var keyframesInFlight = 0
-    var keyframeBytesInFlight = 0
-    var keyframeTakenAt: Double?
-    var keyframeTakenBytes = 0
-    var keyframeTook = 0.0
+    var homeKeyframe = FramePacing.HomeKeyframe()
     var lastFrameDrainAt: Double?
     var evicted = false
     // What the device saw, and what the host decided.
@@ -483,16 +480,8 @@ final class HomeViewer {
             crossing.append(message)
             pendingBytes -= message.bytes
             if message.sound { audioUnsent -= 1 } else { inflight -= 1 }
-            if message.key {
-                keyframesInFlight -= 1
-                keyframeBytesInFlight -= message.bytes
-                if keyframesInFlight == 0 {
-                    keyframeTakenAt = now
-                    keyframeTakenBytes = message.bytes
-                    keyframeTook = now - message.stamp
-                }
-            }
             if message.frame {
+                homeKeyframe.frameTaken(at: now)
                 frameTimes.removeOldest()
                 lastFrameDrainAt = frameTimes.oldest == nil ? nil : now
             }
@@ -538,9 +527,10 @@ final class HomeModel {
     func backlog(_ viewer: HomeViewer) -> FramePacing.Backlog {
         FramePacing.Backlog(bytes: viewer.pendingBytes, messages: viewer.inflight, frames: viewer.frameTimes.count,
                             oldestWait: viewer.frameTimes.oldest.map { max(0, now - $0) } ?? 0,
-                            keyframeBytes: viewer.keyframeBytesInFlight,
-                            sinceKeyframe: viewer.keyframeTakenAt.map { max(0, now - $0) },
-                            takenKeyframeBytes: viewer.keyframeTakenBytes, keyframeTook: viewer.keyframeTook)
+                            homeKeyframeBytes: viewer.homeKeyframe.outstandingBytes,
+                            framesBeforeHomeKeyframe: viewer.homeKeyframe.hasOlderFrames,
+                            sinceKeyframe: viewer.homeKeyframe.takenAt.map { max(0, now - $0) },
+                            takenKeyframeBytes: viewer.homeKeyframe.takenBytes, keyframeTook: viewer.homeKeyframe.took)
     }
 
     func exceedsLimits(_ viewer: HomeViewer, adding bytes: Int = 0) -> Bool {
@@ -557,11 +547,8 @@ final class HomeModel {
         guard !exceedsLimits(viewer, adding: bytes) else { return }
         viewer.inflight += 1
         viewer.pendingBytes += bytes
-        if key {
-            viewer.keyframesInFlight += 1
-            viewer.keyframeBytesInFlight += bytes
-        }
         if frame {
+            if key { viewer.homeKeyframe.sent(bytes: bytes, framesAhead: viewer.frameTimes.count, at: now) }
             if viewer.frameTimes.oldest == nil { viewer.lastFrameDrainAt = now }
             viewer.frameTimes.append(now)
         }
@@ -732,6 +719,64 @@ func homeRun(_ name: String, _ stream: HomeStream, _ viewers: [HomeViewer]) -> [
     }
     return results
 }
+
+let overlapViewer = HomeViewer(mbps: 8, buffer: 0)
+let overlapModel = HomeModel(.init(key: 150_000, delta: 8_000), [overlapViewer])
+overlapModel.send(150_000, to: overlapViewer, frame: true, key: true)
+overlapModel.send(150_000, to: overlapViewer, frame: true, key: true)
+overlapModel.send(8_000, to: overlapViewer, frame: true)
+var overlap = overlapModel.backlog(overlapViewer)
+overlap.keyframeBytes = 300_000
+var overlapState = runningHome(at: 900)
+let overlapLoss = homeFrame(false, overlap, at: overlapModel.now, &overlapState)
+overlapState.requestedRecovery(uptime: 500)
+check(overlap.homeKeyframeBytes == 150_000 && overlapLoss == .drop(askNow: true)
+      && homeFrame(true, overlap, at: overlapModel.now + 0.02, &overlapState) == .wait(counted: true)
+      && !legacyRetryDue(overlapState, uptime: 501.99) && legacyRetryDue(overlapState, uptime: 502),
+      "two outstanding 150 KB keys neither qualify for follower slack nor shorten recovery")
+overlapViewer.advance(by: 0.15, now: overlapModel.now + 0.15)
+check(overlapViewer.homeKeyframe.outstandingBytes == 150_000 && overlapViewer.homeKeyframe.takenAt == nil
+      && !overlapViewer.homeKeyframe.hasOlderFrames,
+      "completion of the older overlapped key leaves the latest key in flight")
+overlapViewer.advance(by: 0.15, now: overlapModel.now + 0.30)
+check(overlapViewer.homeKeyframe.outstandingBytes == 0 && overlapViewer.homeKeyframe.takenBytes == 150_000,
+      "only completion of the latest key starts its wake")
+for sizes in [[500_000, 150_000], [150_000, 500_000], [115_000, 150_000]] {
+    let viewer = HomeViewer(mbps: 8, buffer: 0)
+    for size in sizes { overlapModel.send(size, to: viewer, frame: true, key: true) }
+    overlapModel.send(8_000, to: viewer, frame: true)
+    overlapState = runningHome(at: 900)
+    var queue = overlapModel.backlog(viewer)
+    queue.keyframeBytes = sizes[0] + sizes[1]
+    let expected: FramePacing.Decision = sizes[1] == 150_000 ? .drop(askNow: true) : .send(parameterSets: false)
+    check(homeFrame(false, queue, at: overlapModel.now, &overlapState) == expected,
+          "overlapping differently sized keys use the latest key in send order")
+}
+overlap.bytes = 700_000
+var awayOverlap = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
+check(FramePacing.frame(away: true, keyframe: false, hasFormat: true, backlog: overlap,
+                        now: overlapModel.now, state: &awayOverlap) == .send(parameterSets: false),
+      "away pacing retains its combined keyframe byte budget")
+
+let prefixViewer = HomeViewer(mbps: 8, buffer: 0)
+let prefixModel = HomeModel(.init(key: 1_000_000, delta: 8_000), [prefixViewer])
+prefixModel.send(8_000, to: prefixViewer, frame: true)
+prefixModel.now += 0.9
+prefixModel.send(1_000_000, to: prefixViewer, frame: true, key: true)
+prefixModel.send(8_000, to: prefixViewer, frame: true)
+var prefixState = runningHome(at: 900)
+check(homeFrame(false, prefixModel.backlog(prefixViewer), at: prefixModel.now, &prefixState) == .send(parameterSets: false),
+      "a large key can admit bounded followers while the older prefix is still within one second")
+prefixModel.now += 0.11
+check(homeFrame(false, prefixModel.backlog(prefixViewer), at: prefixModel.now, &prefixState) == .drop(askNow: false),
+      "a later large key cannot extend the one-second deadline of a preceding delta")
+prefixViewer.advance(by: 0.008, now: prefixModel.now)
+prefixModel.now += 1
+prefixModel.send(8_000, to: prefixViewer, frame: true)
+prefixState = runningHome(at: 900)
+check(!prefixViewer.homeKeyframe.hasOlderFrames
+      && homeFrame(false, prefixModel.backlog(prefixViewer), at: prefixModel.now, &prefixState) == .send(parameterSets: false),
+      "after the prefix drains, the in-flight large key and followers retain the two-second bound")
 
 print("home model         frames a second, frame age median/p95, requests a second, longest gap, largest queue")
 let wake = homeRun("follower-wake", .init(key: 2_500_000, delta: 31_000), [.init(mbps: 40)])[0]

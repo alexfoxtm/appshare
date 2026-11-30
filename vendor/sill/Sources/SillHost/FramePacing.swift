@@ -90,7 +90,11 @@ enum FramePacing {
         var messages = 0
         var frames = 0
         var oldestWait: TimeInterval = 0
+        /// Sum of outstanding keyframes for the away byte budget.
         var keyframeBytes = 0
+        /// Latest individual keyframe for legacy home pacing.
+        var homeKeyframeBytes = 0
+        var framesBeforeHomeKeyframe = false
         /// Since the last keyframe in flight was taken, its bytes, and how long the connection
         /// took to take it. Nil before any was.
         var sinceKeyframe: TimeInterval?
@@ -107,8 +111,9 @@ enum FramePacing {
     static func frame(away: Bool, keyframe: Bool, hasFormat: Bool, backlog: Backlog,
                       now: TimeInterval, state: inout State) -> Decision {
         let slack = followSlack(away: away, backlog: backlog, state: state)
-        // A keyframe still being taken is not late for its own size until `keyframeLimit`.
-        let late = backlog.oldestWait >= (slack == nil ? 1 : keyframeLimit)
+        // The keyframe's time allowance only applies to it and its followers.
+        let limit = slack == nil || backlog.framesBeforeHomeKeyframe ? 1 : keyframeLimit
+        let late = backlog.oldestWait >= limit
         if away { state.backlogFloor = min(state.backlogFloor, backlog.bytes) }
         if state.needsKeyframe {
             // A home recovery must not stack a fresh reference picture behind queued video.
@@ -140,7 +145,7 @@ enum FramePacing {
                 ? backlog.bytes - backlog.keyframeBytes > awayKeyframeHold
                 : backlog.bytes > max(awayBudget, state.backlogFloor + awaySlack)
         } else {
-            let follows = slack.map { backlog.bytes - backlog.keyframeBytes <= $0 } ?? false
+            let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes <= $0 } ?? false
             overBudget = late || (!keyframe && backlog.messages > 2 && !follows)
         }
         guard overBudget else {
@@ -149,7 +154,7 @@ enum FramePacing {
         }
         let oneOff = !away && !late && calm(state, now: now)
         // A small keyframe signals ordinary congestion even after its follower wake expires.
-        let lastKeyframe = backlog.keyframeBytes > 0 ? backlog.keyframeBytes : backlog.takenKeyframeBytes
+        let lastKeyframe = backlog.homeKeyframeBytes > 0 ? backlog.homeKeyframeBytes : backlog.takenKeyframeBytes
         let behindSmall = (1...awayBudget).contains(lastKeyframe)
         state.needsKeyframe = true
         state.wantsKeyframe = true
@@ -160,7 +165,7 @@ enum FramePacing {
 
     /// The bytes of a keyframe in flight, or of one whose wake still lasts. Zero without one.
     private static func recentKeyframe(_ backlog: Backlog) -> Int {
-        if backlog.keyframeBytes > 0 { return backlog.keyframeBytes }
+        if backlog.homeKeyframeBytes > 0 { return backlog.homeKeyframeBytes }
         let wake = max(followWake, backlog.keyframeTook)
         return backlog.sinceKeyframe.map { $0 < wake } == true ? backlog.takenKeyframeBytes : 0
     }
@@ -207,6 +212,38 @@ enum FramePacing {
         let limit: TimeInterval = awayOrBackground ? 30 : 10
         if let sinceDrain, sinceDrain >= limit { return .drain }
         return backlog.oldestWait >= limit ? .backlog : nil
+    }
+
+    /// A FIFO position for the newest legacy home keyframe, independent of its timestamp.
+    /// Content-processed callbacks remove one frame from the front of the queue at a time.
+    struct HomeKeyframe {
+        private var framesAhead: Int?
+        private var sentAt: TimeInterval = 0
+        private var bytes = 0
+        private(set) var takenAt: TimeInterval?
+        private(set) var took: TimeInterval = 0
+
+        var outstandingBytes: Int { framesAhead == nil ? 0 : bytes }
+        var hasOlderFrames: Bool { (framesAhead ?? 0) > 0 }
+        var takenBytes: Int { takenAt == nil ? 0 : bytes }
+
+        mutating func sent(bytes: Int, framesAhead: Int, at now: TimeInterval) {
+            self.bytes = bytes
+            self.framesAhead = framesAhead
+            sentAt = now
+            takenAt = nil
+        }
+
+        mutating func frameTaken(at now: TimeInterval) {
+            guard let framesAhead else { return }
+            if framesAhead > 0 {
+                self.framesAhead = framesAhead - 1
+            } else {
+                self.framesAhead = nil
+                takenAt = now
+                took = max(0, now - sentAt)
+            }
+        }
     }
 
     /// Content-processed completions drain the connection's send queue in submission order.
