@@ -4491,6 +4491,22 @@ package final class StreamCoordinator {
             waited += 1
         }
         guard useSoftwareEncoder, !shuttingDown else { return true }
+        var scopedRestart: ScopedWindowShare?
+        if let share = scopedShare, !share.backgroundPaused, encoder?.software == true {
+            let generation = share.publication.generation
+            guard scopedStarting == nil, scopedCaptureRecovery == nil,
+                  !share.refitting, !share.switchingSibling,
+                  lockReading == .unlocked, captureAllowed(),
+                  let fingerprint = routes[share.publication.recipient]?.fingerprint,
+                  scopedRecipientIsCurrent(.init(connection: share.connection, fingerprint: fingerprint,
+                                                 label: deviceName(share.connection))),
+                  share.liveBounds() == share.frame, publication.grant == share.publication,
+                  let captureEpoch = share.captureEpoch,
+                  publication.endCapture(captureEpoch, generation: generation, recoverable: true) else {
+                return false
+            }
+            scopedRestart = share
+        }
         useSoftwareEncoder = false
         softwareRestarts = 0
         lastReturnAt = CFAbsoluteTimeGetCurrent()
@@ -4499,7 +4515,10 @@ package final class StreamCoordinator {
         status.update { $0.softwareEncoder = false; $0.hardwareEncoderStuck = false }
         Stats.shared.bump("enc.hardwareBack")
         let test = "\(measured) in a test, \(Int(needed.rounded())) needed"
-        if active != .none {
+        if let scopedRestart {
+            print("Hardware encoder is back (\(test)); restarting the approved window on it.")
+            restartInterruptedScopedCapture(scopedRestart, note: "The Mac’s hardware encoder is back. Reconnecting the shared window…")
+        } else if !scopedWindowMode, active != .none {
             print("Hardware encoder is back (\(test)); restarting the stream on it.")
             await select(active)   // nothing awaited since `switching` read false: this select runs
         } else {
@@ -7512,7 +7531,9 @@ extension StreamCoordinator {
 
     /// An unexpected ScreenCaptureKit stop suspended publication before this reaches the main actor.
     /// Keep the approved window reserved and input fenced until a fresh first frame is ready.
-    private func restartInterruptedScopedCapture(_ share: ScopedWindowShare) {
+    private func restartInterruptedScopedCapture(
+        _ share: ScopedWindowShare, note: String = "The Mac’s screen capture stopped. Reconnecting the shared window…"
+    ) {
         let lock = lockGate.snapshot
         let epoch = grantEpoch
         let id = share.publication.recipient
@@ -7562,7 +7583,7 @@ extension StreamCoordinator {
                 await self.capture.stop()
                 guard current(), share.liveBounds() == bounds else { break }
                 self.scopedStarting = share.publication.generation
-                self.scopedWindowNote = "The Mac’s screen capture stopped. Reconnecting the shared window…"
+                self.scopedWindowNote = note
                 self.sessionLog.notice("capture.retry win=\(share.window.windowID, privacy: .public)")
                 let restarted = await self.restartScopedCapture(for: share, bounds: bounds, recovering: true,
                                                                 captureWindow: window, current: current)
@@ -7573,7 +7594,7 @@ extension StreamCoordinator {
                     retries.recovered(now: ProcessInfo.processInfo.systemUptime)
                     self.scopedCaptureRetryPolicy[share.publication.generation] = retries
                     share.refitting = false
-                    if self.scopedWindowNote == "The Mac’s screen capture stopped. Reconnecting the shared window…" {
+                    if self.scopedWindowNote == note {
                         self.scopedWindowNote = nil
                     }
                     self.sendScopedCatalog()
