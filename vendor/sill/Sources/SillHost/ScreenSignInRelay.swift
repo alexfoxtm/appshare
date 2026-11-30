@@ -21,7 +21,7 @@ package final class ScreenSignInCheck: @unchecked Sendable {
                                      includesAccount: includesAccount,
                                      writeBlockedBy: { !includesAccount || SessionLock.consoleReading() == .screenLocked ? nil : .rawLockFence },
                                      deliver: { [self] frame, _ in receive(frame) },
-                                     ended: { [self] _ in exit(step == 3 ? 0 : 1) })
+                                     ended: { [self] _, _ in exit(step == 3 ? 0 : 1) })
         self.relay = probe
         probe.start()
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
@@ -157,7 +157,10 @@ final class ScreenSignInRelay: @unchecked Sendable {
     /// A frame for the device, with this attempt's liveness for the server to read again at egress.
     private let deliver: @Sendable (ScreenSignIn.Frame, @escaping @Sendable () -> Bool) -> Void
     private let writeBlockedBy: @Sendable () -> CloseSource?
-    private let ended: @Sendable (ScreenSignIn.Reason?) -> Void
+    private let ended: @Sendable (ScreenSignIn.Reason?, CloseSource) -> Void
+    /// Accepted interactive input only, after the fence allowed the write. Opening the relay does not call it.
+    /// Runs the send under the caller's attempt lock. The closure performs the socket send and reports whether it was issued.
+    private let onInteractiveWrite: @Sendable (ObjectIdentifier, String, UInt64, @escaping () -> Bool) -> Bool
     /// TEST ONLY seam: the service proofs (the checks never reach launchd, Security or the port).
     var proveBefore: @Sendable () -> Bool = { ScreenSignInService.before() }
     var proveAfter: @Sendable (UInt16) -> Bool = { ScreenSignInVerification.after(localPort: $0) }
@@ -167,14 +170,16 @@ final class ScreenSignInRelay: @unchecked Sendable {
     init(token: String, connectionID: ObjectIdentifier, stamp: ScreenSignInPolicy.Stamp,
          includesAccount: Bool = false, interactive: Bool = false, handoff: Bool = false,
          writeBlockedBy: @escaping @Sendable () -> CloseSource?,
+         onInteractiveWrite: @escaping @Sendable (ObjectIdentifier, String, UInt64, @escaping () -> Bool) -> Bool = { _, _, _, send in send() },
          handoffVerdict: @escaping @Sendable () -> (verdict: ScreenSignInPolicy.Handoff.Verdict, fenceEpoch: UInt64) = { (.refuse, 0) },
          handedOff: @escaping @Sendable (ScreenSignInHandoffHolder) -> Void = { $0.release() },
          handoffGone: @escaping @Sendable () -> Void = {},
-         deliver: @escaping @Sendable (ScreenSignIn.Frame, @escaping @Sendable () -> Bool) -> Void, ended: @escaping @Sendable (ScreenSignIn.Reason?) -> Void) {
+         deliver: @escaping @Sendable (ScreenSignIn.Frame, @escaping @Sendable () -> Bool) -> Void, ended: @escaping @Sendable (ScreenSignIn.Reason?, CloseSource) -> Void) {
         self.token = token; self.connectionID = connectionID; self.stamp = stamp
         self.deliver = deliver; self.ended = ended
         self.includesAccount = includesAccount
         self.writeBlockedBy = writeBlockedBy
+        self.onInteractiveWrite = onInteractiveWrite
         self.interactive = interactive && includesAccount
         self.handoff = handoff && interactive && includesAccount
         self.handoffVerdict = handoffVerdict
@@ -485,9 +490,16 @@ final class ScreenSignInRelay: @unchecked Sendable {
     /// The device's checked pointer or key, onto this socket alone, in order, bounded.
     private func forward(_ interaction: ScreenSignInScreen.Interaction) {
         guard channel.state == .interactive, let screen, !screen.failed, socket != nil else { return }   // no screen yet or any more: dropped
-        guard pendingInput < Self.maxPendingInput else { send(channel.end(.denied)); return }
-        pendingInput += 1
-        write(screen.input(interaction)) { [weak self] in self?.pendingInput -= 1 }
+        _ = onInteractiveWrite(connectionID, token, stamp.fence) { [self] in
+            guard pendingInput < Self.maxPendingInput else { send(channel.end(.denied)); return false }
+            pendingInput += 1
+            return write(screen.input(interaction)) { [weak self] in self?.pendingInput -= 1 }
+        }
+    }
+
+    /// The stored witness attributes this attempt's settled unlock only when it is still this connection, token and epoch.
+    func acceptedInteractiveUnlock(_ witness: DarkenFacts.SignInWitness?) -> Bool {
+        DarkenFacts.signInAttributesUnlock(witness: witness, connection: connectionID, attempt: token, epoch: stamp.fence)
     }
 
     /// Screen Sharing's screen can no longer be read: the socket goes, the framebuffer is dropped, and the channel
@@ -501,12 +513,13 @@ final class ScreenSignInRelay: @unchecked Sendable {
         channel.screenGone(now: Self.clock())
     }
 
-    private func write(_ bytes: Data, then: @escaping () -> Void) {
-        guard !bytes.isEmpty, let socket else { then(); return }
+    @discardableResult
+    private func write(_ bytes: Data, then: @escaping () -> Void) -> Bool {
+        guard !bytes.isEmpty, let socket else { then(); return false }
         // Nothing is written once stopped for the handoff (no update request, no key, no pointer).
-        guard channel.state != .handingOff, !channel.ended else { return }
-        if let source = writeBlockedBy() { fenceMoved(source, reason: .closed); return }
-        if let source = displayCloseSource() { send(channel.end(.closed), endingFrom: source); return }
+        guard channel.state != .handingOff, !channel.ended else { return false }
+        if let source = writeBlockedBy() { fenceMoved(source, reason: .closed); return false }
+        if let source = displayCloseSource() { send(channel.end(.closed), endingFrom: source); return false }
         socket.send(content: bytes, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             self.queue.async {
@@ -514,6 +527,7 @@ final class ScreenSignInRelay: @unchecked Sendable {
                 then()
             }
         })
+        return true
     }
 
     private func socketGone() {
@@ -569,7 +583,7 @@ final class ScreenSignInRelay: @unchecked Sendable {
             case .locked: print("Screen sign-in: the console stayed locked after authentication.")
             default: break
             }
-            ended(reason)
+            ended(reason, source)
         }
     }
 }

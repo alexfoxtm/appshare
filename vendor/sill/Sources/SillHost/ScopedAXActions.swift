@@ -593,9 +593,11 @@ final class ScopedAXActions {
         var covers: [ScopedPopupClick.Cover] = []
         for info in above {
             guard let rect = Self.bounds(info) else { return false }
-            covers.append(.init(rect: rect, alpha: Self.alpha(info), owner: info[kCGWindowOwnerName as String] as? String))
+            covers.append(.init(rect: rect, alpha: Self.alpha(info), owner: info[kCGWindowOwnerName as String] as? String,
+                                windowID: Self.windowNumber(info) ?? 0, pid: Self.pid(info)))
         }
-        return !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames())
+        return !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames(),
+                                          curtains: RaisedCurtainRegistry.current())
     }
 
     /// Display visible frames in CG top-left points (menu bar and Dock excluded).

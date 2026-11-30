@@ -117,6 +117,19 @@ check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [other], unreadable
       "another app's window still covers a point in the visible frame")
 check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [dock], unreadable: false),
       "without a visible frame the Dock window fails closed")
+let exactCurtain = DarkenFacts.RaisedCurtain(windowID: 42, pid: 7)
+let curtainCover = ScopedPopupClick.Cover(rect: CGRect(x: 0, y: 0, width: 400, height: 300), alpha: 1,
+                                          owner: "AppShare", windowID: 42, pid: 7)
+let settingsCover = ScopedPopupClick.Cover(rect: CGRect(x: 0, y: 0, width: 400, height: 300), alpha: 1,
+                                           owner: "AppShare", windowID: 43, pid: 7)
+let permissionCover = ScopedPopupClick.Cover(rect: CGRect(x: 0, y: 0, width: 400, height: 300), alpha: 1,
+                                             owner: "UserNotificationCenter", windowID: 42, pid: 8)
+check(!ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [curtainCover], unreadable: false, curtains: [exactCurtain]),
+      "the exact raised curtain does not occlude the point")
+check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [curtainCover, settingsCover], unreadable: false, curtains: [exactCurtain]),
+      "a Settings window under the curtain still occludes the point")
+check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [permissionCover], unreadable: false, curtains: [exactCurtain]),
+      "a permission window with the curtain's id and another pid still occludes the point")
 
 check(ScopedPopupClick.maxDepth >= 48, "the walk reaches depth 48 and beyond")
 check(ScopedPopupClick.maxNodes == 300, "the node budget stays 300")

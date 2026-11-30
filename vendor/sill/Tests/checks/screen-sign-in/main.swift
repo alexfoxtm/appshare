@@ -464,7 +464,7 @@ check(ScreenSignInService.peer(head + row("tcp6", "*.5900", "*.*", "LISTEN", "ev
 let fence = ScreenSignInFence()
 final class Counter: @unchecked Sendable { var n = 0 }
 let fired = Counter()
-fence.onChange = { fired.n += 1 }
+fence.onChange = { _ in fired.n += 1 }
 fence.look(screen: .locked, console: .thisUser)
 check(fence.snapshot.rawLocked && fence.snapshot.epoch == 0 && fired.n == 1, "raw locked")
 fence.look(screen: .locked, console: .thisUser)

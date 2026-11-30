@@ -33,7 +33,7 @@ do {
     let f = ScreenSignInFence()
     final class N: @unchecked Sendable { var n = 0 }
     let fired = N()
-    f.onChange = { fired.n += 1 }
+    f.onChange = { _ in fired.n += 1 }
     f.look(screen: .locked, console: .thisUser)
     check(f.snapshot == .init(epoch: 0, rawLocked: true, unlock: .no), "locked, no unlock")
     f.note(.screenUnlocked)
@@ -324,7 +324,7 @@ final class Harness: @unchecked Sendable {
                 guard f.op == .close || f.op == .error || f.op == .handoff || live() else { return }
                 device(f)
             },
-            ended: { [self] r in lock.lock(); _ended.append(r); lock.unlock() })
+            ended: { [self] r, _ in lock.lock(); _ended.append(r); lock.unlock() })
         relay.proveBefore = { true }
         relay.proveAfter = { _ in true }
         relay.consoleAccount = { "synthetic" }

@@ -103,12 +103,39 @@ package struct HostConfig: Equatable, Sendable {
     /// Sill Microphone, so it never says `microphone`), a test host has one under SILL_TEST_MIC_SINK, and
     /// Sill.app gets its own with Sill Microphone, the plan's next part.
     package var deviceMicrophone: Bool
+    /// Darken this Mac's screen while a device uses it (DarkenPolicy; part 2 of the privacy plan). Off, only while a
+    /// device away from home is connected, or whenever one is. Off in both `standard` and `app`. The CLI takes it only
+    /// with --synthetic (`--darken=away|any`), where it darkens nothing and says what it would do. AppShare.app's
+    /// switches are in Settings › Devices. The Mac's alone: absent from StreamSettings, HostSettingsChange,
+    /// DeviceSettings.accepted, `applying` and `restartNeeded`, so no device turns it on or off. Applied at once.
+    package var darkenScreen: Darken
+    /// While this Mac's screen is dark, a key or click on it locks it; off, they reach its apps unseen. On in both.
+    /// It only counts while `darkenScreen` is on. The Mac's alone, applied at once, like `darkenScreen`.
+    package var darkenKeysLock: Bool
+    /// How long this Mac's screen stays dark after the last device that darkens it leaves. 5 s (`short`) in both
+    /// `standard` and `app`, or 30 s (`long`). The Mac's alone, applied at once, like `darkenScreen`.
+    package var darkenWait: DarkenWait
+    /// While this Mac's screen is dark, its pointer is hidden there too. On in both. The Mac's alone, applied at once.
+    package var darkenHidesPointer: Bool
+
+    /// When this Mac's screen is dark: never, while a device away from home is connected, or while any device is.
+    package enum Darken: String, CaseIterable, Equatable, Sendable {
+        case off, away, any
+    }
+
+    /// How long this Mac's screen stays dark after the last device leaves, in seconds.
+    package enum DarkenWait: Int, CaseIterable, Equatable, Hashable, Sendable {
+        case short = 5, long = 30
+        package var seconds: Double { Double(rawValue) }
+    }
 
     /// Every knob is required, so the compiler finds each place that builds one when a knob is added.
     package init(maxFPS: Int, captureScale: CGFloat, bitrate: Int, awayBitrate: Int, awayCaptureScale: CGFloat,
                  prioritizeSpeed: Bool, virtualDisplay: Bool, directWireless: Bool, remoteAccess: Bool, remotePort: Int,
                  internetAccess: Bool, requirePairing: Bool, shareClipboard: Bool, sendAudio: Bool, offConsoleView: Bool,
-                 lockAfterSession: Bool, lockSleepsDisplay: Bool, lockOnlyAfterAway: Bool, deviceMicrophone: Bool = false) {
+                 lockAfterSession: Bool, lockSleepsDisplay: Bool, lockOnlyAfterAway: Bool, deviceMicrophone: Bool = false,
+                 darkenScreen: Darken = .off, darkenKeysLock: Bool = true, darkenWait: DarkenWait = .short,
+                 darkenHidesPointer: Bool = true) {
         self.maxFPS = maxFPS
         self.captureScale = captureScale
         self.bitrate = bitrate
@@ -128,6 +155,10 @@ package struct HostConfig: Equatable, Sendable {
         self.lockSleepsDisplay = lockSleepsDisplay
         self.lockOnlyAfterAway = lockOnlyAfterAway
         self.deviceMicrophone = deviceMicrophone
+        self.darkenScreen = darkenScreen
+        self.darkenKeysLock = darkenKeysLock
+        self.darkenWait = darkenWait
+        self.darkenHidesPointer = darkenHidesPointer
     }
 
     /// The spike's knobs, formerly the `let`s at the top of the CLI's main.swift: the CLI's values, and
@@ -148,7 +179,9 @@ package struct HostConfig: Equatable, Sendable {
                                              remoteAccess: false, remotePort: 7455, internetAccess: false,
                                              requirePairing: true, shareClipboard: true, sendAudio: false,
                                              offConsoleView: false, lockAfterSession: false,
-                                             lockSleepsDisplay: true, lockOnlyAfterAway: false, deviceMicrophone: false)
+                                             lockSleepsDisplay: true, lockOnlyAfterAway: false, deviceMicrophone: false,
+                                             darkenScreen: .off, darkenKeysLock: true, darkenWait: .short,
+                                             darkenHidesPointer: true)
 
     /// Sill.app's defaults: `standard` with the virtual display on (Noah, 2026-10-27: "have Virtual
     /// Desktop on by default. Of course, if a user changes a setting remember their choice for future
@@ -225,6 +258,16 @@ package struct HostConfig: Equatable, Sendable {
             parts.append("lock only after a device away from home \(onOff(lockOnlyAfterAway)) → \(onOff(new.lockOnlyAfterAway))")
         }
         if deviceMicrophone != new.deviceMicrophone { parts.append("device microphones \(onOff(deviceMicrophone)) → \(onOff(new.deviceMicrophone))") }
+        if darkenScreen != new.darkenScreen { parts.append("darken the screen \(darkenScreen.rawValue) → \(new.darkenScreen.rawValue)") }
+        if darkenKeysLock != new.darkenKeysLock {
+            parts.append("a key on the dark Mac \(darkenKeysLock ? "locks" : "passes") → \(new.darkenKeysLock ? "locks" : "passes")")
+        }
+        if darkenWait != new.darkenWait {
+            parts.append("dark after the last device leaves \(darkenWait.rawValue) → \(new.darkenWait.rawValue) s")
+        }
+        if darkenHidesPointer != new.darkenHidesPointer {
+            parts.append("the pointer on the dark screen \(darkenHidesPointer ? "hidden" : "shown") → \(new.darkenHidesPointer ? "hidden" : "shown")")
+        }
         return parts.isEmpty ? "no change" : parts.joined(separator: ", ")
     }
 

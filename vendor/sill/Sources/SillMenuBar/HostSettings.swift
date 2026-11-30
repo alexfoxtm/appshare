@@ -55,6 +55,8 @@ final class HostSettings {
         static let lockSleepsDisplay = "lockSleepsDisplay"
         static let lockOnlyAfterAway = "lockOnlyAfterAway"
         static let deviceMicrophone = "deviceMicrophone"
+        static let darkenScreen = "darkenScreen", darkenOnlyAway = "darkenOnlyAway", darkenKeysLock = "darkenKeysLock"
+        static let darkenWait = "darkenWait", darkenHidesPointer = "darkenHidesPointer"
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
         static let allowMacTerminal = "allowMacTerminal"
@@ -70,6 +72,22 @@ final class HostSettings {
     }
     /// Called after `config` changed and was saved, on the main actor, before the assignment returns.
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+
+    /// Under Darken this Mac's screen: only while a device is away from home (on by default) or whenever one is
+    /// connected. Kept while darkening is off, so turning it on again keeps the choice.
+    var darkenOnlyAway: Bool {
+        didSet {
+            guard darkenOnlyAway != oldValue else { return }
+            defaults.set(darkenOnlyAway, forKey: Key.darkenOnlyAway)
+            if config.darkenScreen != .off { config.darkenScreen = DarkenPolicy.scope(on: true, onlyAway: darkenOnlyAway) }
+        }
+    }
+
+    /// Darken this Mac's screen, on or off, keeping the scope under it.
+    var darkenScreenOn: Bool {
+        get { config.darkenScreen != .off }
+        set { config.darkenScreen = DarkenPolicy.scope(on: newValue, onlyAway: darkenOnlyAway) }
+    }
 
     /// The Settings tab shown last, reopened next time.
     var settingsTab: SettingsTab { didSet { defaults.set(settingsTab.rawValue, forKey: Key.settingsTab) } }
@@ -197,6 +215,12 @@ final class HostSettings {
             // Off, like the CLI: nothing of a device's microphone until this Mac's user turns it on, which the
             // Settings pane of Sill Microphone (the microphone plan's next part) does.
             Key.deviceMicrophone: base.deviceMicrophone,
+            // Off: this Mac's screen goes dark while a device uses it only once its user says so here.
+            Key.darkenScreen: base.darkenScreen != .off,
+            Key.darkenOnlyAway: true,
+            Key.darkenKeysLock: base.darkenKeysLock,
+            Key.darkenWait: base.darkenWait.rawValue,
+            Key.darkenHidesPointer: base.darkenHidesPointer,
             // Off: whoever can see this Mac's screen remotely could read a code (PairingWindowSharing).
             Key.showPairingWindowToScreenSharing: false,
             // Off: a device's app choice never changes the Mac's default input unless this Mac's user says so.
@@ -223,7 +247,13 @@ final class HostSettings {
                             lockAfterSession: defaults.bool(forKey: Key.lockAfterSession),
                             lockSleepsDisplay: defaults.bool(forKey: Key.lockSleepsDisplay),
                             lockOnlyAfterAway: defaults.bool(forKey: Key.lockOnlyAfterAway),
-                            deviceMicrophone: defaults.bool(forKey: Key.deviceMicrophone)).validated()
+                            deviceMicrophone: defaults.bool(forKey: Key.deviceMicrophone),
+                            darkenScreen: DarkenPolicy.scope(on: defaults.bool(forKey: Key.darkenScreen),
+                                                             onlyAway: defaults.bool(forKey: Key.darkenOnlyAway)),
+                            darkenKeysLock: defaults.bool(forKey: Key.darkenKeysLock),
+                            darkenWait: HostConfig.DarkenWait(rawValue: defaults.integer(forKey: Key.darkenWait)) ?? base.darkenWait,
+                            darkenHidesPointer: defaults.bool(forKey: Key.darkenHidesPointer)).validated()
+        darkenOnlyAway = defaults.bool(forKey: Key.darkenOnlyAway)
         remoteAddressName = defaults.string(forKey: Key.remoteAddressName) ?? ""
         updateCheck = defaults.bool(forKey: Key.updateCheck)
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
@@ -262,6 +292,16 @@ final class HostSettings {
         if config.lockSleepsDisplay != old.lockSleepsDisplay { defaults.set(config.lockSleepsDisplay, forKey: Key.lockSleepsDisplay) }
         if config.lockOnlyAfterAway != old.lockOnlyAfterAway { defaults.set(config.lockOnlyAfterAway, forKey: Key.lockOnlyAfterAway) }
         if config.deviceMicrophone != old.deviceMicrophone { defaults.set(config.deviceMicrophone, forKey: Key.deviceMicrophone) }
+        if config.darkenScreen != old.darkenScreen {
+            defaults.set(config.darkenScreen != .off, forKey: Key.darkenScreen)
+            // A scope set whole (`darkenScreen=any`) is the switch under it too.
+            if config.darkenScreen != .off, darkenOnlyAway != (config.darkenScreen == .away) {
+                darkenOnlyAway = config.darkenScreen == .away
+            }
+        }
+        if config.darkenKeysLock != old.darkenKeysLock { defaults.set(config.darkenKeysLock, forKey: Key.darkenKeysLock) }
+        if config.darkenWait != old.darkenWait { defaults.set(config.darkenWait.rawValue, forKey: Key.darkenWait) }
+        if config.darkenHidesPointer != old.darkenHidesPointer { defaults.set(config.darkenHidesPointer, forKey: Key.darkenHidesPointer) }
     }
 
     // MARK: Remote devices seen (display only)

@@ -12,7 +12,8 @@ if [[ ! -x "$chrome" ]]; then
     exit 1
 fi
 swiftc -O "$here/main.swift" "$root/Sources/SillHost/ScopedPopupClick.swift" \
-    "$root/Sources/SillHost/ScopedAXPath.swift" "$root/Sources/SillHost/ScopedWheelScroll.swift" -o "$out/rig"
+    "$root/Sources/SillHost/ScopedAXPath.swift" "$root/Sources/SillHost/ScopedWheelScroll.swift" \
+    "$root/Sources/SillHost/DarkenFacts.swift" -o "$out/rig"
 profile="$HOME/orca/tmp/popuprig-profile-$$"
 rm -rf "$profile"
 mkdir -p "$profile"

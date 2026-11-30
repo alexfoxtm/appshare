@@ -24,29 +24,62 @@ final class ScreenSignInFence: @unchecked Sendable {
         var unlock: Unlock = .no
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: Snapshot(epoch: 0, rawLocked: false))
-    private let changeHandler = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    /// One coordinator's publication. The fence captures it once and uses only that copy for the write,
+    /// the record, and the delivery. The closure holds its own ledger lock around `write`.
+    struct Registration: @unchecked Sendable {
+        var publish: @Sendable (_ write: @escaping @Sendable () -> Snapshot?) -> Void
+    }
 
-    /// The publishing thread invokes a copied handler outside the locks.
-    var onChange: (@Sendable () -> Void)? {
-        get { changeHandler.withLock { $0 } }
-        set { changeHandler.withLock { $0 = newValue } }
+    private let state = OSAllocatedUnfairLock(initialState: Snapshot(epoch: 0, rawLocked: false))
+    private let registrations = NSLock()
+    private var registration: Registration?
+    private var fallback: (@Sendable (Snapshot) -> Void)?
+
+    /// Called with the snapshot just written when no registration was installed for this publication.
+    var onChange: (@Sendable (Snapshot) -> Void)? {
+        get { registrations.withLock { fallback } }
+        set { registrations.withLock { fallback = newValue } }
     }
 
     var snapshot: Snapshot { state.withLock { $0 } }
+
+    /// Replaces the registration as one value. A publication that already captured the previous one keeps it.
+    func install(_ next: Registration?) {
+        registrations.lock()
+        registration = next
+        registrations.unlock()
+    }
+
+    private func capturedDelivery() -> (Registration?, (@Sendable (Snapshot) -> Void)?) {
+        registrations.withLock { (registration, fallback) }
+    }
+
+    /// Writes the snapshot. A registration captured for this publication records and delivers it.
+    /// The registration lock is not held across that call. The fence lock is taken inside the registration.
+    private func publish(_ mutate: @escaping @Sendable (inout Snapshot) -> Snapshot?) {
+        let (registration, fallback) = capturedDelivery()
+        if let registration {
+            registration.publish {
+                self.state.withLock { s in mutate(&s) }
+            }
+            return
+        }
+        if let published = state.withLock({ s in mutate(&s) }) {
+            fallback?(published)
+        }
+    }
 
     /// A note SessionLock heard: a lock starts a new epoch; an unlock or any console change ends the raw lock too. An
     /// unlock note is only `pending` (a look must verify it); once a look verified this user's unlock, loginwindow's
     /// own note of that same unlock changes nothing. Every other note ends a verified unlock.
     func note(_ n: LockPolicy.Note) {
-        let changed = state.withLock { s -> Bool in
-            if n == .screenUnlocked, s.unlock == .own, !s.rawLocked { return false }
+        publish { s in
+            if n == .screenUnlocked, s.unlock == .own, !s.rawLocked { return nil }
             s.epoch &+= 1
             if n != .screenLocked { s.rawLocked = false }
             s.unlock = n == .screenUnlocked ? .pending : .no
-            return true
+            return s
         }
-        if changed { onChange?() }
     }
 
     /// One look at the witnesses (SessionLock.look): locked only with the screen's state locked and this user on the
@@ -56,15 +89,14 @@ final class ScreenSignInFence: @unchecked Sendable {
     func look(screen: LockPolicy.Screen, console: LockPolicy.Console) {
         let locked = screen == .locked && console == .thisUser
         let own = screen == .unlocked && console == .thisUser
-        let changed = state.withLock { s -> Bool in
+        publish { s in
             let unlock: Unlock = own ? .own : (locked && s.unlock == .pending ? .pending : .no)
-            guard s.rawLocked != locked || s.unlock != unlock else { return false }
+            guard s.rawLocked != locked || s.unlock != unlock else { return nil }
             if s.rawLocked, !locked { s.epoch &+= 1 }
             s.rawLocked = locked
             s.unlock = unlock
-            return true
+            return s
         }
-        if changed { onChange?() }
     }
 
     /// TEST ONLY and the checks: set a state.

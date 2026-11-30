@@ -77,6 +77,16 @@ enum ScopedWheelScroll {
         var bounds: CGRect
         var onScreen: Bool
         var owner: String?
+        var pid: Int32?
+        init(id: UInt32, layer: Int, alpha: Double, bounds: CGRect, onScreen: Bool, owner: String? = nil, pid: Int32? = nil) {
+            self.id = id
+            self.layer = layer
+            self.alpha = alpha
+            self.bounds = bounds
+            self.onScreen = onScreen
+            self.owner = owner
+            self.pid = pid
+        }
     }
 
     struct Snapshot: Equatable {
@@ -205,12 +215,14 @@ enum ScopedWheelScroll {
             && abs(bounds.maxX - display.maxX) <= 1 && abs(bounds.maxY - display.maxY) <= 1
     }
 
-    static func covers(anchor: CGPoint, windows: [ListedWindow], sharedID: UInt32, displays: [CGRect] = []) -> Bool {
+    static func covers(anchor: CGPoint, windows: [ListedWindow], sharedID: UInt32, displays: [CGRect] = [],
+                       curtains: [DarkenFacts.RaisedCurtain] = []) -> Bool {
         guard anchor.x.isFinite, anchor.y.isFinite else { return true }
         for window in windows {
             if window.id == sharedID { return false }
             guard window.onScreen, window.alpha > 0, window.bounds.contains(anchor) else { continue }
             if isDockBackground(window, displays: displays) { continue }
+            if DarkenFacts.isExactRaisedCurtain(windowID: window.id, pid: window.pid, curtains: curtains) { continue }
             return true
         }
         return false
@@ -603,7 +615,8 @@ struct ScopedWheelSession {
     }
 
     private func covered(_ anchor: CGPoint, windowID: UInt32, windows: [ScopedWheelScroll.ListedWindow], io: ScopedWheelIO) -> Bool {
-        ScopedWheelScroll.covers(anchor: anchor, windows: windows, sharedID: windowID, displays: io.displays())
+        ScopedWheelScroll.covers(anchor: anchor, windows: windows, sharedID: windowID, displays: io.displays(),
+                                 curtains: RaisedCurtainRegistry.current())
     }
 
     private func stillParked(_ io: ScopedWheelIO) -> Bool {

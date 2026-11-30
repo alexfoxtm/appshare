@@ -74,9 +74,15 @@ enum ScopedKeyboardDelivery {
         let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
         // Native context menus and menu-bar drop-downs use the popup layer. The cursor is also
         // on screen at a higher layer, including while the desktop is idle.
+        let curtains = RaisedCurtainRegistry.current()
         return windows.count { window in
             guard let layer = window[kCGWindowLayer as String] as? Int else { return false }
-            return layer >= menuLevel && layer != cursorLevel && (window[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            guard layer >= menuLevel && layer != cursorLevel && (window[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return false }
+            let rawID = window[kCGWindowNumber as String]
+            let id = (rawID as? UInt32) ?? (rawID as? NSNumber)?.uint32Value ?? 0
+            let rawPID = window[kCGWindowOwnerPID as String]
+            let owner = (rawPID as? pid_t) ?? (rawPID as? NSNumber).map { pid_t($0.int32Value) }
+            return !DarkenFacts.isExactRaisedCurtain(windowID: id, pid: owner, curtains: curtains)
         }
     }
 

@@ -5,6 +5,7 @@ Sources/StreamProtocol/ScopedFieldFocus.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/SillHost/ScopedPublication.swift
+Sources/SillHost/DarkenFacts.swift
 Sources/SillHost/ScopedPopupClick.swift
 Sources/SillHost/ScopedWheelScroll.swift
 Sources/SillHost/CatalogWindows.swift

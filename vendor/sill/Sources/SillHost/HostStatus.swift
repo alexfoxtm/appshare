@@ -148,6 +148,9 @@ package struct HostStatusSnapshot: Equatable {
     /// Lock this Mac when the last device leaves (PrivacyLock; docs/privacy-mode-plan.md, part 1): Settings › Devices'
     /// warning under the switch, and whether a wait runs, for Sill.app's App Nap hold.
     package var privacyLock = PrivacyLockStatus()
+    /// Darken this Mac's screen (PrivacyScreen): the black is up. App Nap stays off while it is, so the
+    /// wait's ticks and the watchdog's beats are not coalesced after the last device has left.
+    package var privacyDark = false
 
     /// The Mac's sound as the menu's card and Settings show it.
     package struct Audio: Equatable {

@@ -8,5 +8,6 @@ Sources/SillHost/ScreenSignInService.swift
 Sources/SillHost/ScreenSignInScreen.swift
 Sources/SillHost/ScreenSignInDisplays.swift
 Sources/SillHost/ScreenSignInPicture.swift
+Sources/SillHost/DarkenFacts.swift
 Sources/SillHost/ScreenSignInRelay.swift
 Sources/SillHost/ScreenSignInHandoff.swift

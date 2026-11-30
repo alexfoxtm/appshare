@@ -18,6 +18,12 @@ struct LiveDevicesPane: View {
                     requirePairing: Binding(get: { settings.config.requirePairing }, set: { model.setRequirePairing($0) }),
                     showPairingWindowToScreenSharing: $settings.showPairingWindowToScreenSharing,
                     offConsoleView: $settings.config.offConsoleView,
+                    darkenScreen: $settings.darkenScreenOn,
+                    darkenOnlyAway: $settings.darkenOnlyAway,
+                    darkenKeysLock: $settings.config.darkenKeysLock,
+                    darkenHidesPointer: $settings.config.darkenHidesPointer,
+                    darkenWait: $settings.config.darkenWait,
+                    accessibility: model.permissions.accessibility,
                     lockAfterSession: $settings.config.lockAfterSession,
                     lockSleepsDisplay: $settings.config.lockSleepsDisplay,
                     lockOnlyAfterAway: $settings.config.lockOnlyAfterAway,
@@ -50,6 +56,14 @@ struct DevicesPane: View {
     @Binding var showPairingWindowToScreenSharing: Bool
     /// Show this account while another user is on the screen (HostConfig.offConsoleView; docs/off-console-plan.md).
     @Binding var offConsoleView: Bool
+    /// Darken this Mac's screen (HostConfig.darkenScreen), and the rows under it while it is on.
+    @Binding var darkenScreen: Bool
+    @Binding var darkenOnlyAway: Bool
+    @Binding var darkenKeysLock: Bool
+    @Binding var darkenHidesPointer: Bool
+    @Binding var darkenWait: HostConfig.DarkenWait
+    /// Accessibility is granted. Without it a key on the dark Mac is not noticed; a click still is.
+    var accessibility: Bool
     /// Lock this Mac when the last device leaves (HostConfig.lockAfterSession; docs/privacy-mode-plan.md, part 1), and
     /// the two switches shown under it while it is on: Turn off its display too (HostConfig.lockSleepsDisplay) and
     /// Only after a device away from home (HostConfig.lockOnlyAfterAway).
@@ -109,6 +123,28 @@ struct DevicesPane: View {
                 Toggle("Show this account while another user is on the screen", isOn: $offConsoleView)
             } footer: {
                 Footnote("For a Mac you reach only through AppShare. While another user, or the login window, is on this Mac’s screen, devices see this account’s own desktop and windows instead of nothing: not what the screen shows, and nothing they tap or type reaches this account until it’s back on the screen.")
+            }
+            // Darken this Mac's screen (part 2): at once, the Mac's alone, off until its user turns it on.
+            Section {
+                Toggle(DarkenPolicy.Words.toggle, isOn: $darkenScreen)
+                if darkenScreen {
+                    Toggle(DarkenPolicy.Words.awayToggle, isOn: $darkenOnlyAway)
+                    Toggle(DarkenPolicy.Words.keysToggle, isOn: $darkenKeysLock)
+                    if darkenKeysLock, !accessibility {
+                        Warning(DarkenPolicy.Words.accessibilityWarning)
+                    }
+                    Toggle(DarkenPolicy.Words.pointerToggle, isOn: $darkenHidesPointer)
+                    Picker(DarkenPolicy.Words.waitPicker, selection: $darkenWait) {
+                        ForEach(HostConfig.DarkenWait.allCases, id: \.self) { wait in
+                            Text(DarkenPolicy.Words.waitChoice(wait)).tag(wait)
+                        }
+                    }
+                }
+            } footer: {
+                Footnote(darkenScreen
+                         ? DarkenPolicy.Words.footnoteOn(onlyAway: darkenOnlyAway, keysLock: darkenKeysLock,
+                                                         wait: darkenWait.seconds, lock: lockAfterSession)
+                         : DarkenPolicy.Words.footnoteOff)
             }
             // Lock this Mac when the last device leaves (docs/privacy-mode-plan.md, part 1; #283, #275): at once, no
             // restart; the Mac's alone. While it is on, its two switches (#275's display; the plan's open decision 5's

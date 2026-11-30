@@ -38,7 +38,12 @@ final class InputInjector {
 
     /// `.hidSystemState` merges with the real HID state, so a modifier physically held on the Mac
     /// still applies to an injected click. Keyboard events below set their flags explicitly anyway.
-    private let source = CGEventSource(stateID: .hidSystemState)
+    /// Every event this posts carries DarkenPolicy.eventTag, so a key AppShare injected is not a person at the Mac.
+    private let source: CGEventSource? = {
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return nil }
+        source.userData = DarkenPolicy.eventTag
+        return source
+    }()
     private var lastMoveArrival: CFTimeInterval = 0   // jitter probe, see apply()
     private var left = ButtonState()
     private var right = ButtonState()

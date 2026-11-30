@@ -139,7 +139,7 @@ enum ScopedWheelHit {
         } ?? .null
         let onScreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? true
         return .init(id: number(info), layer: layer(info), alpha: alpha(info), bounds: bounds,
-                     onScreen: onScreen, owner: info[kCGWindowOwnerName as String] as? String)
+                     onScreen: onScreen, owner: info[kCGWindowOwnerName as String] as? String, pid: ownerPID(info))
     }
 
     private static func number(_ info: [String: Any]) -> UInt32 {

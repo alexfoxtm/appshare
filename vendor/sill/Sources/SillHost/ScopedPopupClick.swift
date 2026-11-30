@@ -196,10 +196,14 @@ enum ScopedPopupClick {
         var rect: CGRect
         var alpha: Double
         var owner: String?
-        init(rect: CGRect, alpha: Double, owner: String? = nil) {
+        var windowID: UInt32
+        var pid: Int32?
+        init(rect: CGRect, alpha: Double, owner: String? = nil, windowID: UInt32 = 0, pid: Int32? = nil) {
             self.rect = rect
             self.alpha = alpha
             self.owner = owner
+            self.windowID = windowID
+            self.pid = pid
         }
     }
 
@@ -209,11 +213,13 @@ enum ScopedPopupClick {
 
     /// A window above the shared window covers `point`. An unreadable list fails closed.
     /// Dock and Window Server chrome do not cover a point that is already in a visible frame.
-    static func occluded(_ point: CGPoint, by covers: [Cover], unreadable: Bool, visibleFrames: [CGRect] = []) -> Bool {
+    static func occluded(_ point: CGPoint, by covers: [Cover], unreadable: Bool, visibleFrames: [CGRect] = [],
+                         curtains: [DarkenFacts.RaisedCurtain] = []) -> Bool {
         if unreadable || !point.x.isFinite || !point.y.isFinite { return true }
         let inVisible = visibleFrames.contains { $0.width > 0 && $0.height > 0 && $0.contains(point) }
         return covers.contains { cover in
             guard cover.alpha > 0, cover.rect.contains(point) else { return false }
+            if DarkenFacts.isExactRaisedCurtain(windowID: cover.windowID, pid: cover.pid, curtains: curtains) { return false }
             if inVisible, let owner = cover.owner, systemChromeOwners.contains(owner) { return false }
             return true
         }

@@ -89,6 +89,49 @@ if let lockFlag = CommandLine.arguments.first(where: { $0 == "--lock-after-sessi
     }
 }
 
+// `SillHost --darken=away|any [--darken-keys=lock|pass]`, with --synthetic only: Darken this Mac's screen for this run,
+// as a dry run. While a device away from home (away) or any device (any) is connected, and 5 s after, the host says it
+// would darken this Mac's displays, and draws nothing. Without --synthetic this run ignores the flag with one line.
+// The switch is AppShare.app's (Settings › Devices). AppShare.app itself is the only host that darkens a screen.
+if let raw = CommandLine.arguments.first(where: { $0 == "--darken" || $0.hasPrefix("--darken=") }) {
+    let value = raw.hasPrefix("--darken=") ? String(raw.dropFirst("--darken=".count)) : ""
+    if !synthetic {
+        print("\(raw) ignored: it is AppShare.app's (Settings › Devices). SillHost takes it only with --synthetic, where it darkens nothing and says what it would do.")
+    } else if let scope = HostConfig.Darken(rawValue: value), scope != .off {
+        config.darkenScreen = scope
+    } else {
+        print("\(raw) ignored: --darken=away (while a device away from home is connected) or --darken=any (while any is).")
+    }
+}
+if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--darken-keys") }) {
+    if !synthetic {
+        print("\(raw) ignored: it is AppShare.app's (Settings › Devices). SillHost takes it only with --synthetic, where it darkens nothing and says what it would do.")
+    } else if raw == "--darken-keys=lock" || raw == "--darken-keys=pass" {
+        config.darkenKeysLock = raw == "--darken-keys=lock"
+    } else {
+        print("\(raw) ignored: --darken-keys=lock (a key on the dark Mac locks it) or --darken-keys=pass (it reaches the app).")
+    }
+}
+if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--darken-wait") }) {
+    let value = raw.hasPrefix("--darken-wait=") ? Int(raw.dropFirst("--darken-wait=".count)) : nil
+    if !synthetic {
+        print("\(raw) ignored: it is AppShare.app's (Settings › Devices). SillHost takes it only with --synthetic, where it darkens nothing and says what it would do.")
+    } else if let wait = value.flatMap(HostConfig.DarkenWait.init(rawValue:)) {
+        config.darkenWait = wait
+    } else {
+        print("\(raw) ignored: --darken-wait=5 or --darken-wait=30 (seconds the screen stays dark after the last device leaves).")
+    }
+}
+if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--darken-pointer") }) {
+    if !synthetic {
+        print("\(raw) ignored: it is AppShare.app's (Settings › Devices). SillHost takes it only with --synthetic, where it darkens nothing and says what it would do.")
+    } else if raw == "--darken-pointer=hide" || raw == "--darken-pointer=show" {
+        config.darkenHidesPointer = raw == "--darken-pointer=hide"
+    } else {
+        print("\(raw) ignored: --darken-pointer=hide (the pointer hidden on the dark screen) or --darken-pointer=show.")
+    }
+}
+
 // `SillHost --remote[=PORT]`: the remote door for this run (TLS 1.3, paired devices only), on
 // PORT or any free port, so it never collides with Sill.app's 7455. A new in-memory identity and
 // trust list every run. A pairing window is always open (a fresh one after each use or expiry);

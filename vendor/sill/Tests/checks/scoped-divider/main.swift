@@ -115,4 +115,8 @@ precondition(s.receive(step(.begin, -0.05), descriptor: nil, geometry: g, now: 7
 precondition(s.receive(step(.begin, -0.05, x: 0.345), descriptor: divider, geometry: g, now: 8).count == 2)
 _ = s.abort(restore: false)
 precondition(s.receive(step(.begin, -0.05, x: 0.355 + 2e-6), descriptor: divider, geometry: g, now: 9).isEmpty && s.active == nil)
+// The live sink moves the Mac's pointer, then asks to hide it again. The ask is not the move.
+var warpOrder: [String] = []
+ScopedDividerPointer.warpThenRenew { warpOrder.append("warp") } renew: { warpOrder.append("renew") }
+precondition(warpOrder == ["warp", "renew"])
 print("scoped-divider: ok")

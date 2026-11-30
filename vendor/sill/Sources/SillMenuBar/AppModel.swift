@@ -561,13 +561,14 @@ final class AppModel {
         }
         let snapshot = coordinator?.status.snapshot
         holdAppNapOff(devices: snapshot?.devices.count ?? 0, remote: snapshot?.remoteDeviceCount ?? 0,
-                      lockWait: snapshot?.privacyLock.pending ?? false)
+                      lockWait: snapshot?.privacyLock.pending ?? false,
+                      privacyDark: snapshot?.privacyDark ?? false)
         // A device restarts the automatic update's quiet wait (it installs only once none has been connected for a while).
         updater.devicesChanged(snapshot?.devices.count ?? 0)
         scheduleExpiry()
     }
 
-    private enum NapHold { case none, connected, remote, lockWait }
+    private enum NapHold { case none, connected, remote, lockWait, privacyDark }
 
     /// App Nap would coalesce this windowless app's timers once it is in the background, among
     /// them the 30 ms link keepalive ticks that keep a device's Wi-Fi out of power save, and the
@@ -579,8 +580,8 @@ final class AppModel {
     /// this Mac when the last device leaves waits (or confirms its lock: `lockWait`), an activity
     /// that only keeps App Nap off, so the wait's half-second ticks are not coalesced into a late
     /// lock; the Mac may still sleep when idle. Switching ends one activity and begins the other.
-    private func holdAppNapOff(devices: Int, remote: Int, lockWait: Bool) {
-        let want: NapHold = remote > 0 ? .remote : (devices > 0 ? .connected : (lockWait ? .lockWait : .none))
+    private func holdAppNapOff(devices: Int, remote: Int, lockWait: Bool, privacyDark: Bool) {
+        let want: NapHold = remote > 0 ? .remote : (devices > 0 ? .connected : (lockWait ? .lockWait : (privacyDark ? .privacyDark : .none)))
         guard want != napHold else { return }
         if let activity = napActivity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -597,6 +598,9 @@ final class AppModel {
         case .lockWait:
             napActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                                 reason: "AppShare locks this Mac shortly after the last device left")
+        case .privacyDark:
+            napActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
+                                                                reason: "AppShare keeps this Mac’s screen dark")
         case .none:
             break
         }

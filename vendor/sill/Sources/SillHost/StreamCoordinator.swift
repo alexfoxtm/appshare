@@ -5,6 +5,12 @@ import os
 import ScreenCaptureKit
 import StreamProtocol
 
+/// The snapshot and look from one publication. Not shared with any other publication.
+private final class ScreenSignInRecorded: @unchecked Sendable {
+    var snapshot: ScreenSignInFence.Snapshot?
+    var look: DarkenPolicy.FenceLook?
+}
+
 /// Owns the pipeline for the life of the process and points it at whatever source the client
 /// picks. Threading: this class is main-actor; frames flow capture queue → VT thread → network
 /// queue without touching it. Network callbacks hop here with Task { @MainActor }.
@@ -156,6 +162,8 @@ package final class StreamCoordinator {
                                                       includesFeedback: Bool, includesHandoff: Bool)] = [:]
     private var screenSignInOffers = ScreenSignInPolicy.Offers()
     private var screenSignInRelay: ScreenSignInRelay?
+    /// The attempt the write callback and settlement share. The relay records a write here before it returns.
+    private let screenSignInLedger = DarkenPolicy.SignInLedger()
     /// AppShare: the sign-in handoff's held Screen Sharing socket (ScreenSignInHandoffHolder), the AppShare connection
     /// it belongs to and its lease, and what was seen of this connection's chooser and share since the unlock.
     private var screenSignInHeld: (holder: ScreenSignInHandoffHolder, connection: NWConnection, lease: ScreenSignInPolicy.Handoff.Lease,
@@ -246,6 +254,9 @@ package final class StreamCoordinator {
     let capture = WindowCapture()
     /// `--synthetic`: the Desktop source streams a test pattern instead of the screen.
     let synthetic: Bool
+    /// AppShare.app itself, not the CLI or a test host (DarkenPolicy.darkensForReal). Whole-desktop capture while
+    /// darkening refuses to stream until this process is excluded.
+    private let hostDarkensForReal: Bool
     let syntheticCapture = SyntheticCapture()
     /// A locked Mac's placeholder (LockPolicy): a black still, no ScreenCaptureKit.
     let stillCapture = StillCapture()
@@ -289,6 +300,9 @@ package final class StreamCoordinator {
     /// PrivacyPolicy.locksForReal) locks; the CLI's, the bare SillMenuBar binary's and a test host's lock nothing and
     /// put no display to sleep: they say what they would do.
     private let privacy: PrivacyLock
+    /// Darken this Mac's screen while a device uses it (PrivacyScreen, DarkenPolicy). Only AppShare.app
+    /// itself draws the black; every other host says what it would do. Off until the Mac's user turns it on.
+    private let darken: PrivacyScreen
     /// Set by the signal handler: a select in flight when Ctrl-C lands must not stage anything new.
     private var shuttingDown = false
     private var stageLosses = 0
@@ -376,6 +390,18 @@ package final class StreamCoordinator {
             pointer.setGeometry(scopedWindowMode ? nil : pointerGeometry(), fps: fps)   // also on a restart of the same source
             menuTargetChanged()                     // the menus' app follows the source (only for devices that asked)
             audioFollow()                           // and the sound (the same app keeps its stream)
+            noteDarkenWholeHost(from: oldValue)
+        }
+    }
+
+    /// Whole-host capture started or stopped. A lock, and the last device leaving, do not lift here:
+    /// the lock screen stays above the black, and a departure keeps its short wait.
+    private func noteDarkenWholeHost(from old: StreamSource, failedStart: Bool = false) {
+        guard !scopedWindowMode else { return }
+        if active != .none, old == .none {
+            darken.sharing(true)
+        } else if active == .none, (old != .none || failedStart), !routes.isEmpty, !lockReading.locked {
+            darken.sharing(false)
         }
     }
     private var rectCache: (id: CGWindowID, rect: CGRect, at: CFAbsoluteTime)?
@@ -394,6 +420,8 @@ package final class StreamCoordinator {
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
     private var desktopStreamDisplay: UInt32?
+    /// The running desktop filter excludes this process. Turning darkening on does not restart that stream.
+    private var desktopExcludesOwn = false
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -618,6 +646,7 @@ package final class StreamCoordinator {
         if scopedWindowMode { config.offConsoleView = false }
         self.config = config
         self.synthetic = synthetic
+        self.hostDarkensForReal = DarkenPolicy.darkensForReal(synthetic: synthetic, bundled: !testHooks)
         self.appKitLoop = appKitLoop
         self.hostVersion = hostVersion
         let env = ProcessInfo.processInfo.environment
@@ -654,6 +683,10 @@ package final class StreamCoordinator {
                               real: PrivacyPolicy.locksForReal(synthetic: synthetic, bundled: !testHooks),
                               testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
                               status: status, gate: SessionLock.shared.gate)
+        darken = PrivacyScreen(config: config,
+                               real: PrivacyPolicy.locksForReal(synthetic: synthetic, bundled: !testHooks),
+                               testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
+                               status: status, gate: SessionLock.shared.gate)
         var home = StreamServer.HomeDoorMode.plain
         if homePairing, let remote {
             if let identity = remote.identity {
@@ -723,7 +756,11 @@ package final class StreamCoordinator {
         // A held key repeats (KeyRepeat) only while its device is heard from: a network can hold the
         // key's up back for seconds before the device is given up.
         injector.heardFrom = { [server] id in server.lastHeard(from: id) }
-        stage.onWarp = { [pointer] in pointer.sillMoved() }
+        stage.onWarp = { [pointer, darken] in
+            pointer.sillMoved()
+            // The warp can show the pointer again. Hide it on the next turn, once, while the screen is dark.
+            Task { @MainActor in darken.warped() }
+        }
         // A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate is what the server drops
         // by on its own queue, and what each part that reads or posts on this Mac's behalf asks first,
         // whatever the main actor is doing. Its witnesses start now, before any door opens: until their
@@ -767,7 +804,23 @@ package final class StreamCoordinator {
             Task { @MainActor in await self?.lockChanged(change) }
         }
         // AppShare's screen sign-in ends at any raw lock witness, before SessionLock's settle (ScreenSignInFence).
-        ScreenSignInFence.shared.onChange = { [weak self] in Task { @MainActor in self?.screenSignInFenceChanged() } }
+        // One registration is captured for the whole publication. It holds this ledger's lock, takes the fence lock
+        // inside it (the same order as an accepted send), and hands that publication's look to the deferred callback.
+        let ledger = screenSignInLedger
+        ScreenSignInFence.shared.install(ScreenSignInFence.Registration { [weak self, ledger] write in
+            let recorded = ScreenSignInRecorded()
+            ledger.whileLocked {
+                recorded.snapshot = write()
+                if let snapshot = recorded.snapshot {
+                    recorded.look = ledger.recordHeld(rawLocked: snapshot.rawLocked,
+                                                     unlock: Self.rawWitness(snapshot.unlock),
+                                                     fenceEpoch: snapshot.epoch)
+                }
+            }
+            if let snapshot = recorded.snapshot, let look = recorded.look {
+                Task { @MainActor in self?.screenSignInFenceChanged(observed: snapshot, boundTo: look) }
+            }
+        })
         SessionLock.shared.start(testHost: server.isTestHost)
         // The identity's TXT record (its tag, and `p` on a TLS home door) must be in the first
         // registration: set before `server.start()`.
@@ -847,6 +900,8 @@ package final class StreamCoordinator {
                 }
                 // Home or away before its catalog: its settings state says which quality it sets.
                 self.routesChanged(joined: id, endpoint: "\(connection.endpoint)")
+                // Darken before the wake, so a sleeping panel lights up black (rule 5).
+                self.darkenSessions()
                 // A sleeping display gives black frames: the session's start wakes it, as a key would
                 // (not at a locked Mac, which streams none of it: DisplayWake's gate in `deviceActive`).
                 if !cut && !self.scopedWindowMode { self.deviceActive(.connect, connection) }
@@ -994,6 +1049,8 @@ package final class StreamCoordinator {
                 self.status.update { $0.devices.removeAll { $0.id == id } }
                 // The last device at home left devices away behind: the away quality, at once.
                 let flipped = self.routesChanged(joined: nil, endpoint: nil)
+                // The last session that darkens leaving starts its wait. A disconnect does not lift at once.
+                self.darkenSessions()
                 // A 120 Hz device left a 60 Hz one behind: come down to its rate. The restart takes
                 // the flip too (select's commit), so a device that leaves costs one.
                 if self.active != .none, self.catalog.clientCount > 1, self.streamRate(for: self.active) != self.fps {
@@ -1387,6 +1444,7 @@ package final class StreamCoordinator {
         if config.offConsoleView { print(LockPolicy.offConsoleViewStartLine) }
         // Lock this Mac when the last device leaves: a test host's hooks, and one line, only when on.
         for line in privacy.startLines { print(line) }
+        for line in darken.startLines { print(line) }
         let closedHome: Bool
         if case .closed = server.homeMode, appKitLoop {
             closedHome = true
@@ -1514,6 +1572,10 @@ package final class StreamCoordinator {
         }
         // Lock this Mac when the last device leaves and its two switches, at once too: off ends a wait under way now.
         privacy.switched(on: new.lockAfterSession, sleeps: new.lockSleepsDisplay, onlyAway: new.lockOnlyAfterAway)
+        let darkenWasOff = target.darkenScreen == .off
+        darken.switched(new)
+        // Turning darkening on clears a pause left by Stop, so a device already connected goes dark now.
+        if darkenWasOff, new.darkenScreen != .off { darken.sharing(true) }
         guard new != target else { return false }
         pendingConfig = new
         if scopedWindowMode, microphoneChanged { sendScopedCatalog() }
@@ -1558,6 +1620,77 @@ package final class StreamCoordinator {
         return flipped
     }
 
+    /// Darken this Mac's screen: the registered sessions now, away from home and at home. Sessions the
+    /// Mac no longer serves (`revoked`) are left out.
+    private func darkenSessions() {
+        let live = routes.filter { id, route in
+            DarkenPolicy.routeCounts(scoped: scopedWindowMode, route: DarkenPolicy.RouteFacts(
+                revoked: revoked.contains(id), paired: sessionPaired(id), encrypted: route.encrypted, away: route.isAway))
+        }.values
+        darken.sessions(away: live.filter(\.isAway).count, home: live.filter { !$0.isAway }.count)
+    }
+
+    /// Stop, revoke, or a capture failure lights the screens while a device may still be connected.
+    /// A lock, a disconnect, and a window handoff do not: the lock screen stays above the black, and a
+    /// departure keeps the short wait.
+    private func noteDarkenShareEnded(reason: String, windowSwitch: Bool) {
+        guard DarkenPolicy.shareEndLiftsCurtain(reason: reason, windowSwitch: windowSwitch,
+                                               routesEmpty: routes.isEmpty, locked: lockReading.locked) else { return }
+        darken.sharing(false)
+    }
+
+    /// Explicit Stop, or the current attempt dying before a grant. A replacement that still has a valid share does not
+    /// come here as a pause: `pausesDark` keeps that coverage.
+    private func noteDarkenAttemptEnded(_ end: DarkenPolicy.AttemptEnd, shareExists: Bool, replacing: Bool) {
+        guard DarkenPolicy.pausesDark(end: end, shareExists: shareExists, replacing: replacing) else { return }
+        darken.sharing(false)
+    }
+
+    /// One restoration after the retry is done. A desktop start that never left `.none` still pauses. A picker
+    /// pauses only when no share remains and the failure is access or the catalog. A lock and a departure do not.
+    private func noteDarkenTerminalRestoration(end: DarkenPolicy.AttemptEnd?, shareRemains: Bool, replacing: Bool,
+                                              desktopStart: Bool) {
+        if desktopStart {
+            let wasNone = active == .none
+            active = .none
+            if wasNone { noteDarkenWholeHost(from: .none, failedStart: true) }
+            return
+        }
+        guard let end, !shareRemains, !replacing, !lockReading.locked else { return }
+        noteDarkenAttemptEnded(end, shareExists: false, replacing: false)
+    }
+
+    /// Settled unlock. The ledger retires this attempt even when it holds no write, then a credit uses the
+    /// timestamp taken at send.
+    private func noteScopedScreenSignInUnlock() {
+        guard scopedWindowMode, lockReading == .unlocked else { return }
+        let settledAt = Self.screenSignInClock()
+        guard let witness = screenSignInLedger.settle(settledAt: settledAt, window: DarkenPolicy.remoteUnlockWindow) else { return }
+        let name = connections[witness.connection].map { deviceName($0) } ?? "a device"
+        darken.deviceInputAtLockedScreen(name, age: settledAt - witness.writtenAt)
+    }
+
+    private func screenSignInAttempt(connection: ObjectIdentifier, attempt: String, epoch: UInt64) -> DarkenPolicy.SignInAttempt {
+        DarkenPolicy.SignInAttempt(connection: connection, attempt: attempt, epoch: epoch,
+                                  generation: screenSignInLedger.generation())
+    }
+
+    nonisolated private static func rawWitness(_ unlock: ScreenSignInFence.Unlock) -> DarkenPolicy.RawWitness {
+        switch unlock {
+        case .pending: return .pending
+        case .own: return .own
+        case .no: return .no
+        }
+    }
+
+    private func rawWitness(_ unlock: ScreenSignInFence.Unlock) -> DarkenPolicy.RawWitness {
+        Self.rawWitness(unlock)
+    }
+
+    private func noteDarkenShareBegan() {
+        darken.sharing(true)
+    }
+
     /// The flip waits for `id`'s first viewport, which carries its rate, so the two go in one
     /// restart; after a second without one (a test client) it goes alone.
     private func flipAwaits(_ id: ObjectIdentifier) {
@@ -1596,6 +1729,11 @@ package final class StreamCoordinator {
         if newFPS != fps || newScale != captureScale { return true }
         if pair.bitrate != bitrate || new.prioritizeSpeed != config.prioritizeSpeed { return true }
         if new.virtualDisplay != config.virtualDisplay, case .window = active { return true }
+        // Darkening turning on rebuilds a desktop only when that stream is not already excluding this process.
+        if hostDarkensForReal, case .desktop = active, config.darkenScreen == .off, new.darkenScreen != .off,
+           !desktopExcludesOwn {
+            return true
+        }
         return false
     }
 
@@ -1814,7 +1952,8 @@ package final class StreamCoordinator {
         let reading = LockPolicy.restrictive(arrived, lockReading)
         switch lockDecision(message, input: input, from: sender, arrived: arrived) {
         case .take:
-            break
+            // A paired device's input taken at the locked screen makes the unlock that follows the device's.
+            if reading == .screenLocked, input != nil { darken.deviceInputAtLockedScreen(deviceName(connection)) }
         case .letGo:
             if let input { deliver(input, in: .null, from: sender) }
             return
@@ -2078,7 +2217,9 @@ package final class StreamCoordinator {
         if case .connect = event { guard allowed.wakeOnConnect else { return } } else { guard allowed.wakeOnActivity else { return } }
         switch displayWake.decide(event, at: CFAbsoluteTimeGetCurrent()) {
         case .nothing: break
-        case .count: Stats.shared.bump(DisplayWake.dryKey)
+        case .count:
+            Stats.shared.bump(DisplayWake.dryKey)
+            if case .connect = event { darken.testLog("\(DisplayWake.dryKey) for \(deviceName(connection))") }
         // The line reads the display the devices are shown: the Desktop's stop, else the main display.
         case .declare(let activity): displayActivity.declare(for: deviceName(connection), activity,
                                                              display: active == .desktop && !placeholderStreams ? desktopStreamDisplay : nil)
@@ -2138,6 +2279,11 @@ package final class StreamCoordinator {
     private func lockChanged(_ change: LockPolicy.Change? = nil) async {
         // A lock Sill asked for (Lock this Mac when the last device leaves) is confirmed by the reading's change.
         privacy.readingChanged()
+        // A lock, the device's unlock, or the Mac's own unlock (taken back). The curtain stays under the lock screen.
+        // Accepted Screen Sign-In input is the device's witness only when it is still this attempt. Opening the relay
+        // and accepting the account leave the local takeback.
+        noteScopedScreenSignInUnlock()
+        darken.readingChanged()
         let now = lockReading
         guard lockGate.established else { return }
         // A device's microphone is refused at any lock (LockPolicy); the receiver hears every reading.
@@ -2863,7 +3009,12 @@ package final class StreamCoordinator {
                 picture = .display
             } else {
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                guard let plan = await desktopCapture() else { active = .none; broadcastList(); return }
+                guard let plan = await desktopCapture() else {
+                    noteDarkenTerminalRestoration(end: .initialCapture, shareRemains: false, replacing: false,
+                                                 desktopStart: true)
+                    broadcastList()
+                    return
+                }
                 if let line = CatalogLook.desktopLine(was: lookBefore.display, now: plan.displayID, age: lookBefore.age) { print(line) }
                 filter = plan.filter
                 displayScale = plan.displayScale
@@ -2953,6 +3104,9 @@ package final class StreamCoordinator {
         let name = Self.displayName(next)
         print("Desktop: display \(DesktopDisplays.number(of: next.id, in: candidates) ?? 0) of \(candidates.count) (\(name)), asked by \(who).")
         Stats.shared.bump("desk.next")
+        // The warp below can show the pointer on the black. Hide it again when this step returns.
+        // A test host warps nothing; the renewal does nothing unless the pointer is already hidden.
+        defer { darken.stepped() }
         await select(.desktop)
         guard !shuttingDown else { return }
         let streamed = active == .desktop
@@ -3033,8 +3187,20 @@ package final class StreamCoordinator {
         }
         guard let d = catalog.display else { return nil }
         let own = catalog.ownApplication ?? resolved      // the newest look's, read with its display
-        let displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: []) }
-            ?? SCContentFilter(display: d, excludingWindows: [])
+        let displayFilter: SCContentFilter
+        switch DarkenPolicy.desktopExclusion(darkensForReal: hostDarkensForReal,
+                                             darkeningOn: target.darkenScreen != .off,
+                                             hasRemote: remote != nil, ownResolved: own != nil) {
+        case .excludeOwn:
+            guard let own else { return nil }
+            desktopExcludesOwn = true
+            displayFilter = SCContentFilter(display: d, excludingApplications: [own], exceptingWindows: [])
+        case .emptyFallback:
+            desktopExcludesOwn = false
+            displayFilter = SCContentFilter(display: d, excludingWindows: [])
+        case .failAndRetry:
+            return nil
+        }
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)
@@ -3055,8 +3221,11 @@ package final class StreamCoordinator {
         if !synthetic {
             await catalog.refreshWindows()
             guard !shuttingDown, let next = await desktopCapture() else {
-                if !shuttingDown { print("Could not start streaming \(describe): \(error)") }   // no display in the new look
-                active = .none
+                if !shuttingDown {
+                    print("Could not start streaming \(describe): \(error)")   // no display in the new look
+                    noteDarkenTerminalRestoration(end: .initialCapture, shareRemains: false, replacing: false,
+                                                 desktopStart: true)
+                }
                 return
             }
             plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
@@ -3072,7 +3241,10 @@ package final class StreamCoordinator {
                                     title: locked ? "Locked" : title, kind: kind, picture: locked ? .placeholder : .display)
         } catch {
             print("Could not start streaming \(describe): \(error)")
-            active = .none
+            if !shuttingDown {
+                noteDarkenTerminalRestoration(end: .initialCapture, shareRemains: false, replacing: false,
+                                             desktopStart: true)
+            }
         }
     }
 
@@ -3381,6 +3553,7 @@ package final class StreamCoordinator {
             let device = status.snapshot.devices.first { $0.id == id }
             print("Test input: \(device?.name ?? device?.endpoint ?? "a device") is no longer served: only the up of a key or a button it holds down goes from here on.")
         }
+        darkenSessions()
     }
 
     /// Let queued ups go first. Only the departing connection's remaining input is released.
@@ -3998,6 +4171,7 @@ package final class StreamCoordinator {
         microphoneRouteSystem?.stopWatching()
         if let scopedSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(scopedSleepObserver) }
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
+        darken.quit()        // and its screen is lit at once
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
@@ -4014,6 +4188,7 @@ package final class StreamCoordinator {
     /// --synthetic host with --lock-after-session has one).
     package func releaseKeysForExit() {
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
+        darken.quit()        // and its screen is lit at once
         injector.releaseAll()
         restoreFits(keeping: nil)
     }
@@ -4023,6 +4198,7 @@ package final class StreamCoordinator {
     package func quitBegins() {
         fileTransfer.shutdown()
         privacy.quit()
+        darken.quit()
         stopScopedShareAtMac()
     }
 
@@ -4742,6 +4918,8 @@ package final class StreamCoordinator {
     /// To every device whose catalog went out, its own state, when that differs from the last one
     /// it was sent. Prints nothing, so the CLI's output only changes when a device sends a change.
     private func publishSettings() {
+        // Scoped darkening counts only paired, encrypted, unrevoked routes, so a trust-list change recomputes it.
+        if scopedWindowMode { darkenSessions() }
         // The microphone follows the trust list (a device removed, or paired during its session) as kind 16 does.
         if let microphone {
             let micRecipient = publication.grant.flatMap { $0.microphone ? $0.recipient : nil }
@@ -5140,7 +5318,8 @@ extension StreamCoordinator {
     private func performScopedGrant(_ choice: ScopedWindowChoice, to recipient: ScopedRecipientChoice,
                                     pointer: Bool, terminal: Bool, clipboard shareClipboard: Bool,
                                     microphone shareMicrophone: Bool, appAudio shareAppAudio: Bool,
-                                    defaultInput: Bool, keepConnectionOnAbort: Bool, requestAutomationPermission: Bool = true,
+                                    defaultInput: Bool, keepConnectionOnAbort: Bool, sameTicketRetry: Bool = false,
+                                    requestAutomationPermission: Bool = true,
                                     focusPickedWindow: Bool = false, refreshPickedInfo: Bool = false,
                                     retryPickerCatalog: Bool = false, replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
                                     restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
@@ -5204,7 +5383,11 @@ extension StreamCoordinator {
         guard scopedWindowMode, mayLook(), #available(macOS 14.2, *) else { noteExactStop(); return false }
         // ScreenCaptureKit decides, not a false preflight alone (CaptureAccessGate).
         guard await requalifyCapture() else {
-            if mayLook() { notePicker(.access) } else { noteExactStop() }
+            if mayLook() {
+                notePicker(.access)
+                let end: DarkenPolicy.AttemptEnd = captureGate.verdict == .denied ? .captureDenied : .permissions
+                noteDarkenAttemptEnded(end, shareExists: scopedShare != nil, replacing: previous != nil)
+            } else { noteExactStop() }
             return false
         }
         func noteLookup(_ failure: AgentAppReveal.Failure?) {
@@ -5225,7 +5408,13 @@ extension StreamCoordinator {
             initial = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: mayLook)
         }
         guard mayLook() else { noteExactStop(); return false }
-        guard var content = initial.content else { noteLookup(initial.failure); return false }
+        guard var content = initial.content else {
+            noteLookup(initial.failure)
+            if mayLook() {
+                noteDarkenAttemptEnded(.initialCapture, shareExists: scopedShare != nil, replacing: previous != nil)
+            }
+            return false
+        }
         // The disclosed window only. A lock, a lost route, or a capture refusal is not "that window is gone",
         // and a transient miss retries this same id. Another window of the same app is never substituted.
         // The budget is monotonic (pickerNow). A re-read cannot run past the time still left in it.
@@ -5247,7 +5436,11 @@ extension StreamCoordinator {
             let (next, failure) = await lookupPickerContent(timeout: min(CaptureAccessGate.probeTimeout, budget),
                                                             wanted: mayLook)
             guard mayLook() else { noteExactStop(); return false }
-            guard let next else { noteLookup(failure); return false }
+            guard let next else {
+                noteLookup(failure)
+                noteDarkenAttemptEnded(.initialCapture, shareExists: scopedShare != nil, replacing: false)
+                return false
+            }
             content = next
             return true
         }
@@ -5288,21 +5481,37 @@ extension StreamCoordinator {
                 case nil:
                     if case .refuse(let reason) = ExactWindowGrant.decide(facts, lastAttempt: true) {
                         notePicker(reason)
+                        if case .access = reason {
+                            noteDarkenAttemptEnded(.permissions, shareExists: scopedShare != nil, replacing: false)
+                        }
                     }
                     return false
                 }
             case .refuse(let reason):
                 notePicker(reason)
+                if case .access = reason {
+                    noteDarkenAttemptEnded(.permissions, shareExists: scopedShare != nil, replacing: false)
+                }
                 return false
             }
         }
-        guard let window = foundWindow, let share = foundShare, validateReplacement(), mayLook() else { return false }
+        let windowFound = foundWindow
+        let shareFound = foundShare
+        let replacementOK = validateReplacement()
+        let stillLooking = mayLook()
+        guard let window = windowFound, let share = shareFound, replacementOK, stillLooking else {
+            if stillLooking {
+                noteDarkenAttemptEnded(.initialCapture, shareExists: scopedShare != nil, replacing: previous != nil)
+            }
+            return false
+        }
         share.pointerRequested = pointer
         let catalog = scopedSiblings(in: content, share: share)
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
         let startup = share.publication.generation
         func bind() {
             scopedShare = share
+            noteDarkenShareBegan()
             publication.prepare(share.publication)
             scopedStarting = startup
             switching = true
@@ -5326,7 +5535,11 @@ extension StreamCoordinator {
                 reportFailure(.captureDenied)
             }
             if scopedShare === share {
-                stopScopedShare(reason: stage?.rawValue ?? (captureGate.verdict == .denied ? "capture.denied" : "startup.aborted"),
+                let cause = DarkenPolicy.startupStopReason(
+                    locked: lockReading != .unlocked, recipientCurrent: scopedRecipientIsCurrent(recipient),
+                    stage: stage?.rawValue, captureDenied: captureGate.verdict == .denied,
+                    sameTicketRetry: sameTicketRetry)
+                stopScopedShare(reason: cause,
                                 windowSwitch: false, keepConnection: keepConnectionOnAbort && lockReading == .unlocked
                                     && scopedRecipientIsCurrent(recipient),
                                 preserveOnScreenLock: lockReading == .screenLocked)
@@ -5371,9 +5584,12 @@ extension StreamCoordinator {
                 }
                 if scopedShare === share {
                     // The manual terminal grant can be retried on the current connection.
-                    sessionLog.notice("share.stop reason=terminal.preflight win=\(share.window.windowID, privacy: .public) cutConnection=false")
+                    let cause = DarkenPolicy.preflightStopReason(
+                        locked: lockReading != .unlocked, recipientCurrent: scopedRecipientIsCurrent(recipient))
+                    sessionLog.notice("share.stop reason=\(cause, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=false")
                     publication.revoke(startup)
                     scopedShare = nil
+                    noteDarkenShareEnded(reason: cause, windowSwitch: false)
                 }
                 return false
             }
@@ -5495,6 +5711,9 @@ extension StreamCoordinator {
                     share.divider = ScopedDividerDriver(window: match, pid: pid, windowID: share.window.windowID,
                                                         frame: share.frame, beforePointer: { [weak share] in
                         share?.actions?.dropWheel(why: "divider")
+                    }, onPointerWarp: { [weak self] in
+                        // Next turn, after this step's mouse post. The post and the wheel drop stay in this turn.
+                        Task { @MainActor in self?.darken.warped() }
                     })
                 }
             }
@@ -5620,10 +5839,9 @@ extension StreamCoordinator {
                                          preserveOnScreenLock: reading == .screenLocked)
                     return
                 }
-                let stopReason: String?
-                if !self.scopedCaptureStillAllowed() { stopReason = "watch.captureAccess" }
-                else if !self.scopedRecipientIsCurrent(recipient) { stopReason = "watch.recipient" }
-                else { stopReason = nil }
+                let stopReason = DarkenPolicy.watchStopReason(
+                    captureAllowed: self.scopedCaptureStillAllowed(),
+                    recipientCurrent: self.scopedRecipientIsCurrent(recipient))
                 if let stopReason {
                     self.stopScopedShare(reason: stopReason, windowSwitch: false)
                     return
@@ -5910,7 +6128,12 @@ extension StreamCoordinator {
     private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
                                  preserveOnScreenLock: Bool = false, keepFittedFrame: Bool = false,
                                  replacingWith sibling: UInt32? = nil) {
-        guard let share = scopedShare else { return }
+        guard let share = scopedShare else {
+            if reason == "mac.stop" {
+                noteDarkenAttemptEnded(.explicitStop, shareExists: false, replacing: false)
+            }
+            return
+        }
         // Lock, privacy, disconnect, and a replacement all come through here. The wheel closes even
         // when the share may no longer act.
         share.actions?.releaseWheel(why: "stop")
@@ -5975,6 +6198,7 @@ extension StreamCoordinator {
         }
         audioFollow()   // the grant is revoked: its sound stops, and the server sends none of it meanwhile
         if sibling == nil, scopedStarting != share.publication.generation { finishScopedCapture() }
+        noteDarkenShareEnded(reason: reason, windowSwitch: windowSwitch)
     }
 
     private func finishScopedCapture() {
@@ -6016,7 +6240,8 @@ extension StreamCoordinator {
         guard scopedShare === share, !share.switchingSibling, !share.backgroundPaused else { return }
         let reading = lockReading
         if reading.locked {
-            stopScopedShare(reason: trigger, windowSwitch: false, preserveOnScreenLock: reading == .screenLocked)
+            stopScopedShare(reason: DarkenPolicy.captureLossReason(locked: true, trigger: trigger),
+                            windowSwitch: false, preserveOnScreenLock: reading == .screenLocked)
             return
         }
         sessionLog.notice("share.windowUnavailable trigger=\(trigger, privacy: .public) win=\(share.window.windowID, privacy: .public)")
@@ -6519,12 +6744,41 @@ extension StreamCoordinator {
         let stamp = ScreenSignInPolicy.Stamp(revision: gate.revision, fence: fence.epoch)
         let relay = screenSignInRelay.flatMap { $0.token == frame.token && $0.connectionID == id ? $0 : nil }
         let facts = screenSignInFacts(id, gate: gate, fence: fence)
+        let sessionLost = !facts.ready || !facts.paired || facts.revoked
+        let eligibleClose = frame.op == .close && !sessionLost && arrived == gate && ScreenSignInPolicy.offers(facts)
+        // An exact Close, or a session loss, matches the live relay or the pending attempt before eligibility or stamp.
+        if frame.op == .close || sessionLost {
+            let matched = screenSignInLedger.current(connection: id, attempt: frame.token)
+            if relay != nil || matched != nil {
+                let attempt = matched ?? screenSignInAttempt(connection: id, attempt: frame.token, epoch: relay?.stamp.fence ?? fence.epoch)
+                _ = screenSignInLedger.queued(viewerClose: frame.op == .close, sessionLost: sessionLost && frame.op != .close,
+                                             confirmedUnlock: false, rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock),
+                                             readingLocked: gate.reading == .screenLocked, attempt: attempt)
+                // A normal eligible Close retires the ledger and ends the channel with no error frame.
+                if eligibleClose, let relay, relay.stamp == stamp {
+                    relay.device(frame)
+                    return
+                }
+                relay?.revoke(.closed, source: frame.op == .close ? .viewerClose : .sessionGone)
+                if frame.op == .open { server.sendScreenSignIn(.error(.closed, token: frame.token), to: connection, stamp: stamp) }
+                return
+            }
+        }
         guard arrived == gate, ScreenSignInPolicy.offers(facts) else {
             if let relay {
+                let sessionLost = !facts.ready || !facts.paired || facts.revoked
+                let viewerClose = frame.op == .close
                 let source: ScreenSignInRelay.CloseSource
-                if !facts.ready || !facts.paired || facts.revoked { source = .sessionGone }
+                if viewerClose { source = .viewerClose }
+                else if sessionLost { source = .sessionGone }
                 else if gate.reading == .unlocked { source = .confirmedUnlock }
                 else { source = .rawLockFence }
+                let attempt = screenSignInAttempt(connection: relay.connectionID, attempt: relay.token, epoch: relay.stamp.fence)
+                // Close and session loss are terminal before a queued frame is preserved for the raw unlock.
+                _ = screenSignInLedger.queued(viewerClose: viewerClose, sessionLost: sessionLost,
+                                             confirmedUnlock: gate.reading == .unlocked && !viewerClose && !sessionLost,
+                                             rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock),
+                                             readingLocked: gate.reading == .screenLocked, attempt: attempt)
                 relay.revoke(.closed, source: source)
             }
             if frame.op == .open { server.sendScreenSignIn(.error(.closed, token: frame.token), to: connection, stamp: stamp) }
@@ -6532,7 +6786,11 @@ extension StreamCoordinator {
         }
         guard frame.op == .open else {
             // Only the attempt this token opened, under the stamp it opened at; anything else is dropped.
-            if let relay, relay.stamp == stamp { relay.device(frame) } else { relay?.revoke(.closed, source: .rawLockFence) }
+            if let relay, relay.stamp == stamp { relay.device(frame) }
+            else if let relay {
+                _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock), fenceEpoch: fence.epoch)
+                relay.revoke(.closed, source: .rawLockFence)
+            }
             return
         }
         // The interactive view only where it was negotiated (and so advertised beside this offer); never consumed.
@@ -6554,6 +6812,11 @@ extension StreamCoordinator {
         }
         let token = frame.token
         let server = server
+        let ledger = screenSignInLedger
+        // A new attempt replaces any write the previous one accepted. Opening itself still records nothing.
+        let generation = DarkenPolicy.keepsSignInWitness(.replacement)
+            ? ledger.generation()
+            : ledger.begin(connection: id, attempt: token, epoch: stamp.fence)
         let started = ScreenSignInRelay(token: token, connectionID: id, stamp: stamp,
                                         includesAccount: screenSignInHellos[id]?.includesAccount == true,
                                         interactive: interactive, handoff: handoff,
@@ -6564,6 +6827,11 @@ extension StreamCoordinator {
                                             guard gate.reading == .screenLocked, gate.revision == stamp.revision,
                                                   fence.rawLocked, fence.epoch == stamp.fence else { return .rawLockFence }
                                             return nil
+                                        },
+                                        onInteractiveWrite: { connectionID, attempt, epoch, send in
+                                            ledger.commitSend(connection: connectionID, attempt: attempt, epoch: epoch,
+                                                             generation: generation,
+                                                             clock: { ProcessInfo.processInfo.systemUptime }, send: send)
                                         },
                                         handoffVerdict: {
                                             let fence = ScreenSignInFence.shared.snapshot
@@ -6581,7 +6849,9 @@ extension StreamCoordinator {
                                             Task { @MainActor in self?.screenSignInHeldEnd(token: token, because: .appleEnded) }
                                         },
                                         deliver: { f, live in server.sendScreenSignIn(f, to: connection, stamp: stamp, live: live) },
-                                        ended: { [weak self] _ in Task { @MainActor in self?.screenSignInEnded(token) } })
+                                        ended: { [weak self] _, cause in
+                                            Task { @MainActor in self?.screenSignInEnded(token, cause: cause) }
+                                        })
         screenSignInRelay = started
         screenSignInReleasedToken = nil
         print(handoff ? "Screen sign-in: a paired device opened Apple's account sign-in and lock screen with the foreground handoff."
@@ -6592,9 +6862,15 @@ extension StreamCoordinator {
     }
 
     /// The attempt is over: its token retired; the session's next list, after the cool-down, offers a fresh one.
-    private func screenSignInEnded(_ token: String) {
-        guard screenSignInRelay?.token == token else { return }
+    private func screenSignInEnded(_ token: String, cause: ScreenSignInRelay.CloseSource) {
+        guard let relay = screenSignInRelay, relay.token == token else { return }
+        let attempt = screenSignInAttempt(connection: relay.connectionID, attempt: relay.token, epoch: relay.stamp.fence)
         screenSignInRelay = nil
+        // A transition already bound to this attempt stays. The first look otherwise uses the pending-unlock
+        // reading, not the raw-lock bit alone, and the end does not sample the lock again after that.
+        let fence = ScreenSignInFence.shared.snapshot
+        _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock), fenceEpoch: fence.epoch)
+        _ = screenSignInLedger.ended(cause: cause.rawValue, attempt: attempt)
         screenSignInOffers.ended(token, now: Self.screenSignInClock())
         republishPickers()
         let gate = lockGate.snapshot, nextAllowedAt = screenSignInOffers.nextAllowedAt
@@ -6610,6 +6886,11 @@ extension StreamCoordinator {
     /// The gate's reading changed: confirmed unlocked, the attempt waiting after an accepted account closes; any other
     /// change of the reading ends it.
     private func screenSignInLockChanged(_ now: LockPolicy.Reading) {
+        // Settlement already consumed a matching write. Staying on the lock screen keeps it; the raw epoch
+        // fence drops a relock. Leaving the lock screen without unlocking drops it too.
+        if now != .unlocked, now != .screenLocked, !DarkenPolicy.keepsSignInWitness(.relock) {
+            screenSignInLedger.drop()
+        }
         if now == .unlocked, screenSignInHeld != nil { screenSignInHeld?.gateUnlockedSeen = true }
         screenSignInHeldCheck()
         guard let relay = screenSignInRelay else { return }
@@ -6618,15 +6899,18 @@ extension StreamCoordinator {
     }
 
     /// A new raw epoch retires every earlier offer; a fresh locked witness can also make the next offer eligible.
-    private func screenSignInFenceChanged() {
-        let fence = ScreenSignInFence.shared.snapshot
+    /// `boundTo` is the attempt and fence position recorded when this look was produced. The live relay and the
+    /// offers follow the fence as it is now, so a delayed older loss does not close a sign-in opened after it.
+    private func screenSignInFenceChanged(observed _: ScreenSignInFence.Snapshot, boundTo look: DarkenPolicy.FenceLook) {
         let gate = lockGate.snapshot
-        if let relay = screenSignInRelay, !fence.rawLocked || relay.stamp.fence != fence.epoch {
+        _ = screenSignInLedger.deliver(look)
+        let live = ScreenSignInFence.shared.snapshot
+        if let relay = screenSignInRelay, !live.rawLocked || relay.stamp.fence != live.epoch {
             relay.rawChanged()
         }
         screenSignInHeldCheck()
-        if fence.rawLocked {
-            screenSignInOffers.revokeStale(stamp: .init(revision: gate.revision, fence: fence.epoch))
+        if live.rawLocked {
+            screenSignInOffers.revokeStale(stamp: .init(revision: gate.revision, fence: live.epoch))
         } else {
             screenSignInOffers.revokeAll()
         }
@@ -6636,6 +6920,9 @@ extension StreamCoordinator {
     private func screenSignInGone(_ id: ObjectIdentifier) {
         screenSignInHellos[id] = nil
         screenSignInOffers.forget(id)
+        if !DarkenPolicy.keepsSignInWitness(.revoke) {
+            screenSignInLedger.drop(connection: id)
+        }
         if let relay = screenSignInRelay, relay.connectionID == id { relay.revoke(.closed, source: .sessionGone) }
         if let held = screenSignInHeld, held.holder.identity.connectionID == id {
             screenSignInHeldEnd(token: held.holder.identity.token, because: .session)
@@ -6643,6 +6930,7 @@ extension StreamCoordinator {
     }
 
     private func screenSignInStopAll() {
+        if !DarkenPolicy.keepsSignInWitness(.revoke) { screenSignInLedger.drop() }
         screenSignInOffers.revokeAll()
         screenSignInRelay?.revoke(.closed)
         if let held = screenSignInHeld { screenSignInHeldEnd(token: held.holder.identity.token, because: .stop) }
@@ -7305,11 +7593,19 @@ extension StreamCoordinator {
             }
             share.refitting = false
             if self.scopedShare === share, self.publication.grant == nil {
-                let keep = self.lockReading == .unlocked && self.scopedRecipientIsCurrent(recipient)
-                if keep { self.scopedWindowNote = "The Mac couldn’t restart screen capture. Choose the app again to retry." }
-                self.stopScopedShare(reason: "capture.retriesEnded", windowSwitch: false, keepConnection: keep,
-                                     preserveOnScreenLock: self.lockReading == .screenLocked)
-                if keep { self.publishPicker(id) }
+                let reading = self.lockReading
+                let recovery = DarkenPolicy.captureRecovery(locked: reading.locked,
+                                                           screenLocked: reading == .screenLocked,
+                                                           recipientCurrent: self.scopedRecipientIsCurrent(recipient),
+                                                           trigger: "capture.retriesEnded",
+                                                           keepsWaitingSession: true)
+                if recovery.keepConnection {
+                    self.scopedWindowNote = "The Mac couldn’t restart screen capture. Choose the app again to retry."
+                }
+                self.stopScopedShare(reason: recovery.reason, windowSwitch: false,
+                                     keepConnection: recovery.keepConnection,
+                                     preserveOnScreenLock: recovery.preserveOnScreenLock)
+                if recovery.keepConnection { self.publishPicker(id) }
             } else if self.scopedShare == nil, !self.switching {
                 self.finishScopedCapture()
             }
@@ -7355,8 +7651,14 @@ extension StreamCoordinator {
             } else if scopedShare === share, share.captureEpoch == epoch, !share.backgroundPaused {
                 if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
                 else {
-                    stopScopedShare(reason: "capture.restartFailed", windowSwitch: false,
-                                    preserveOnScreenLock: lockReading == .screenLocked)
+                    let reading = lockReading
+                    let recovery = DarkenPolicy.captureRecovery(locked: reading.locked,
+                                                               screenLocked: reading == .screenLocked,
+                                                               recipientCurrent: true,
+                                                               trigger: "capture.restartFailed",
+                                                               keepsWaitingSession: false)
+                    stopScopedShare(reason: recovery.reason, windowSwitch: false,
+                                    preserveOnScreenLock: recovery.preserveOnScreenLock)
                 }
             } else if scopedShare === share, share.backgroundPaused, share.captureEpoch == nil {
                 await capture.stop()
@@ -8717,7 +9019,8 @@ extension StreamCoordinator {
                     return await performScopedGrant(choice, to: recipient, pointer: controls.pointer, terminal: iTerm,
                                                     clipboard: controls.clipboard, microphone: controls.microphone,
                                                     appAudio: controls.appAudio, defaultInput: controls.defaultInput,
-                                                    keepConnectionOnAbort: true, requestAutomationPermission: false,
+                                                    keepConnectionOnAbort: true, sameTicketRetry: true,
+                                                    requestAutomationPermission: false,
                                                     focusPickedWindow: true, refreshPickedInfo: revealedWindow != nil,
                                                     retryPickerCatalog: menuBarPick,
                                                     reportFailure: { grantStage = $0 }, stillWanted: stillWanted)
@@ -8741,14 +9044,20 @@ extension StreamCoordinator {
                         }
                         if recoveryCurrent(), !sharingOneWindow, pickerNow < expires {
                             let exact = Self.exactSource(choice, app: source.app)
-                            let (same, _) = await pickedChoice(exact, timeout: min(expires - pickerNow, CaptureAccessGate.probeTimeout),
-                                                               wanted: recoveryCurrent)
+                            let (same, lookupFailure) = await pickedChoice(exact, timeout: min(expires - pickerNow, CaptureAccessGate.probeTimeout),
+                                                                           wanted: recoveryCurrent)
                             if let same, recoveryCurrent(), !sharingOneWindow,
                                AgentAppReveal.canRetryGrantBounds(stage: grantStage, alreadyRetried: false,
                                                                   original: exact, candidate: Self.exactSource(same, app: source.app),
                                                                   now: pickerNow, expires: expires) {
                                 granted = await grant(same, stillWanted: recoveryCurrent)
                                 if !granted { failure = grantFailure(previous: failure) }
+                            } else if let stage = DarkenPolicy.boundsRetryStage(
+                                grantStage: failure?.stage.rawValue, lookupStage: lookupFailure?.stage.rawValue,
+                                ticketExpired: pickerNow >= expires),
+                                      let parsed = AgentAppReveal.Stage(rawValue: stage), parsed != failure?.stage {
+                                let note = lookupFailure?.note ?? failure?.note ?? WindowPickerBroker.timeoutNote
+                                failure = .init(note, parsed)
                             }
                         }
                     } else if menuBarPick, recoveryCurrent(), let budget, budget.actionFits(.reopen, now: pickerNow),
@@ -8778,8 +9087,20 @@ extension StreamCoordinator {
             if let expires = pickerBroker.deadline(for: ticket), now >= expires {
                 failure = .init(WindowPickerBroker.timeoutNote, .timeout)
             }
-            if pickerBroker.fail(ticket, note: failure?.note, now: now) {
+            let retirement = DarkenPolicy.PickerRetirement(
+                ticketCurrent: wanted(), stage: failure?.stage.rawValue, shareRemains: scopedShare != nil,
+                replacing: scopedShare != nil, locked: lockReading.locked)
+            var retired = false
+            let end = DarkenPolicy.retirePicker(retirement) {
+                retired = pickerBroker.fail(ticket, note: failure?.note, now: now)
+                return retired
+            }
+            if retired {
                 print(AgentAppReveal.failureLine("selection", failure: failure))
+            }
+            if let end {
+                noteDarkenTerminalRestoration(end: end, shareRemains: retirement.shareRemains,
+                                             replacing: retirement.replacing, desktopStart: false)
             }
             endHeldMicrophoneRoute()
         }

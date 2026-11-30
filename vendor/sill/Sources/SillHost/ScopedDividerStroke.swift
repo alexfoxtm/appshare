@@ -169,3 +169,13 @@ struct ScopedDividerStroke {
             || now < current.lastStep
     }
 }
+
+/// The live divider sink's order when it moves the Mac's pointer. The move runs, then `renew`.
+/// `renew` only schedules the darkening's hide-again; it does not post. The driver's mouse post
+/// stays after `warp` returns, in the same turn, and `beforePointer` stays immediately before that.
+enum ScopedDividerPointer {
+    static func warpThenRenew(move: () -> Void, renew: () -> Void) {
+        move()
+        renew()
+    }
+}

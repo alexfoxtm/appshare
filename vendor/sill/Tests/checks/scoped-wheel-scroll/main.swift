@@ -60,6 +60,23 @@ let panel = ScopedWheelScroll.ListedWindow(id: 4, layer: 3, alpha: 1,
                                            onScreen: true, owner: "App")
 expect(ScopedWheelScroll.covers(anchor: anchor, windows: [panel, dock, shared], sharedID: windowID, displays: displays),
        "a floating panel over the anchor covers it")
+let exactCurtain = DarkenFacts.RaisedCurtain(windowID: 42, pid: 7)
+let curtainWindow = ScopedWheelScroll.ListedWindow(id: 42, layer: 1501, alpha: 1, bounds: display,
+                                                   onScreen: true, owner: "AppShare", pid: 7)
+let settingsWindow = ScopedWheelScroll.ListedWindow(id: 43, layer: 0, alpha: 1,
+                                                    bounds: CGRect(x: 1200, y: 600, width: 200, height: 200),
+                                                    onScreen: true, owner: "AppShare", pid: 7)
+let permissionWindow = ScopedWheelScroll.ListedWindow(id: 42, layer: 0, alpha: 1, bounds: display,
+                                                      onScreen: true, owner: "UserNotificationCenter", pid: 8)
+expect(!ScopedWheelScroll.covers(anchor: anchor, windows: [curtainWindow, shared], sharedID: windowID,
+                                 displays: displays, curtains: [exactCurtain]),
+       "the exact raised curtain does not cover the anchor")
+expect(ScopedWheelScroll.covers(anchor: anchor, windows: [curtainWindow, settingsWindow, shared], sharedID: windowID,
+                                displays: displays, curtains: [exactCurtain]),
+       "a Settings window under the curtain still covers the anchor")
+expect(ScopedWheelScroll.covers(anchor: anchor, windows: [permissionWindow, shared], sharedID: windowID,
+                                displays: displays, curtains: [exactCurtain]),
+       "a permission window with the curtain's id and another pid still covers the anchor")
 let clear = ScopedWheelScroll.ListedWindow(id: 5, layer: 3, alpha: 0,
                                            bounds: display, onScreen: true, owner: "FluidVoice")
 expect(!ScopedWheelScroll.covers(anchor: anchor, windows: [clear, dock, shared], sharedID: windowID, displays: displays),

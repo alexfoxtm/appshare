@@ -68,14 +68,15 @@ final class ScopedDividerDriver {
 
     init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, frame: CGRect,
          sink: ScopedDividerMouseSink? = nil, environment: ScopedDividerEnvironment? = nil,
-         beforePointer: @escaping () -> Void = {}) {
+         beforePointer: @escaping () -> Void = {}, onPointerWarp: @escaping () -> Void = {}) {
         self.window = window
         self.pid = pid
         self.frame = frame
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         self.app = app
-        self.sink = sink ?? LiveDividerSink(pid: pid, windowID: windowID)
+        // A fixture's sink never moves this Mac's pointer, so it does not renew a hidden one.
+        self.sink = sink ?? LiveDividerSink(pid: pid, windowID: windowID, onPointerWarp: onPointerWarp)
         self.environment = environment ?? LiveDividerEnvironment(pid: pid, windowID: windowID)
         self.beforePointer = beforePointer
         pinned = false
@@ -449,15 +450,23 @@ final class LiveDividerSink: ScopedDividerMouseSink {
     private let windowID: CGWindowID
     private let source = CGEventSource(stateID: .privateState)
     private var last: CGPoint?
+    /// Schedules the darkening's hide-again. Empty unless the coordinator is hiding the pointer.
+    private let onPointerWarp: () -> Void
 
-    init(pid: pid_t, windowID: CGWindowID) {
+    init(pid: pid_t, windowID: CGWindowID, onPointerWarp: @escaping () -> Void = {}) {
         self.pid = pid
         self.windowID = windowID
+        self.onPointerWarp = onPointerWarp
     }
 
     func warp(to point: CGPoint) {
-        CGWarpMouseCursorPosition(point)
-        CGAssociateMouseAndMouseCursorPosition(1)
+        // Move first. The renewal is scheduled from here and runs on a later turn, after `post`.
+        ScopedDividerPointer.warpThenRenew {
+            CGWarpMouseCursorPosition(point)
+            CGAssociateMouseAndMouseCursorPosition(1)
+        } renew: {
+            onPointerWarp()
+        }
     }
 
     func post(_ step: ScopedDividerStroke.Step) {
@@ -506,11 +515,18 @@ final class LiveDividerEnvironment: ScopedDividerEnvironment {
               bounds.contains(corridor),
               let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]]
         else { return false }
+        let curtains = RaisedCurtainRegistry.current()
         for info in above {
             guard (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
             guard let rect = (info[kCGWindowBounds as String] as? [String: Any])
                 .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }) else { return false }
-            if rect.intersects(corridor) { return false }
+            guard rect.intersects(corridor) else { continue }
+            let id = (info[kCGWindowNumber as String] as? UInt32)
+                ?? (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            let owner = info[kCGWindowOwnerPID as String] as? pid_t
+                ?? (info[kCGWindowOwnerPID as String] as? NSNumber).map { pid_t($0.int32Value) }
+            if DarkenFacts.isExactRaisedCurtain(windowID: id, pid: owner, curtains: curtains) { continue }
+            return false
         }
         return true
     }

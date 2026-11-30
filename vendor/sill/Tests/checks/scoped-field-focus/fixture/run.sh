@@ -16,7 +16,7 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
-for name in KeyStrokes ScopedKeyboardDelivery ScopedKeyboardLayout; do
+for name in KeyStrokes ScopedKeyboardDelivery ScopedKeyboardLayout DarkenFacts; do
     sed '/^import StreamProtocol$/d' "$root/Sources/SillHost/$name.swift" >"$run/$name.swift"
 done
 swiftc -whole-module-optimization -package-name sill "$root"/Sources/StreamProtocol/*.swift "$run"/*.swift "$here/Fixture.swift" \

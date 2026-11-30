@@ -379,6 +379,13 @@ enum DebugHooks {
         case "lockAfterSession": config.lockAfterSession = flag
         case "lockSleepsDisplay": config.lockSleepsDisplay = flag
         case "lockOnlyAfterAway": config.lockOnlyAfterAway = flag
+        case "darkenScreen":
+            if value == "off" || value == "0" || value == "false" { config.darkenScreen = .off }
+            else if value == "away" { config.darkenScreen = .away }
+            else if value == "any" || flag { config.darkenScreen = .any }
+        case "darkenKeysLock": config.darkenKeysLock = flag
+        case "darkenHidesPointer": config.darkenHidesPointer = flag
+        case "darkenWait": if let wait = Int(value).flatMap(HostConfig.DarkenWait.init(rawValue:)) { config.darkenWait = wait }
         case "remoteAddressName": addressName = value
         case "requirePairing": requirePairing = flag
         case "updateCheck": updateCheck = flag
@@ -430,6 +437,12 @@ enum DebugHooks {
             let pane = DevicesPane(status: sample.status, requirePairing: .constant(sample.requirePairing),
                                    showPairingWindowToScreenSharing: .constant(sample.showPairingWindowToScreenSharing),
                                    offConsoleView: .constant(sample.offConsoleView),
+                                   darkenScreen: .constant(sample.darkenScreen),
+                                   darkenOnlyAway: .constant(sample.darkenOnlyAway),
+                                   darkenKeysLock: .constant(sample.darkenKeysLock),
+                                   darkenHidesPointer: .constant(sample.darkenHidesPointer),
+                                   darkenWait: .constant(sample.darkenWait),
+                                   accessibility: sample.accessibility,
                                    lockAfterSession: .constant(sample.lockAfterSession),
                                    lockSleepsDisplay: .constant(sample.lockSleepsDisplay),
                                    lockOnlyAfterAway: .constant(sample.lockOnlyAfterAway),
@@ -1201,6 +1214,12 @@ extension DebugHooks {
         var lockSleepsDisplay = true
         var lockOnlyAfterAway = false
         var privacyLock = PrivacyLockStatus()
+        var darkenScreen = false
+        var darkenOnlyAway = true
+        var darkenKeysLock = true
+        var darkenHidesPointer = true
+        var darkenWait = HostConfig.DarkenWait.short
+        var accessibility = true
     }
 
     /// pane-devices-{lock,lockaway,locknodisplay,lockfailed}: Lock this Mac when the last device leaves on
@@ -1244,6 +1263,18 @@ extension DebugHooks {
             DevicesPaneSample(name: $0.name, status: RemoteStatus(homeDoor: .pairingRequired), lockAfterSession: true,
                               lockSleepsDisplay: $0.sleeps, lockOnlyAfterAway: $0.onlyAway, privacyLock: $0.status)
         } + [
+            DevicesPaneSample(name: "darken", status: RemoteStatus(homeDoor: .pairingRequired),
+                              darkenScreen: true),
+            DevicesPaneSample(name: "darkenany", status: RemoteStatus(homeDoor: .pairingRequired),
+                              darkenScreen: true, darkenOnlyAway: false),
+            DevicesPaneSample(name: "darkenpass", status: RemoteStatus(homeDoor: .pairingRequired),
+                              darkenScreen: true, darkenKeysLock: false),
+            DevicesPaneSample(name: "darkennoaccessibility", status: RemoteStatus(homeDoor: .pairingRequired),
+                              darkenScreen: true, accessibility: false),
+            DevicesPaneSample(name: "darkenlong", status: RemoteStatus(homeDoor: .pairingRequired),
+                              darkenScreen: true, darkenWait: .long),
+            DevicesPaneSample(name: "darkenlock", status: RemoteStatus(homeDoor: .pairingRequired),
+                              lockAfterSession: true, darkenScreen: true),
             DevicesPaneSample(name: "unavailable",
                               status: RemoteStatus(identityProblem: keychainProblem,
                                                    homeDoor: .unavailable("AppShare couldn’t use its key in the keychain (\(keychainProblem))"))),
