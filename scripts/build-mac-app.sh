@@ -6,14 +6,27 @@ source_dir="$root/vendor/sill"
 source "$root/scripts/mac-signing.sh"
 mac_resolve_identity
 version="$(cat "$root/VERSION")"
-build_number="$(python3 "$root/scripts/next-build-number.py" mac)"
-printf 'Building AppShare Mac %s (%s)\n' "$version" "$build_number" >&2
 
 scratch_root="$HOME/orca/tmp"
 mkdir -p "$scratch_root"
 stage="$(mktemp -d "$scratch_root/appshare-mac-build.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
+galaxy_apk="${APPSHARE_GALAXY_APK:-}"
+if [[ -n "$galaxy_apk" ]]; then
+    galaxy_build="${APPSHARE_GALAXY_BUILD:?Set APPSHARE_GALAXY_BUILD to the APK build number}"
+    [[ -f "$galaxy_apk" ]] || { printf 'Galaxy APK must be a file\n' >&2; exit 1; }
+    # Keep the verified bytes private until they are moved into the app for signing.
+    cp -X -- "$galaxy_apk" "$stage/AppShare.apk"
+    set -- --apk "$stage/AppShare.apk" --android-build "$galaxy_build" --verify-signed-galaxy-apk
+    if [[ -n "${APPSHARE_AAPT2:-}" ]]; then
+        set -- "$@" --aapt2 "$APPSHARE_AAPT2"
+    fi
+    python3 "$root/scripts/check-product-artifacts.py" "$@" >&2
+fi
+
+build_number="$(python3 "$root/scripts/next-build-number.py" mac)"
+printf 'Building AppShare Mac %s (%s)\n' "$version" "$build_number" >&2
 "$root/network/build.sh" apple >&2
 swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SillMenuBar >&2
 swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SignInVerifierHelper >&2
@@ -60,6 +73,10 @@ cp "$root/assets/icons/network.svg" "$app/Contents/Resources/AppShareNetwork.svg
 mkdir -p "$app/Contents/Resources/ThirdPartyNotices"
 cp "$source_dir/LICENSE" "$app/Contents/Resources/ThirdPartyNotices/Upstream-LICENSE.txt"
 cp -R "$bin/AppShare_AppShareNetwork.bundle" "$app/Contents/Resources/"
+if [[ -n "$galaxy_apk" ]]; then
+    mkdir "$app/Contents/Resources/Galaxy"
+    mv "$stage/AppShare.apk" "$app/Contents/Resources/Galaxy/AppShare.apk"
+fi
 # The on-demand sign-in verifier daemon, signed here; the app's signature below seals it.
 "$root/scripts/embed-signin-verifier.sh" "$app" "$bin/SignInVerifierHelper"
 entitlements="$stage/AppShareDevelopment.entitlements"

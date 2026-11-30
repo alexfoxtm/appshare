@@ -17,6 +17,9 @@ from zipfile import ZipFile
 RELEASE_VERSION = (Path(__file__).resolve().parent.parent / 'VERSION').read_text().strip()
 SIGN_IN_DIR = Path(__file__).resolve().parent.parent / 'network' / 'signin'
 SIGN_IN_FILES = ('index.html', 'THIRD_PARTY_NOTICES.txt')
+GALAXY_PACKAGE = 'dev.appshare.android.debug'
+BUNDLED_GALAXY_APK = Path('Contents/Resources/Galaxy/AppShare.apk')
+MAX_APK_BYTES = 100 * 1024 * 1024
 
 def require(condition, message):
     if not condition:
@@ -74,15 +77,16 @@ def apple(path, expected, expected_build):
     require(not any(path.rglob('*.appex')), 'Unexpected extension; review for system VPN dependence')
     print(f'{expected}: AppShare {RELEASE_VERSION} ({build}), discovery configuration and embedded notices verified')
 
-def android(path, aapt, expected_build):
+def android(path, aapt, expected_build, expected_package=None):
     badging = subprocess.check_output([aapt, 'dump', 'badging', str(path)], text=True)
-    package = re.search(r"package: name='(dev\.appshare\.android(?:\.debug)?)'", badging)
-    require(package, 'Unexpected APK ID')
+    package = re.search(r"^package: name='([^']*)' versionCode='([^']*)' versionName='([^']*)'", badging, re.M)
+    require(package and package[1] in ('dev.appshare.android', GALAXY_PACKAGE), 'Unexpected APK ID')
+    name, build, version = package.groups()
+    require(expected_package is None or name == expected_package, f'APK ID must be {expected_package}')
     require("application-label:'AppShare'" in badging, 'Unexpected APK display name')
-    require(f"versionName='{RELEASE_VERSION}'" in badging, f'APK must report version {RELEASE_VERSION}')
-    build = re.search(r"versionCode='([0-9]+)'", badging)
-    require(build and 0 < int(build[1]) <= 2_100_000_000, 'Invalid Android build number')
-    require(expected_build is None or build[1] == expected_build, f'Android build must be {expected_build}')
+    require(version == RELEASE_VERSION, f'APK must report version {RELEASE_VERSION}')
+    require(re.fullmatch(r'[1-9][0-9]{0,9}', build) and int(build) <= 2_100_000_000, 'Invalid Android build number')
+    require(expected_build is None or build == expected_build, f'Android build must be {expected_build}')
     xml = subprocess.check_output([aapt, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', str(path)], text=True)
     require('android.permission.BIND_VPN_SERVICE' not in xml and 'android.net.VpnService' not in xml, 'Unexpected device VPN service')
     require('android:scheme' in xml and '"appshare"' in xml and '"sill"' not in xml, 'Unexpected APK link scheme')
@@ -93,14 +97,34 @@ def android(path, aapt, expected_build):
                     f'Incorrect or missing bundled sign-in resource: {name}')
         for abi in ('arm64-v8a', 'x86_64'):
             require(f'lib/{abi}/libappshare_net.so' in apk.namelist(), f'Embedded network missing for {abi}')
-    print(f'Galaxy: AppShare {RELEASE_VERSION}, build {build[1]} and native network libraries verified')
-    return {'packageName': package[1], 'versionName': RELEASE_VERSION, 'build': int(build[1])}
+    print(f'Galaxy: AppShare {RELEASE_VERSION}, build {build} and native network libraries verified')
+    return {'packageName': name, 'versionName': version, 'build': int(build)}
+
+def check_apk_size(apk):
+    require(apk.is_file() and 0 < apk.stat().st_size <= MAX_APK_BYTES, 'APK must be a file up to 100 MiB')
+
+def apk_signer(aapt):
+    signer = Path(aapt).resolve().with_name('apksigner')
+    require(signer.is_file(), 'apksigner is required next to aapt2')
+    return signer
+
+def check_apk_signature(apk, signer):
+    try:
+        subprocess.run([str(signer), 'verify', str(apk.resolve())], check=True)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit('Android APK signature verification failed') from error
+
+def apk_sha256(apk):
+    digest = hashlib.sha256()
+    with apk.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 def stage_galaxy(apk, aapt, expected_build):
     """Validate a private copy and publish its metadata after the matching APK is in place."""
-    signer = Path(aapt).resolve().with_name('apksigner')
-    require(signer.is_file(), 'apksigner is required next to aapt2')
-    require(apk.is_file() and 0 < apk.stat().st_size <= 100 * 1024 * 1024, 'APK must be a file up to 100 MiB')
+    signer = apk_signer(aapt)
+    check_apk_size(apk)
     default = Path.home() / 'Library/Application Support/AppShare/android-update'
     base = Path(os.environ.get('APPSHARE_GALAXY_UPDATE_DIR', default)).expanduser()
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -115,14 +139,11 @@ def stage_galaxy(apk, aapt, expected_build):
                 if not chunk:
                     break
                 size += len(chunk)
-                require(size <= 100 * 1024 * 1024, 'APK exceeds 100 MiB')
+                require(size <= MAX_APK_BYTES, 'APK exceeds 100 MiB')
                 digest.update(chunk)
                 target.write(chunk)
         copy.chmod(0o600)
-        try:
-            subprocess.run([str(signer), 'verify', str(copy)], check=True)
-        except subprocess.CalledProcessError as error:
-            raise SystemExit('Android APK signature verification failed') from error
+        check_apk_signature(copy, signer)
         artifact = android(copy, aapt, expected_build)
         artifact.update(size=size, sha256=digest.hexdigest())
         metadata = work / 'update.json'
@@ -147,13 +168,33 @@ p.add_argument('--mac-build')
 p.add_argument('--ipad-build')
 p.add_argument('--android-build')
 p.add_argument('--aapt2', default=shutil.which('aapt2'))
-p.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
+galaxy = p.add_mutually_exclusive_group()
+galaxy.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
+galaxy.add_argument('--verify-signed-galaxy-apk', action='store_true', help='verify a signed Galaxy release input')
+galaxy.add_argument('--verify-bundled-galaxy-apk', action='store_true', help='verify the signed APK in --mac against --apk')
 a = p.parse_args()
 if a.stage_galaxy_update and not a.apk: p.error('--stage-galaxy-update requires --apk')
+if (a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk) and not (a.apk and a.android_build):
+    p.error('signed Galaxy verification requires --apk and --android-build')
+if a.verify_bundled_galaxy_apk and not a.mac: p.error('--verify-bundled-galaxy-apk requires --mac')
 if not any([a.mac, a.ipad, a.apk]): p.error('supply at least one built artifact')
 if a.mac: apple(a.mac, 'dev.appshare.mac', a.mac_build)
 if a.ipad: apple(a.ipad, 'dev.appshare.ipad', a.ipad_build)
 if a.apk:
     if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
-    if a.stage_galaxy_update: stage_galaxy(a.apk, a.aapt2, a.android_build)
-    else: android(a.apk, a.aapt2, a.android_build)
+    if a.stage_galaxy_update:
+        stage_galaxy(a.apk, a.aapt2, a.android_build)
+    elif a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk:
+        apk = a.mac / BUNDLED_GALAXY_APK if a.verify_bundled_galaxy_apk else a.apk
+        check_apk_size(apk)
+        if a.verify_bundled_galaxy_apk:
+            require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
+            check_apk_size(a.apk)
+            digest = apk_sha256(apk)
+            require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
+        check_apk_signature(apk, apk_signer(a.aapt2))
+        android(apk, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
+        if a.verify_bundled_galaxy_apk:
+            print(f'Bundled Galaxy APK SHA-256: {digest}')
+    else:
+        android(a.apk, a.aapt2, a.android_build)

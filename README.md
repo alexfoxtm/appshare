@@ -129,6 +129,24 @@ Mac builds require the Apple Development identity ending in `(86RNYWFF97)` on te
 To select a replacement certificate for the same signing identity, set
 `APPSHARE_MAC_SIGN_IDENTITY=<40-hex-fingerprint>` for both the build and the deploy.
 Keep the certificate's common name when renewing to preserve the app's designated requirement.
+
+For a matching Mac and Galaxy release, build the signed Galaxy APK from the same reviewed
+commit and check that its certificate matches the installed Galaxy update lineage. Set `apk`
+to the signed APK path, `android_build` to its reserved Galaxy build number, and `aapt2` to
+the SDK build-tools binary next to `apksigner`.
+
+```sh
+app="$(APPSHARE_GALAXY_APK="$apk" APPSHARE_GALAXY_BUILD="$android_build" \
+  APPSHARE_AAPT2="$aapt2" ./scripts/build-mac-app.sh)"
+./scripts/check-mac-signature.sh "$app"
+python3 scripts/check-product-artifacts.py --mac "$app" --apk "$apk" \
+  --android-build "$android_build" --aapt2 "$aapt2" --verify-bundled-galaxy-apk
+```
+
+The optional APK is sealed in `Contents/Resources/Galaxy/AppShare.apk`. The verifier prints
+its matching SHA-256. To publish the update, pass the sealed APK to the separate Galaxy
+staging command above and compare the `sha256` in the staged `update.json` with this digest.
+
 Use `./scripts/deploy-mac-app.sh` to build, verify, install to `/Applications/AppShare.app`, and
 reopen AppShare. Pass the path to a staged app to verify and install that build.
 
