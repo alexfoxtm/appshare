@@ -1019,8 +1019,11 @@ struct Host {
         for item in h {
             switch item {
             case .input(let e, let d):
-                if !gone(d) && !locked { board.apply(e, from: d) }
-                else if board.letsGo(e, from: d) { board.apply(e, from: d, placed: false) }
+                if !gone(d) && !locked {
+                    if case .pointer(let action, _, _) = e, action == .leftUp || action == .rightUp,
+                       !board.upOfSomethingDown(e) { continue }
+                    board.apply(e, from: d)
+                } else if board.letsGo(e, from: d) { board.apply(e, from: d, placed: false) }
                 else { drop(d) }
                 if unlockAfterHeldInput { unlockAfterHeldInput = false; setLocked(false) }
             case .chord(let d):
@@ -1265,12 +1268,22 @@ do {
     h.receive(.pointer(.rightDown, x: 0.5, y: 0.5), from: F)
     h.holding = true
     h.leave(F)
-    h.admitLate(newDevice(), as: F)
+    let late = newDevice()
+    h.admitLate(late, as: F)
+    h.receive(.pointer(.rightUp, x: 0.5, y: 0.5), from: late)
     h.receive(move, from: B)
     mark = h.board.posted.count
     h.replay()
     check(whats(h.board.posted, from: mark) == ["right up where the pointer is", "move"] && h.board.rightOwner == nil,
-          "a held move queued after departure stays a move, even with a late reconnect")
+          "departure cleanup drops a late duplicate up and the unrelated held move stays a move")
+
+    h.holding = true
+    h.receive(.pointer(.rightDown, x: 0.5, y: 0.5), from: late)
+    h.receive(.pointer(.rightUp, x: 0.5, y: 0.5), from: late)
+    mark = h.board.posted.count
+    h.replay()
+    check(whats(h.board.posted, from: mark) == ["right down", "right up"] && h.board.rightOwner == nil,
+          "a fresh held down and up still replay normally")
     // An authenticated route move preserves the drag and makes its live connection responsible for cleanup.
     let S1 = newDevice(), S2 = newDevice()
     h.connected.formUnion([S1, S2]); h.keyOf[S2] = S1

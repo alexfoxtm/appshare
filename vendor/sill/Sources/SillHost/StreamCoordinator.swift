@@ -3304,6 +3304,9 @@ package final class StreamCoordinator {
                     else { Stats.shared.bump(gone(device) ? "in.revoked" : "in.locked") }
                     continue
                 }
+                // A departure earlier in this batch may already have released the button.
+                if case .pointer(let action, _, _) = event, action == .leftUp || action == .rightUp,
+                   !injector.isUpOfSomethingDown(event) { continue }
                 logClick(event, in: rect); injector.apply(event, in: rect, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
