@@ -1,8 +1,10 @@
-# AppShare tour
+# `tour`
 
 Run `Tests/checks/tour/run.sh` from the Apple vendor tree. Add `--mutants` to check that the assertions catch individual regressions.
 
-The check compiles the tour policy and its layout and settings dependencies.
+**Checks:** Tour steps and gestures, upgrade preferences, first-picture timing, reconnects, card placement, and copy for each supported layout and setting.
+
+**Compiles:** `TourPolicy.swift`, `PhonePortraitLayout.swift`, `DuoPosture.swift`, `TouchHold.swift`, `PhoneKeyRow.swift`, `PhoneKeyboardLift.swift`, and `FullScreenPolicy.swift`.
 
 ## Coverage
 
