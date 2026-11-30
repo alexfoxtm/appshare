@@ -99,6 +99,7 @@ data class WindowList(
     val scopedWindowSwitchFailed: Boolean = false,
     val scopedFieldFocus: Int? = null,
     val macTerminal: Int? = null,
+    val macTerminalResume: Int? = null,
     val galaxyUpdate: Int? = null,
     /**
      * Host ack for this share's cadence. Present only for the live approved grant while the
@@ -137,6 +138,7 @@ data class WindowList(
             return WindowList(
                 macName = m.str("macName") ?: "Mac",
                 macTerminal = MacTerminal.GENERATION.takeIf { m["macTerminal"] == it.toLong() },
+                macTerminalResume = MacTerminal.RESUME_GENERATION.takeIf { m["macTerminalResume"] == it.toLong() },
                 galaxyUpdate = AppUpdate.GENERATION.takeIf { m["galaxyUpdate"] == it.toLong() },
                 windows = windows,
                 active = active,
@@ -341,7 +343,10 @@ object Payloads {
                 put("viewerCredit", 1)
             }
             if (fileReceive) put("fileReceive", FileTransfer.GENERATION)
-            if (macTerminal) put("macTerminal", MacTerminal.GENERATION)
+            if (macTerminal) {
+                put("macTerminal", MacTerminal.GENERATION)
+                put("macTerminalResume", MacTerminal.RESUME_GENERATION)
+            }
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)

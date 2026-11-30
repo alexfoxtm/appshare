@@ -6,6 +6,7 @@ import java.util.UUID
 /** AppShare's paired Mac terminal extension (kind 210). */
 object MacTerminal {
     const val GENERATION = 1
+    const val RESUME_GENERATION = 1
     const val MAX_DATA = 4096
     private const val HEADER = 37
     const val MAX_PAYLOAD = HEADER + MAX_DATA
@@ -28,6 +29,8 @@ object MacTerminal {
     fun offered(list: WindowList?) = list?.macTerminal == GENERATION &&
         list.locked != true && list.offConsole != true
 
+    fun resumable(list: WindowList?) = offered(list) && list?.macTerminalResume == RESUME_GENERATION
+
     fun open(id: UUID, size: Size) = dimensions(1, id, size)
     fun resize(id: UUID, size: Size) = dimensions(5, id, size)
     fun input(id: UUID, bytes: ByteArray): ByteArray {
@@ -36,6 +39,7 @@ object MacTerminal {
     }
 
     fun close(id: UUID) = header(6, id, 0).array()
+    fun detach(id: UUID) = header(8, id, 0).array()
 
     fun readEvent(payload: ByteArray): Event? {
         if (payload.size !in HEADER..MAX_PAYLOAD) return null

@@ -63,6 +63,9 @@ internal class MacTerminalPane(
     private val onFinished: (MacTerminalPane, MacTerminal.EndReason?) -> Unit,
 ) : LinearLayout(context) {
     private val requestId = UUID.randomUUID()
+    private val resumable = session.canResumeMacTerminal()
+    // The reader queues history before Opened. Delay the normal drain until replay is consumed.
+    private var liveOutputReady = !resumable
     private val main = Handler(Looper.getMainLooper())
     private val keys = LinearLayout(context)
     private val rail = HorizontalScrollView(context).apply {
@@ -117,10 +120,11 @@ internal class MacTerminalPane(
         }
         val headerActionInset = dp(DesignTokens.Space.SM_DP)
         val close = Button(context).apply {
-            text = "Close"
+            text = if (resumable) "Hide" else "Close"
             isAllCaps = false
             isSingleLine = true
-            contentDescription = "Close Terminal and return to AppShare"
+            contentDescription = if (resumable) "Hide Terminal and keep it running on the Mac"
+                else "Close Terminal and return to AppShare"
             setTextColor(DesignTokens.Neutral.TEXT)
             background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
             setPadding(headerActionInset, 0, headerActionInset, 0)
@@ -238,12 +242,30 @@ internal class MacTerminalPane(
     fun receive(event: MacTerminal.Event) {
         if (event.id != requestId) return
         when (event) {
-            is MacTerminal.Event.Opened -> main.post {
-                if (!closed && isCurrent()) {
+            is MacTerminal.Event.Opened -> {
+                val replay = synchronized(outputLock) {
+                    if (outputOverflow) null else if (resumable) output.toList().also {
+                        output.clear()
+                        outputBytes = 0
+                    } else emptyList()
+                }
+                main.post {
+                    if (closed || !isCurrent()) return@post
+                    if (replay == null) {
+                        onFinished(this, MacTerminal.EndReason.FAILURE)
+                        return@post
+                    }
+                    // The emulator can reply to queries as it renders. Keep write() disabled until
+                    // all replay is consumed, then process live output with the shell attached.
+                    if (replay.isNotEmpty()) terminal.append(replay)
                     opened = true
                     terminal.contentDescription = "Terminal"
                     terminal.invalidate()
                     main.removeCallbacks(openTimeout)
+                    synchronized(outputLock) {
+                        liveOutputReady = true
+                        if (outputOverflow || output.isNotEmpty()) scheduleOutputDrain()
+                    }
                     flushSize()
                 }
             }
@@ -257,9 +279,11 @@ internal class MacTerminalPane(
                     output.addLast(event.bytes)
                     outputBytes += event.bytes.size
                 }
-                if (!outputPosted) {
-                    outputPosted = true
-                    main.postDelayed(flushOutput, FRAME_DELAY_MS)
+                if (liveOutputReady) {
+                    scheduleOutputDrain()
+                } else {
+                    main.removeCallbacks(openTimeout)
+                    main.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
                 }
             }
             is MacTerminal.Event.Ended -> main.post {
@@ -272,6 +296,12 @@ internal class MacTerminalPane(
                 } else onFinished(this, event.reason)
             }
         }
+    }
+
+    private fun scheduleOutputDrain() {
+        if (outputPosted) return
+        outputPosted = true
+        main.postDelayed(flushOutput, FRAME_DELAY_MS)
     }
 
     fun retire() {
@@ -369,6 +399,9 @@ internal class MacTerminalPane(
                 setOnMenuItemClickListener { pasteClipboard(); true }
             }
             menu.add("Links…").setOnMenuItemClickListener { chooseLink(); true }
+            if (resumable && !session.hasMacTerminalExited(requestId)) {
+                menu.add("End Terminal…").setOnMenuItemClickListener { confirmEndTerminal(); true }
+            }
             setOnDismissListener {
                 if (textMenu === this) { textMenu = null; menuWorkspace = null }
             }
@@ -531,11 +564,29 @@ internal class MacTerminalPane(
             .setNegativeButton("Cancel", null).create())
     }
 
+    private fun confirmEndTerminal() {
+        if (!textActionsAllowed()) return
+        showDialog(AlertDialog.Builder(context).setTitle("End Terminal?")
+            .setMessage("This ends the shell and its running commands on your Mac.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("End Terminal") { _, _ ->
+                if (!textActionsAllowed()) return@setPositiveButton
+                if (session.endMacTerminal(requestId)) {
+                    notice("End Terminal request sent.")
+                    onFinished(this, null)
+                } else {
+                    notice("Couldn’t send the End Terminal request.")
+                }
+            }.create())
+    }
+
     private fun showLinkActions(text: String) {
         if (!textActionsAllowed()) return
         val url = TerminalTextActions.webUrl(text) ?: return
+        val consequence = if (resumable) "Your shell keeps running while you’re in the browser."
+            else "Opening this link leaves AppShare and ends this Terminal session."
         showDialog(AlertDialog.Builder(context).setTitle("Open in Browser?")
-            .setMessage("$url\n\nOpening this link leaves AppShare and ends this Terminal session.")
+            .setMessage("$url\n\n$consequence")
             .setPositiveButton("Open Link") { _, _ -> openLink(url) }
             .setNeutralButton("Copy Link") { _, _ -> copyText(url) }
             .setNegativeButton("Cancel", null).create())

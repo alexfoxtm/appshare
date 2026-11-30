@@ -96,6 +96,31 @@ class MacTerminalTest {
         }
     }
 
+    @Test fun resumeReplayPrecedesInputAndHideKeepsCloseExplicit() = Fixture().use { f ->
+        val hello = Payloads.hello("0.6.2", "1", "fixture", macTerminal = true)
+        assertEquals(MacTerminal.RESUME_GENERATION, hello["macTerminalResume"])
+        assertFalse(f.session.canResumeMacTerminal())
+        f.publish(f.offer.copy(macTerminalResume = MacTerminal.RESUME_GENERATION))
+        assertTrue(f.session.canResumeMacTerminal())
+        assertTrue(f.session.openMacTerminal(id, size))
+        f.frames()
+        val history = "same shell".toByteArray()
+        f.receive(host(4, body = history))
+        assertContentEquals(history, (f.events.single() as MacTerminal.Event.Output).bytes)
+        assertFalse(f.session.inputMacTerminal(id, byteArrayOf(3)))
+        f.receive(host(2))
+        f.session.closeMacTerminal(id)
+        assertContentEquals(host(8), f.frames().last())
+        val next = UUID.randomUUID()
+        assertTrue(f.session.openMacTerminal(next, size))
+        f.frames()
+        f.receive(host(4, body = byteArrayOf(1)))
+        assertEquals(2, f.events.size)
+        f.receive(host(2, next))
+        assertTrue(f.session.endMacTerminal(next))
+        assertContentEquals(host(6, next), f.frames().last())
+    }
+
     private class Fixture(paired: Boolean = true) : AutoCloseable {
         val events = mutableListOf<MacTerminal.Event>()
         val session = Session(Target("127.0.0.1", 1, if (paired) ByteArray(32) else null),

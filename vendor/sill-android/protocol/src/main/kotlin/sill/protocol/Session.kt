@@ -108,7 +108,7 @@ class Session(
     private val ended = AtomicBoolean(false)
     private val macTerminalLock = Any()
     private val macTerminalWrites = Semaphore(32)
-    private class TerminalRequest(val id: UUID) {
+    private class TerminalRequest(val id: UUID, val resumable: Boolean) {
         var openSent = false
         var opened = false
         var exited = false
@@ -403,9 +403,11 @@ class Session(
     fun canOpenMacTerminal(): Boolean = supportsMacTerminal && !ended.get() && goodbye == null &&
         !backgroundPaused && MacTerminal.offered(windowList)
 
+    fun canResumeMacTerminal(): Boolean = canOpenMacTerminal() && MacTerminal.resumable(windowList)
+
     fun openMacTerminal(id: UUID, size: MacTerminal.Size): Boolean = synchronized(macTerminalLock) {
         if (!canOpenMacTerminal() || macTerminal != null) return false
-        val request = TerminalRequest(id)
+        val request = TerminalRequest(id, canResumeMacTerminal())
         macTerminal = request
         val queued = enqueueMacTerminal {
             val send = synchronized(macTerminalLock) {
@@ -448,6 +450,12 @@ class Session(
         if (macTerminal?.id == id) revokeMacTerminal()
     }
 
+    fun endMacTerminal(id: UUID): Boolean = synchronized(macTerminalLock) {
+        val request = macTerminal ?: return false
+        if (request.id != id || !request.opened || request.exited || !canOpenMacTerminal()) return false
+        revokeMacTerminal(end = true)
+    }
+
     private fun terminalWriteAllowed(request: TerminalRequest) = synchronized(macTerminalLock) {
         macTerminal === request && request.opened && !request.exited && canOpenMacTerminal()
     }
@@ -463,11 +471,13 @@ class Session(
         queued
     }
 
-    // Called under macTerminalLock. Queue Close before any later Open on this writer.
-    private fun revokeMacTerminal(sendClose: Boolean = true) {
-        val request = macTerminal ?: return
+    // Called under macTerminalLock. Queue the retirement before any later Open on this writer.
+    private fun revokeMacTerminal(sendClose: Boolean = true, end: Boolean = false): Boolean {
+        val request = macTerminal ?: return false
         macTerminal = null
-        if (sendClose && request.openSent && !request.exited) enqueueMacTerminal { writeMacTerminal(MacTerminal.close(request.id)) }
+        if (!sendClose || !request.openSent || request.exited) return false
+        val command = if (request.resumable && !end) MacTerminal.detach(request.id) else MacTerminal.close(request.id)
+        return enqueueMacTerminal { writeMacTerminal(command) }
     }
 
     private fun enqueueMacTerminal(action: () -> Unit): Boolean = try {
@@ -496,7 +506,7 @@ class Session(
                     request.opened = true
                     true
                 }
-                is MacTerminal.Event.Output -> request.opened
+                is MacTerminal.Event.Output -> request.opened || request.resumable
                 is MacTerminal.Event.Ended -> {
                     if (event.reason == MacTerminal.EndReason.EXITED && request.opened) {
                         request.exited = true
@@ -1053,7 +1063,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(macTerminal = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
+        val list = if (!paired) received.copy(macTerminal = null, macTerminalResume = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
         val previous = windowList
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
