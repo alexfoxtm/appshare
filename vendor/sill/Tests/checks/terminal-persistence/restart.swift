@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import MacTerminalBridge
 import Network
+import os
 import StreamProtocol
 
 private typealias IPC = MacTerminalKeeperIPC
@@ -20,11 +21,20 @@ private typealias IPC = MacTerminalKeeperIPC
                                            clear: arguments[4] == "clear")
             return
         }
+        if arguments[1] == "failed-clear-broker" {
+            let client = fixtureClient()
+            let disable = await changeAccess(false, on: client)
+            let enable = await changeAccess(true, on: client)
+            precondition(!disable && !enable)
+            kill(getpid(), SIGKILL)
+            return
+        }
         let root = URL(fileURLWithPath: arguments[1], isDirectory: true).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
         precondition(FileManager.default.changeCurrentDirectoryPath(root.path))
+        _ = try fixtureJournal.first(keeperAbsent: { true })
         let keeper = try child(["keeper"], in: root)
         defer {
             if keeper.isRunning { keeper.terminate() }
@@ -92,6 +102,9 @@ private typealias IPC = MacTerminalKeeperIPC
         close(afterExpiry)
 
         try await cleanupThroughProcessDeath(in: root, keeperPID: keeper.processIdentifier)
+        try await blockedHandoff()
+        try await rejectedStorageAndEnablement(in: root)
+        try await confirmationOnlyCleanup()
         try await repairCases(keeperPID: keeper.processIdentifier, clock: root.appendingPathComponent("clock"))
         await waitAsync(for: .seconds(8)) { !keeper.isRunning }
         precondition(keeper.terminationStatus == 0 && MacTerminalKeeperClient.isAbsent(directory: "."))
@@ -99,8 +112,27 @@ private typealias IPC = MacTerminalKeeperIPC
         print("PASS keeper exited on its own after the final shell")
     }
 
-    private static func dieAfterAcceptingCleanup(token: UUID, keeperPID: Int32, clear: Bool) async {
+    private static func confirmationOnlyCleanup() async throws {
+        // This is the profile-free production path. The untrusted legacy file from the
+        // preceding fixture is still present, with a well-formed clear it cannot authorize.
         let client = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+        let key = shell(UUID())
+        let opened = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
+        precondition(opened?.reply.count == 1)
+        let pending = await client.request(.init(operation: .status))
+        precondition(pending?.reply.count == 1)
+        let stopped = await withCheckedContinuation { continuation in
+            let acceptedOffline = client.retire(.init(operation: .clear)) { continuation.resume(returning: $0) }
+            precondition(!acceptedOffline)
+        }
+        precondition(stopped?.reply.result == .ok && stopped?.reply.count == 0)
+        let entry = try fixtureJournal.first()
+        precondition(entry == nil)
+        print("PASS profile-free broker ignores untrusted records and accepts clear only on keeper confirmation")
+    }
+
+    private static func dieAfterAcceptingCleanup(token: UUID, keeperPID: Int32, clear: Bool) async {
+        let client = fixtureClient()
         let key = shell(token)
         let attached = await client.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
         let lease = attached!.reply.lease!
@@ -123,7 +155,7 @@ private typealias IPC = MacTerminalKeeperIPC
             // Always release the disposable keeper before asserting the broker's receipt.
             precondition(kill(keeperPID, SIGCONT) == 0)
             precondition(broker.terminationReason == .uncaughtSignal && broker.terminationStatus == SIGKILL)
-            let journal = MacTerminalCleanupJournal(directory: ".")
+            let journal = fixtureJournal
             let entry = try journal.first()
             precondition(entry != nil)
             let beforeRetry = connect()
@@ -134,7 +166,7 @@ private typealias IPC = MacTerminalKeeperIPC
                 precondition(rpc(.init(operation: .reattach, shell: target, grid: [80, 24]), beforeRetry).result == .ok)
             }
             close(beforeRetry)
-            let reopened = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+            let reopened = fixtureClient()
             let admitted = await requestEventually(.init(operation: .reattach, shell: target, grid: [80, 24]), on: reopened)
             if mode == "replacement" {
                 precondition(admitted.reply.result == .ok)
@@ -149,8 +181,127 @@ private typealias IPC = MacTerminalKeeperIPC
         print("PASS durable End and clear survive whole-broker death before IPC, with exact replacement protection")
     }
 
+    @MainActor private static func blockedHandoff() async throws {
+        let key = shell(UUID())
+        let previousBroker = connect()
+        let lease = rpc(.init(operation: .start, shell: key, grid: [80, 24]), previousBroker).lease!
+        let waiting = OSAllocatedUnfairLock(initialState: false)
+        let nextBroker = MacTerminalKeeperClient(directory: ".", storage: fixtureStorage, trust: {
+            let trusted = peerToken($0)
+            waiting.withLock { $0 = trusted }
+            return trusted
+        })
+        let trying = Task {
+            await nextBroker.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
+        }
+        await waitAsync { waiting.withLock { $0 } }
+        // The new broker already checked empty state and connected to the listener,
+        // but the old broker still owns the keeper's channel.
+        _ = try fixtureJournal.record(.end(key, lease: lease), keeperAbsent: { false })
+        close(previousBroker)
+        let reply = await trying.value
+        precondition(reply?.reply.result == .missing && reply?.reply.count == 0)
+        let pending = try fixtureJournal.first()
+        precondition(pending == nil)
+        print("PASS accepted End wins against a reattach queued behind the previous broker")
+    }
+
+    @MainActor private static func rejectedStorageAndEnablement(in root: URL) async throws {
+        let key = shell(UUID())
+        let fd = connect()
+        precondition(rpc(.init(operation: .start, shell: key, grid: [80, 24]), fd).result == .ok)
+        close(fd)
+
+        let preference = root.appendingPathComponent("fixture-terminal-allowed")
+        let denied = root.appendingPathComponent("fixture-deny-storage")
+        try Data([1]).write(to: preference, options: .atomic)
+        try Data().write(to: denied, options: .atomic)
+        let failed = try child(["failed-clear-broker"], in: root)
+        failed.waitUntilExit()
+        precondition(failed.terminationReason == .uncaughtSignal && failed.terminationStatus == SIGKILL)
+        let savedOff = try Data(contentsOf: preference)
+        precondition(savedOff == Data([0]))
+        let restarted = fixtureClient()
+        let failedEnable = await changeAccess(true, on: restarted)
+        let stillOff = try Data(contentsOf: preference)
+        precondition(!failedEnable && stillOff == Data([0]))
+        try FileManager.default.removeItem(at: denied)
+
+        // A former same-user JSON file contains a well-formed destructive intent. It is
+        // outside the protected storage used by this broker and must never be replayed.
+        let untrusted = [MacTerminalCleanupJournal.Entry(id: UUID(), intent: .clear)]
+        try JSONEncoder().encode(untrusted).write(to: root.appendingPathComponent("cleanup.json"), options: .atomic)
+        let stillRunning = await restarted.request(.init(operation: .status))
+        precondition(stillRunning?.reply.count == 1)
+        let accepted = await changeAccess(true, on: restarted)
+        let savedOn = try Data(contentsOf: preference)
+        precondition(accepted && savedOn == Data([1]))
+        let probe = await restarted.request(.init(operation: .reattach, shell: key, grid: [80, 24]))
+        precondition(probe?.reply.result == .missing)
+
+        let held = shell(UUID())
+        let opened = await restarted.request(.init(operation: .start, shell: held, grid: [80, 24]))
+        let lease = opened!.reply.lease!
+        let file = root.appendingPathComponent("fixture-protected-state")
+        let original = try Data(contentsOf: file)
+        for damage: Data? in [nil, Data("damaged protected bytes".utf8)] {
+            if let damage { try damage.write(to: file, options: .atomic) }
+            else { try FileManager.default.removeItem(at: file) }
+            let refused = await restarted.request(.init(operation: .reattach, shell: held, grid: [80, 24]))
+            let rejected = await retire(.init(operation: .clear), on: restarted)
+            precondition(refused == nil && rejected == nil)
+            try original.write(to: file, options: .atomic)
+            let status = await restarted.request(.init(operation: .status))
+            precondition(status?.reply.count == 1)
+        }
+        let gate = root.appendingPathComponent("cleanup.lock")
+        let pinned = root.appendingPathComponent("fixture-pinned-lock")
+        try FileManager.default.moveItem(at: gate, to: pinned)
+        let split = await restarted.request(.init(operation: .reattach, shell: held, grid: [80, 24]))
+        precondition(split == nil)
+        try FileManager.default.removeItem(at: gate)
+        try FileManager.default.moveItem(at: pinned, to: gate)
+        let ended = await retire(.init(operation: .end, shell: held, lease: lease), on: restarted)
+        precondition(ended?.reply.count == 0)
+        print("PASS failed clear keeps restart preference off, re-enable requires protected intent or confirmation, and damaged state fails safely")
+    }
+
+    @MainActor private static func changeAccess(_ enabled: Bool, on client: MacTerminalKeeperClient) async -> Bool {
+        await withCheckedContinuation { continuation in
+            MacTerminalAccessChange.apply(enabled, save: { value in
+                try! Data([value ? 1 : 0]).write(to: URL(fileURLWithPath: "fixture-terminal-allowed"), options: .atomic)
+            }, clear: { completed in
+                client.clear(acceptDurableIntent: enabled, completed: completed)
+            }, completed: { continuation.resume(returning: $0) })
+        }
+    }
+
+    private static var fixtureStorage: MacTerminalCleanupJournal.Storage {
+        .init(read: {
+            do { return try Data(contentsOf: URL(fileURLWithPath: "fixture-protected-state")) }
+            catch CocoaError.fileReadNoSuchFile { return nil }
+        }, write: { data, create in
+            let manager = FileManager.default
+            let state = URL(fileURLWithPath: "fixture-protected-state")
+            guard !manager.fileExists(atPath: "fixture-deny-storage"),
+                  manager.fileExists(atPath: state.path) != create else { throw CocoaError(.fileWriteNoPermission) }
+            try data.write(to: state, options: .atomic)
+            let handle = try FileHandle(forUpdating: state)
+            defer { try? handle.close() }
+            try handle.synchronize()
+        })
+    }
+
+    private static var fixtureJournal: MacTerminalCleanupJournal {
+        .init(directory: ".", storage: fixtureStorage)
+    }
+
+    private static func fixtureClient() -> MacTerminalKeeperClient {
+        .init(directory: ".", storage: fixtureStorage, trust: { peerToken($0) })
+    }
+
     @MainActor private static func repairCases(keeperPID: Int32, clock: URL) async throws {
-        let client = MacTerminalKeeperClient(directory: ".", trust: { peerToken($0) })
+        let client = fixtureClient()
         let backendOne = shell(UUID()), backendTwo = shell(UUID(), peer: 3)
         for key in [backendOne, backendTwo] {
             let reply = await client.request(.init(operation: .start, shell: key, grid: [80, 24]))
@@ -246,7 +397,7 @@ private typealias IPC = MacTerminalKeeperIPC
             resumed = false
             if request.operation == .clear {
                 host.stopAll(reason: .exited)
-                let accepted = try MacTerminalCleanupJournal(directory: ".").first()
+                let accepted = try fixtureJournal.first()
                 precondition(accepted?.intent == .clear)
             } else {
                 let missed = await retire(request, on: client)

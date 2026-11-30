@@ -133,14 +133,15 @@ final class HostSettings {
     }
     @ObservationIgnored var onPickerPolicyChange: (@MainActor () -> Void)?
 
-    var allowMacTerminal: Bool {
-        didSet {
-            guard allowMacTerminal != oldValue else { return }
-            defaults.set(allowMacTerminal, forKey: Key.allowMacTerminal)
-            onMacTerminalChange?()
-        }
+    private(set) var allowMacTerminal: Bool
+
+    func saveMacTerminalAccess(_ allowed: Bool) {
+        guard allowMacTerminal != allowed else { return }
+        defaults.set(allowed, forKey: Key.allowMacTerminal)
+        // The disabled preference must outlive an immediate broker exit after an unconfirmed clear.
+        if !allowed { _ = defaults.synchronize() }
+        allowMacTerminal = allowed
     }
-    @ObservationIgnored var onMacTerminalChange: (@MainActor () -> Void)?
 
     var adaptiveAppFrames: Bool {
         didSet {

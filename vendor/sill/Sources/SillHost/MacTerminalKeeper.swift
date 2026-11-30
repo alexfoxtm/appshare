@@ -89,7 +89,8 @@ enum MacTerminalKeeperIPC {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 else { return "" }
         return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
-            .appendingPathComponent("appshare-pty-v1").path
+            // A keeper using the former unauthenticated journal cannot vouch for old intents.
+            .appendingPathComponent("appshare-pty-v2").path
     }()
     static let path = directory + "/pty"
     private static let maxMessage = 384 * 1024 // 256 KiB replay plus base64 and JSON framing
@@ -365,6 +366,20 @@ package final class MacTerminalKeeper {
     }
 }
 
+/// Re-enable becomes live only after accepted durable intent or confirmed keeper cleanup.
+@MainActor
+package enum MacTerminalAccessChange {
+    package static func apply(_ enabled: Bool, save: @escaping @MainActor (Bool) -> Void,
+                              clear: (@escaping @MainActor (Bool) -> Void) -> Void,
+                              completed: @escaping @MainActor (Bool) -> Void) {
+        if !enabled { save(false) }
+        clear { confirmed in
+            if enabled, confirmed { save(true) }
+            completed(confirmed)
+        }
+    }
+}
+
 /// One serial channel per host. Network input liveness is checked again before writing IPC.
 final class MacTerminalKeeperClient: @unchecked Sendable {
     typealias IPC = MacTerminalKeeperIPC
@@ -387,25 +402,25 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     private let queue = DispatchQueue(label: "AppShare.TerminalKeeper")
     private let directory: String
     private let path: String
-    private let journal: MacTerminalCleanupJournal
+    private let journal: MacTerminalCleanupJournal?
     private let executable: String?
     private let trust: @Sendable (Int32) -> Bool
     private var fd: Int32 = -1
     private var generation: Generation?
     private var cleanup: [IPC.Request] = []
-    private var unrecorded: [MacTerminalCleanupJournal.Intent] = []
     private var retryingCleanup = false
     private var endpointAbsent = false
 
     private convenience init?() {
         guard IPC.signedApp, !IPC.directory.isEmpty, let url = Bundle.main.executableURL else { return nil }
-        self.init(directory: IPC.directory, executable: url.path, trust: { IPC.trusted($0) })
+        self.init(directory: IPC.directory, executable: url.path, storage: .appProtected(), trust: { IPC.trusted($0) })
     }
 
-    init(directory: String, executable: String? = nil, trust: @escaping @Sendable (Int32) -> Bool) {
+    init(directory: String, executable: String? = nil, storage: MacTerminalCleanupJournal.Storage? = nil,
+         trust: @escaping @Sendable (Int32) -> Bool) {
         self.directory = directory
         self.path = directory + "/pty"
-        self.journal = MacTerminalCleanupJournal(directory: directory)
+        self.journal = storage.map { MacTerminalCleanupJournal(directory: directory, storage: $0) }
         self.executable = executable
         self.trust = trust
     }
@@ -420,20 +435,22 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     @discardableResult
     func retire(_ message: IPC.Request, received: @escaping @Sendable (Receipt?) -> Void = { _ in }) -> Bool {
         if let intent = MacTerminalCleanupJournal.Intent(message) {
-            guard let entry = try? journal.record(intent) else {
+            guard let journal else {
+                // Profile-free builds can only accept the command when the signed keeper
+                // confirms it. There is no filesystem journal to trust or replay.
                 queue.async {
-                    if intent == .clear { self.unrecorded.removeAll() }
-                    if !self.unrecorded.contains(intent) { self.unrecorded.append(intent) }
-                    self.scheduleCleanup()
-                    received(nil)
+                    let receipt = self.exchange(message)
+                    if intent == .clear, receipt?.reply.result == .ok { self.cleanup.removeAll() }
+                    received(receipt)
                 }
                 return false
             }
+            guard let entry = try? journal.record(intent, keeperAbsent: { Self.isAbsent(directory: directory) }) else {
+                received(nil)
+                return false
+            }
             queue.async {
-                if intent == .clear {
-                    self.unrecorded.removeAll()
-                    self.cleanup.removeAll()
-                }
+                if intent == .clear { self.cleanup.removeAll() }
                 var confirmation: Receipt?
                 guard self.flushCleanup(onConfirmed: { id, receipt in
                     if id == entry.id { confirmation = receipt }
@@ -460,17 +477,57 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
         return true
     }
 
+    @MainActor
+    func clear(acceptDurableIntent: Bool, completed: @escaping @MainActor (Bool) -> Void) {
+        let completedFromJournal = OSAllocatedUnfairLock(initialState: false)
+        let recorded = retire(.init(operation: .clear)) { receipt in
+            DispatchQueue.main.async {
+                if !completedFromJournal.withLock({ $0 }) { completed(receipt?.reply.result == .ok) }
+            }
+        }
+        if acceptDurableIntent, recorded {
+            completedFromJournal.withLock { $0 = true }
+            completed(true)
+        }
+    }
+
     func enqueue(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true },
                  received: @escaping @Sendable (Receipt?) -> Void = { _ in }) {
         queue.async {
             guard live() else { received(nil); return }
             switch message.operation {
-            case .start, .reattach, .status:
+            case .start, .reattach:
+                received(self.admit(message, live: live))
+                return
+            case .status:
                 guard self.flushCleanup() else { received(nil); return }
             default: break
             }
             received(self.exchange(message, live: live))
         }
+    }
+
+    private func admit(_ message: IPC.Request, live: @escaping @Sendable () -> Bool) -> Receipt? {
+        guard flushCleanup(), live() else { return nil }
+        guard let journal else { return exchange(message, live: live) }
+        // A connect alone can sit in the listener backlog. A status reply proves the
+        // keeper has retired the previous broker and is serving this exact channel.
+        guard let status = exchange(.init(operation: .status), live: live, spawnForStatus: message.operation == .start),
+              status.isCurrent, status.reply.result == .ok else { return nil }
+        do {
+            for _ in 0..<2 {
+                if let receipt = try journal.whileClear({ () -> Receipt? in
+                    guard status.isCurrent, live() else { return nil }
+                    if status.generation == nil {
+                        guard message.operation == .reattach, Self.isAbsent(directory: directory) else { return nil }
+                        return Receipt(reply: .init(result: .missing), generation: nil)
+                    }
+                    return exchange(message, live: { status.isCurrent && live() })
+                }) { return receipt }
+                guard status.isCurrent, live(), flushCleanup() else { return nil }
+            }
+        } catch { return nil }
+        return nil
     }
 
     func request(_ message: IPC.Request, live: @escaping @Sendable () -> Bool = { true }) async -> Receipt? {
@@ -486,11 +543,7 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
 
     private func flushCleanup(onConfirmed: ((UUID, Receipt) -> Void)? = nil) -> Bool {
         do {
-            while let intent = unrecorded.first {
-                _ = try journal.record(intent)
-                unrecorded.removeFirst()
-            }
-            while let entry = try journal.first() {
+            while let journal, let entry = try journal.first(keeperAbsent: { Self.isAbsent(directory: directory) }) {
                 // Recheck the entry once we have the keeper's single authenticated channel.
                 // A previous broker may have confirmed it while we were connecting.
                 guard let status = exchange(.init(operation: .status)), status.isCurrent,
@@ -528,11 +581,11 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
         }
     }
 
-    private func exchange(_ message: IPC.Request, live: () -> Bool = { true }) -> Receipt? {
+    private func exchange(_ message: IPC.Request, live: () -> Bool = { true }, spawnForStatus: Bool = false) -> Receipt? {
         guard live() else { return nil }
         if fd >= 0 && appshare_terminal_readable(fd, 0) != 0 { discardChannel() }
         guard live() else { return nil }
-        guard connect(spawn: message.operation == .start) else {
+        guard connect(spawn: message.operation == .start || spawnForStatus) else {
             guard endpointAbsent else { return nil }
             switch message.operation {
             case .status, .clear, .revoke, .reconcile, .detach: return .init(reply: .init(), generation: nil)

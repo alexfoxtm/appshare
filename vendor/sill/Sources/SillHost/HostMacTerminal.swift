@@ -365,12 +365,11 @@ final class HostMacTerminal {
     }
 
     private func admin(_ request: MacTerminalKeeperIPC.Request, on keeper: MacTerminalKeeperClient) {
-        let accepted = keeper.retire(request, received: { [weak self] receipt in
+        keeper.retire(request, received: { [weak self] receipt in
             DispatchQueue.main.async { [weak self] in
                 if let receipt, receipt.isCurrent { self?.updateKeeperCount(receipt.reply.count) }
             }
         })
-        if !accepted { print("Terminal: the cleanup request could not be saved.") }
     }
 
     private func installAttachment(_ session: Session, to connection: NWConnection, id: UUID, replay: [Data],
@@ -429,7 +428,7 @@ final class HostMacTerminal {
         if let session = attachments[owner] { finish(session, reason: reason) }
     }
 
-    func stopAll(reason: MacTerminal.EndReason) {
+    func stopAll(reason: MacTerminal.EndReason, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         var keptViewers: [(NWConnection, UUID)] = []
         for session in Array(sessions.values) {
             if session.kept != nil, let attachment = takeAttachment(session) {
@@ -440,19 +439,22 @@ final class HostMacTerminal {
                 finish(session, reason: reason)
             }
         }
-        guard let keeper else { return }
+        guard let keeper else {
+            completed(!requiresKeeper || MacTerminalKeeperClient.isAbsent())
+            return
+        }
         let viewers = keptViewers
-        let accepted = keeper.retire(.init(operation: .clear)) { [weak self] receipt in
+        keeper.retire(.init(operation: .clear)) { [weak self] receipt in
             DispatchQueue.main.async { [weak self] in
+                let confirmed = receipt?.reply.result == .ok
+                defer { completed(confirmed) }
                 guard let self else { return }
                 if let receipt, receipt.isCurrent { self.updateKeeperCount(receipt.reply.count) }
                 for (connection, id) in viewers {
-                    self.server.sendMacTerminalEnded(receipt?.reply.result == .ok ? reason : .disconnected,
-                                                     id: id, to: connection)
+                    self.server.sendMacTerminalEnded(confirmed ? reason : .disconnected, id: id, to: connection)
                 }
             }
         }
-        if !accepted { print("Terminal: the cleanup request could not be saved.") }
     }
 
     func quit() {

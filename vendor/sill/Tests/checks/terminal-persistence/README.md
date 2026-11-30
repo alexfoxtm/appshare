@@ -12,3 +12,6 @@ and the keeper's unassisted exit when its last shell is gone.
 The restart fixture kills an entire broker after it records End or clear and before the keeper receives
 the command. It also checks delayed startup counts without a viewer and actual PTY input overflow.
 A separate filesystem fixture forces a same-key pairing save to fail before live trust can change.
+The broker fixtures inject storage in place of the entitled data-protection keychain. They check
+blocked handoff, rejected clear and re-enable after process death, and refusal of missing or damaged
+protected state. The profile-free path ignores the former filesystem journal.

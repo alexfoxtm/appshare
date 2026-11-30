@@ -229,8 +229,12 @@ enum MenuBuilder {
                 } else if !coordinator.fileTransferRecipients.isEmpty {
                     menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: next)
                 }
-                if coordinator.status.snapshot.activeTerminalCount > 0 {
+                if coordinator.status.snapshot.activeTerminalCount > 0 || model.terminalEndProblem {
                     menu.insert(MenuEntry(kind: .item, title: "End Terminal Sessions", action: .stopMacTerminals), at: next)
+                }
+                if model.terminalEndProblem {
+                    menu.insert(MenuEntry(kind: .item, title: "Terminal End Unconfirmed",
+                                          subtitle: "Try End Terminal Sessions again.", enabled: false, attention: true), at: next)
                 }
             } else {
                 menu.insert(MenuEntry(kind: .item, title: "Full Desktop Access Enabled",
@@ -573,7 +577,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             shareWindow?.close()
             model.coordinator?.stopScopedShareAtMac()
         case .stopMacTerminals:
-            model.coordinator?.stopMacTerminals()
+            model.terminalEndProblem = false
+            model.coordinator?.stopMacTerminals { [weak self] confirmed in
+                guard let self else { return }
+                model.terminalEndProblem = !confirmed
+                if !confirmed { showPanelIfClosed() }
+            }
         case .sendFile:
             guard let coordinator = model.coordinator else { return }
             sendFileController.present(coordinator: coordinator) { [weak self] in

@@ -38,6 +38,9 @@ final class AppModel {
     /// while theirs is visible.
     var visibleSettingsTab: SettingsTab?
     var settingsWindowVisible = false
+    private(set) var terminalSettingPending = false
+    private(set) var terminalSettingProblem: String?
+    var terminalEndProblem = false
     /// The last Require pairing change the identity store did not keep, for the Devices pane.
     private(set) var requirePairingProblem: RequirePairingProblem?
 
@@ -137,16 +140,30 @@ final class AppModel {
             return false
         }
         updater.hold = { [weak self] on in self?.coordinator?.holdNewSessions(on) ?? 0 }
-        if scopedApp {
-            settings.onMacTerminalChange = { [weak self, weak settings] in
-                guard let settings else { return }
-                if let coordinator = self?.coordinator {
-                    coordinator.allowsMacTerminal = settings.allowMacTerminal
-                } else if Self.bundled, !settings.allowMacTerminal {
-                    StreamCoordinator.recordTerminalDisableBeforeStartup()
-                }
+    }
+
+    func setMacTerminalAllowed(_ enabled: Bool) {
+        guard !terminalSettingPending, enabled != settings.allowMacTerminal else { return }
+        terminalSettingPending = true
+        terminalSettingProblem = nil
+        MacTerminalAccessChange.apply(enabled, save: { [weak self] allowed in
+            self?.settings.saveMacTerminalAccess(allowed)
+            if allowed { self?.coordinator?.setMacTerminalAllowed(true) }
+        }, clear: { completed in
+            if !enabled, let coordinator {
+                coordinator.setMacTerminalAllowed(false, completed: completed)
+            } else if Self.bundled {
+                StreamCoordinator.requestMacTerminalCleanup(acceptDurableIntent: enabled, completed: completed)
+            } else {
+                completed(true)
             }
-        }
+        }, completed: { [weak self] confirmed in
+            guard let self else { return }
+            terminalSettingPending = false
+            if !confirmed {
+                terminalSettingProblem = "Terminal is off. AppShare couldn’t confirm the previous sessions ended. Try again."
+            }
+        })
     }
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }

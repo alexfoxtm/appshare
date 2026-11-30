@@ -188,7 +188,10 @@ private struct GeneralPane: View {
             }
             if AppModel.isAppShare {
                 Section {
-                    Toggle("Allow Terminal on paired devices", isOn: $settings.allowMacTerminal)
+                    Toggle("Allow Terminal on paired devices", isOn: Binding(
+                        get: { settings.allowMacTerminal }, set: { model.setMacTerminalAllowed($0) }))
+                        .disabled(model.terminalSettingPending)
+                    if let problem = model.terminalSettingProblem { Warning(problem) }
                 } header: {
                     Text("Terminal")
                 } footer: {

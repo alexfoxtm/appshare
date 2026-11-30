@@ -130,6 +130,7 @@ struct AppShareStatusPanel: View {
     var fileTransferRecipients: [String] = []
     var fileTransfer = FileTransferStatus()
     var activeTerminalCount = 0
+    var terminalEndProblem = false
     let perform: (MenuEntry.Action) -> Void
     let dismiss: () -> Void
     let showTools: () -> Void
@@ -155,15 +156,21 @@ struct AppShareStatusPanel: View {
             header
             shareSection
             secondaryActions
-            if activeTerminalCount > 0 {
+            if activeTerminalCount > 0 || terminalEndProblem {
                 HStack {
-                    Label(activeTerminalCount == 1 ? "Terminal active" : "\(activeTerminalCount) terminals active",
+                    Label(activeTerminalCount == 0 ? "Terminal" :
+                          activeTerminalCount == 1 ? "Terminal active" : "\(activeTerminalCount) terminals active",
                           systemImage: "terminal")
                         .font(.callout)
                     Spacer()
                     Button("End Sessions") { perform(.stopMacTerminals) }
                         .buttonStyle(CompactPanelAction(primary: false))
                 }
+            }
+            if terminalEndProblem {
+                Text("AppShare couldn’t confirm the Terminal sessions ended. Try End Sessions again.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if fileTransfer.phase != .idle { fileTransferSection }
             if !noticesOutsideReadiness.isEmpty { notices(noticesOutsideReadiness) }
@@ -538,6 +545,7 @@ struct LiveAppShareStatusPanel: View {
                                 fileTransferRecipients: recipients,
                                 fileTransfer: model.coordinator?.fileTransferStatus ?? .init(),
                                 activeTerminalCount: model.coordinator?.status.snapshot.activeTerminalCount ?? 0,
+                                terminalEndProblem: model.terminalEndProblem,
                                 perform: perform, dismiss: dismiss, showTools: showTools,
                                 checkAccess: model.permissions.checkCaptureAccess,
                                 dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus() })

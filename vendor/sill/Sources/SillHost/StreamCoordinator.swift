@@ -132,13 +132,7 @@ package final class StreamCoordinator {
         self?.status.update { $0.activeTerminalCount = count }
     }
     private let macTerminalEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
-    package var allowsMacTerminal = false {
-        didSet {
-            guard oldValue != allowsMacTerminal else { return }
-            if !allowsMacTerminal { endMacTerminals(reason: .unavailable) }
-            republishPickers()
-        }
-    }
+    package private(set) var allowsMacTerminal = false
     private var scopedMicSetupHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
@@ -6241,15 +6235,25 @@ extension StreamCoordinator {
         }
     }
 
-    package func stopMacTerminals() {
-        endMacTerminals(reason: .exited)
+    package func stopMacTerminals(completed: @escaping @MainActor (Bool) -> Void) {
+        endMacTerminals(reason: .exited, completed: completed)
     }
 
     /// Settings can be used before the identity and host coordinator finish starting.
-    package static func recordTerminalDisableBeforeStartup() {
-        if let keeper = MacTerminalKeeperClient.standard, !keeper.retire(.init(operation: .clear)) {
-            print("Terminal: the cleanup request could not be saved.")
+    package static func requestMacTerminalCleanup(acceptDurableIntent: Bool,
+                                                   completed: @escaping @MainActor (Bool) -> Void) {
+        guard let keeper = MacTerminalKeeperClient.standard else {
+            completed(MacTerminalKeeperClient.isAbsent())
+            return
         }
+        keeper.clear(acceptDurableIntent: acceptDurableIntent, completed: completed)
+    }
+
+    package func setMacTerminalAllowed(_ enabled: Bool, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        allowsMacTerminal = enabled && scopedWindowMode
+        if allowsMacTerminal { completed(true) }
+        else { endMacTerminals(reason: .unavailable, completed: completed) }
+        republishPickers()
     }
 
     package func prepareMacTerminals(enabled: Bool) async {
@@ -6258,9 +6262,9 @@ extension StreamCoordinator {
                                           pairings: remote?.pairedAtByFingerprint ?? [:], enabled: allowsMacTerminal)
     }
 
-    private func endMacTerminals(reason: MacTerminal.EndReason) {
+    private func endMacTerminals(reason: MacTerminal.EndReason, completed: @escaping @MainActor (Bool) -> Void) {
         macTerminalEpoch.withLock { $0 &+= 1 }
-        macTerminal.stopAll(reason: reason)
+        macTerminal.stopAll(reason: reason, completed: completed)
     }
 
     private func detachMacTerminals(reason: MacTerminal.EndReason) {
