@@ -31,9 +31,10 @@ enum StageRelease {
     /// listed nowhere on the display (its home display unplugged meanwhile, so the stage's restore kept it on the main
     /// display), or not listed at all (closed). The commit moves a window in one step, so a listed frame still touching
     /// the display is the frame from before the move.
-    static func leftStage(listed: CGRect?, home: CGRect, stage: CGRect) -> Bool {
-        guard let listed else { return true }
-        if same(listed, home) { return true }
+    static func leftStage(listed: CGRect?, home: CGRect, stage: CGRect, requireListedDeparture: Bool = false) -> Bool {
+        guard let listed else { return !requireListedDeparture }
+        if requireListedDeparture, listed.isEmpty { return false }
+        if !requireListedDeparture, same(listed, home) { return true }
         let overlap = listed.intersection(stage)
         return overlap.isNull || overlap.width <= 0 || overlap.height <= 0
     }
@@ -45,8 +46,10 @@ enum StageRelease {
         case remove(left: Bool)
     }
 
-    static func decide(elapsed: Double, listed: CGRect?, home: CGRect, stage: CGRect) -> Wait {
-        if leftStage(listed: listed, home: home, stage: stage) { return .remove(left: true) }
+    static func decide(elapsed: Double, listed: CGRect?, home: CGRect, stage: CGRect,
+                       requireListedDeparture: Bool = false) -> Wait {
+        if leftStage(listed: listed, home: home, stage: stage,
+                     requireListedDeparture: requireListedDeparture) { return .remove(left: true) }
         return elapsed >= commitDeadline ? .remove(left: false) : .wait
     }
 
@@ -61,8 +64,8 @@ enum StageRelease {
 
     /// `settled`: where the window was listed once it was off the display (nil when it never left in time); it is
     /// expected there, else at its home.
-    static func afterRemoval(listed: CGRect?, settled: CGRect?, home: CGRect) -> After {
-        guard let listed else { return .gone }
+    static func afterRemoval(listed: CGRect?, settled: CGRect?, home: CGRect, waitForListing: Bool = false) -> After {
+        guard let listed else { return waitForListing ? .stay : .gone }
         return same(listed, settled ?? home) ? .stay : .putBack
     }
 

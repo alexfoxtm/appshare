@@ -1,0 +1,152 @@
+"""Mutants of HeadlessWindowPolicy.swift. Each changes it in one place, is compiled with the
+check and must make the check fail. A mutant that does not compile is not counted as caught.
+usage: mutants.py
+"""
+import os, subprocess, sys
+
+SP = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(SP, "..", "..", ".."))
+OUT = os.path.join(ROOT, ".build", "checks", "headless-window")
+os.makedirs(OUT, exist_ok=True)
+POLICY = os.path.join(ROOT, "Sources/SillHost/HeadlessWindowPolicy.swift")
+TOPOLOGY = os.path.join(ROOT, "Sources/SillHost/DisplayTopology.swift")
+DISPLAYS = os.path.join(ROOT, "Sources/StreamProtocol/DesktopDisplays.swift")
+orig = open(POLICY).read().replace("import StreamProtocol\n", "", 1)
+topology = open(TOPOLOGY).read().replace("import StreamProtocol\n", "", 1)
+displays = open(DISPLAYS).read()
+main = open(os.path.join(SP, "main.swift")).read()
+
+MUTANTS = [
+    ("H1 the host setting is ignored",
+     "gate.exactWindow && gate.clientConnected && gate.permitsDisplay && functioningPhysical == 0",
+     "gate.exactWindow && gate.clientConnected && functioningPhysical == 0"),
+    ("H2 an unknown display list is an empty desktop",
+     "        if !displaysKnown {\n",
+     "        if false {\n"),
+    ("H3 the first same-frame Accessibility window is taken",
+     "        matches.count == 1 ? matches[0] : nil\n",
+     "        matches.first\n"),
+    ("H4 a different window proves the placement",
+     "        askedWindow == windowID && askedOwner == owner && askedWindow != 0\n",
+     "        askedOwner == owner && askedWindow != 0\n"),
+    ("H5 a display with no placement is kept",
+     "        return ownsGeneration\n",
+     "        return hasPlacement\n"),
+    ("H6 an unknown list releases the stage",
+     "        guard known else { return .keep }\n",
+     "        if !known { /* fall through */ }\n"),
+    ("H7 a create the process left armed is forgotten",
+     "            if armed { creationFailed() }\n",
+     "            if false { creationFailed() }\n"),
+    ("H8 restore comes before revoke",
+     '    static let stopOrder = ["revoke", "restore"]\n',
+     '    static let stopOrder = ["restore", "revoke"]\n'),
+    ("H9 display sleep keeps a stage we own",
+     "            if asleep { return .releaseForSleep }\n",
+     "            if false { return .releaseForSleep }\n"),
+    ("H10 the last physical screen disappearing stays in place",
+     "        if case .make = make { return .stageForHeadless }\n",
+     "        if case .no = make { return .stageForHeadless }\n"),
+    ("H11 recovery gives up on a withdrawal that is still going home",
+     "        return pending ? .wait : .proceed\n",
+     "        return pending ? .stop : .proceed\n"),
+    ("H12 recovery keeps the window a withdrawal moved",
+     "        return lookedUpSince && !sampleCrossedWithdrawal(sampled: sampled, live: live) ? .keep : .reacquire\n",
+     "        return .keep\n"),
+    ("H13 a canceled prepare keeps the release a withdrawal took",
+     "    static func prepareMayDestroy(prepareToken: UUID, stageToken: UUID) -> Bool { prepareToken == stageToken }\n",
+     "    static func prepareMayDestroy(prepareToken: UUID, stageToken: UUID) -> Bool { true }\n"),
+    ("H14 Stop cannot supersede a waiting withdrawal",
+     "        stopToken == stageToken && sameObject\n",
+     "        sameObject\n"),
+    ("H16 a withdrawal during the last drain is not an overlap",
+     "        pendingAtProof || claimsNow != claimsAtProof\n",
+     "        pendingAtProof\n"),
+    ("H17 a withdrawal already going home at the proof is not an overlap",
+     "        pendingAtProof || claimsNow != claimsAtProof\n",
+     "        claimsNow != claimsAtProof\n"),
+    ("H15 recovery adopts a window that moved without the share's frame",
+     "        guard let live, live.width >= 1, live.height >= 1, live == shareFrame else { return .refuse }\n",
+     "        guard let live, live.width >= 1, live.height >= 1 else { return .refuse }\n"),
+    ("H18 recovery keeps the window in hand with no lookup since the withdrawal",
+     "        return lookedUpSince && !sampleCrossedWithdrawal(sampled: sampled, live: live) ? .keep : .reacquire\n",
+     "        return !sampleCrossedWithdrawal(sampled: sampled, live: live) ? .keep : .reacquire\n"),
+    ("H19 a withdrawal someone is inside is claimed again",
+     "        case .parked: return sameGeneration ? .adopt : .take\n        case .running: return .leave\n",
+     "        case .parked: return sameGeneration ? .adopt : .take\n        case .running: return .take\n"),
+    ("H20 a parked withdrawal is left where it is",
+     "        case .parked: return sameGeneration ? .adopt : .take\n",
+     "        case .parked: return .leave\n"),
+    ("H21 a parked withdrawal is taken over with a new token",
+     "        case .parked: return sameGeneration ? .adopt : .take\n",
+     "        case .parked: return .take\n"),
+    ("H22 a withdrawal outlives the token it took",
+     "        sameDisplay && sameDisplayGeneration && tokenCurrent\n",
+     "        sameDisplay && sameDisplayGeneration\n"),
+    ("H23 a placement captures past a parked withdrawal",
+     "        case .parked: return .restore\n",
+     "        case .parked: return .proceed\n"),
+    ("H24 a prepare canceled by opt-out refuses the pick",
+     "        current && !siblingSwitch && (!permitsDisplay || withdrawalClaimed)\n",
+     "        false\n"),
+    ("H25 a prepare canceled by Stop goes on in place",
+     "        current && !siblingSwitch && (!permitsDisplay || withdrawalClaimed)\n",
+     "        !siblingSwitch && (!permitsDisplay || withdrawalClaimed)\n"),
+    ("H26 a start goes live on a stage that is being withdrawn",
+     "    static func startRepeatsInPlace(hold: WithdrawalHold) -> Bool { hold != .none }\n",
+     "    static func startRepeatsInPlace(hold: WithdrawalHold) -> Bool { false }\n"),
+    ("H27 a restore gives up a withdrawal parked during its restart",
+     "        case .parked: return held && consent ? .again : .leave\n",
+     "        case .parked: return .leave\n"),
+    ("H28 a restore stops the share for a withdrawal parked during its restart",
+     "        case .parked: return held && consent ? .again : .leave\n",
+     "        case .parked: return installedIsCurrent ? .stop : .leave\n"),
+    ("H29 a restore whose epoch was taken gives the share up",
+     "            return held && consent && resumeOwed ? .again : .leave\n",
+     "            return .leave\n"),
+    ("H30 a restore restarts capture without consent",
+     "            return held && consent && resumeOwed ? .again : .leave\n",
+     "            return held && resumeOwed ? .again : .leave\n"),
+    ("H31 the foreground ends a reserved grant whose withdrawal is owed",
+     "        return generationHeld && resumeOwed ? .finishWithdrawal : .ended\n",
+     "        return .ended\n"),
+    ("H32 the foreground resumes a grant that owes no withdrawal",
+     "        return generationHeld && resumeOwed ? .finishWithdrawal : .ended\n",
+     "        return generationHeld ? .finishWithdrawal : .ended\n"),
+    ("H33 capture recovery starts while someone is inside its withdrawal",
+     "        restoreGeneration == shareGeneration || hold == .running\n",
+     "        restoreGeneration == shareGeneration\n"),
+]
+
+caught = 0
+applied = 0
+for name, old, new in MUTANTS:
+    if orig.count(old) != 1:
+        print(f"{name}: NOT APPLIED (pattern found {orig.count(old)} times)")
+        continue
+    applied += 1
+    src = os.path.join(OUT, "HeadlessWindowPolicy.swift")
+    open(src, "w").write(orig.replace(old, new, 1))
+    open(os.path.join(OUT, "DisplayTopology.swift"), "w").write(topology)
+    open(os.path.join(OUT, "DesktopDisplays.swift"), "w").write(displays)
+    open(os.path.join(OUT, "main.swift"), "w").write(main)
+    exe = os.path.join(OUT, "mutant")
+    if os.path.exists(exe):
+        os.remove(exe)
+    c = subprocess.run(
+        ["swiftc", "-O", src, os.path.join(OUT, "DisplayTopology.swift"),
+         os.path.join(OUT, "DesktopDisplays.swift"), os.path.join(OUT, "main.swift"), "-o", exe],
+        capture_output=True, text=True)
+    if c.returncode != 0:
+        print(f"{name}: did not compile: {c.stderr.strip().splitlines()[0] if c.stderr.strip() else ''}")
+        continue
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=600)
+    failed = [line for line in r.stdout.splitlines() if line.startswith("FAIL")]
+    if r.returncode != 0:
+        caught += 1
+        print(f"{name}: caught ({failed[0][:110] if failed else f'exit {r.returncode}'})")
+    else:
+        print(f"{name}: NOT CAUGHT")
+
+print(f"{caught} of {len(MUTANTS)} mutants caught")
+sys.exit(0 if caught == len(MUTANTS) else 1)

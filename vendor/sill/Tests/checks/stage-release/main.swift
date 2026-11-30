@@ -49,12 +49,23 @@ check(StageRelease.decide(elapsed: 5, listed: chromeStaged, home: chromeHome, st
 check(StageRelease.decide(elapsed: 0.03, listed: chromeHome, home: chromeHome, stage: stage) == .remove(left: true), "home at 30 ms: remove now")
 check(StageRelease.decide(elapsed: 0, listed: nil, home: chromeHome, stage: stage) == .remove(left: true), "a closed window: remove at once")
 check(StageRelease.decide(elapsed: 0, listed: chromeHome, home: chromeHome, stage: stage) == .remove(left: true), "home already: remove at once")
+check(StageRelease.decide(elapsed: 0.1, listed: nil, home: chromeHome, stage: stage,
+                          requireListedDeparture: true) == .wait
+        && StageRelease.decide(elapsed: StageRelease.commitDeadline, listed: nil, home: chromeHome, stage: stage,
+                               requireListedDeparture: true) == .remove(left: false)
+        && StageRelease.decide(elapsed: 0.2, listed: chromeHome, home: chromeHome, stage: stage,
+                               requireListedDeparture: true) == .remove(left: true),
+      "sibling reuse requires a listed departure and retires the display when the window stays unlisted")
 check(StageRelease.commitDeadline == 1.0, "the deadline is prepare's own 1 s")
 check(StageRelease.pollInterval > 0 && StageRelease.pollInterval <= 0.02, "the list read every 20 ms or less")
 
 // MARK: afterRemoval
 
 check(StageRelease.afterRemoval(listed: nil, settled: chromeHome, home: chromeHome) == .gone, "closed after the removal: nothing to watch")
+check(StageRelease.afterRemoval(listed: nil, settled: nil, home: chromeHome, waitForListing: true) == .stay
+        && StageRelease.afterRemoval(listed: chromeOnMain, settled: nil, home: chromeHome,
+                                     waitForListing: true) == .putBack,
+      "a window missing through sibling retirement can reappear during the restoration watch")
 check(StageRelease.afterRemoval(listed: chromeHome, settled: chromeHome, home: chromeHome) == .stay, "still home: stay")
 check(StageRelease.afterRemoval(listed: chromeOnMain, settled: chromeHome, home: chromeHome) == .putBack,
       "macOS moved it to the main display after the removal: put it back")

@@ -89,6 +89,8 @@ package final class StreamCoordinator {
     /// The owner of a suspended setup, even after Stop removes its share. Its capture must drain
     /// before another grant can reuse the coordinator's capture object.
     private var scopedStarting: UUID?
+    /// The capture epoch that owns `scopedStarting`. Pause of that epoch retires it. A successor's epoch does not.
+    private var scopedStartingEpoch: UUID?
     private var scopedWatch: Task<Void, Never>?
     private var scopedCaptureRecovery: UUID?
     private var scopedHardwareReturn: (generation: UUID, attempt: UUID, task: Task<Void, Never>)?
@@ -293,6 +295,48 @@ package final class StreamCoordinator {
     /// The virtual display needs that loop too: without it the setting is forced off.
     private let appKitLoop: Bool
     let stage: VirtualStage
+    /// Headless window seam (`HeadlessWindowPolicy`). Set only when this scoped share placed the
+    /// approved window on the existing stage because no physical display was working. Darkening and
+    /// Virtual Desktop do not own this flag, and the classic virtual-display path does not set it.
+    private var headlessWatch = HeadlessWindowPolicy.Watch()
+    private var headlessWantedSince: Double?
+    private var headlessOwnedStage = false
+    private var headlessAPIChecked = false
+    private var headlessAPIReady = false
+    /// Provenance for a display this host made. The window lane is bound here. The desktop lane
+    /// stays empty until Virtual Desktop opts in. Neither lane stores a viewer grant.
+    private var displayLedger = DisplayTopology.Ledger()
+    private var headlessClaim: DisplayTopology.Claim?
+    /// Generation bound when a headless display object exists, including before a window is placed.
+    private var headlessDisplayGeneration: Int?
+    /// The prepare currently allowed to publish that generation. An older attempt keeps its own record.
+    private var headlessPrepareToken: UUID?
+    /// Identity of a display the window server removed, captured before the window is restored.
+    private struct HeadlessLost {
+        var generation: Int
+        var displayID: CGDirectDisplayID
+        var grant: UUID?
+    }
+    private var headlessLost: HeadlessLost?
+    /// The virtual-display setting, kept while scoped mode forces the classic path off.
+    private var headlessWindowPermitted = false
+    /// The restore that restarts this generation's capture, from before its first wait. A second restore
+    /// does not start capture; it leaves the work to this one.
+    private var headlessRestoreOwner: UUID?
+    /// Counts every withdrawal taken or adopted, so capture recovery can tell that one crossed its last drain.
+    private var headlessWithdrawalClaims = 0
+    private var headlessRestoreGeneration: UUID?
+    /// The way home of the stage's display, from the call that decided it until that display is gone.
+    /// Not the restore above: a restore that is restarting capture holds no display, so the display its
+    /// restart makes is claimed on its own. `running`: someone is inside its waits, or about to be.
+    private var headlessWithdrawal: (claim: HeadlessWithdrawalClaim, running: Bool)?
+    /// The reserved generation whose delivery a withdrawal suspended and no capture has taken live since.
+    private var headlessResumeOwed: UUID?
+    /// That generation's recipient came back to the foreground meanwhile. Its clipboard and microphone
+    /// follow once the generation is live.
+    private var headlessForegroundOwed: UUID?
+    private var createLatch = HeadlessWindowPolicy.CreateLatch()
+    private var createLatchLoaded = false
     /// What the menu bar app shows. Written here, at the moment things happen; never read back.
     package let status: HostStatus
     /// Lock this Mac when the last device leaves (PrivacyLock, PrivacyPolicy; docs/privacy-mode-plan.md, part 1): the
@@ -643,9 +687,11 @@ package final class StreamCoordinator {
         bundledTerminalHost = !testHooks
         macName = advertisedName ?? Host.current().localizedName ?? "Mac"
         var config = config.validated()
+        let askedForDisplay = config.virtualDisplay
         if !appKitLoop || scopedWindowMode { config.virtualDisplay = false }
         if scopedWindowMode { config.offConsoleView = false }
         self.config = config
+        self.headlessWindowPermitted = scopedWindowMode && appKitLoop && askedForDisplay
         self.synthetic = synthetic
         self.hostDarkensForReal = DarkenPolicy.darkensForReal(synthetic: synthetic, bundled: !testHooks)
         self.appKitLoop = appKitLoop
@@ -827,6 +873,14 @@ package final class StreamCoordinator {
         // registration: set before `server.start()`.
         remote?.attach(server: server, status: status, macName: macName, requirePairing: config.requirePairing)
         stage.onLost = { [weak self] in Task { @MainActor in await self?.stageLost() } }
+        stage.onLosing = { [weak self] lostDisplay, gen in
+            MainActor.assumeIsolated {
+                guard let self, self.headlessDisplayGeneration == gen else { return }
+                let grant = self.scopedShare?.publication.generation
+                self.headlessLost = HeadlessLost(generation: gen, displayID: lostDisplay.displayID, grant: grant)
+                if let grant { self.publication.revoke(grant) }
+            }
+        }
         status.update { $0.synthetic = synthetic; $0.virtualDisplayOn = config.virtualDisplay }
         // Every change of the snapshot re-publishes the devices' settings state (deduplicated, so
         // the once-a-second stats send nothing). One before `server.start()` reaches nobody, and
@@ -1481,7 +1535,9 @@ package final class StreamCoordinator {
                 terminalEpoch.withLock { $0 &+= 1 }
                 publication.revokeCurrent()
                 publication.setOffers([:])   // no list with titles leaves from here on, before the main actor runs
-                Task { @MainActor in self?.stopScopedShareAtMac() }
+                Task { @MainActor in
+                    self?.stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.sleep))
+                }
             }
         }
         // The only startup line Direct Wireless adds, and only when it is on: the default path
@@ -1554,9 +1610,44 @@ package final class StreamCoordinator {
     @discardableResult
     package func setTarget(_ requested: HostConfig) -> Bool {
         guard !shuttingDown else { return false }
+        let askedDisplay = requested.virtualDisplay
         var new = requested.validated()
         if !appKitLoop || scopedWindowMode { new.virtualDisplay = false }
         if scopedWindowMode { new.offConsoleView = false }
+        if scopedWindowMode {
+            let wasPermitted = headlessWindowPermitted
+            headlessWindowPermitted = appKitLoop && askedDisplay
+            if wasPermitted && !headlessWindowPermitted {
+                headlessWantedSince = nil
+                headlessPrepareToken = nil
+                if let share = scopedShare,
+                   let ownerGeneration = headlessDisplayGeneration,
+                   stage.display != nil,
+                   stage.displayGeneration == ownerGeneration,
+                   headlessOwnedStage || headlessDisplayIsOurs() {
+                    let generation = share.publication.generation
+                    let off = publication.suspendDelivery(generation)
+                    if HeadlessWindowPolicy.optOutWithdraws(
+                        ownsDisplay: true, generationHeld: publication.contains(generation), deliveryOff: off) {
+                        // The prepare this just canceled wakes on its own timer, before or after the task
+                        // below. The withdrawal takes the release here, in the same call, so that wake
+                        // finds a token that is no longer its own and leaves the display to the way home.
+                        // The claim is for this display. A restore that sent an earlier display home and is
+                        // still restarting capture does not stand in its way. Nil only when someone is
+                        // already inside this display's withdrawal: that one holds the token.
+                        let claimed = claimHeadlessWithdrawal(generation: generation)
+                        Task { @MainActor [weak self, weak share] in
+                            guard let self else { return }
+                            guard let share else {
+                                if let claimed { self.parkHeadlessWithdrawal(claimed) }
+                                return
+                            }
+                            await self.restoreSuspendedStageInPlace(share, cause: .stop, claimed: claimed)
+                        }
+                    }
+                }
+            }
+        }
         // Share clipboard with devices, at once rather than between pipelines: off must stop what goes
         // out now, not after a restart. The lists say `clipboard` again (or no longer).
         if !scopedWindowMode, clipboard.setEnabled(new.shareClipboard) { broadcastList() }
@@ -1771,8 +1862,18 @@ package final class StreamCoordinator {
     /// Settings › Virtual Display › Try Again: clear a run-level disable, and stage the streamed
     /// window again.
     package func retryVirtualDisplay() async {
+        loadCreateLatchIfNeeded()
+        createLatch.tryAgain()
+        persistCreateLatch()
+        displayLedger.tryAgain()
+        stage.allowCreateAgain()
         enableVirtualDisplay()
+        status.update { $0.virtualDisplayProblem = stage.disabledReason }
         if virtualDisplay, case .window = active { await select(active) }
+    }
+
+    package func retryHeadlessDisplay() {
+        Task { @MainActor in await self.retryVirtualDisplay() }
     }
 
     /// The app keeps running when the Bonjour listener fails, with the failure in its menu; the
@@ -4139,6 +4240,38 @@ package final class StreamCoordinator {
     /// has already put the window back; stage it again, or after repeated losses give up on the
     /// virtual display for this run and stream the real window.
     private func stageLost() async {
+        if let lost = headlessLost {
+            headlessLost = nil
+            let replaced = stage.hasDisplay && stage.displayGeneration != lost.generation
+            guard !replaced, headlessDisplayGeneration == lost.generation || !stage.hasDisplay else { return }
+            if let grant = lost.grant, let share = scopedShare, share.publication.generation != grant { return }
+            headlessOwnedStage = false
+            headlessWantedSince = nil
+            headlessClaim = nil
+            headlessDisplayGeneration = nil
+            displayLedger.tearDown(.displayLost, lane: .windowStage)
+            stageLosses += 1
+            sessionLog.notice("headless.displayLost id=\(lost.displayID, privacy: .public)")
+            print("Headless window: the system removed the stage display. The approved window was restored and sharing stopped.")
+            if scopedShare != nil, lost.grant == nil || scopedShare?.publication.generation == lost.grant {
+                stopScopedShare(reason: "headless.displayLost", windowSwitch: false)
+            }
+            return
+        }
+        if headlessOwnedStage {
+            headlessOwnedStage = false
+            headlessWantedSince = nil
+            headlessClaim = nil
+            headlessDisplayGeneration = nil
+            displayLedger.tearDown(.displayLost, lane: .windowStage)
+            stageLosses += 1
+            sessionLog.notice("headless.displayLost")
+            print("Headless window: the system removed the stage display. The approved window was restored and sharing stopped.")
+            if scopedShare != nil {
+                stopScopedShare(reason: "headless.displayLost", windowSwitch: false)
+            }
+            return
+        }
         stageLosses += 1
         print("The system removed the virtual display; the window is back on a real display.")
         if stageLosses > 2 {
@@ -4167,7 +4300,7 @@ package final class StreamCoordinator {
         fileTransfer.shutdown()
         macTerminalEpoch.withLock { $0 &+= 1 }
         macTerminal.quit()
-        stopScopedShareAtMac()
+        stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
         if let scopedSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(scopedSleepObserver) }
@@ -4178,6 +4311,9 @@ package final class StreamCoordinator {
         shuttingDown = true
         audio.shutdown()   // "Audio stopped: AppShare is quitting."
         restoreFits(keeping: nil)
+        displayLedger.tearDownAll(.quit)
+        headlessClaim = nil
+        headlessOwnedStage = false
         stage.release()
         catalog.stopWatchingVolumes()
     }
@@ -4200,7 +4336,7 @@ package final class StreamCoordinator {
         fileTransfer.shutdown()
         privacy.quit()
         darken.quit()
-        stopScopedShareAtMac()
+        stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
     }
 
     /// Settings › Devices opened: Lock this Mac when the last device leaves looks again at whether this Mac has a
@@ -4476,8 +4612,10 @@ package final class StreamCoordinator {
         if let share = scopedShare {
             // Match restartScopedCapture's requested size with hardware enabled.
             let target = share.awayVideoTarget
+            let displayScale = headlessOwnedStage && stage.placement?.windowID == share.window.windowID
+                ? CaptureScale.virtualDisplay : Self.displayScale(of: share.window)
             let pixels = CaptureScale.windowSize(share.frame.size, knob: target.map { CGFloat($0.scale) } ?? scale,
-                                                 displayScale: Self.displayScale(of: share.window))
+                                                 displayScale: displayScale)
             return (pixels.width, pixels.height, requestedFPS)
         }
         if active != .none, let enc = encoder {
@@ -5329,6 +5467,628 @@ extension StreamCoordinator {
         }
     }
 
+    // MARK: Headless window
+
+    /// A confirmed list, or `.unknown` when CoreGraphics could not be read. Unknown is not an empty desktop.
+    private enum HeadlessLook {
+        case known(HeadlessWindowPolicy.Census, [String])
+        case unknown
+    }
+
+    private func headlessCensus() -> HeadlessLook {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return .unknown }
+        var sightings: [DisplayTopology.Sighting] = []
+        if count > 0 {
+            var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+            guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return .unknown }
+            for id in ids.prefix(Int(count)) {
+                let displayRole = DesktopDisplays.role(vendor: CGDisplayVendorNumber(id),
+                                                       product: CGDisplayModelNumber(id),
+                                                       madeByStage: catalog.stageDisplayIDs.contains(id))
+                sightings.append(.init(id: id, role: displayRole, online: true, active: CGDisplayIsActive(id) != 0))
+            }
+        }
+        let census = HeadlessWindowPolicy.census(from: DisplayTopology.census(sightings, revision: displayLedger.revision))
+        let tokens = sightings.map { "\($0.id):\($0.role):\($0.active)" }.sorted()
+        displayLedger.noteLook(tokens)
+        return .known(census, tokens)
+    }
+
+    /// The live display object, not its vendor. `ObjectIdentifier` is the object's address for
+    /// this process; a later display that reuses the ID has a different one.
+    private func headlessDisplayToken(_ display: VirtualDisplay) -> UInt64 {
+        UInt64(UInt(bitPattern: unsafeBitCast(ObjectIdentifier(display), to: Int.self)))
+    }
+
+    /// Binds the stage's current display. Nil when the object, ID or revision cannot authorize it,
+    /// or when two interrupted creates have latched the host.
+    private func claimHeadlessDisplay() -> DisplayTopology.Claim? {
+        guard let made = stage.display, made.isAlive, made.displayID != 0 else { return nil }
+        let token = headlessDisplayToken(made)
+        guard let claim = displayLedger.noteCreated(lane: .windowStage, object: token, id: made.displayID),
+              displayLedger.authorizes(lane: .windowStage, object: token, id: made.displayID, revision: claim.revision) else {
+            return nil
+        }
+        return claim
+    }
+
+    private func headlessClaimStillAuthorizes() -> Bool {
+        guard let claim = headlessClaim, let made = stage.display, made.isAlive, made.displayID != 0 else { return false }
+        return displayLedger.authorizes(lane: .windowStage, object: headlessDisplayToken(made),
+                                        id: made.displayID, revision: claim.revision)
+    }
+
+    private static let headlessArmedKey = "appshare.headlessCreateArmed"
+    private static let headlessFailuresKey = "appshare.headlessCreateFailures"
+
+    private func loadCreateLatchIfNeeded() {
+        guard !createLatchLoaded else { return }
+        createLatchLoaded = true
+        guard !synthetic else { return }
+        var loaded = HeadlessWindowPolicy.CreateLatch(
+            armed: UserDefaults.standard.bool(forKey: Self.headlessArmedKey),
+            count: UserDefaults.standard.integer(forKey: Self.headlessFailuresKey))
+        loaded.interruptedExit()
+        createLatch = loaded
+        persistCreateLatch()
+        guard loaded.held else { return }
+        displayLedger.noteInterruptedCreate()
+        displayLedger.noteInterruptedCreate()
+        if stage.disabledReason == nil {
+            stage.disabledReason = "creating the display failed \(loaded.count) times"
+        }
+        status.update { $0.virtualDisplayProblem = stage.disabledReason }
+    }
+
+    private func persistCreateLatch() {
+        guard !synthetic else { return }
+        UserDefaults.standard.set(createLatch.armed, forKey: Self.headlessArmedKey)
+        UserDefaults.standard.set(createLatch.count, forKey: Self.headlessFailuresKey)
+    }
+
+    private func noteCreate(_ event: HeadlessWindowPolicy.CreateEvent) {
+        loadCreateLatchIfNeeded()
+        switch event {
+        case .armed: createLatch.arm()
+        case .created: createLatch.created()
+        case .failed: createLatch.creationFailed()
+        case .disarmed: createLatch.disarmed()
+        }
+        persistCreateLatch()
+        guard createLatch.held else { return }
+        if !displayLedger.held {
+            displayLedger.noteInterruptedCreate()
+            displayLedger.noteInterruptedCreate()
+        }
+        stage.disabledReason = "creating the display failed \(createLatch.count) times"
+        status.update { $0.virtualDisplayProblem = stage.disabledReason }
+    }
+
+    private func headlessAPIAvailable() -> Bool {
+        if !headlessAPIChecked {
+            headlessAPIChecked = true
+            headlessAPIReady = VirtualDisplay.checkPrivateAPI().isEmpty
+        }
+        return headlessAPIReady
+    }
+
+    private func headlessGate() -> HeadlessWindowPolicy.Gate {
+        loadCreateLatchIfNeeded()
+        return HeadlessWindowPolicy.Gate(
+            exactWindow: true,
+            clientConnected: catalog.clientCount > 0 || scopedShare != nil || manualGrantsInFlight > 0,
+            onConsole: lockReading != .offConsole,
+            unlocked: lockReading == .unlocked,
+            screenRecording: CGPreflightScreenCaptureAccess(),
+            appKitLoop: appKitLoop,
+            apiAvailable: headlessAPIAvailable(),
+            synthetic: synthetic,
+            permitsDisplay: headlessWindowPermitted,
+            stageDisabled: stage.disabledReason != nil || displayLedger.held || createLatch.held)
+    }
+
+    /// The existing stage size for this approved window: the recipient's viewport through
+    /// `VirtualStage.windowSize` and `envelope`, grown to the window's own size the way a staged
+    /// window already is. Not a desktop size.
+    private func headlessStageAsk(window: SCWindow, share: ScopedWindowShare) -> (size: CGSize, envelope: CGSize, stageWindow: CGSize, stageEnvelope: CGSize, mayFit: Bool)? {
+        let stored = scopedViewports[share.publication.recipient]
+        let mayFit = HeadlessWindowPolicy.mayFitWindow(
+            control: share.publication.control,
+            fitEnabled: stored?.connection === share.connection && stored?.viewport.fitSharedWindow == true)
+        let own: CGSize
+        if mayFit {
+            own = share.liveBounds()?.size ?? window.frame.size
+        } else if let live = HeadlessWindowPolicy.freshPositionSize(live: share.liveBounds()?.size) {
+            own = live
+        } else {
+            return nil
+        }
+        let panel = mayFit ? stored?.viewport : nil
+        let stageWindow = VirtualStage.windowSize(for: panel, own: own)
+        let stageEnvelope = VirtualStage.envelope(for: panel, windowSize: stageWindow)
+        var envelope = stageEnvelope
+        // A sibling's outgoing window may still hold the record (full screen): it is not this window's size.
+        if !(stage.isStaged && stage.placement?.windowID == window.windowID && stage.windowStillFullScreen) {
+            envelope = CGSize(width: max(envelope.width, own.width), height: max(envelope.height, own.height))
+        }
+        return (stageWindow, envelope, stageWindow, stageEnvelope, mayFit)
+    }
+
+    private enum HeadlessPlacement {
+        case inPlace
+        /// The window's verified global bounds after it was placed.
+        case staged(CGRect)
+        case refused(String)
+        /// This share still owns a stage. The caller suspends delivery before any window move.
+        case needsSuspendedRestore
+    }
+
+    /// When no physical display works, place the approved window on the existing stage. The caller
+    /// still captures it with `desktopIndependentWindow`. A refusal removes anything this attempt made.
+    private func placeApprovedWindowIfHeadless(_ window: SCWindow, share: ScopedWindowShare,
+                                               current: @escaping () -> Bool) async -> HeadlessPlacement {
+        let started = ProcessInfo.processInfo.systemUptime
+        let giveUp = HeadlessWindowPolicy.Watch.giveUp(started: started)
+        while true {
+            // A withdrawal of this grant's stage that is decided and not finished comes first. One that
+            // someone is inside is waited for; it bounds its own waits. A parked one is this caller's to
+            // run before it captures in place.
+            if current() {
+                switch HeadlessWindowPolicy.placeHold(headlessWithdrawalHold(generation: share.publication.generation)) {
+                case .wait:
+                    try? await Task.sleep(for: .milliseconds(Int(StageRelease.pollInterval * 1000)))
+                    continue
+                case .restore:
+                    return .needsSuspendedRestore
+                case .proceed:
+                    break
+                }
+            }
+            switch HeadlessWindowPolicy.placeEntry(current: current(), permitsDisplay: headlessWindowPermitted) {
+            case .cancelled:
+                // This wait has not acquired a display. One already on the stage belongs to its owner.
+                if HeadlessWindowPolicy.cancelBeforeAcquireReleases() {
+                    releaseHeadlessStageNow(keepingDisplay: scopedShare?.switchingSibling == true, cause: .disconnect)
+                }
+                return .refused("stopped")
+            case .inPlace:
+                if HeadlessWindowPolicy.retryWaitsForOwnedRelease(ownsDisplay: headlessOwnedStage || headlessDisplayIsOurs()) {
+                    if ProcessInfo.processInfo.systemUptime < giveUp {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
+                    return .needsSuspendedRestore
+                }
+                headlessWantedSince = nil
+                return .inPlace
+            case .consider:
+                break
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let look = headlessCensus()
+            let knownCensus: HeadlessWindowPolicy.Census?
+            let displaysKnown: Bool
+            switch look {
+            case .unknown:
+                knownCensus = nil
+                displaysKnown = false
+                headlessWantedSince = HeadlessWindowPolicy.noteHeadlessWant(
+                    existing: headlessWantedSince, physical: 0, asleep: false, known: false, now: now)
+            case .known(let census, let tokens):
+                knownCensus = census
+                displaysKnown = true
+                let asleep = HeadlessWindowPolicy.screensAsleep(census)
+                headlessWatch.saw(real: census.functioningPhysical, list: tokens, asleep: asleep, at: now)
+                headlessWantedSince = HeadlessWindowPolicy.noteHeadlessWant(
+                    existing: headlessWantedSince, physical: census.functioningPhysical,
+                    asleep: asleep, known: true, now: now)
+            }
+            let decision = HeadlessWindowPolicy.publication(
+                headlessGate(), functioningPhysical: knownCensus?.functioningPhysical ?? 0,
+                make: headlessWatch.settleMake(confirmedEmptySince: headlessWantedSince,
+                                               displaysKnown: displaysKnown, now: now),
+                displaysKnown: displaysKnown)
+            switch decision {
+            case .inPlace:
+                if HeadlessWindowPolicy.retryWaitsForOwnedRelease(ownsDisplay: headlessOwnedStage || headlessDisplayIsOurs()) {
+                    return .needsSuspendedRestore
+                }
+                headlessWantedSince = nil
+                return .inPlace
+            case .refuse(let why):
+                if (why == .notSettled || why == .asleep || why == .unknownDisplays), now + 0.05 < giveUp {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                if headlessOwnedStage || stage.isStaged || headlessDisplayIsOurs() {
+                    await releaseHeadlessStageHome(cause: why == .offConsole ? .offConsole : .captureFailure)
+                }
+                return .refused(HeadlessWindowPolicy.refusalNote(why))
+            case .stage:
+                guard let ask = headlessStageAsk(window: window, share: share) else {
+                    return .refused("The shared window has no live size.")
+                }
+                guard HeadlessWindowPolicy.usesStageSize(window: ask.size, envelope: ask.envelope,
+                                                         stageWindow: ask.stageWindow, stageEnvelope: ask.stageEnvelope) else {
+                    await releaseHeadlessStageHome(cause: .captureFailure)
+                    return .refused("The shared window’s size didn’t match the stage.")
+                }
+                if headlessOwnedStage {
+                    if stage.matches(windowID: window.windowID, size: ask.size), headlessClaimStillAuthorizes(),
+                       let proved = provedHeadlessFrame(window, share: share) {
+                        return .staged(proved)
+                    }
+                    if !headlessClaimStillAuthorizes() {
+                        await releaseHeadlessStageHome(cause: .displayLost)
+                        return .refused("The shared window’s display is no longer the one AppShare made.")
+                    }
+                }
+                final class AttemptMark { var generation: Int?; var display: VirtualDisplay?; var token: UUID? }
+                let attempt = AttemptMark()
+                let token = UUID()
+                headlessPrepareToken = token
+                let claimsAtPrepare = headlessWithdrawalClaims
+                let stillThisAttempt = { current() && self.headlessWindowPermitted }
+                // Staging turned off, or a withdrawal took this prepare's release: the share goes on in
+                // place from the top of the loop, which first lets that withdrawal finish.
+                func goesOnInPlace() -> Bool {
+                    HeadlessWindowPolicy.canceledPrepareContinues(
+                        current: current(), siblingSwitch: scopedShare?.switchingSibling == true,
+                        permitsDisplay: headlessWindowPermitted,
+                        withdrawalClaimed: headlessWithdrawalClaims != claimsAtPrepare)
+                }
+                stage.onHeadlessDisplay = { [weak self] generation in
+                    guard let self, self.headlessPrepareToken == token else { return }
+                    attempt.generation = generation
+                    attempt.display = self.stage.headlessBound
+                    attempt.token = self.stage.acquisitionToken
+                    guard stillThisAttempt() else { return }
+                    self.headlessDisplayGeneration = generation
+                }
+                stage.onActualCreate = { [weak self] event in self?.noteCreate(event) }
+                defer {
+                    if headlessPrepareToken == token {
+                        headlessPrepareToken = nil
+                        stage.onHeadlessDisplay = nil
+                        stage.onActualCreate = nil
+                    }
+                }
+                // A window this attempt moved is never left on a display removed in the same step: the
+                // attempt's own way out waits for it, under the attempt's token (`releaseHeadlessStageHome`).
+                func releaseThisAttempt(keepingDisplay: Bool, cause: HeadlessWindowPolicy.Cause) async {
+                    guard let generation = attempt.generation, let made = attempt.display, let acquired = attempt.token else { return }
+                    if keepingDisplay {
+                        releaseHeadlessStageNow(keepingDisplay: true, cause: cause,
+                                                attemptGeneration: generation, attemptDisplay: made,
+                                                attemptWindow: window.windowID, attemptToken: acquired)
+                        return
+                    }
+                    await releaseHeadlessStageHome(cause: cause, attemptGeneration: generation, attemptDisplay: made,
+                                                   attemptWindow: window.windowID, attemptToken: acquired)
+                }
+                do {
+                    let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
+                    let home = HeadlessWindowPolicy.stagedHome(preShare: stageHome(for: window.windowID), fitted: window.frame)
+                    _ = try await stage.prepare(window: window, wanted: ask.size, envelope: ask.envelope,
+                                                captureScale: stageScale, refreshHz: fps >= 24 ? fps : 60,
+                                                home: home, exactWindow: true, fit: ask.mayFit,
+                                                liveApprovedBounds: share.liveBounds, stillWanted: stillThisAttempt)
+                    if !HeadlessWindowPolicy.retainsPreFitRecord(stagingSucceeded: true) {
+                        _ = fits.take(window.windowID)
+                    }
+                    guard stillThisAttempt(), scopedShare?.switchingSibling != true else {
+                        await releaseThisAttempt(keepingDisplay: scopedShare?.switchingSibling == true, cause: .stop)
+                        if goesOnInPlace() { continue }
+                        return .refused("stopped")
+                    }
+                    guard let claim = claimHeadlessDisplay() else {
+                        await releaseThisAttempt(keepingDisplay: false, cause: .captureFailure)
+                        return .refused("AppShare couldn’t prove the display it made for the shared window.")
+                    }
+                    headlessClaim = claim
+                    headlessOwnedStage = true
+                    guard let proved = provedHeadlessFrame(window, share: share) else {
+                        await releaseThisAttempt(keepingDisplay: false, cause: .captureFailure)
+                        return .refused("AppShare couldn’t prove the display it made for the shared window.")
+                    }
+                    sessionLog.notice("headless.staged win=\(window.windowID, privacy: .public)")
+                    return .staged(proved)
+                } catch let failure as VirtualStage.Failure {
+                    if case .superseded = failure {
+                        await releaseThisAttempt(keepingDisplay: scopedShare?.switchingSibling == true, cause: .stop)
+                        if goesOnInPlace() { continue }
+                        return .refused("stopped")
+                    }
+                    await releaseThisAttempt(keepingDisplay: false, cause: .captureFailure)
+                    return .refused(failure.summary)
+                } catch {
+                    await releaseThisAttempt(keepingDisplay: false, cause: .captureFailure)
+                    return .refused("The shared window couldn’t be placed on a display.")
+                }
+            }
+        }
+    }
+
+    /// `stopScopedShare` cannot await. The window goes home, then the display is removed
+    /// (`VirtualStage.release`). A sibling keeps the display for the next approved window.
+    /// Global bounds of the approved window on the display this claim names. Nil when the identity does not prove it.
+    private func provedHeadlessFrame(_ window: SCWindow, share: ScopedWindowShare) -> CGRect? {
+        let recipient = share.publication.recipient
+        let live = share.liveBounds()
+        guard share.window.windowID == window.windowID,
+              let owner = window.owningApplication?.processID, owner == share.process.processIdentifier,
+              recipient == ObjectIdentifier(share.connection), connections[recipient] === share.connection,
+              share.connection.state == .ready, !revoked.contains(recipient), sessionPaired(recipient),
+              let made = stage.display, made.isAlive,
+              HeadlessWindowPolicy.acceptPlacedFrame(
+                liveIdentityFound: live != nil,
+                onDisplay: live.map {
+                    HeadlessWindowPolicy.provesPlacement(askedWindow: window.windowID, askedOwner: owner,
+                                                         windowID: window.windowID, owner: owner,
+                                                         live: $0, display: CGDisplayBounds(made.displayID))
+                } ?? false),
+              headlessClaimStillAuthorizes(),
+              let live else { return nil }
+        return live
+    }
+
+    private func headlessDisplayIsOurs() -> Bool {
+        HeadlessWindowPolicy.releasesOwnedDisplay(
+            ownsGeneration: headlessDisplayGeneration != nil && stage.displayGeneration == headlessDisplayGeneration,
+            hasDisplay: stage.hasDisplay, hasPlacement: stage.isStaged)
+    }
+
+    private func applyPlacedFrame(_ global: CGRect, to share: ScopedWindowShare) {
+        share.frame = global
+        share.actions?.frame = global
+        share.divider?.rebind(frame: global)
+        fits.updateSettled(share.window.windowID, to: global)
+    }
+
+    private func headlessEpochCurrent(_ share: ScopedWindowShare, epoch: UUID?) -> Bool {
+        guard scopedShare === share, publication.grant == share.publication else { return false }
+        if let epoch { return share.captureEpoch == epoch }
+        return true
+    }
+
+    /// Stops delivery of this capture and keeps the grant reserved. False when the epoch is already gone,
+    /// in which case nothing is restored.
+    private func suspendMatchingCapture(_ share: ScopedWindowShare) -> Bool {
+        guard let epoch = share.captureEpoch else { return false }
+        return publication.endCapture(epoch, generation: share.publication.generation, recoverable: true)
+    }
+
+    /// Suspends this generation, including one capture already interrupted, then puts its window back.
+    /// Does not start a pipeline. The caller waits for the installed epoch's first frame before going live.
+    /// A parked withdrawal of this grant is the one it runs, with the token that one took.
+    private func withdrawOwnedStage(_ share: ScopedWindowShare) async -> Bool {
+        let generation = share.publication.generation
+        guard let ownerGeneration = headlessDisplayGeneration, stage.display != nil,
+              stage.displayGeneration == ownerGeneration else { return false }
+        let off = publication.suspendDelivery(generation)
+        guard HeadlessWindowPolicy.optOutWithdraws(
+            ownsDisplay: true, generationHeld: publication.contains(generation), deliveryOff: off) else { return false }
+        func consent() -> Bool {
+            lockReading == .unlocked && !shuttingDown && !share.backgroundPaused && scopedShare === share
+        }
+        guard HeadlessWindowPolicy.mayRestoreOwnedStage(
+            shareCurrent: scopedShare === share, generationHeld: publication.contains(generation),
+            consent: consent(), ownerMatches: true) else { return false }
+        guard let claim = claimHeadlessWithdrawal(generation: generation) else { return false }
+        let released = await runHeadlessWithdrawal(claim, share: share, cause: .screenReturned)
+        return HeadlessWindowPolicy.mayResumeInPlace(
+            shareCurrent: scopedShare === share, generationHeld: publication.contains(generation),
+            consent: consent(), displayReleased: released)
+    }
+
+    /// One restore of a suspended generation: the display goes home, then capture restarts in place and
+    /// goes live after a current consent and the pipeline's first frame. `claimed`: the withdrawal its
+    /// caller took, with the release token, in the call that decided it. A restore that may not run yet
+    /// (the recipient is in the background, a start is still binding, another restore is restarting)
+    /// parks that claim with its token for whoever may: the foreground, that start's placement, or the
+    /// restore already at work, which takes it as its next turn.
+    private func restoreSuspendedStageInPlace(_ share: ScopedWindowShare, cause: HeadlessWindowPolicy.Cause,
+                                              claimed: HeadlessWithdrawalClaim?) async {
+        let generation = share.publication.generation
+        func consent() -> Bool {
+            lockReading == .unlocked && !shuttingDown && !switching
+                && !share.backgroundPaused && share.connection.state == .ready
+        }
+        func held() -> Bool { scopedShare === share && publication.contains(generation) }
+        guard held(), consent(), let owner = claimHeadlessRestore(generation: generation) else {
+            if let claimed { parkHeadlessWithdrawal(claimed) }
+            return
+        }
+        defer { releaseHeadlessRestore(owner) }
+        var claim = claimed
+        while true {
+            if claim == nil {
+                switch headlessWithdrawalHold(generation: generation) {
+                case .running: return                       // its holder restarts
+                case .parked: claim = claimHeadlessWithdrawal(generation: generation)
+                case .none: break
+                }
+            }
+            if let mine = claim {
+                claim = nil
+                let released = await runHeadlessWithdrawal(mine, share: share, cause: cause)
+                guard HeadlessWindowPolicy.mayResumeInPlace(
+                    shareCurrent: scopedShare === share, generationHeld: publication.contains(generation),
+                    consent: consent(), displayReleased: released) else { return }
+            }
+            guard headlessResumeOwed == generation, held(), consent() else { return }
+            if HeadlessWindowPolicy.recoveryOwnsRestart(recoveryGeneration: scopedCaptureRecovery, shareGeneration: generation) {
+                return
+            }
+            // A foreground asked for this restart. What a foreground reads is read here, with every
+            // withdrawal of this turn returned: the exact window still listed on screen, and its frame.
+            if headlessForegroundOwed == generation {
+                guard let bounds = HeadlessWindowPolicy.foregroundBounds(live: share.liveBounds()) else {
+                    stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+                    return
+                }
+                // Home: the frame is read as any foreground reads it. Still staged: the placement binds it.
+                if !(headlessOwnedStage || headlessDisplayIsOurs()) { applyPlacedFrame(bounds, to: share) }
+            }
+            share.refitting = true
+            scopedStarting = generation
+            scopedStartingEpoch = nil
+            var installed: UUID?
+            func retireReservation() {
+                let reserved = scopedStarting == generation
+                let ended = scopedShare == nil
+                let matches = installed.map { share.captureEpoch == $0 } ?? false
+                if HeadlessWindowPolicy.retiresOwnedReservation(
+                    held: reserved, installed: installed, liveReservation: scopedStartingEpoch, currentEpoch: share.captureEpoch) {
+                    scopedStarting = nil
+                    if scopedStartingEpoch == installed { scopedStartingEpoch = nil }
+                }
+                if HeadlessWindowPolicy.retiresLocalCapture(reservationHeld: reserved && matches, shareEnded: ended, epochMatches: matches) {
+                    finishScopedCapture()
+                }
+            }
+            let restarted = await restartScopedCapture(for: share, bounds: share.frame, recovering: true, current: {
+                self.scopedShare === share && self.publication.contains(share.publication.generation) && consent()
+                    && !Task.isCancelled
+            }, epochInstalled: {
+                installed = $0
+                if self.scopedStarting == generation { self.scopedStartingEpoch = $0 }
+            })
+            share.refitting = false
+            if let installed,
+               HeadlessWindowPolicy.mayActivateInstalled(
+                restarted: restarted, epochMatches: share.captureEpoch == installed,
+                consent: consent(), frameReady: restarted && capture.hasCompleteFrame),
+               publication.activateCapture(installed, generation: generation) {
+                headlessResumeSettled(share)
+                retireReservation()
+                return
+            }
+            // Not live. Staging turned on and off again during that restart leaves a withdrawal of the
+            // display it made: this restore's next turn. So does a pause and a return that both crossed
+            // it, or a foreground restart that took the epoch for a grant that was no longer live.
+            let turn = HeadlessWindowPolicy.restoreTurn(
+                hold: headlessWithdrawalHold(generation: generation), held: held(), consent: consent(),
+                installedIsCurrent: scopedShare === share && installed != nil && share.captureEpoch == installed,
+                resumeOwed: headlessResumeOwed == generation)
+            switch turn {
+            case .again:
+                retireReservation()
+                continue
+            case .leave:
+                retireReservation()
+                return
+            case .stop:
+                stopScopedShare(reason: cause == .stop ? "headless.optOut" : "headless.screenReturned", windowSwitch: false)
+                retireReservation()
+                return
+            }
+        }
+    }
+
+    /// `stopScopedShare` cannot await. The window goes home, then the display is removed
+    /// (`VirtualStage.release`). A sibling keeps the display for the next approved window.
+    /// A display this attempt created is removed even when no window was recorded on it.
+    private func releaseHeadlessStageNow(keepingDisplay: Bool, cause: HeadlessWindowPolicy.Cause,
+                                         attemptGeneration: Int? = nil, attemptDisplay: VirtualDisplay? = nil,
+                                         attemptWindow: UInt32? = nil, attemptToken: UUID? = nil) {
+        guard ownsHeadlessRelease(cause: cause, attemptGeneration: attemptGeneration, attemptDisplay: attemptDisplay,
+                                  attemptWindow: attemptWindow, attemptToken: attemptToken) else { return }
+        if keepingDisplay {
+            // A window in a full-screen Space keeps its record: the sibling's prepare takes it out of full
+            // screen and waits for it to be home before it reuses or replaces the display.
+            stage.releaseWindowForSibling()
+            return
+        }
+        headlessOwnedStage = false
+        headlessWantedSince = nil
+        headlessClaim = nil
+        headlessDisplayGeneration = nil
+        displayLedger.tearDown(displayTearDown(cause), lane: .windowStage)
+        stage.release()
+    }
+
+    /// Whether the stage is this caller's to release: an attempt names the display, generation and token
+    /// it acquired and the window it placed; anyone else needs the coordinator's own books.
+    private func ownsHeadlessRelease(cause: HeadlessWindowPolicy.Cause, attemptGeneration: Int?,
+                                     attemptDisplay: VirtualDisplay?, attemptWindow: UInt32?, attemptToken: UUID?) -> Bool {
+        guard HeadlessWindowPolicy.mustRelease(cause) else { return false }
+        let owns: Bool
+        if let attemptGeneration, let attemptDisplay, let attemptToken {
+            let sameWindow = stage.placement.map { attemptWindow == nil || $0.windowID == attemptWindow } ?? true
+            if let placed = stage.placement, let attemptWindow, placed.windowID != attemptWindow { return false }
+            owns = HeadlessWindowPolicy.mayReleaseAcquired(
+                attemptToken: attemptToken, stageToken: stage.acquisitionToken,
+                sameObject: stage.display === attemptDisplay,
+                sameGeneration: stage.displayGeneration == attemptGeneration,
+                sameWindow: sameWindow)
+        } else if attemptToken != nil {
+            owns = false
+        } else {
+            owns = headlessDisplayGeneration != nil && stage.displayGeneration == headlessDisplayGeneration
+        }
+        guard headlessOwnedStage || HeadlessWindowPolicy.releasesOwnedDisplay(
+            ownsGeneration: owns, hasDisplay: stage.hasDisplay, hasPlacement: stage.isStaged) else { return false }
+        return attemptGeneration == nil || owns
+    }
+
+    /// The placement's own ways out, which can wait: the same proof as `releaseHeadlessStageNow`, then the
+    /// stage's one withdrawal. The window leaves full screen and goes home, and the display is removed
+    /// once the window server shows the window off it or `StageRelease.commitDeadline` has passed. It
+    /// runs under the attempt's proven token or takes a new one for coordinator-owned cleanup.
+    /// Stop or a successor that takes the token ends this wait; Quit removes the display itself.
+    private func releaseHeadlessStageHome(cause: HeadlessWindowPolicy.Cause,
+                                          attemptGeneration: Int? = nil, attemptDisplay: VirtualDisplay? = nil,
+                                          attemptWindow: UInt32? = nil, attemptToken: UUID? = nil) async {
+        guard ownsHeadlessRelease(cause: cause, attemptGeneration: attemptGeneration, attemptDisplay: attemptDisplay,
+                                  attemptWindow: attemptWindow, attemptToken: attemptToken),
+              liveHeadlessWithdrawal() == nil else { return }
+        guard let made = stage.display else {
+            releaseHeadlessStageNow(keepingDisplay: false, cause: cause, attemptGeneration: attemptGeneration,
+                                    attemptDisplay: attemptDisplay, attemptWindow: attemptWindow, attemptToken: attemptToken)
+            return
+        }
+        let generation = stage.displayGeneration
+        let token = attemptToken ?? stage.takeReleaseOwnership()
+        let window = stage.placement?.windowID
+        func holds() -> Bool {
+            HeadlessWindowPolicy.holdsTransferredRelease(
+                stopToken: token, stageToken: stage.acquisitionToken, sameObject: stage.display === made)
+                && stage.displayGeneration == generation
+        }
+        if let window { await stage.leaveFullScreenIfNeeded(ownedWindow: window) }
+        guard holds() else { return }
+        await stage.releaseOwnedHome(display: made, generation: generation, window: window,
+                                     requireWindow: window != nil, token: token)
+        guard stage.acquisitionToken == token else { return }
+        if stage.display === made, !made.isAlive { stage.release() }     // a dead object: nothing to wait on
+        guard stage.display == nil else { return }
+        headlessOwnedStage = false
+        headlessWantedSince = nil
+        headlessClaim = nil
+        headlessDisplayGeneration = nil
+        displayLedger.tearDown(displayTearDown(cause), lane: .windowStage)
+    }
+
+    private func displayTearDown(_ cause: HeadlessWindowPolicy.Cause) -> DisplayTopology.Cause {
+        switch cause {
+        case .stop: return .stop
+        case .disconnect: return .disconnect
+        case .offConsole: return .offConsole
+        case .captureFailure: return .captureFailure
+        case .screenReturned: return .screenReturned
+        case .displayLost: return .displayLost
+        }
+    }
+
+    private func headlessReleaseCause(_ reason: String) -> HeadlessWindowPolicy.Cause {
+        if lockReading == .offConsole || reason == "headless.offConsole" { return .offConsole }
+        if reason.contains("disconnect") { return .disconnect }
+        if reason.contains("capture") || reason.contains("headless.displayLost") { return .captureFailure }
+        return .stop
+    }
+
     /// The Mac's own choice (Share One Window…): it supersedes every device's sheet, offer, pick in flight
     /// and handoff, and Stop (or a lock, sleep or quit) while it is under way ends it before it publishes.
     package func grantScopedWindow(_ choice: ScopedWindowChoice, to recipient: ScopedRecipientChoice,
@@ -5784,32 +6544,76 @@ extension StreamCoordinator {
         fps = target?.fps ?? (path == .relayed ? CompactQuality.fps : maxFPS)
         lastParameterSets = nil
         server.resetForNewStream()
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let displayScale = Self.displayScale(of: filter)
-        let pixels = CaptureScale.windowSize(share.frame.size, knob: target.map { CGFloat($0.scale) } ?? captureScale,
-                                             displayScale: displayScale)
-        do {
-            try await startPipeline(source: share.source, filter: filter, sourceRect: nil, displayScale: displayScale,
-                                    width: pixels.width, height: pixels.height,
-                                    describe: "the approved window", title: Self.menuTitle(for: window),
-                                    kind: .window, picture: .window, scopedGeneration: share.publication.generation,
-                                    scopedTarget: target, scopedStillWanted: { stillWanted() && !share.backgroundPaused })
-        } catch {
-            guard scopedShare === share else { return abort() }
-            if lockReading != .unlocked || !scopedRecipientIsCurrent(recipient) {
-                noteExactStop()
-                return abort()
-            }
-            if CaptureAccessProbe.isRefusal(error) { captureRefused() }
-            let aborted = abort()
-            if captureGate.verdict == .denied {
-                scopedWindowNote = keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail
+        // Staging turned off during this start is not a refusal of the pick, which went straight to
+        // the window before there was a stage. A prepare it canceled goes on in place inside the
+        // placement. A capture that came up on the stage while its withdrawal was decided cannot go
+        // live (delivery is suspended), so the start goes round once more: the placement runs that
+        // withdrawal, with the token it took, and the window is captured where it comes home.
+        while true {
+            let placed = await placeApprovedWindowIfHeadless(window, share: share, current: fitCurrent)
+            let usable: HeadlessPlacement
+            if case .needsSuspendedRestore = placed {
+                guard await withdrawOwnedStage(share) else { return abort() }
+                usable = .inPlace
             } else {
-                scopedWindowNote = "The Mac couldn’t get a picture from the selected window. Bring it to the front on the Mac, then try again."
+                usable = placed
             }
-            return aborted
+            let filter: SCContentFilter
+            let displayScale: CGFloat?
+            let pointSize: CGSize
+            switch usable {
+            case .refused(let note):
+                if fitCurrent() { notePreflight(note) }
+                return abort()
+            case .needsSuspendedRestore:
+                return abort()
+            case .inPlace:
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                displayScale = Self.displayScale(of: filter)
+                pointSize = share.frame.size
+            case .staged(let placedFrame):
+                applyPlacedFrame(placedFrame, to: share)
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                displayScale = CaptureScale.virtualDisplay
+                pointSize = placedFrame.size
+            }
+            let pixels = CaptureScale.windowSize(pointSize, knob: target.map { CGFloat($0.scale) } ?? captureScale,
+                                                 displayScale: displayScale)
+            do {
+                try await startPipeline(source: share.source, filter: filter, sourceRect: nil, displayScale: displayScale,
+                                        width: pixels.width, height: pixels.height,
+                                        describe: "the approved window", title: Self.menuTitle(for: window),
+                                        kind: .window, picture: .window, scopedGeneration: share.publication.generation,
+                                        scopedTarget: target, scopedStillWanted: { stillWanted() && !share.backgroundPaused })
+            } catch {
+                guard scopedShare === share else { return abort() }
+                if lockReading != .unlocked || !scopedRecipientIsCurrent(recipient) {
+                    noteExactStop()
+                    return abort()
+                }
+                if fitCurrent(), HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) {
+                    await capture.stop()
+                    guard fitCurrent() else { return abort() }
+                    lastParameterSets = nil
+                    server.resetForNewStream()
+                    continue
+                }
+                if CaptureAccessProbe.isRefusal(error) { captureRefused() }
+                let aborted = abort()
+                if captureGate.verdict == .denied {
+                    scopedWindowNote = keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail
+                } else {
+                    scopedWindowNote = "The Mac couldn’t get a picture from the selected window. Bring it to the front on the Mac, then try again."
+                }
+                return aborted
+            }
+            guard fitCurrent() else { return abort() }
+            guard HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) else { break }
+            await capture.stop()
+            guard fitCurrent() else { return abort() }
+            lastParameterSets = nil
+            server.resetForNewStream()
         }
-        guard fitCurrent() else { return abort() }
         // The hello may have landed while capture was starting. Decide panel routing with
         // the capability in effect for the first published list.
         let noAXWindows = pointer && match == nil
@@ -5826,6 +6630,7 @@ extension StreamCoordinator {
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
         if let failure = controlFailure() { return abort(failure) }
         guard publication.activate(startup) else { return abort() }
+        headlessResumeSettled(share)
         noteConfirmedScopedShare(share)
         switching = false
         clipboard.setEnabled(shareClipboard)
@@ -5886,6 +6691,61 @@ extension StreamCoordinator {
                 if let stopReason {
                     self.stopScopedShare(reason: stopReason, windowSwitch: false)
                     return
+                }
+                let headlessEpoch = share.captureEpoch
+                let now = ProcessInfo.processInfo.systemUptime
+                let look = self.headlessCensus()
+                let headlessAction: HeadlessWindowPolicy.WatchAction
+                switch look {
+                case .unknown:
+                    self.headlessWantedSince = HeadlessWindowPolicy.noteHeadlessWant(
+                        existing: self.headlessWantedSince, physical: 0, asleep: false, known: false, now: now)
+                    headlessAction = .keep
+                case .known(let census, let tokens):
+                    let asleep = HeadlessWindowPolicy.screensAsleep(census)
+                    self.headlessWatch.saw(real: census.functioningPhysical, list: tokens, asleep: asleep, at: now)
+                    self.headlessWantedSince = HeadlessWindowPolicy.noteHeadlessWant(
+                        existing: self.headlessWantedSince, physical: census.functioningPhysical,
+                        asleep: asleep, known: true, now: now)
+                    headlessAction = HeadlessWindowPolicy.watchAction(
+                        owned: self.headlessOwnedStage, known: true, physical: census.functioningPhysical, asleep: asleep,
+                        make: self.headlessWatch.settleMake(confirmedEmptySince: self.headlessWantedSince,
+                                                           displaysKnown: true, now: now),
+                        release: self.headlessWatch.release(now: now),
+                        permitsDisplay: self.headlessWindowPermitted)
+                }
+                switch headlessAction {
+                case .keep:
+                    break
+                case .releaseForSleep:
+                    guard self.headlessEpochCurrent(share, epoch: headlessEpoch) else { continue }
+                    self.sessionLog.notice("headless.asleep")
+                    self.stopScopedShare(reason: "headless.asleep", windowSwitch: false)
+                    return
+                case .releaseForScreen:
+                    guard self.headlessEpochCurrent(share, epoch: headlessEpoch) else { continue }
+                    guard let ownerGeneration = self.headlessDisplayGeneration, self.stage.display != nil,
+                          self.stage.displayGeneration == ownerGeneration,
+                          self.suspendMatchingCapture(share) else { continue }
+                    self.sessionLog.notice("headless.screenReturned")
+                    let claimed = self.claimHeadlessWithdrawal(generation: share.publication.generation)
+                    await self.restoreSuspendedStageInPlace(share, cause: .screenReturned, claimed: claimed)
+                    continue
+                case .stageForHeadless:
+                    guard self.headlessEpochCurrent(share, epoch: headlessEpoch) else { continue }
+                    share.refitting = true
+                    var installed: UUID?
+                    let restarted = await self.restartScopedCapture(for: share, bounds: share.frame, current: {
+                        self.scopedShare === share && self.publication.grant == share.publication
+                            && self.lockReading == .unlocked && !self.shuttingDown && !Task.isCancelled
+                            && !self.switching && !share.backgroundPaused && share.connection.state == .ready
+                    }, epochInstalled: { installed = $0 })
+                    share.refitting = false
+                    guard self.scopedShare === share, self.publication.grant == share.publication else { continue }
+                    if !restarted, let installed, share.captureEpoch == installed {
+                        self.stopScopedShare(reason: "headless.screenRemoved", windowSwitch: false)
+                    }
+                    continue
                 }
                 guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
                     if share.switchingSibling { continue }
@@ -5968,13 +6828,13 @@ extension StreamCoordinator {
 
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
-    package func stopScopedShareAtMac() {
+    package func stopScopedShareAtMac(processExiting: Bool = false) {
         detachMacTerminals(reason: .paused)
         cancelBackgroundHold(restore: true)
         screenSignInStopAll()
         closeScopedLockedRecipient()
         cancelPicker()
-        stopScopedShare(reason: "mac.stop", windowSwitch: false)
+        stopScopedShare(reason: "mac.stop", windowSwitch: false, processExiting: processExiting)
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
@@ -6025,12 +6885,20 @@ extension StreamCoordinator {
             return
         }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
+        let invalidated = share.captureEpoch
         share.backgroundPaused = true
         if let hardwareReturn {
             if let epoch = share.captureEpoch {
                 _ = publication.endCapture(epoch, generation: generation, recoverable: true)
             }
             hardwareReturn.task.cancel()
+        }
+        if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }
+        if HeadlessWindowPolicy.retiresOwnedReservation(
+            held: scopedStarting != nil, installed: invalidated,
+            liveReservation: scopedStartingEpoch, currentEpoch: nil) {
+            scopedStarting = nil
+            scopedStartingEpoch = nil
         }
         share.captureEpoch = nil
         share.focusedKeyboard?.refresh()
@@ -6069,10 +6937,57 @@ extension StreamCoordinator {
         }
         let generation = share.publication.generation
         let hardwareReturn = scopedHardwareReturn.flatMap { $0.generation == generation ? $0 : nil }
-        guard publication.grant == share.publication
-                || (hardwareReturn != nil && publication.contains(generation)) else {
+        if let hardwareReturn, publication.contains(generation) {
+            if headlessResumeOwed == generation { headlessForegroundOwed = generation }
+            Task { @MainActor [weak self, weak share] in
+                await hardwareReturn.task.value
+                guard let self, let share, self.scopedShare === share, !share.backgroundPaused,
+                      self.scopedHardwareReturn?.attempt == hardwareReturn.attempt,
+                      self.publication.contains(generation) else { return }
+                let reading = self.lockReading
+                guard !reading.locked, self.captureAllowed() else {
+                    self.stopScopedShare(reason: reading.locked ? "resume.locked" : "resume.captureAccess",
+                                         windowSwitch: false, preserveOnScreenLock: reading == .screenLocked)
+                    return
+                }
+                if self.headlessResumeOwed == generation {
+                    // The headless owner will restart with the available encoder after the window is home.
+                    self.headlessForegroundOwed = generation
+                    self.scopedHardwareReturn = nil
+                    await self.restoreSuspendedStageInPlace(share, cause: .stop, claimed: nil)
+                    return
+                }
+                if self.publication.grant == share.publication {
+                    self.scopedHardwareReturn = nil
+                    return
+                }
+                guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
+                    self.stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+                    return
+                }
+                self.applyPlacedFrame(bounds, to: share)
+                self.startScopedHardwareReturn(share, resumedFromBackground: true)
+            }
+            return
+        }
+        switch HeadlessWindowPolicy.foregroundResume(
+            grantLive: publication.grant == share.publication, generationHeld: publication.contains(generation),
+            resumeOwed: headlessResumeOwed == generation) {
+        case .ended:
             stopClosedScopedShare(share, reason: "resume.captureEnded")
             return
+        case .finishWithdrawal:
+            // The request is recorded before anything is read. A window leaving a full-screen Space is on
+            // no list until the withdrawal has brought it home, so its identity and bounds are read by the
+            // restore, after that withdrawal has settled and before capture restarts.
+            headlessForegroundOwed = generation
+            Task { @MainActor [weak self, weak share] in
+                guard let self, let share, self.scopedShare === share, !share.backgroundPaused else { return }
+                await self.restoreSuspendedStageInPlace(share, cause: .stop, claimed: nil)
+            }
+            return
+        case .restart:
+            break
         }
         guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
             stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
@@ -6082,16 +6997,6 @@ extension StreamCoordinator {
         fits.updateSettled(share.window.windowID, to: bounds)
         share.actions?.frame = bounds
         share.divider?.rebind(frame: bounds)
-        if let hardwareReturn {
-            Task { @MainActor [weak self, weak share] in
-                await hardwareReturn.task.value
-                guard let self, let share, self.scopedShare === share, !share.backgroundPaused,
-                      self.scopedHardwareReturn?.attempt == hardwareReturn.attempt,
-                      self.publication.contains(generation) else { return }
-                self.startScopedHardwareReturn(share, resumedFromBackground: true)
-            }
-            return
-        }
         clipboard.setEnabled(share.publication.clipboard)
         startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
         audioFollow()
@@ -6184,18 +7089,246 @@ extension StreamCoordinator {
         connection.cancel()
     }
 
+    /// Ordinary Stop has already revoked. The release token moves to Stop before any wait, so the
+    /// prepare that is still settling cannot destroy the display, and neither can a successor that
+    /// reuses the same object before it records a window.
+    private func releaseOwnedStageAfterStop() {
+        let generation = headlessDisplayGeneration
+        let made = stage.display
+        let window = stage.placement?.windowID
+        let hadPlacement = stage.placement != nil
+        let token = stage.takeReleaseOwnership()
+        headlessOwnedStage = false
+        headlessWantedSince = nil
+        headlessClaim = nil
+        headlessDisplayGeneration = nil
+        displayLedger.tearDown(.stop, lane: .windowStage)
+        Task { @MainActor [weak self] in
+            guard let self, let made else { return }
+            guard HeadlessWindowPolicy.holdsTransferredRelease(
+                stopToken: token, stageToken: self.stage.acquisitionToken,
+                sameObject: self.stage.display === made) else { return }
+            await self.stage.leaveFullScreenIfNeeded(ownedWindow: hadPlacement ? window : nil)
+            guard HeadlessWindowPolicy.holdsTransferredRelease(
+                stopToken: token, stageToken: self.stage.acquisitionToken,
+                sameObject: self.stage.display === made) else { return }
+            await self.stage.releaseOwnedHome(display: made, generation: generation, window: window,
+                                              requireWindow: hadPlacement, token: token)
+        }
+    }
+
+    /// One restore restarts the generation's capture, from before its first wait until it returns.
+    private func claimHeadlessRestore(generation: UUID) -> UUID? {
+        guard HeadlessWindowPolicy.claimRestoreOwner(existing: headlessRestoreOwner) else { return nil }
+        let owner = UUID()
+        headlessRestoreOwner = owner
+        headlessRestoreGeneration = generation
+        return owner
+    }
+
+    private func releaseHeadlessRestore(_ owner: UUID) {
+        if headlessRestoreOwner == owner {
+            headlessRestoreOwner = nil
+            headlessRestoreGeneration = nil
+        }
+    }
+
+    /// What one withdrawal holds from before its first wait: the display it sends home, the window on
+    /// it, and the stage's release token (`HeadlessWindowPolicy.withdrawalOrder`). `holder` names
+    /// whoever is to run it; taking a parked one over keeps its token and changes the holder.
+    private struct HeadlessWithdrawalClaim {
+        let holder: UUID
+        let generation: UUID
+        let display: VirtualDisplay
+        let displayGeneration: Int
+        let window: UInt32?
+        let hadPlacement: Bool
+        let token: UUID
+    }
+
+    /// The recorded withdrawal while it is still this display's: same object, same generation, and its
+    /// token the stage's. A new prepare or Stop has the display otherwise.
+    private func liveHeadlessWithdrawal() -> (claim: HeadlessWithdrawalClaim, running: Bool)? {
+        guard let held = headlessWithdrawal,
+              HeadlessWindowPolicy.withdrawalIsLive(
+                sameDisplay: stage.display === held.claim.display,
+                sameDisplayGeneration: stage.displayGeneration == held.claim.displayGeneration
+                    && headlessDisplayGeneration == held.claim.displayGeneration,
+                tokenCurrent: stage.acquisitionToken == held.claim.token) else { return nil }
+        return held
+    }
+
+    /// For those who wait on this grant's withdrawal or run a parked one. Someone inside its waits counts
+    /// until they return, even once the display is gone. A parked one that lost the display is dropped.
+    private func headlessWithdrawalHold(generation: UUID) -> HeadlessWindowPolicy.WithdrawalHold {
+        guard let held = headlessWithdrawal, held.claim.generation == generation else { return .none }
+        if held.running { return .running }
+        guard liveHeadlessWithdrawal() != nil else {
+            headlessWithdrawal = nil
+            return .none
+        }
+        return .parked
+    }
+
+    /// No awaits. The claim is for the display on the stage, whatever restore is restarting capture.
+    /// None held: a new token, which an in-flight prepare does not have. A parked one of this grant:
+    /// taken over with the token it took. Someone inside it: nil, and the caller takes nothing. Stop
+    /// takes the token again after this (`releaseOwnedStageAfterStop`) and the withdrawal's wait ends.
+    private func claimHeadlessWithdrawal(generation: UUID) -> HeadlessWithdrawalClaim? {
+        guard let displayGeneration = headlessDisplayGeneration, let display = stage.display,
+              stage.displayGeneration == displayGeneration else { return nil }
+        let held = liveHeadlessWithdrawal()
+        let hold: HeadlessWindowPolicy.WithdrawalHold = held.map { $0.running ? .running : .parked } ?? .none
+        let claim: HeadlessWithdrawalClaim
+        switch HeadlessWindowPolicy.claimWithdrawal(hold: hold, sameGeneration: held?.claim.generation == generation) {
+        case .leave:
+            return nil
+        case .adopt:
+            guard let parked = held?.claim else { return nil }
+            claim = HeadlessWithdrawalClaim(holder: UUID(), generation: generation, display: parked.display,
+                                            displayGeneration: parked.displayGeneration, window: parked.window,
+                                            hadPlacement: parked.hadPlacement, token: parked.token)
+        case .take:
+            claim = HeadlessWithdrawalClaim(holder: UUID(), generation: generation, display: display,
+                                            displayGeneration: displayGeneration, window: stage.placement?.windowID,
+                                            hadPlacement: stage.placement != nil, token: stage.takeReleaseOwnership())
+        }
+        headlessWithdrawal = (claim, true)
+        headlessWithdrawalClaims += 1
+        headlessResumeOwed = generation
+        return claim
+    }
+
+    /// Its holder may not run it now. The claim stays, with its token, for the next one who may.
+    private func parkHeadlessWithdrawal(_ claim: HeadlessWithdrawalClaim) {
+        guard headlessWithdrawal?.claim.holder == claim.holder else { return }
+        headlessWithdrawal?.running = false
+    }
+
+    /// The claim's holder takes the window out of full screen, sends it home and removes the display,
+    /// each only while the claim still holds the release. True once no display is left. The stage's
+    /// books follow the display, whatever became of consent meanwhile.
+    private func runHeadlessWithdrawal(_ claim: HeadlessWithdrawalClaim, share: ScopedWindowShare,
+                                       cause: HeadlessWindowPolicy.Cause) async -> Bool {
+        defer { if headlessWithdrawal?.claim.holder == claim.holder { headlessWithdrawal = nil } }
+        func holds() -> Bool {
+            HeadlessWindowPolicy.holdsTransferredRelease(
+                stopToken: claim.token, stageToken: stage.acquisitionToken, sameObject: stage.display === claim.display)
+                && stage.displayGeneration == claim.displayGeneration
+                && (!claim.hadPlacement || stage.placement?.windowID == claim.window)
+        }
+        guard holds() else { return false }
+        await stage.leaveFullScreenIfNeeded(ownedWindow: claim.hadPlacement ? claim.window : nil)
+        guard holds() else { return false }
+        await stage.releaseOwnedHome(display: claim.display, generation: claim.displayGeneration,
+                                     window: claim.window, requireWindow: claim.hadPlacement, token: claim.token)
+        guard stage.display == nil else { return false }
+        if stage.acquisitionToken == claim.token, headlessDisplayGeneration == claim.displayGeneration {
+            headlessOwnedStage = false
+            headlessWantedSince = nil
+            headlessClaim = nil
+            headlessDisplayGeneration = nil
+            displayLedger.tearDown(cause == .stop ? DisplayTopology.Cause.stop : .screenReturned, lane: .windowStage)
+            if scopedShare === share, let home = share.liveBounds() { applyPlacedFrame(home, to: share) }
+        }
+        return true
+    }
+
+    /// This generation is live again. Nothing of a withdrawal is owed, and a recipient that came back
+    /// while it was suspended gets what a foreground gives: its clipboard, its microphone, its sound.
+    private func headlessResumeSettled(_ share: ScopedWindowShare, microphone restoresMicrophone: Bool = true) {
+        let generation = share.publication.generation
+        if headlessResumeOwed == generation { headlessResumeOwed = nil }
+        guard headlessForegroundOwed == generation else { return }
+        headlessForegroundOwed = nil
+        clipboard.setEnabled(share.publication.clipboard)
+        guard restoresMicrophone else { return }
+        startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
+        audioFollow()
+    }
+
+    /// #453 waits out this generation's move home, for as long as its own consent holds. No clock of
+    /// its own: the withdrawal's Accessibility restore runs before the home timer starts, and both are
+    /// the withdrawal's to bound. False once consent has gone.
+    private func awaitHeadlessWithdrawal(generation: UUID, current: () -> Bool) async -> Bool {
+        while true {
+            let pending = HeadlessWindowPolicy.withdrawalPending(
+                restoreGeneration: headlessRestoreGeneration, shareGeneration: generation,
+                hold: headlessWithdrawalHold(generation: generation))
+            switch HeadlessWindowPolicy.withdrawalWait(pending: pending, consent: current()) {
+            case .proceed: return true
+            case .stop: return false
+            case .wait: try? await Task.sleep(for: .milliseconds(Int(StageRelease.pollInterval * 1000)))
+            }
+        }
+    }
+
+    /// #453 looked its window up before a withdrawal moved it: during `restartScopedCapture`'s drain, as
+    /// the placement's own restore, or during recovery's own lookup. Once the withdrawal has returned,
+    /// ScreenCaptureKit is asked for the exact window again, also when the window came home to the
+    /// rectangle it was staged at: the window in hand is kept only after a lookup that began with no
+    /// withdrawal under way and met none. The last pass reads the live frame against that window and
+    /// returns with no wait, and the caller builds the filter before its next one. Nil: consent went,
+    /// the window is gone or was moved by something else, or ScreenCaptureKit never listed it there.
+    private func reacquireRecoveredWindow(_ share: ScopedWindowShare, sampled: CGRect, window: SCWindow,
+                                          current: @escaping () -> Bool) async -> (window: SCWindow, bounds: CGRect)? {
+        var held = (window: window, bounds: sampled)
+        var lookedUpSince = false
+        var lookups = 0
+        while true {
+            guard await awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { return nil }
+            let live = share.liveBounds()
+            switch HeadlessWindowPolicy.recoveredWindow(sampled: held.bounds, live: live, shareFrame: share.frame,
+                                                        lookedUpSince: lookedUpSince) {
+            case .keep: return held
+            case .refuse: return nil
+            case .reacquire: break
+            }
+            guard let live, lookups < 3 else { return nil }
+            lookups += 1
+            let claimsAtLookup = headlessWithdrawalClaims
+            let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+            guard current() else { return nil }
+            lookedUpSince = false
+            if headlessWithdrawalClaims == claimsAtLookup, let fresh = content?.windows.first(where: {
+                $0.windowID == share.window.windowID && $0.owningApplication?.processID == share.process.processIdentifier
+                    && $0.isOnScreen && $0.frame == live
+            }) {
+                held = (fresh, live)
+                lookedUpSince = true
+            }
+        }
+    }
+
     /// `windowSwitch`: the recipient picked another window; its socket is told "windowSwitch" and
     /// retired (StreamServer.retireForWindowSwitch) instead of cut, after the grant is already revoked.
     /// `keepConnection` preserves a waiting session after a failed pick. With a proved sibling
     /// replacement it also keeps the existing app's clipboard, microphone route and menu subscription.
     private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
                                  preserveOnScreenLock: Bool = false, keepFittedFrame: Bool = false,
-                                 replacingWith sibling: UInt32? = nil) {
+                                 replacingWith sibling: UInt32? = nil, processExiting: Bool = false) {
         guard let share = scopedShare else {
             if reason == "mac.stop" {
                 noteDarkenAttemptEnded(.explicitStop, shareExists: false, replacing: false)
             }
+            if headlessOwnedStage || headlessDisplayIsOurs() {
+                releaseHeadlessStageNow(keepingDisplay: false, cause: headlessReleaseCause(reason))
+            }
             return
+        }
+        // Revoke before any restore, so a create still waiting on the display cannot publish.
+        publication.revoke(share.publication.generation)
+        switch HeadlessWindowPolicy.scopedStopStage(
+            ownsDisplay: headlessOwnedStage || headlessDisplayIsOurs(),
+            siblingReplacement: sibling != nil, processExiting: processExiting) {
+        case .none:
+            break
+        case .keepForSibling:
+            releaseHeadlessStageNow(keepingDisplay: sibling != nil, cause: headlessReleaseCause(reason))
+        case .synchronous:
+            releaseHeadlessStageNow(keepingDisplay: false, cause: headlessReleaseCause(reason))
+        case .waitForHome:
+            releaseOwnedStageAfterStop()
         }
         // Lock, privacy, disconnect, and a replacement all come through here. The wheel closes even
         // when the share may no longer act.
@@ -6206,12 +7339,15 @@ extension StreamCoordinator {
         let cutConnection = ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
                                                              retainForLock: retain)
         sessionLog.notice("share.stop reason=\(reason, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=\(cutConnection, privacy: .public)")
-        publication.revoke(share.publication.generation)
         if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }
         if scopedHardwareReturn?.generation == share.publication.generation {
             scopedHardwareReturn?.task.cancel()
             scopedHardwareReturn = nil
         }
+        // Stop has the stage now. A withdrawal of this grant, parked or in its waits, no longer holds it.
+        if headlessWithdrawal?.claim.generation == share.publication.generation { headlessWithdrawal = nil }
+        if headlessResumeOwed == share.publication.generation { headlessResumeOwed = nil }
+        if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }
         scopedCaptureRetryPolicy[share.publication.generation] = nil
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if windowSwitch {
@@ -7638,7 +8774,11 @@ extension StreamCoordinator {
                 if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                 try? await Task.sleep(for: .seconds(delay))
                 guard current() else { break }
+                guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
                 guard let bounds = share.liveBounds(), bounds == share.frame, bounds.width >= 1, bounds.height >= 1 else { break }
+                // No wait since the withdrawal wait above: a withdrawal taken from here on crossed the
+                // lookup that proves the window, whether or not it moved it.
+                var provedAt = self.headlessWithdrawalClaims
                 let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
                 guard current(), let window = content?.windows.first(where: {
                     $0.windowID == share.window.windowID && $0.owningApplication?.processID == share.process.processIdentifier
@@ -7647,39 +8787,68 @@ extension StreamCoordinator {
                 // Drain the stopped capture before preparing the same authorization again. No
                 // callback from that stream can withdraw the replacement's publication.
                 await self.capture.stop()
-                guard current(), share.liveBounds() == bounds else { break }
+                guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
+                guard current() else { break }
+                let live = share.liveBounds()
+                var restartBounds = bounds
+                var restartWindow = window
+                if HeadlessWindowPolicy.sampleCrossedWithdrawal(sampled: bounds, live: live) {
+                    guard let live, live == share.frame, live.width >= 1, live.height >= 1 else { break }
+                    provedAt = self.headlessWithdrawalClaims
+                    let (again, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+                    guard current(), let fresh = again?.windows.first(where: {
+                        $0.windowID == share.window.windowID && $0.owningApplication?.processID == share.process.processIdentifier
+                            && $0.isOnScreen && $0.frame == live
+                    }) else { continue }
+                    restartBounds = live
+                    restartWindow = fresh
+                }
+                guard current(), share.liveBounds() == restartBounds else { break }
                 self.scopedStarting = share.publication.generation
                 self.scopedWindowNote = note
                 self.sessionLog.notice("capture.retry win=\(share.window.windowID, privacy: .public)")
-                let restarted = await self.restartScopedCapture(for: share, bounds: bounds, recovering: true,
-                                                                captureWindow: window, current: current)
-                if self.scopedStarting == share.publication.generation { self.scopedStarting = nil }
+                var installed: UUID?
+                let restarted = await self.restartScopedCapture(for: share, bounds: restartBounds, recovering: true,
+                                                                captureWindow: restartWindow, provedAt: provedAt,
+                                                                current: current, epochInstalled: {
+                    installed = $0
+                    if self.scopedStarting == share.publication.generation { self.scopedStartingEpoch = $0 }
+                })
+                if HeadlessWindowPolicy.retiresOwnedReservation(
+                    held: self.scopedStarting == share.publication.generation,
+                    installed: installed, liveReservation: self.scopedStartingEpoch, currentEpoch: share.captureEpoch) {
+                    self.scopedStarting = nil
+                    if self.scopedStartingEpoch == installed { self.scopedStartingEpoch = nil }
+                }
                 guard current() else { break }
-                if restarted, hardwareReturn == nil || share.liveBounds() == bounds,
-                   let captureEpoch = share.captureEpoch,
-                   self.publication.activateCapture(captureEpoch, generation: share.publication.generation) {
+                if restarted, let installed, share.captureEpoch == installed,
+                   hardwareReturn == nil || share.liveBounds() == share.frame,
+                   self.publication.activateCapture(installed, generation: share.publication.generation) {
                     retries.recovered(now: ProcessInfo.processInfo.systemUptime)
                     if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
+                    let restoreForegroundInput = resumedFromBackground || self.headlessForegroundOwed == share.publication.generation
+                    self.headlessResumeSettled(share, microphone: false)   // the microphone starts below
                     share.refitting = false
                     if self.scopedWindowNote == note {
                         self.scopedWindowNote = nil
                     }
                     if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
                     self.sendScopedCatalog()
-                    let defaultInput = resumedFromBackground ? self.windowPickerPolicy?.routeDefaultInput ?? false
+                    let defaultInput = restoreForegroundInput ? self.windowPickerPolicy?.routeDefaultInput ?? false
                         : self.microphoneRoute?.isRouted == true
                     self.startScopedMicrophone(share, defaultInput: defaultInput,
-                                               pickedOnDevice: resumedFromBackground || self.microphoneRouteFromPicker)
+                                               pickedOnDevice: restoreForegroundInput || self.microphoneRouteFromPicker)
                     self.audioFollow()
                     if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     self.sessionLog.notice("capture.recovered win=\(share.window.windowID, privacy: .public)")
                     if share.refitAgain { self.refitScopedShare(share) }
                     return
                 }
-                if let captureEpoch = share.captureEpoch {
-                    _ = self.publication.endCapture(captureEpoch, generation: share.publication.generation, recoverable: true)
+                let cleanup = HeadlessWindowPolicy.failedAttemptCleanup(installed: installed, current: share.captureEpoch)
+                if let end = cleanup.endEpoch {
+                    _ = self.publication.endCapture(end, generation: share.publication.generation, recoverable: true)
                 }
-                await self.capture.stop()
+                if cleanup.stopCapture { await self.capture.stop() }
                 if let failure = self.capture.lastScopedFailure, !failure.canRestart { break }
             }
             share.refitting = false
@@ -7710,21 +8879,123 @@ extension StreamCoordinator {
 
     private func restartScopedCapture(for share: ScopedWindowShare, bounds: CGRect,
                                       recovering: Bool = false, captureWindow: SCWindow? = nil,
-                                      current: () -> Bool) async -> Bool {
+                                      provedAt: Int? = nil,
+                                      current: @escaping () -> Bool, epochInstalled: ((UUID) -> Void)? = nil) async -> Bool {
+        guard current(), !share.backgroundPaused else { return false }
+        // `provedAt`: the withdrawal count #453 read before the lookup that proved its window. One
+        // decided and not finished at this point, in its waits or parked for this restart's own
+        // placement, has crossed that proof too.
+        let claimsAtProof = provedAt ?? headlessWithdrawalClaims
+        let pendingAtProof = HeadlessWindowPolicy.withdrawalPending(
+            restoreGeneration: headlessRestoreGeneration, shareGeneration: share.publication.generation)
+            || headlessWithdrawalHold(generation: share.publication.generation) != .none
         let epoch = UUID()
         share.captureEpoch = epoch
+        epochInstalled?(epoch)
         server.resetForNewStream()
         await capture.stop()
-        guard current(), share.captureEpoch == epoch else {
+        // #453 is the caller that passes the window it looked up. A withdrawal of its generation that
+        // began during that drain is waited for, so the placement below finds the stage already gone
+        // and does not spend this attempt on a restore that another one owns.
+        let recoversCapture = recovering && captureWindow != nil
+        let attemptCurrent = { current() && share.captureEpoch == epoch && !share.backgroundPaused }
+        if recoversCapture {
+            _ = await awaitHeadlessWithdrawal(generation: share.publication.generation, current: attemptCurrent)
+        }
+        guard attemptCurrent() else {
             if scopedShare == nil, !switching { finishScopedCapture() }
             return false
         }
         lastParameterSets = nil
-        let filter = SCContentFilter(desktopIndependentWindow: captureWindow ?? share.window)
-        let displayScale = Self.displayScale(of: filter)
         let target = share.awayVideoTarget
         if let target { fps = target.fps }
-        let pixels = CaptureScale.windowSize(bounds.size, knob: target.map { CGFloat($0.scale) } ?? captureScale,
+        var window = captureWindow ?? share.window
+        let placed = await placeApprovedWindowIfHeadless(window, share: share, current: attemptCurrent)
+        guard attemptCurrent() else { return false }
+        var activateInstalled = false
+        let usable: HeadlessPlacement
+        if case .needsSuspendedRestore = placed {
+            guard await withdrawOwnedStage(share) else { return false }
+            activateInstalled = true
+            usable = .inPlace
+        } else {
+            usable = placed
+        }
+        // The drain and the placement are over and so is any move. In place, #453 captures the window
+        // where it is now: one a withdrawal sent home since the proof is looked up again, with its bounds.
+        var inPlaceBounds = bounds
+        if recoversCapture, case .inPlace = usable,
+           HeadlessWindowPolicy.withdrawalOverlapped(claimsAtProof: claimsAtProof, claimsNow: headlessWithdrawalClaims,
+                                                     pendingAtProof: pendingAtProof) {
+            guard let again = await reacquireRecoveredWindow(share, sampled: bounds, window: window,
+                                                             current: attemptCurrent) else { return false }
+            window = again.window
+            inPlaceBounds = again.bounds
+        }
+        if activateInstalled {
+            scopedStarting = share.publication.generation
+            scopedStartingEpoch = epoch
+        }
+        defer {
+            let held = activateInstalled && scopedStarting == share.publication.generation
+            let ended = scopedShare == nil
+            let matches = share.captureEpoch == epoch
+            if HeadlessWindowPolicy.retiresOwnedReservation(
+                held: held, installed: epoch, liveReservation: scopedStartingEpoch, currentEpoch: share.captureEpoch) {
+                scopedStarting = nil
+                if scopedStartingEpoch == epoch { scopedStartingEpoch = nil }
+            }
+            if HeadlessWindowPolicy.retiresLocalCapture(reservationHeld: held && matches, shareEnded: ended, epochMatches: matches) {
+                finishScopedCapture()
+            }
+        }
+        let recipient = share.publication.recipient
+        func resumed() -> Bool {
+            HeadlessWindowPolicy.suspendedRefitMayStart(
+                shareCurrent: scopedShare === share,
+                generationHeld: publication.contains(share.publication.generation),
+                epochMatches: share.captureEpoch == epoch,
+                recipientCurrent: connections[recipient] === share.connection && share.connection.state == .ready
+                    && !revoked.contains(recipient) && sessionPaired(recipient),
+                unlocked: lockReading == .unlocked && !shuttingDown && !share.backgroundPaused,
+                captureAllowed: captureAllowed(),
+                hasLiveBounds: share.liveBounds() != nil)
+        }
+        if recovering || activateInstalled {
+            // Withdrawal has cleared the live grant. A direct refit is still the reserved generation.
+            guard HeadlessWindowPolicy.recoveryMayStart(
+                callerAllows: activateInstalled ? resumed() : current(),
+                sameGeneration: publication.contains(share.publication.generation),
+                epochMatches: share.captureEpoch == epoch) else { return false }
+        } else {
+            guard headlessEpochCurrent(share, epoch: epoch) else { return false }
+        }
+        let filter: SCContentFilter
+        let displayScale: CGFloat?
+        let pointSize: CGSize
+        switch usable {
+        case .refused(let note):
+            // Capture is already stopped. A real refusal (asleep, off-console, no API, a failed
+            // place) ends the share. "stopped" means a switch or teardown is already doing that.
+            if !recovering, note != "stopped", headlessEpochCurrent(share, epoch: epoch),
+               !share.backgroundPaused, !share.switchingSibling {
+                stopScopedShare(reason: "headless.refused", windowSwitch: false,
+                                preserveOnScreenLock: lockReading == .screenLocked)
+            }
+            return false
+        case .needsSuspendedRestore:
+            return false
+        case .inPlace:
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            displayScale = Self.displayScale(of: filter)
+            pointSize = (activateInstalled ? share.liveBounds()?.size : nil) ?? inPlaceBounds.size
+        case .staged(let placedFrame):
+            applyPlacedFrame(placedFrame, to: share)
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            displayScale = CaptureScale.virtualDisplay
+            pointSize = placedFrame.size
+        }
+        let pixels = CaptureScale.windowSize(pointSize, knob: target.map { CGFloat($0.scale) } ?? captureScale,
                                              displayScale: displayScale)
         do {
             try await startPipeline(source: share.source, filter: filter, sourceRect: nil, displayScale: displayScale,
@@ -7735,8 +9006,9 @@ extension StreamCoordinator {
                                     scopedStillWanted: { [weak self] in self?.scopedShare === share && !share.backgroundPaused })
         } catch {
             if recovering {
-                if let captureEpoch = share.captureEpoch {
-                    _ = publication.endCapture(captureEpoch, generation: share.publication.generation, recoverable: true)
+                let cleanup = HeadlessWindowPolicy.failedAttemptCleanup(installed: epoch, current: share.captureEpoch)
+                if let end = cleanup.endEpoch {
+                    _ = publication.endCapture(end, generation: share.publication.generation, recoverable: true)
                 }
                 if CaptureAccessProbe.isRefusal(error) { captureRefused() }
                 let failure = error as NSError
@@ -7763,7 +9035,14 @@ extension StreamCoordinator {
             }
             return false
         }
-        guard current(), share.captureEpoch == epoch else { return false }
+        guard (activateInstalled ? resumed() : current()), share.captureEpoch == epoch else { return false }
+        if activateInstalled {
+            guard HeadlessWindowPolicy.mayActivateInstalled(
+                restarted: true, epochMatches: share.captureEpoch == epoch,
+                consent: resumed(), frameReady: capture.hasCompleteFrame),
+                  publication.activateCapture(epoch, generation: share.publication.generation) else { return false }
+            headlessResumeSettled(share)
+        }
         share.appliedAwayVideoTarget = target
         if recovering { return true }
         sendScopedCatalog()

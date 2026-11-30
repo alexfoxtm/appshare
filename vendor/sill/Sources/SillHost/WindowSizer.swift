@@ -164,11 +164,17 @@ final class WindowSizer {
         let originalFrame: CGRect
         let appName: String
         let title: String
+        /// The element was proved with the scoped CG/AX identity check. Restore may reacquire only
+        /// that same window. A same-frame sibling is not a substitute.
+        var exactIdentity: Bool = false
+        /// The host moved this window without writing its size. Restore must not write one either.
+        var positionOnly: Bool = false
 
         /// The same window with `frame` as its way home: the virtual display staging a window Sill
         /// had fitted, and a fitted window going back (WindowRestore).
         func homed(at frame: CGRect) -> Placement {
-            Placement(windowID: windowID, pid: pid, element: element, originalFrame: frame, appName: appName, title: title)
+            Placement(windowID: windowID, pid: pid, element: element, originalFrame: frame, appName: appName, title: title,
+                      exactIdentity: exactIdentity, positionOnly: positionOnly)
         }
     }
 
@@ -340,7 +346,7 @@ final class WindowSizer {
                                   onMissingCGTitle: onMissingCGTitle)
     }
 
-    static func scopedElement(windowID: CGWindowID, pid: pid_t, title requiredTitle: String?, bounds: CGRect,
+    static func scopedElement(windowID: CGWindowID, pid: pid_t, title _: String?, bounds: CGRect,
                               onMissingCGTitle: () -> Void = {}) -> AXUIElement? {
         func windowsAtFrame(_ options: CGWindowListOption) -> [[String: Any]]? {
             let windows = CGWindowListCopyWindowInfo([options, .excludeDesktopElements],
@@ -357,8 +363,10 @@ final class WindowSizer {
         guard let selected = overlapping.firstIndex(where: {
             ($0[kCGWindowNumber as String] as? CGWindowID) == windowID
         }) else { return nil }
-        let title = requiredTitle ?? (overlapping[selected][kCGWindowName as String] as? String ?? "")
-        let byGeometry = title.isEmpty
+        let liveTitle = (overlapping[selected][kCGWindowName as String] as? String) ?? ""
+        // A cached title is not a live title. An empty live title takes the geometry proof or refuses.
+        let title = liveTitle
+        let byGeometry = liveTitle.isEmpty
         if !byGeometry, overlapping.count > 1 {
             // Same-frame windows need a title on the selected CG entry and on every competing entry.
             var missingTitle = false
@@ -405,10 +413,32 @@ final class WindowSizer {
         let process = NSRunningApplication(processIdentifier: pid)
         let bundleID = process?.bundleIdentifier
         if byGeometry {
-            guard let all = windowsAtFrame(.optionAll) else { return nil }
-            return ScopedPopupClick.uniqueWindow(bundleID: bundleID, windowID: windowID,
-                                                 sameFrameIDs: all.map { $0[kCGWindowNumber as String] as? CGWindowID },
-                                                 candidates: sameFrame.map(\.element))
+            let all = windowsAtFrame(.optionAll)
+            let ids = all?.compactMap { $0[kCGWindowNumber as String] as? CGWindowID } ?? []
+            let selectedInfo = all?.first { ($0[kCGWindowNumber as String] as? CGWindowID) == windowID }
+            let onScreen = (selectedInfo?[kCGWindowIsOnscreen as String] as? Bool) == true
+            let pick = HeadlessWindowPolicy.geometryWindowPick(selected: windowID, onScreen: onScreen,
+                                                               allSpacesIDs: ids, axCount: sameFrame.count)
+            guard all != nil, pick == .exact,
+                  let matched = ScopedPopupClick.uniqueWindow(
+                    bundleID: bundleID, windowID: windowID,
+                    sameFrameIDs: all?.map { $0[kCGWindowNumber as String] as? CGWindowID } ?? [],
+                    candidates: sameFrame.map(\.element)) else {
+                if HeadlessWindowPolicy.missingTitleRetries(pick: all == nil ? .absent : pick) { onMissingCGTitle() }
+                return nil
+            }
+            return matched
+        }
+        if !liveTitle.isEmpty {
+            let seen = (windowsAtFrame(.optionAll) ?? []).map { info in
+                let id = (info[kCGWindowNumber as String] as? CGWindowID) ?? 0
+                return HeadlessWindowPolicy.SeenWindow(
+                    id: id,
+                    title: (info[kCGWindowName as String] as? String) ?? "",
+                    onScreen: (info[kCGWindowIsOnscreen as String] as? Bool) == true)
+            }
+            guard HeadlessWindowPolicy.liveWindowPick(selected: windowID, liveTitle: liveTitle, sameFrame: seen) == .exact
+            else { return nil }
         }
         guard bundleID == "com.google.Chrome" || bundleID == "com.apple.mail" || bundleID == "com.apple.ActivityMonitor"
         else { return match }
@@ -481,7 +511,7 @@ final class WindowSizer {
 
     /// Resolves `window` to its AX element and records its current frame, without moving it.
     /// Nil if Accessibility is off or the window cannot be matched (see `axWindow`).
-    func placement(for window: SCWindow) -> Placement? {
+    func placement(for window: SCWindow, uniqueFrame: Bool = false) -> Placement? {
         guard AXIsProcessTrusted() else {
             if !warnedUntrusted {
                 warnedUntrusted = true
@@ -490,9 +520,21 @@ final class WindowSizer {
             return nil
         }
         guard let pid = window.owningApplication?.processID else { return nil }
+        if uniqueFrame {
+            let live = Self.liveBounds(of: window.windowID) ?? window.frame
+            guard let ax = Self.scopedElement(windowID: window.windowID, pid: pid, title: window.title, bounds: live) else {
+                print("Window placement: no exact Accessibility window matches \"\(window.title ?? "")\"; not moving it.")
+                return nil
+            }
+            AXUIElementSetMessagingTimeout(ax, 1.0)
+            let original = Self.frame(of: ax) ?? live
+            return Placement(windowID: window.windowID, pid: pid, element: ax, originalFrame: original,
+                             appName: window.owningApplication?.applicationName ?? "?", title: window.title ?? "",
+                             exactIdentity: true)
+        }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 1.0)
-        guard let ax = Self.axWindow(matching: window, in: app) else {
+        guard let ax = Self.axWindow(matching: window, in: app, uniqueFrame: false) else {
             print("Window placement: no Accessibility window matches \"\(window.title ?? "")\"; not moving it.")
             return nil
         }
@@ -508,12 +550,12 @@ final class WindowSizer {
     /// destination is off the real displays by design. Position, size, position: an app that
     /// clamps the size may shift the origin (the probe's order). Returns the first AX error.
     @discardableResult
-    func move(_ p: Placement, to frame: CGRect) -> AXError {
+    func move(_ p: Placement, to frame: CGRect, positionOnly: Bool = false) -> AXError {
         AXUIElementSetMessagingTimeout(p.element, Self.restoreTimeout)
         var first = AXError.success
         func note(_ e: AXError) { if first == .success, e != .success { first = e } }
         note(Self.set(p.element, position: frame.origin))
-        note(Self.set(p.element, size: frame.size))
+        if !positionOnly { note(Self.set(p.element, size: frame.size)) }
         note(Self.set(p.element, position: frame.origin))
         return first
     }
@@ -526,14 +568,21 @@ final class WindowSizer {
         let cgBefore = Self.liveBounds(of: p.windowID)
         var active = p
         let err = Self.withEnhancedUISuspended(pid: p.pid, restoreAfter: false) { () -> AXError in
-            var e = move(active, to: active.originalFrame)
+            var e = move(active, to: active.originalFrame, positionOnly: p.positionOnly)
             if e == .invalidUIElement || e == .cannotComplete {
                 guard let live = Self.liveBounds(of: p.windowID) else { return .success }
-                if let fresh = Self.axWindow(pid: p.pid, frame: live) {
-                    active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
-                                       originalFrame: p.originalFrame, appName: p.appName, title: p.title)
+                let fresh: AXUIElement?
+                if p.exactIdentity {
+                    fresh = Self.scopedElement(windowID: p.windowID, pid: p.pid, title: p.title, bounds: live)
+                } else {
+                    fresh = Self.axWindow(pid: p.pid, frame: live)
                 }
-                e = move(active, to: active.originalFrame)
+                if let fresh {
+                    active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
+                                       originalFrame: p.originalFrame, appName: p.appName, title: p.title,
+                                       exactIdentity: p.exactIdentity, positionOnly: p.positionOnly)
+                    e = move(active, to: active.originalFrame, positionOnly: p.positionOnly)
+                }
             }
             // Electron/Chromium windows can clamp an expanding size against the current origin on the
             // first pass or apply size asynchronously; verify read-back and apply one clean follow-up.
@@ -541,7 +590,9 @@ final class WindowSizer {
                let after = Self.frame(of: active.element),
                !WindowRestore.same(after, active.originalFrame) {
                 _ = Self.set(active.element, position: active.originalFrame.origin)
-                _ = Self.set(active.element, size: active.originalFrame.size)
+                if HeadlessWindowPolicy.restoreWritesSize(positionOnly: p.positionOnly) {
+                    _ = Self.set(active.element, size: active.originalFrame.size)
+                }
                 _ = Self.set(active.element, position: active.originalFrame.origin)
             }
             return e
@@ -597,7 +648,7 @@ final class WindowSizer {
     ///    pick the one whose origin and size are within a few points of the window's live bounds,
     ///    among the title matches if there were any, else among all of the app's windows.
     /// 3. Otherwise nil: resizing the wrong window is worse than not resizing.
-    private static func axWindow(matching window: SCWindow, in app: AXUIElement) -> AXUIElement? {
+    private static func axWindow(matching window: SCWindow, in app: AXUIElement, uniqueFrame: Bool = false) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let candidates = value as? [AXUIElement], !candidates.isEmpty else { return nil }
@@ -611,11 +662,13 @@ final class WindowSizer {
 
         let bounds = liveBounds(of: window.windowID) ?? window.frame
         let pool = titled.isEmpty ? candidates : titled
-        return pool.first { candidate in
+        let matched = pool.filter { candidate in
             guard let f = frame(of: candidate) else { return false }
             return abs(f.minX - bounds.minX) <= frameTolerance && abs(f.minY - bounds.minY) <= frameTolerance
                 && abs(f.width - bounds.width) <= frameTolerance && abs(f.height - bounds.height) <= frameTolerance
         }
+        if uniqueFrame { return HeadlessWindowPolicy.soleMatch(matched) }
+        return matched.first
     }
 
     /// The window server's current bounds (CG global, top-left origin — the same space AX uses).

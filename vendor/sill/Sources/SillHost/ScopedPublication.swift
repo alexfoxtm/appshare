@@ -91,6 +91,18 @@ final class ScopedPublication: @unchecked Sendable {
         }
     }
 
+    /// Stop delivery for a reserved generation. A generation capture already suspended still counts,
+    /// and the grant stays reserved either way.
+    func suspendDelivery(_ generation: UUID) -> Bool {
+        lock.withLock {
+            guard value?.generation == generation else { return false }
+            captureEpoch = nil
+            captureInterrupted = true
+            live = false
+            return true
+        }
+    }
+
     func activateCapture(_ epoch: UUID, generation: UUID) -> Bool {
         lock.withLock {
             guard value?.generation == generation, captureEpoch == epoch, !captureInterrupted else { return false }

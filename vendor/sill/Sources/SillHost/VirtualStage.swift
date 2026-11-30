@@ -52,9 +52,13 @@ final class VirtualStage {
         case moveRefused(AXError)
         case notOnDisplay(CGRect)
         case windowMissing
+        /// Stop or a revoked grant arrived while the display was coming up. Not a creation failure.
+        case superseded
         /// This Mac read locked as the display was about to be made (LockPolicy: no virtual display while
         /// locked). Never counted as a creation failure; the coordinator streams nothing of the window.
         case locked
+        /// View Only, or fit turned off, and the window does not fit the stage intact. It is not resized.
+        case unableToFit
 
         var description: String {
             switch self {
@@ -69,6 +73,8 @@ final class VirtualStage {
             case .moveRefused(let e): return "moveRefused (\(WindowSizer.axErrorName(e)))"
             case .notOnDisplay(let r): return String(format: "notOnDisplay (the window stayed at %.0f,%.0f %.0f×%.0f; fullscreen Space or clamped origin?)", r.minX, r.minY, r.width, r.height)
             case .windowMissing: return "windowMissing (the window vanished while being staged)"
+            case .superseded: return "superseded (the share ended while the display was coming up)"
+            case .unableToFit: return "unableToFit (the window was not resized to fit the stage)"
             }
         }
 
@@ -85,7 +91,9 @@ final class VirtualStage {
             case .moveRefused: return "the app refused the move"
             case .notOnDisplay: return "the window didn’t move"
             case .windowMissing: return "the window went away"
+            case .superseded: return "sharing stopped"
             case .locked: return "this Mac is locked"
+            case .unableToFit: return "The shared window doesn’t fit the stage, and it was left at its own size."
             }
         }
     }
@@ -108,8 +116,11 @@ final class VirtualStage {
     /// filling the area below the menu bar covers 98 % of a display and must not count).
     var windowCoversDisplay: Bool {
         guard let d = display, let p = placement, let live = WindowSizer.liveBounds(of: p.windowID) else { return false }
-        let bounds = CGDisplayBounds(d.displayID)
-        return live.minY <= bounds.minY + 1 && Self.fraction(of: bounds, inside: live) >= 0.98
+        return Self.coversDisplay(live, bounds: CGDisplayBounds(d.displayID))
+    }
+
+    private static func coversDisplay(_ live: CGRect, bounds: CGRect) -> Bool {
+        live.minY <= bounds.minY + 1 && Self.fraction(of: bounds, inside: live) >= 0.98
     }
 
     /// Whether the staged window is still in its full-screen Space: AppKit's word first (the frame
@@ -130,6 +141,16 @@ final class VirtualStage {
     /// Set when staging must not be attempted again this run (API missing, repeated failures).
     var disabledReason: String?
     private var creationFailures = 0
+
+    /// Host-local Try Again after interrupted creates or the system removing the display.
+    /// A missing private API stays missing. This does not record a viewer grant.
+    func allowCreateAgain() {
+        creationFailures = 0
+        guard let why = disabledReason else { return }
+        if why.hasPrefix("creating the display failed") || why.hasPrefix("the system removed") {
+            disabledReason = nil
+        }
+    }
     /// Bumped per display created, so a late termination callback for an old display is ignored.
     private var generation = 0
     /// Where the Mac cursor was before the host first drove it onto the virtual display.
@@ -144,6 +165,8 @@ final class VirtualStage {
     /// window server shows the window off it (StageRelease), so macOS never moves it to the main display as the display goes.
     private var homeward: (placement: WindowSizer.Placement, from: CGDirectDisplayID?)?
     /// The window server tore the display down on its own (sleep, display arbitration). Main actor.
+    /// Called with the display still in hand, before any Accessibility restore.
+    var onLosing: ((VirtualDisplay, Int) -> Void)?
     var onLost: (() -> Void)?
     /// Called just before the stage warps the cursor home (`releaseWindow`): that motion is Sill's,
     /// not the Mac's user taking over the pointer (PointerWatch.sillMoved). Before the warp, never
@@ -168,6 +191,34 @@ final class VirtualStage {
     }
 
     var isStaged: Bool { display != nil && placement != nil }
+    /// A display exists even when no window has been recorded on it yet.
+    var hasDisplay: Bool { display != nil }
+    /// The generation of the display created last. Cleanup matches it, including while placement is nil.
+    var displayGeneration: Int { generation }
+    /// The prepare that currently owns the display. A reused object keeps its generation and changes this.
+    var acquisitionToken: UUID { stageToken }
+
+    /// Stop, and a withdrawal, take the right to release before they wait. The prepare's token no longer
+    /// matches, so its wake from settling cannot destroy the display. One holder at a time: Stop taking it
+    /// after a withdrawal ends that withdrawal's wait without a removal.
+    func takeReleaseOwnership() -> UUID {
+        stageToken = UUID()
+        return stageToken
+    }
+    /// The display and generation one `ensureDisplay` call acquired, with the prepare token current when it did.
+    private struct HeldDisplay {
+        var display: VirtualDisplay
+        var generation: Int
+        var token: UUID
+    }
+    /// Rotated at the start of each prepare so a caller that resumes after a successor does not clean the successor's display.
+    private var stageToken = UUID()
+    /// The display object bound immediately before `onHeadlessDisplay`. Not `display`, which a successor may replace.
+    var headlessBound: VirtualDisplay?
+    /// Set for a headless prepare. Called when a display object is bound, before the online wait.
+    var onHeadlessDisplay: ((Int) -> Void)?
+    /// Actual `CGVirtualDisplay` creation only. Accessibility refusals do not call it.
+    var onActualCreate: ((HeadlessWindowPolicy.CreateEvent) -> Void)?
 
     /// True when `windowID` is the staged window and `size` is what was last asked for it (±2 pt),
     /// so a repeated viewport needs no restart. Compared against the asked size, not the size the
@@ -282,7 +333,9 @@ final class VirtualStage {
     /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
     /// the window's frame as it is found. Only a window not already staged takes it.
     func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
-                 home: CGRect? = nil) async throws -> Prepared {
+                 home: CGRect? = nil, exactWindow: Bool = false, fit: Bool = true,
+                 liveApprovedBounds: (() -> CGRect?)? = nil,
+                 stillWanted: () -> Bool = { true }) async throws -> Prepared {
         self.refreshHz = refreshHz
         // (1) A run-level decision already made.
         if let why = disabledReason { throw Failure.disabled(why) }
@@ -295,39 +348,97 @@ final class VirtualStage {
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
-        } else if let fresh = sizer.placement(for: window) {
+        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow) {
             p = home.map { fresh.homed(at: $0) } ?? fresh
         } else {
             throw Failure.axWindowNotFound
         }
 
-        // (3) A→B: A goes home first; the display stays for B.
-        if let other = placement, other.windowID != window.windowID { releaseWindow() }
+        // (3) A→B: A goes home first; the display stays for B. A scoped sibling's outgoing window keeps its
+        // record until it is out of full screen: a restore sent into its Space does nothing, and a record
+        // forgotten there leaves the window on the display the sibling takes or replaces.
+        if let other = placement, other.windowID != window.windowID {
+            if exactWindow {
+                let held = stageToken
+                await leaveFullScreenIfNeeded(ownedWindow: other.windowID)
+                // Stop or a withdrawal took the release during that exit: the outgoing window is theirs to send home.
+                guard stageToken == held else { throw Failure.superseded }
+            }
+            if placement?.windowID == other.windowID { releaseWindow() }
+        }
 
-        // (4) The display.
-        try await ensureDisplay(atLeast: envelope)
-        guard let d = display else { throw Failure.neverOnline }
+        // (4) The display. The token changes only once this call is about to acquire, so a prepare that
+        // fails earlier does not orphan an in-flight display. Cleanup uses the returned display.
+        stageToken = UUID()
+        // Reuse the display only once the outgoing scoped window has left it. If the wait times out,
+        // remove the display and keep the outgoing record for the post-removal restoration check.
+        if exactWindow, let d = display, let w = homeward,
+           HeadlessWindowPolicy.siblingWaitsForOutgoing(sentHomeFromThisDisplay: w.from == d.displayID,
+                                                        sameWindow: w.placement.windowID == window.windowID) {
+            let mine = stageToken
+            let began = Date()
+            func ownsOutgoingDisplay() -> Bool { stageToken == mine && display === d && d.isAlive }
+            guard let went = await awaitHomeward(w, on: d, requireListedDeparture: true, while: ownsOutgoingDisplay),
+                  ownsOutgoingDisplay() else { throw Failure.superseded }
+            if !went.left {
+                finishHomewardRemoval(w.placement, went: went, began: began, waitForListing: true)
+            }
+            guard stillWanted() else { throw Failure.superseded }
+            guard liveApprovedBounds?() != nil else { throw Failure.windowMissing }
+        }
+        let acquired = try await ensureDisplay(atLeast: envelope, exactWindow: exactWindow, stillWanted: stillWanted)
+        var ownedDisplay: VirtualDisplay? = acquired.display
+        var ownedGeneration = acquired.generation
+        var ownedToken = acquired.token
+        func ownsReturned() -> Bool {
+            HeadlessWindowPolicy.mayCleanOwned(acquiredToken: ownedToken, stageToken: stageToken,
+                                               acquiredGeneration: ownedGeneration, stageGeneration: generation)
+                && display === ownedDisplay
+        }
+        guard ownsReturned() else { throw Failure.superseded }
+        guard stillWanted() else {
+            if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: nil) }
+            throw Failure.superseded
+        }
+        guard let acquiredDisplay = ownedDisplay else { throw Failure.neverOnline }
 
         // (4b) A home on the virtual display is no home (a window left there by an earlier run
         // would be "restored" right back): give it one on the main display instead.
-        if p.originalFrame.intersects(CGDisplayBounds(d.displayID)) {
+        if p.originalFrame.intersects(CGDisplayBounds(acquiredDisplay.displayID)) {
             let home = WindowSizer.homeFrame(size: p.originalFrame.size)
             print("\(p.appName) — \(p.title) was found on the virtual display; its home is now \(Self.fmt(home))")
             p = WindowSizer.Placement(windowID: p.windowID, pid: p.pid, element: p.element, originalFrame: home,
-                                      appName: p.appName, title: p.title)
+                                      appName: p.appName, title: p.title, exactIdentity: p.exactIdentity,
+                                      positionOnly: p.positionOnly)
+        }
+
+        // Fit is decided before the host records the window. An oversized refusal has not moved it,
+        // and a position-only placement never writes the size it found.
+        if !fit {
+            let liveSize = HeadlessWindowPolicy.freshPositionSize(live: WindowSizer.liveBounds(of: p.windowID)?.size)
+            let bounds = CGDisplayBounds(acquiredDisplay.displayID)
+            let usable = Self.usableArea(of: acquiredDisplay.displayID) ?? bounds.divided(atDistance: menuInset, from: .minYEdge).remainder
+            if liveSize == nil || HeadlessWindowPolicy.fitMove(mayFit: false, window: liveSize ?? .zero, usable: usable.size) == .unableToFit {
+                if exactWindow, ownsReturned() { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: nil) }
+                throw Failure.unableToFit
+            }
+            p.positionOnly = true
+        } else {
+            p.positionOnly = false
         }
 
         // (4c) Nothing else may sit on the display: a stranger there covers the staged window and
         // takes its clicks (a Claude window left behind by an earlier run did, 2026-09-23).
-        evictForeignWindows(keeping: p.windowID)
+        if !exactWindow { evictForeignWindows(keeping: p.windowID) }
 
-        // (5) From here on the host owns the window. Record that *before* the first move: the
-        // settle loop and the grow path below suspend (up to seconds), and a teardown that runs
-        // there — Ctrl-C's `shutdownForExit`, the display-lost callback, the coordinator's catch —
-        // only restores what `placement` names. The sizes are recorded once the move has settled.
-        placement = p
-        EmergencySnapshot.set((p.element, p.originalFrame))
-        catalog.stagedWindowID = p.windowID
+        func recordPlacement() {
+            placement = p
+            EmergencySnapshot.set((p.element, p.originalFrame, p.positionOnly))
+            catalog.stagedWindowID = p.windowID
+        }
+        // A new scoped candidate is not a window to restore until it is proved on this display
+        // or this prepare issues a move. An earlier, already-staged placement keeps its home.
+        if !exactWindow || placement?.windowID == p.windowID { recordPlacement() }
 
         // (5b) Full screen. A window the user put in a full-screen Space (a video made full screen,
         // 2026-09-23) fills the display and refuses moves and sizes; treating that as a misplaced
@@ -338,10 +449,22 @@ final class VirtualStage {
         // display cannot be moved here and must stream as the real window (the coordinator's
         // fallback), not as an empty virtual display.
         let wasFullScreen = fullScreen        // set by the last prepare; step (6) must not read its sizes as a placement's
-        if let d = display,
-           let live = WindowSizer.liveBounds(of: p.windowID), live.intersects(CGDisplayBounds(d.displayID)),
-           windowCoversDisplay || WindowSizer.isFullScreen(p.element) {
-            let bounds = CGDisplayBounds(d.displayID)
+        let bounds = CGDisplayBounds(acquiredDisplay.displayID)
+        let fullScreenBounds = exactWindow ? liveApprovedBounds?() : WindowSizer.liveBounds(of: p.windowID)
+        let intersectsStage = fullScreenBounds?.intersects(bounds) == true
+        let coversStage = intersectsStage && fullScreenBounds.map { Self.coversDisplay($0, bounds: bounds) } == true
+        let freshScoped = exactWindow && placement?.windowID != p.windowID
+        let fullScreenPlacement = HeadlessWindowPolicy.fullScreenPlacement(
+            freshScoped: freshScoped, coversStage: coversStage, intersectsStage: intersectsStage,
+            axFullScreen: !coversStage && (freshScoped || intersectsStage) && WindowSizer.isFullScreen(p.element))
+        if fullScreenPlacement == .refuse {
+            // A fresh window on the neighboring display is not ours to take out of full screen or restore.
+            await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: nil)
+            guard let fullScreenBounds else { throw Failure.windowMissing }
+            throw Failure.notOnDisplay(fullScreenBounds)
+        }
+        if fullScreenPlacement == .staged {
+            recordPlacement()
             var crop = Self.fullScreenCrop(in: bounds.size, panel: wanted)
             let outW = evenPixels(crop.width * captureScale), outH = evenPixels(crop.height * captureScale)
             crop.size = CGSize(width: CGFloat(outW) / captureScale, height: CGFloat(outH) / captureScale)
@@ -351,6 +474,9 @@ final class VirtualStage {
             fullScreen = true
             Stats.shared.bump("vd.fullScreen")
             let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
+            // Stop or a withdrawal took the release during that lookup: the placement is retired, and the
+            // caller lets that way home finish instead of capturing the display it is removing.
+            if exactWindow, !ownsReturned() { throw Failure.superseded }
             // No releaseWindow here: a full-screen window cannot be put back mid-Space anyway.
             guard let scDisplay, let alive = display, alive.isAlive else { throw Failure.notListedBySCK }
             print("\(p.appName) — \(p.title) is full screen on virtual display \(alive.displayID); capturing \(Self.fmt(crop)) of it")
@@ -370,8 +496,18 @@ final class VirtualStage {
             let deadline = Date().addingTimeInterval(1.5)
             while Date() < deadline, WindowSizer.liveBounds(of: p.windowID) == nil {
                 try? await Task.sleep(for: .milliseconds(100))
+                if exactWindow, !ownsReturned() { throw Failure.superseded }
+                guard stillWanted() else {
+                    if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                    else { releaseWindow() }
+                    throw Failure.superseded
+                }
             }
-            guard WindowSizer.liveBounds(of: p.windowID) != nil else { releaseWindow(); throw Failure.windowMissing }
+            guard WindowSizer.liveBounds(of: p.windowID) != nil else {
+                if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                else { releaseWindow() }
+                throw Failure.windowMissing
+            }
         }
 
         // (6) Place the window; grow the display once if the app enforces a larger minimum.
@@ -379,12 +515,24 @@ final class VirtualStage {
         var displayBounds = CGRect.zero
         var dest = CGRect.zero
         for attempt in 0..<2 {
+            if exactWindow, !ownsReturned() { throw Failure.superseded }
             guard let d = display else { releaseWindow(); throw Failure.neverOnline }
             displayBounds = CGDisplayBounds(d.displayID)
             let usable = Self.usableArea(of: d.displayID) ?? displayBounds.divided(atDistance: menuInset, from: .minYEdge).remainder
-            dest = CGRect(origin: usable.origin,
-                          size: CGSize(width: min(wanted.width, usable.width), height: min(wanted.height, usable.height)))
-            let before = WindowSizer.liveBounds(of: p.windowID)
+            let positionOnly: Bool
+            switch HeadlessWindowPolicy.fitMove(mayFit: fit, window: wanted, usable: usable.size) {
+            case .unableToFit:
+                if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                else { releaseWindow() }
+                throw Failure.unableToFit
+            case .positionOnly:
+                dest = CGRect(origin: usable.origin, size: wanted)
+                positionOnly = true
+            case .resize(let size):
+                dest = CGRect(origin: usable.origin, size: size)
+                positionOnly = false
+            }
+            let before = exactWindow ? liveApprovedBounds?() : WindowSizer.liveBounds(of: p.windowID)
             // Where the last placement left the window, if it asked for this same rectangle. An app
             // that clamps (System Settings' fixed width, a minimum) never reaches `dest`, so a restart
             // finds it there with nothing left to move or wait for. Keyed on the rectangle, not the
@@ -399,13 +547,27 @@ final class VirtualStage {
             }
             if let before, Self.close(before, dest) || leftAt.map({ Self.close(before, $0) }) == true,
                Self.fraction(of: before, inside: displayBounds) >= 0.9 {
+                recordPlacement()
                 live = before                                 // already there (encoder hang, keyframe restart, a clamped size): no flicker
             } else {
+                guard stillWanted() else {
+                    if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                    else { releaseWindow() }
+                    throw Failure.superseded
+                }
+                if exactWindow, liveApprovedBounds?() == nil {
+                    await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p)
+                    throw Failure.windowMissing
+                }
                 if cursorBefore == nil { cursorBefore = CGEvent(source: nil)?.location }
                 let t0 = Date()
-                let err = sizer.move(p, to: dest)
+                // Keep the home even if a partial AX move fails. Teardown may only restore once
+                // a placement is recorded, so the proof above must succeed before this write.
+                recordPlacement()
+                let err = sizer.move(p, to: dest, positionOnly: positionOnly)
                 guard err == .success else {
-                    releaseWindow()
+                    if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                    else { releaseWindow() }
                     throw Failure.moveRefused(err)
                 }
                 // Wait for the window server to show the move, no blind sleep: until the frame is at
@@ -437,9 +599,15 @@ final class VirtualStage {
                     last = now
                     if stillnessCounts, same >= 3 { settled = true; break }
                     try? await Task.sleep(for: .milliseconds(20))
+                    guard stillWanted() else {
+                        if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                        else { releaseWindow() }
+                        throw Failure.superseded
+                    }
                 }
                 guard let moved = last ?? WindowSizer.liveBounds(of: p.windowID) else {
-                    releaseWindow()
+                    if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                    else { releaseWindow() }
                     throw Failure.windowMissing
                 }
                 live = moved
@@ -452,24 +620,37 @@ final class VirtualStage {
             if oversized, attempt == 0 {
                 // The app took a bigger size than asked (its minimum). Grow the display to it once;
                 // the window lands on a real display for a moment while the display is recreated.
+                // A withdrawal or Stop took the release during the settle wait. Growing would read their
+                // token as this call's own and replace the display under their way home.
+                if exactWindow, !ownsReturned() { throw Failure.superseded }
                 print("\(p.appName) insists on \(ViewportBounds.whole(live.size)) pt (asked \(ViewportBounds.whole(wanted))); growing the virtual display.")
+                let growDisplay = ownedDisplay
+                let growGeneration = ownedGeneration
+                let growToken = ownedToken
                 do {
-                    try await ensureDisplay(atLeast: live.size)
+                    let grown = try await ensureDisplay(atLeast: live.size, exactWindow: exactWindow, stillWanted: stillWanted)
+                    guard HeadlessWindowPolicy.mayCleanOwned(acquiredToken: grown.token, stageToken: stageToken,
+                                                             acquiredGeneration: grown.generation, stageGeneration: generation),
+                          display === grown.display else { throw Failure.superseded }
+                    ownedDisplay = grown.display
+                    ownedGeneration = grown.generation
+                    ownedToken = grown.token
                 } catch {
-                    releaseWindow()      // the old display is already gone; the window server dumped the window
+                    if HeadlessWindowPolicy.mayCleanOwned(acquiredToken: growToken, stageToken: stageToken,
+                                                          acquiredGeneration: growGeneration, stageGeneration: generation) {
+                        if exactWindow { await abandonAttempt(display: growDisplay, generation: growGeneration, token: growToken, owner: p) }
+                        else { releaseWindow() }      // the old display is already gone; the window server dumped the window
+                    }
                     throw error
                 }
-                // ensureDisplay sent the window home and forgot it while the display was replaced.
-                // Record it again before the second placement, or the next switch would leave it
-                // on the virtual display and a later select would take that spot for its home.
-                placement = p
-                EmergencySnapshot.set((p.element, p.originalFrame))
-                catalog.stagedWindowID = p.windowID
+                // A scoped retry records the original home only when it owns a placement again.
+                if !exactWindow { recordPlacement() }
                 continue
             }
             let inside = Self.fraction(of: live, inside: displayBounds)
             guard inside >= (oversized ? 0.5 : 0.9) else {
-                releaseWindow()
+                if exactWindow { await abandonAttempt(display: ownedDisplay, generation: ownedGeneration, token: ownedToken, owner: p) }
+                else { releaseWindow() }
                 throw Failure.notOnDisplay(live)
             }
             break
@@ -486,11 +667,23 @@ final class VirtualStage {
         captureRect = crop
         Stats.shared.bump("vd.placed")
 
+        let handedDisplay = ownedDisplay
+        let handedGeneration = ownedGeneration
+        let handedToken = ownedToken
         let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
-        // The grow path may have replaced the display, so read `display` again here rather than
-        // the one step (4) produced (that one is destroyed by then).
-        guard let scDisplay, let d = display, d.isAlive else {
-            releaseWindow()
+        // The grow path returns the display it acquired. A replacement's display is not this one, and is not cleaned.
+        let handedStillOurs = HeadlessWindowPolicy.mayCleanOwned(
+            acquiredToken: handedToken, stageToken: stageToken,
+            acquiredGeneration: handedGeneration, stageGeneration: generation)
+        guard let scDisplay, let handedDisplay, let d = display, d === handedDisplay, generation == handedGeneration,
+              d.isAlive, handedStillOurs else {
+            if handedStillOurs {
+                if exactWindow { await abandonAttempt(display: handedDisplay, generation: handedGeneration, token: handedToken, owner: p) }
+                else { releaseWindow() }
+            }
+            // Stop or a withdrawal took the release during that lookup: the share is ending or going
+            // home, which is not a display ScreenCaptureKit failed to list.
+            if exactWindow, !handedStillOurs { throw Failure.superseded }
             throw Failure.notListedBySCK
         }
         print("Capturing \(Self.fmt(crop)) of virtual display \(d.displayID) for \(p.appName) — \(p.title)")
@@ -512,13 +705,21 @@ final class VirtualStage {
     /// waits for ScreenCaptureKit to list it. A recreate never shrinks below the current display,
     /// so one grown to an app's minimum is not grown a second time after a rate change. Throws
     /// with the display destroyed if it never came up or SCK never saw it.
-    private func ensureDisplay(atLeast env: CGSize) async throws {
+    private func ensureDisplay(atLeast env: CGSize, exactWindow: Bool = false, stillWanted: () -> Bool = { true }) async throws -> HeldDisplay {
+        let token = stageToken
         var env = VirtualDisplaySize.clamp(env)
         env.height = min(env.height, VirtualDisplaySize.maxSide - menuInset)   // the menu bar counts toward the 8192 px ceiling
+        func stillOurs(_ made: VirtualDisplay, _ gen: Int) -> Bool {
+            HeadlessWindowPolicy.mayCleanOwned(acquiredToken: token, stageToken: stageToken,
+                                               acquiredGeneration: gen, stageGeneration: generation)
+                && display === made
+        }
         if let d = display, d.isAlive, scDisplay != nil, Int(d.refreshHz) == refreshHz,
            CGFloat(d.widthPt) >= env.width, CGFloat(d.heightPt) - menuInset >= env.height {
             Stats.shared.bump("vd.reused")
-            return
+            headlessBound = d
+            onHeadlessDisplay?(generation)
+            return HeldDisplay(display: d, generation: generation, token: token)
         }
         if let d = display {
             env = VirtualDisplaySize.clamp(CGSize(width: max(env.width, CGFloat(d.widthPt)), height: max(env.height, CGFloat(d.heightPt) - menuInset)))
@@ -527,34 +728,64 @@ final class VirtualStage {
         // dump it anywhere on a real display until the new one is up: send it home first. prepare
         // re-records the placement and re-places the window once the new display is listed.
         if placement != nil { releaseWindow() }
-        destroyDisplay()
+        if exactWindow, let old = display {
+            // A scoped window sent home from this display (this prepare's own as it grows, a sibling's
+            // outgoing one) is off it, or the deadline has passed, before the display goes: `releaseOwnedHome`
+            // under this prepare's token. Stop or a withdrawal that takes the token has the display.
+            await releaseOwnedHome(display: old, generation: generation, token: token)
+            guard stageToken == token else { throw Failure.superseded }
+            if display === old { destroyDisplay() }     // a dead object: nothing to wait on
+            guard display == nil, stillWanted() else { throw Failure.superseded }
+        } else {
+            destroyDisplay()
+        }
 
         // A locked Mac makes no display: off console one joined the console's display set (2026-10-31).
         if let may = mayMakeDisplay, !may() { throw Failure.locked }
         let t0 = Date()
         let d: VirtualDisplay
+        if exactWindow { onActualCreate?(.armed) }
         do {
             d = try VirtualDisplay(name: "AppShare", widthPt: Int(env.width), heightPt: Int(env.height + menuInset), scale: 2,
                                    refreshHz: Double(refreshHz), vendorID: Self.vendorID, productID: Self.productID, serialNum: Self.serialNum)
         } catch {
+            if exactWindow { onActualCreate?(.failed) }
             creationFailures += 1
             if creationFailures >= 2 { disabledReason = "creating the display failed \(creationFailures) times (\(error))" }
             throw Failure.displayCreate(error)
         }
+        // The marker covers initialization only. Listing and coming online are separate failures.
         creationFailures = 0
+        if exactWindow { onActualCreate?(.created) }
         generation += 1
         let gen = generation
         display = d
         catalog.stageDisplayIDs.insert(d.displayID)    // never one of the Desktop's stops (DesktopDisplays.role), even once gone
+        headlessBound = d
+        onHeadlessDisplay?(gen)
+        guard stillWanted() else {
+            if stillOurs(d, gen) { destroyDisplay() }
+            if exactWindow { onActualCreate?(.disarmed) }
+            throw Failure.superseded
+        }
         let created = Self.ms(since: t0)
         // Fires on the display's private queue; the stage lives on the main actor.
         d.onTerminated = { [weak self] in Task { @MainActor [weak self] in self?.lost(generation: gen) } }
 
         let online = await d.waitUntilOnline(timeout: 3)
         let onlineMs = Self.ms(since: t0)
+        guard stillOurs(d, gen) else {
+            if exactWindow { onActualCreate?(.disarmed) }
+            throw Failure.superseded
+        }
+        guard stillWanted() else {
+            if stillOurs(d, gen) { destroyDisplay() }
+            if exactWindow { onActualCreate?(.disarmed) }
+            throw Failure.superseded
+        }
         if !online {
             if d.bounds.width == 0 {
-                destroyDisplay()
+                if stillOurs(d, gen) { destroyDisplay() }
                 throw Failure.neverOnline
             }
             // Up, but not at the requested mode: occlusion-free beats crisp. "Capture started …
@@ -565,7 +796,14 @@ final class VirtualStage {
         // The menu bar: AppKit learns the new screen through the run loop, usually within a frame.
         if !insetMeasured {
             let deadline = Date().addingTimeInterval(1)
-            while Self.screen(for: d.displayID) == nil, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            while Self.screen(for: d.displayID) == nil, Date() < deadline, stillWanted(), stillOurs(d, gen) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard stillWanted(), stillOurs(d, gen) else {
+                if stillOurs(d, gen) { destroyDisplay() }
+                if exactWindow { onActualCreate?(.disarmed) }
+                throw Failure.superseded
+            }
             if let s = Self.screen(for: d.displayID) {
                 let measured = s.frame.maxY - s.visibleFrame.maxY
                 let guessed = menuInset
@@ -574,7 +812,7 @@ final class VirtualStage {
                 if CGFloat(d.heightPt) - measured < env.height {
                     // Guessed too small: once more with the measured bar, so the window fits.
                     print("Virtual display menu bar is \(Int(measured)) pt, not \(Int(guessed)); recreating the display to fit.")
-                    return try await ensureDisplay(atLeast: env)
+                    return try await ensureDisplay(atLeast: env, exactWindow: exactWindow, stillWanted: stillWanted)
                 }
             }
         }
@@ -583,14 +821,19 @@ final class VirtualStage {
         // Screen Recording this call has been seen to never return while a virtual display exists.
         let t1 = Date()
         var listed: SCDisplay?
-        while Date().timeIntervalSince(t1) < 3 {
+        while Date().timeIntervalSince(t1) < 3, stillWanted(), stillOurs(d, gen) {
             let remaining = max(0.2, 3 - Date().timeIntervalSince(t1))
             if let c = await WindowCatalog.shareableContent(excludingDesktopWindows: true, onScreenWindowsOnly: true, timeout: remaining),
                let found = c.displays.first(where: { $0.displayID == d.displayID }) { listed = found; break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard let listed, display === d else {
-            destroyDisplay()
+        guard stillWanted(), stillOurs(d, gen) else {
+            if stillOurs(d, gen) { destroyDisplay() }
+            if exactWindow { onActualCreate?(.disarmed) }
+            throw Failure.superseded
+        }
+        guard let listed else {
+            if stillOurs(d, gen) { destroyDisplay() }
             throw Failure.notListedBySCK
         }
         scDisplay = listed
@@ -600,6 +843,7 @@ final class VirtualStage {
         let b = d.bounds
         print("Virtual display \(Int(b.width))×\(Int(b.height)) pt @\(d.currentScale)× id \(d.displayID): created \(created) ms, online \(onlineMs) ms, "
               + "listed by ScreenCaptureKit after \(Self.ms(since: t1)) ms, menu bar \(Int(menuInset)) pt\(insetMeasured ? "" : " (assumed)")")
+        return HeldDisplay(display: d, generation: gen, token: token)
     }
 
     /// Sends every window that is not `keeping` off the virtual display to the main display.
@@ -654,8 +898,9 @@ final class VirtualStage {
     /// A full-screen window cannot be put back where it was: take it out of full screen first and
     /// wait (bounded) for it to be a normal window again. For the switch and deselect paths; the
     /// synchronous teardowns (Ctrl-C) cannot wait and let the window server place the window.
-    func leaveFullScreenIfNeeded() async {
-        guard let p = placement, WindowSizer.isFullScreen(p.element) else { return }
+    func leaveFullScreenIfNeeded(ownedWindow: UInt32? = nil) async {
+        guard let p = placement, ownedWindow == nil || p.windowID == ownedWindow,
+              WindowSizer.isFullScreen(p.element) else { return }
         _ = WindowSizer.perform(.fullScreen, element: p.element)
         let deadline = Date().addingTimeInterval(2.0)
         while Date() < deadline {
@@ -674,7 +919,7 @@ final class VirtualStage {
               let fresh = sizer.placement(for: window) else { return false }
         let adopted = fresh.homed(at: current.originalFrame)
         placement = adopted
-        EmergencySnapshot.set((adopted.element, adopted.originalFrame))
+        EmergencySnapshot.set((adopted.element, adopted.originalFrame, adopted.positionOnly))
         catalog.stagedWindowID = adopted.windowID
         return true
     }
@@ -709,6 +954,16 @@ final class VirtualStage {
         EmergencySnapshot.set(nil)
     }
 
+    /// A scoped sibling replaces the staged window on the same display. A window a restore can reach goes
+    /// home now. One in a full-screen Space cannot be put back from there, and forgetting it would leave it on
+    /// the display the sibling takes or replaces: its record stays until the sibling's `prepare` has taken it
+    /// out of full screen and waited for it (steps 3 and 4), or Stop or a withdrawal sends it home.
+    func releaseWindowForSibling() {
+        let inItsSpace = placement.map { fullScreen || WindowSizer.isFullScreen($0.element) } ?? false
+        if HeadlessWindowPolicy.siblingOutgoing(fullScreen: inItsSpace) == .keepRecord { return }
+        releaseWindow()
+    }
+
     /// Removes the display. Call `releaseWindow()` first while both displays exist, so the window
     /// goes exactly where it was instead of wherever the window server dumps it; `releaseHome` also
     /// waits for the window to have left. `note` ends the line ("Google Chrome home after 38 ms").
@@ -739,46 +994,91 @@ final class VirtualStage {
     /// (Quit, a signal) removes the display itself, and this way out ends there. A pick of another window keeps the
     /// display (`releaseWindow` alone), as before.
     func releaseHome() async {
-        releaseWindow()
-        guard let d = display, d.isAlive, let w = homeward, w.from == d.displayID else {
-            destroyDisplay()
+        await releaseOwnedHome(display: nil, generation: nil)
+    }
+
+    /// The screen-return watcher passes the display it decided to release. A newer placement is left alone.
+    func releaseOwnedHome(display ownedDisplay: VirtualDisplay?, generation ownedGeneration: Int?,
+                          window ownedWindow: UInt32? = nil, requireWindow: Bool = false,
+                          token ownedToken: UUID? = nil) async {
+        if let ownedToken,
+           !HeadlessWindowPolicy.mayReleaseAcquired(
+            attemptToken: ownedToken, stageToken: stageToken,
+            sameObject: ownedDisplay == nil || display === ownedDisplay,
+            sameGeneration: ownedGeneration == nil || generation == ownedGeneration,
+            sameWindow: ownedWindow == nil || placement == nil || placement?.windowID == ownedWindow) {
             return
         }
+        if let ownedGeneration, generation != ownedGeneration { return }
+        if let ownedDisplay, display !== ownedDisplay { return }
+        if requireWindow {
+            guard placement?.windowID == ownedWindow else { return }
+        } else if ownedDisplay != nil, placement != nil {
+            return
+        }
+        releaseWindow()
+        func releaseStillOwned(_ displayObject: VirtualDisplay?) -> Bool {
+            guard let ownedToken, let displayObject else {
+                return displayObject.map { display === $0 && $0.isAlive && placement == nil } ?? false
+            }
+            return HeadlessWindowPolicy.mayDestroyWhileWaiting(
+                stopToken: ownedToken, stageToken: stageToken,
+                sameObject: display === displayObject && displayObject.isAlive,
+                placementClear: placement == nil)
+        }
+        guard let d = display, d.isAlive, let w = homeward, w.from == d.displayID else {
+            if ownedToken == nil || releaseStillOwned(display) { destroyDisplay() }
+            return
+        }
+        let t0 = Date()
+        // A teardown removed the display meanwhile, or a successor took the token before it recorded a window.
+        guard let went = await awaitHomeward(w, on: d, while: { releaseStillOwned(d) }), releaseStillOwned(d) else { return }
+        finishHomewardRemoval(w.placement, went: went, began: t0)
+    }
+
+    private func finishHomewardRemoval(_ placement: WindowSizer.Placement, went: (left: Bool, settled: CGRect?),
+                                       began: Date, waitForListing: Bool = false) {
+        let name = placement.appName
+        let elapsed = Self.ms(since: began)
+        destroyDisplay(note: went.left ? "\(name) home after \(elapsed) ms"
+                                       : "\(name) was still on it after \(elapsed) ms")
+        homeward = nil
+        Task { @MainActor [weak self] in
+            await self?.lookAfterRemoval(placement, settled: went.settled, waitForListing: waitForListing)
+        }
+    }
+
+    /// The one wait of every way out: until the window server shows the window sent home off `d`, or
+    /// `StageRelease.commitDeadline` has passed. `left`: it is off the display, and `settled` is where it was listed.
+    /// Nil once `held` says the waiter no longer has the display: a teardown removed it, or Stop, a withdrawal or a
+    /// successor took the token. The caller then removes nothing.
+    private func awaitHomeward(_ w: (placement: WindowSizer.Placement, from: CGDirectDisplayID?), on d: VirtualDisplay,
+                               requireListedDeparture: Bool = false,
+                               while held: () -> Bool) async -> (left: Bool, settled: CGRect?)? {
         let stageBounds = CGDisplayBounds(d.displayID)
         let t0 = Date()
-        var settled: CGRect?
-        var left = false
         while true {
             let listed = WindowSizer.liveBounds(of: w.placement.windowID)
             let decision = StageRelease.decide(elapsed: Date().timeIntervalSince(t0), listed: listed,
-                                               home: w.placement.originalFrame, stage: stageBounds)
-            if case .remove(let off) = decision {
-                left = off
-                if off { settled = listed }
-                break
-            }
+                                               home: w.placement.originalFrame, stage: stageBounds,
+                                               requireListedDeparture: requireListedDeparture)
+            if case .remove(let off) = decision { return (off, off ? listed : nil) }
             try? await Task.sleep(for: .milliseconds(Int(StageRelease.pollInterval * 1000)))
-            // A teardown removed the display meanwhile (it is gone, or no longer this one), or a staging holds it again.
-            guard display === d, d.isAlive, placement == nil else { return }
+            guard held() else { return nil }
         }
-        let name = "\(w.placement.appName)"
-        destroyDisplay(note: left ? "\(name) home after \(Self.ms(since: t0)) ms"
-                                  : "\(name) was still on it after \(Self.ms(since: t0)) ms")
-        homeward = nil
-        let p = w.placement
-        Task { @MainActor [weak self] in await self?.lookAfterRemoval(p, settled: settled) }
     }
 
     /// After its display was removed, the window that left it is watched for `StageRelease.afterLook` and put back once if
     /// macOS moved it (or it never left in time). Not once it streams again (staged, or picked in regular mode, which may
     /// size it for a device) or is closed; another window staged meanwhile does not stop it.
-    private func lookAfterRemoval(_ p: WindowSizer.Placement, settled: CGRect?) async {
+    private func lookAfterRemoval(_ p: WindowSizer.Placement, settled: CGRect?, waitForListing: Bool) async {
         let t0 = Date()
         while Date().timeIntervalSince(t0) < StageRelease.afterLook {
             try? await Task.sleep(for: .milliseconds(Int(StageRelease.afterPoll * 1000)))
             if placement?.windowID == p.windowID || catalog.stagedWindowID == p.windowID || catalog.activeWindowID == p.windowID { return }
             let listed = WindowSizer.liveBounds(of: p.windowID)
-            switch StageRelease.afterRemoval(listed: listed, settled: settled, home: p.originalFrame) {
+            switch StageRelease.afterRemoval(listed: listed, settled: settled, home: p.originalFrame,
+                                             waitForListing: waitForListing) {
             case .stay: continue
             case .gone: return
             case .putBack:
@@ -795,7 +1095,8 @@ final class VirtualStage {
     /// The window server tore the display down (sleep, another display arriving). The object is
     /// dead; the window is already on some real display, so put it where it belongs.
     private func lost(generation gen: Int) {
-        guard gen == generation, display != nil else { return }   // destroy() may fire this too; ignore our own
+        guard gen == generation, let lostDisplay = display else { return }   // destroy() may fire this too; ignore our own
+        onLosing?(lostDisplay, gen)
         display = nil
         scDisplay = nil
         releaseWindow()
@@ -803,15 +1104,42 @@ final class VirtualStage {
         onLost?()
     }
 
+    /// Restores and removes a display only while it is still the one this attempt created.
+    /// A nil placement still removes that display. A replacement's display and window are left alone.
+    /// The display never goes in the same step as the restore: a scoped window this attempt moved, or one
+    /// sent home from this display just before, is off it or the deadline has passed first (`releaseOwnedHome`,
+    /// under this attempt's token). A pause or a lock reading that cancels the prepare takes no token, so the
+    /// attempt waits itself; Stop or a withdrawal that takes the token ends this wait and finishes with its own.
+    private func abandonAttempt(display owned: VirtualDisplay?, generation ownedGen: Int, token ownedToken: UUID,
+                                owner: WindowSizer.Placement?) async {
+        let sameWindow: Bool
+        if let current = placement {
+            guard let owner else { return }
+            sameWindow = current.windowID == owner.windowID && current.element === owner.element
+        } else {
+            sameWindow = true
+        }
+        guard HeadlessWindowPolicy.prepareMayDestroy(prepareToken: ownedToken, stageToken: stageToken) else { return }
+        guard let owned, HeadlessWindowPolicy.mayReleaseAcquired(
+            attemptToken: ownedToken, stageToken: stageToken,
+            sameObject: display === owned, sameGeneration: generation == ownedGen, sameWindow: sameWindow) else { return }
+        await releaseOwnedHome(display: owned, generation: ownedGen, window: owner?.windowID,
+                               requireWindow: placement != nil, token: ownedToken)
+        // A dead object has no window to wait for and is still this attempt's to drop.
+        if display === owned, generation == ownedGen, stageToken == ownedToken, !owned.isAlive { destroyDisplay() }
+    }
+
     /// Last resort from `atexit`, on any thread, with no main-actor state: the window's element and
     /// original frame were snapshotted when it was placed. The display dies with the process.
     nonisolated static func emergencyRestore() {
         guard let snapshot = EmergencySnapshot.take() else { return }
-        let (element, frame) = snapshot
+        let (element, frame, positionOnly) = snapshot
         var origin = frame.origin, size = frame.size
-        guard let pos = AXValueCreate(.cgPoint, &origin), let sz = AXValueCreate(.cgSize, &size) else { return }
+        guard let pos = AXValueCreate(.cgPoint, &origin) else { return }
         AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, pos)
-        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sz)
+        if HeadlessWindowPolicy.restoreWritesSize(positionOnly: positionOnly), let sz = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sz)
+        }
         AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, pos)
     }
 }
@@ -820,8 +1148,8 @@ final class VirtualStage {
 /// purpose: `atexit` handlers run wherever `exit` was called.
 private enum EmergencySnapshot {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var value: (AXUIElement, CGRect)?
+    nonisolated(unsafe) private static var value: (AXUIElement, CGRect, Bool)?
 
-    static func set(_ v: (AXUIElement, CGRect)?) { lock.lock(); value = v; lock.unlock() }
-    static func take() -> (AXUIElement, CGRect)? { lock.lock(); defer { value = nil; lock.unlock() }; return value }
+    static func set(_ v: (AXUIElement, CGRect, Bool)?) { lock.lock(); value = v; lock.unlock() }
+    static func take() -> (AXUIElement, CGRect, Bool)? { lock.lock(); defer { value = nil; lock.unlock() }; return value }
 }

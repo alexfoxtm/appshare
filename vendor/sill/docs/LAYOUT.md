@@ -298,7 +298,25 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   geometry, prepare/release, emergency restore; a native tab switch's new tab
   taken as the staged window with the group's way home, `adoptTab`, #366, and
   the app's own windows on the display no strangers while the staged tab is
-  hidden), `HostShutdown` (signal
+  hidden), `DisplayTopology` (provenance for a display this host made: the live
+  object, its ID and a revision, for the window stage now and an owned desktop
+  later; vendor is not an input. Virtual Desktop tears its lane down here and
+  keeps the viewer grant on `ScopedPublication`. Darkening reads the census and
+  the revision and keeps its own sign-in geometry. Pure, with
+  `HeadlessWindowPolicy`, `Tests/checks/headless-window`), `HeadlessWindowPolicy`
+  (a logged-in Mac with no functioning physical display places the exact approved
+  window on that same stage, at the stage's own size, and restores it on stop,
+  disconnect, off-console, capture failure, a returned screen, or the system
+  removing the display; it does not publish the desktop and does not store a
+  grant. The share's frame is the proved post-placement bounds. A failed display
+  list is not an empty desktop. The running census is `DisplayTopology`’s; the
+  lanes stay separate. Sleep and a returned screen suspend the share, then release
+  a stage this host owns; the last physical screen disappearing stages the window.
+  Staging off keeps the current window in place once an owned stage has been withdrawn. Only an
+  actual create is counted, and that marker finishes when initialization returns;
+  Settings › Virtual Display › Try Again clears that latch. A sleeping panel still
+  counts as a physical display, including beside a dark stand-in. Product 0x0002
+  is recognized and not created here), `HostShutdown` (signal
   sources + atexit, installed only with the flag in the CLI, always in the app;
   `releaseForQuit` for the app's Quit; `installKeyRelease` for the CLI's
   default path: a device's keys let go and a sized window goes back, then the
