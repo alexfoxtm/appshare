@@ -34,6 +34,10 @@ while args:
 def secs(hms):
     h, m, s = hms.split(":"); return int(h) * 3600 + int(m) * 60 + float(s)
 
+def wall_elapsed(stamp, start):
+    # A run is short, but its time-of-day stamps can straddle midnight.
+    return (secs(stamp) - secs(start) + 43200) % 86400 - 43200
+
 def pct(xs, p):
     if not xs: return float("nan")
     s = sorted(xs); return s[min(len(s) - 1, int(p / 100 * len(s)))]
@@ -43,8 +47,7 @@ def read(name, suffix):
     return open(p, errors="replace").read().splitlines() if os.path.exists(p) else []
 
 # Compare worst-viewer metrics for homefive so four healthy viewers cannot hide a stalled fifth.
-# A terminal blackhole is deliberate. Exclude it from picture/rate metrics, but still count
-# sound skips, queue peaks and host evictions through the end of the run.
+# A terminal blackhole ends the picture window; sound skips and queue peaks cover the run.
 def home_viewer(log, blackhole, paired):
     connected = next((m for line in log if (m := re.match(
         r"(\d\d:\d\d:\d\d\.\d+) \S+: connected 1 at ([\d.]+)$", line))), None)
@@ -57,11 +60,12 @@ def home_viewer(log, blackhole, paired):
     end = min(ended, blackhole) if blackhole is not None else ended
     if end <= start:
         raise ValueError("viewer connected after the measurement window")
+    timing = {"duration": ended - start, "connected_wall": connected[1]}
     frames = [(float(m[1]), m[2] == "1", float(m[3])) for line in log if (m := re.search(
         r"frame \d+ at ([\d.]+) key ([01]) age ([\d.]+)$", line)) and float(m[1]) <= end]
     first = next((i for i, (_, key, _) in enumerate(frames) if key), None)
     if first is None:
-        return {"duration": ended - start, "fps": 0, "p50": None, "p95": None,
+        return {**timing, "fps": 0, "p50": None, "p95": None,
                 "age_growth": None, "gap": None}
     frames = [(t, age) for t, _, age in frames[first:]]
     steady = max(start + SKIP, frames[0][0])
@@ -70,7 +74,7 @@ def home_viewer(log, blackhole, paired):
     early = [age for t, age in frames if steady <= t < steady + third]
     late = [age for t, age in frames if t >= end - third]
     times = [t for t, _ in frames] + [end]
-    return {"duration": ended - start, "fps": len(ages) / (end - steady) if end > steady else 0,
+    return {**timing, "fps": len(ages) / (end - steady) if end > steady else 0,
             "p50": statistics.median(ages) if ages else None, "p95": pct(ages, 95) if ages else None,
             "age_growth": statistics.median(late) - statistics.median(early) if early and late else None,
             "gap": math.floor(max(b - a for a, b in zip(times, times[1:])))}
@@ -81,18 +85,31 @@ def home_run(name, count, paired, sound):
         raise ValueError("run did not complete")
     host = read(name, "host.log")
     relay = read(name, "relay.txt")
-    blackhole = next((float(m[1]) for line in relay if
-                     (m := re.search(r"blackhole both ways at ([\d.]+)$", line))), None)
-    viewers = [home_viewer(read(name, "device.txt" if i == 1 else f"device-{i}.txt"), blackhole, paired)
+    blackhole = next((m for line in relay if (m := re.match(
+        r"(\d\d:\d\d:\d\d\.\d+) relay: blackhole both ways at ([\d.]+)$", line))), None)
+    blackhole_monotonic = float(blackhole[2]) if blackhole else None
+    viewers = [home_viewer(read(name, "device.txt" if i == 1 else f"device-{i}.txt"), blackhole_monotonic, paired)
                for i in range(1, count + 1)]
-    peaks = [int(m[1]) for line in host if (m := re.search(r"\bHXQ peak (\d+)$", line))]
+    host_lines = [(m[1], m[2]) for line in host if (m := re.match(
+        r"\S+ (\d\d:\d\d:\d\d\.\d+) (.*)$", line))]
+    peaks = [(stamp, int(m[1])) for stamp, line in host_lines if (m := re.fullmatch(r"HXQ peak (\d+)", line))]
     stats = [(k, int(value)) for line in host if " [1s] " in line
              for k, value in re.findall(r"\b(hx\.ask|aud\.drop|aud\.sent) (\d+)", line)]
     if not peaks or (sound and not any(k == "aud.sent" for k, _ in stats)):
         raise ValueError("missing host queue or sound evidence")
-    drain = any("Client not draining" in line and "dropping:" in line for line in host)
-    evicted = any("dropping:" in line and any(reason in line for reason in
-                  ("silent for", "not draining", "too far behind")) for line in host)
+    evictions = []
+    post_blackhole = []
+    for stamp, line in host_lines:
+        if "dropping:" in line and any(reason in line for reason in ("silent for", "not draining", "too far behind")):
+            bucket = post_blackhole if blackhole and wall_elapsed(stamp, blackhole[1]) >= 0 else evictions
+            bucket.append("not draining" in line)
+
+    # The first queue sweep after the skip can still include startup bytes. Skip that
+    # batch (the one-second sweep can emit several viewer peaks a few ms apart).
+    after_skip = [(stamp, peak) for stamp, peak in peaks
+                  if all(wall_elapsed(stamp, viewer["connected_wall"]) >= SKIP for viewer in viewers)]
+    steady_peak = max((peak for stamp, peak in after_skip
+                       if wall_elapsed(stamp, after_skip[0][0]) >= 0.5), default=None)
 
     def worst(key):
         samples = [v[key] for v in viewers]
@@ -100,13 +117,15 @@ def home_run(name, count, paired, sound):
 
     return (min(v["fps"] for v in viewers), worst("p50"), worst("p95"),
             sum(v for k, v in stats if k == "hx.ask") / max(v["duration"] for v in viewers),
-            worst("gap"), sum(v for k, v in stats if k == "aud.drop"), max(peaks),
-            int(evicted), int(drain), worst("age_growth"))
+            worst("gap"), sum(v for k, v in stats if k == "aud.drop"), max(peak for _, peak in peaks),
+            int(bool(evictions)), int(any(evictions)), worst("age_growth"), steady_peak,
+            int(bool(post_blackhole)), int(any(post_blackhole)))
 
 
 def report_home442():
     columns = ("fps", "age_p50_ms", "age_p95_ms", "keyframe_requests_per_s", "whole_gap_s",
-               "audio_skipped", "queue_peak_bytes", "evicted", "drain_evicted", "age_growth_ms")
+               "audio_skipped", "queue_peak_bytes", "evicted", "drain_evicted", "age_growth_ms",
+               "steady_queue_peak_bytes", "post_blackhole_evicted", "post_blackhole_drain_evicted")
     with open(os.path.join(RUNS, "home442-cases.txt")) as manifest:
         cases = list(dict.fromkeys(manifest.read().splitlines()))
     if not cases:
@@ -116,7 +135,8 @@ def report_home442():
     partial = os.path.join(RUNS, "home442-partial.tsv")
     failed = False
     rows = []
-    peaks = {"whole_gap_s", "audio_skipped", "queue_peak_bytes", "evicted", "drain_evicted"}
+    peaks = {"whole_gap_s", "audio_skipped", "queue_peak_bytes", "steady_queue_peak_bytes",
+             "evicted", "drain_evicted", "post_blackhole_evicted", "post_blackhole_drain_evicted"}
 
     def format_sample(value):
         if value is None:
@@ -131,7 +151,7 @@ def report_home442():
                     name = f"{case}-{mode}-{seed}-{build}"
                     try:
                         trials.append(home_run(name, 5 if case == "homefive" else 1,
-                                               mode == "paired", case == "snd4"))
+                                               mode == "paired", case in ("snd4", "snd4steady")))
                     except ValueError as error:
                         print(f"{name}: {error}", file=sys.stderr)
                         failed = True
@@ -155,6 +175,8 @@ def report_home442():
         tsv.writerows(rows)
     if not failed:
         os.replace(partial, path)
+    print("Seed numbers label identical inputs because these profiles have no jitter or loss.")
+    print("Evictions at or after a terminal blackhole are informational. Steady queue peaks omit the first batch after the skip.")
     print(" | ".join(("case", "mode", "build", *columns)))
     for row in rows:
         print(" | ".join((*row[:3], *row[4::3])))

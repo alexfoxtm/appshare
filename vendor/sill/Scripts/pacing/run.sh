@@ -168,6 +168,7 @@ home442_cases=(
   "gpause600x120|48|1|Home|bottleneck|--kf 2000000 --delta 312500 --fps 120 --home -- --rate-mbps 600 --delay-ms 2 --queue-bytes 262144 --rate-at 10:0,10.1:600,20:0,20.2:600,30:0,30.3:600,40:0,40.15:600 -- --plain --reconnect"
   "homeext|25|1|Home|bottleneck|--kf 2000000 --delta 312500 --fps 120 --home -- --rate-mbps 600 --delay-ms 2 --queue-bytes 262144 -- --plain"
   "snd4|45|1|Home|bottleneck|--kf 150000 --delta 8000 --home --audio -- --rate-mbps 4 --delay-ms 10 --queue-bytes 262144 -- --plain --audio"
+  "snd4steady|45|1|Home|bottleneck|--kf 150000 --delta 5000 --fps 60 --gop 4 --icons 0 --thumbs 0 --home --audio -- --rate-mbps 4 --delay-ms 10 --queue-bytes 262144 -- --plain --audio"
 )
 if [ "$home442" = 1 ]; then
     if (( full || mobile_matrix || sound || follow || base_follow || new_only || base_only )); then
@@ -209,7 +210,10 @@ export PACING_OUT="$out" PACING_RUNS="$runs"
     dirty=""; git -C "$root" diff --quiet HEAD -- Sources/SillHost Sources/StreamProtocol Scripts/pacing || dirty=" with uncommitted changes"
     echo "new:  the working tree at $(git -C "$root" rev-parse --short HEAD)$dirty, StreamServer.swift md5 $(cat "$out/new/stream-server.md5")"
     echo "target-following and viewer credit: base=$base_follow new=$follow"
-    if [ "$home442" = 1 ]; then echo "#442: plain TCP and paired TLS with credit, seeds 1–3 on both builds"; fi
+    if [ "$home442" = 1 ]; then
+        echo "#442: plain TCP and paired TLS with credit, trials 1–3 on both builds"
+        echo "#442: seeds label repeats; the relay has no jitter or loss in these profiles, so their inputs are identical."
+    fi
     if [ "$sound" = 1 ]; then echo "--sound: both runs are new's build; base's without the Mac's sound, new's with it (--audio on the host and the device)"; fi
 } > "$runs/matrix.txt"
 
@@ -274,7 +278,12 @@ for c in "${selected[@]}"; do
                 fi
                 start="$(load1)"
                 echo "$(date +%T) $run (${secs} s, load $start)" | tee -a "$runs/load.txt"
-                if ! DOOR="$door" RELAY="$relay" DEVICES="$devices" python3 "$here/run.py" "$run" "$build" "$secs" "${args[@]}" > "$runs/$run.run.txt" 2>&1; then
+                {
+                    printf 'argv: '
+                    printf '%q ' "DOOR=$door" "RELAY=$relay" "DEVICES=$devices" python3 "$here/run.py" "$run" "$build" "$secs" "${args[@]}"
+                    printf '\n'
+                } > "$runs/$run.run.txt"
+                if ! DOOR="$door" RELAY="$relay" DEVICES="$devices" python3 "$here/run.py" "$run" "$build" "$secs" "${args[@]}" >> "$runs/$run.run.txt" 2>&1; then
                     echo "    $run did not run: $(tail -n 1 "$runs/$run.run.txt")" | tee -a "$runs/load.txt"
                     missed=$((missed + 1)); break
                 fi

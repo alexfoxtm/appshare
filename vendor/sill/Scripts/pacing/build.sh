@@ -65,7 +65,7 @@ side() {
             done < <(git ls-tree --name-only "$ref" "Sources/$dir/")
         fi
     done
-    local files=("${host_files[@]}") server_md5
+    local files=("${host_files[@]}") server_md5 instrumented
     [ "$sound" = 1 ] && files+=("${sound_files[@]}")
     for f in "${files[@]}"; do
         local src="Sources/SillHost/$f.swift" dest="$pkg/Sources/Harness/$f.swift"
@@ -81,10 +81,18 @@ side() {
         if [ "$f" = StreamServer ]; then
             server_md5="$(md5 -q "$input")"
             python3 "$here/instrument.py" < "$input" | put "$dest"
+            instrumented=yes
+            if cmp -s "$input" "$dest"; then instrumented=no; fi
         fi
         keep+=("$dest")
     done
     printf '%s\n' "$server_md5" | put "$pkg/stream-server.md5"
+    printf '%s\n' "$instrumented" | put "$pkg/queue-instrumented.txt"
+    echo "    $name queue telemetry: $instrumented"
+    if [ "$name" = new ] && ! cmp -s "$out/base/queue-instrumented.txt" "$pkg/queue-instrumented.txt"; then
+        echo "build.sh: queue telemetry differs between base and new; refusing the comparison" >&2
+        exit 1
+    fi
     put "$pkg/Sources/Harness/main.swift" < "$here/main.swift"
     keep+=("$pkg/Sources/Harness/main.swift")
     # A StreamServer from before pairing at home (PR #37) serves a session as `serve(_:route:)`, its
