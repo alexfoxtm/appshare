@@ -478,7 +478,8 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
             queue.async {
                 if intent == .clear { self.cleanup.removeAll() }
                 var confirmation: Receipt?
-                guard self.flushCleanup(onConfirmed: { id, receipt in
+                let spawningFor = intent == .clear && allowEmptyKeeper ? entry.id : nil
+                guard self.flushCleanup(spawningFor: spawningFor, onConfirmed: { id, receipt in
                     if id == entry.id { confirmation = receipt }
                 }) else {
                     self.scheduleCleanup()
@@ -506,7 +507,7 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
     @MainActor
     func clear(acceptDurableIntent: Bool, completed: @escaping @MainActor (Bool) -> Void) {
         let completedFromJournal = OSAllocatedUnfairLock(initialState: false)
-        let recorded = retire(.init(operation: .clear), allowEmptyKeeper: acceptDurableIntent) { receipt in
+        let recorded = retire(.init(operation: .clear), allowEmptyKeeper: true) { receipt in
             DispatchQueue.main.async {
                 if !completedFromJournal.withLock({ $0 }) { completed(receipt?.reply.result == .ok) }
             }
@@ -567,13 +568,13 @@ final class MacTerminalKeeperClient: @unchecked Sendable {
             (message.operation == .end && [.exited, .replaced].contains(receipt.reply.result))
     }
 
-    private func flushCleanup(onConfirmed: ((UUID, Receipt) -> Void)? = nil) -> Bool {
+    private func flushCleanup(spawningFor: UUID? = nil, onConfirmed: ((UUID, Receipt) -> Void)? = nil) -> Bool {
         do {
             while let journal, let entry = try journal.first(keeperAbsent: keeperIsAbsent) {
                 // Recheck the entry once we have the keeper's single authenticated channel.
                 // A previous broker may have confirmed it while we were connecting.
-                guard let status = exchange(.init(operation: .status)), status.isCurrent,
-                      status.reply.result == .ok else { return false }
+                guard let status = exchange(.init(operation: .status), allowSpawn: spawningFor == entry.id),
+                      status.isCurrent, status.reply.result == .ok else { return false }
                 guard try journal.first() == entry else { continue }
                 let message = entry.intent.request
                 if status.generation == nil {

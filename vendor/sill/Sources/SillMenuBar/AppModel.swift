@@ -40,6 +40,7 @@ final class AppModel {
     var settingsWindowVisible = false
     private(set) var terminalSettingPending = false
     private(set) var terminalSettingProblem: String?
+    private(set) var terminalCleanupUnconfirmed = false
     var terminalEndProblem = false
     /// The last Require pairing change the identity store did not keep, for the Devices pane.
     private(set) var requirePairingProblem: RequirePairingProblem?
@@ -143,11 +144,14 @@ final class AppModel {
     }
 
     func setMacTerminalAllowed(_ enabled: Bool) {
-        guard !terminalSettingPending, enabled != settings.allowMacTerminal else { return }
+        guard !terminalSettingPending,
+              enabled != settings.allowMacTerminal || (!enabled && terminalCleanupUnconfirmed) else { return }
         terminalSettingPending = true
         terminalSettingProblem = nil
+        terminalCleanupUnconfirmed = false
         MacTerminalAccessChange.apply(enabled, save: { [weak self] allowed in
-            guard let self, settings.saveMacTerminalAccess(allowed) else { return false }
+            guard let self else { return false }
+            if settings.allowMacTerminal != allowed, !settings.saveMacTerminalAccess(allowed) { return false }
             if allowed { coordinator?.setMacTerminalAllowed(true) }
             return true
         }, clear: { completed in
@@ -168,7 +172,8 @@ final class AppModel {
                     ? "AppShare couldn’t save the setting. Terminal is still on. Try again."
                     : "AppShare couldn’t save the setting. Terminal is still off. Try again."
             case .cleanupUnconfirmed:
-                terminalSettingProblem = "Terminal is off. AppShare couldn’t confirm the previous sessions ended. Try again."
+                terminalCleanupUnconfirmed = true
+                terminalSettingProblem = "Terminal is off. AppShare couldn’t confirm the previous sessions ended."
             }
         })
     }

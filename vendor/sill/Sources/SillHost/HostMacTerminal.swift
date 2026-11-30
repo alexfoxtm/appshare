@@ -444,7 +444,7 @@ final class HostMacTerminal {
             return
         }
         let viewers = keptViewers
-        keeper.retire(.init(operation: .clear)) { [weak self] receipt in
+        keeper.retire(.init(operation: .clear), allowEmptyKeeper: true) { [weak self] receipt in
             DispatchQueue.main.async { [weak self] in
                 let confirmed = receipt?.reply.result == .ok
                 defer { completed(confirmed) }

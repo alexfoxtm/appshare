@@ -1,8 +1,6 @@
-# Paired Terminal persistence
+# `terminal-persistence`
 
-Run `bash Tests/checks/terminal-persistence/run.sh` from `vendor/sill`.
-The check compiles the production Terminal manager, wire codec and Apple session store.
-The store is reopened from disk with the real saved-Mac serializer. The restart check also runs a
+**Checks:** Reopens the Apple session store from disk with the saved-Mac serializer. The restart check also runs a
 real PTY in a synthetic keeper process, on a private test socket, across normal broker exit and
 SIGKILL. It checks the kernel peer proof and rejection of unsigned code using the production gate.
 A test-only injection admits the unsigned fixture brokers to exercise the keeper lifecycle.
@@ -19,3 +17,8 @@ It also starts a fresh profile-free keeper for first use, removes the expected e
 of a separate live keeper, and checks that End, clear, and re-enable fail while that PTY
 is still running. The rollback fixture distinguishes unauthorized access to the protected
 store from a valid older snapshot supplied by the trusted storage seam.
+Explicit disable and End Terminal Sessions also obtain a clear reply after the empty keeper exits.
+
+**Compiles:** The Terminal manager, wire codec, native PTY bridge, and Apple session store with the disposable broker and keeper fixtures.
+
+Run `bash Tests/checks/terminal-persistence/run.sh` from `vendor/sill`.

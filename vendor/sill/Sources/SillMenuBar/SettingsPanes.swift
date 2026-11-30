@@ -192,6 +192,10 @@ private struct GeneralPane: View {
                         get: { settings.allowMacTerminal }, set: { model.setMacTerminalAllowed($0) }))
                         .disabled(model.terminalSettingPending)
                     if let problem = model.terminalSettingProblem { Warning(problem) }
+                    if model.terminalCleanupUnconfirmed {
+                        Button("Try Again") { model.setMacTerminalAllowed(false) }
+                            .disabled(model.terminalSettingPending)
+                    }
                 } header: {
                     Text("Terminal")
                 } footer: {

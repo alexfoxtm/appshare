@@ -158,7 +158,7 @@ private typealias IPC = MacTerminalKeeperIPC
         precondition(appshare_terminal_absent(".", "./pty") != 0 && !fixtureAbsent)
         let restarted = profileFreeClient()
         let end = await retire(.init(operation: .end, shell: key, lease: lease), on: restarted)
-        let clear = await retire(.init(operation: .clear), on: restarted)
+        let clear = await retire(.init(operation: .clear), on: restarted, allowEmptyKeeper: true)
         precondition(end == nil && clear == nil)
 
         let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
@@ -180,6 +180,21 @@ private typealias IPC = MacTerminalKeeperIPC
         liveOpen = false
         await waitAsync(for: .seconds(8)) { fixtureAbsent }
         print("PASS profile-free rejects End, clear and re-enable with a live unlinked keeper, and reports a failed OFF save")
+
+        let idleClient = profileFreeClient()
+        let disabled = await changeAccess(false, on: idleClient)
+        precondition(disabled == .applied, "Explicit disable needs an authenticated clear after idle exit")
+        let persisted = try Data(contentsOf: preference)
+        precondition(persisted == Data([0]))
+        await waitAsync(for: .seconds(8)) { fixtureAbsent }
+
+        let host = HostMacTerminal(server: StreamServer(), keeper: idleClient, requiresKeeper: true) { _ in }
+        let ended = await withCheckedContinuation { continuation in
+            host.stopAll(reason: .exited) { continuation.resume(returning: $0) }
+        }
+        precondition(ended, "End Terminal Sessions needs an authenticated clear after idle exit")
+        await waitAsync(for: .seconds(8)) { fixtureAbsent }
+        print("PASS explicit disable and End Terminal Sessions confirm cleanup after normal keeper exit")
     }
 
     @MainActor private static func firstProfileFreeOpen(_ key: IPC.Shell) async throws {
@@ -545,8 +560,11 @@ private typealias IPC = MacTerminalKeeperIPC
         print("PASS live PTY overflow is reported as failure without an EOF drain")
     }
 
-    private static func retire(_ message: IPC.Request, on client: MacTerminalKeeperClient) async -> MacTerminalKeeperClient.Receipt? {
-        await withCheckedContinuation { continuation in client.retire(message) { continuation.resume(returning: $0) } }
+    private static func retire(_ message: IPC.Request, on client: MacTerminalKeeperClient,
+                               allowEmptyKeeper: Bool = false) async -> MacTerminalKeeperClient.Receipt? {
+        await withCheckedContinuation { continuation in
+            client.retire(message, allowEmptyKeeper: allowEmptyKeeper) { continuation.resume(returning: $0) }
+        }
     }
 
     private static func requestEventually(_ message: IPC.Request, on client: MacTerminalKeeperClient) async -> MacTerminalKeeperClient.Receipt {
