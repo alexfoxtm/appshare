@@ -145,6 +145,11 @@ final class StreamServer {
         var pendingBytes = 0
         var keyframesInFlight: [(seq: Int, bytes: Int)] = []
         var keyframeBytesInFlight = 0
+        /// A home viewer without credit: its last keyframe in flight, when it was taken, its
+        /// bytes and how long that took (`FramePacing.followWake`).
+        var keyframeTakenAt: TimeInterval?
+        var keyframeTakenBytes = 0
+        var keyframeTook: TimeInterval = 0
         var keyframeSeq = 0
         /// Its link (docs/remote-bundle-plan.md §6): this second's frames sent and withheld (not
         /// those before its first keyframe) and the bytes its connection took, closed by the sweep
@@ -2584,7 +2589,9 @@ final class StreamServer {
         FramePacing.Backlog(bytes: client.pendingBytes, messages: client.inflight,
                             frames: client.frameTimes.count,
                             oldestWait: client.frameTimes.oldest.map { max(0, now - $0) } ?? 0,
-                            keyframeBytes: client.keyframeBytesInFlight)
+                            keyframeBytes: client.keyframeBytesInFlight,
+                            sinceKeyframe: client.keyframeTakenAt.map { max(0, now - $0) },
+                            takenKeyframeBytes: client.keyframeTakenBytes, keyframeTook: client.keyframeTook)
     }
 
     private func requireFreshPicture(_ client: Client) {
@@ -2744,7 +2751,7 @@ final class StreamServer {
         }
         let last = remote ? lastRemoteKeyframeRequest : lastHomeKeyframeRequest
         guard FramePacing.requestDue(now: uptime, lastRequest: last, lastKeyframe: lastKeyframeUptime,
-                                     besideHealthyHome: beside) else { return false }
+                                     besideHealthyHome: beside, early: client.pacing.repeatsEarly) else { return false }
         noteRecoveryRequest(for: client, uptime: uptime)
         return true
     }
@@ -2992,7 +2999,9 @@ final class StreamServer {
         client.lastSentAt = now
         client.pendingBytes += data.count
         var keyframeSeq: Int?
-        if remote {
+        // Away, and at home without credit, where deltas may follow a keyframe (FramePacing.followWake).
+        let followsKeyframes = remote || client.credit == nil
+        if followsKeyframes {
             if isKeyframe {
                 client.keyframeSeq += 1
                 keyframeSeq = client.keyframeSeq
@@ -3011,11 +3020,21 @@ final class StreamServer {
             client.inflight -= 1
             client.pendingBytes -= data.count
             client.takenThisSecond += data.count
-            if remote {
+            if followsKeyframes {
                 if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {
-                    client.keyframeBytesInFlight -= client.keyframesInFlight.remove(at: i).bytes
-                    // The last of them taken: what they left behind them.
-                    if client.keyframesInFlight.isEmpty { client.pacing.backlogFloor = client.pendingBytes }
+                    let taken = client.keyframesInFlight.remove(at: i).bytes
+                    client.keyframeBytesInFlight -= taken
+                    // The last of them taken: what they left behind them away, and when at home.
+                    if client.keyframesInFlight.isEmpty {
+                        if remote {
+                            client.pacing.backlogFloor = client.pendingBytes
+                        } else {
+                            let takenAt = Date().timeIntervalSince1970
+                            client.keyframeTakenAt = takenAt
+                            client.keyframeTakenBytes = taken
+                            client.keyframeTook = max(0, takenAt - now)
+                        }
+                    }
                 }
             }
             if isFrame {

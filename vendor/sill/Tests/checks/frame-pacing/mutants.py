@@ -1,0 +1,61 @@
+"""Mutants of FramePacing's rules for a home viewer without credit (the loss that remains of
+Saffsanity/sill#442): A, deltas follow a large keyframe; B, a keyframe still being taken is not
+late for its own size; C, one early repeat. Each changes FramePacing.swift in one place and must
+fail the check. usage: mutants.py ROOT"""
+import os, subprocess, sys, tempfile
+ROOT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
+F = os.path.join(ROOT, "Sources/SillHost/FramePacing.swift")
+WIRE = os.path.join(ROOT, "Sources/StreamProtocol/StreamMessage.swift")
+M = [
+    ("A removed: no delta follows a keyframe",
+     "let follows = slack.map { backlog.bytes - backlog.keyframeBytes <= $0 } ?? false", "let follows = false"),
+    ("A: no bound on what waits beyond the keyframe",
+     "let follows = slack.map { backlog.bytes - backlog.keyframeBytes <= $0 } ?? false", "let follows = slack != nil"),
+    ("A: the whole keyframe as slack", "min(followSlack, keyframe / 2)", "min(followSlack, keyframe)"),
+    ("A: no cap on the slack", "min(followSlack, keyframe / 2)", "keyframe / 2"),
+    ("A: small keyframes followed too", "return keyframe > awayBudget ? min(", "return keyframe > 0 ? min("),
+    ("A: the wake never ends",
+     "return backlog.sinceKeyframe.map { $0 < wake } == true ? backlog.takenKeyframeBytes : 0",
+     "return backlog.sinceKeyframe != nil ? backlog.takenKeyframeBytes : 0"),
+    ("A: no wake after the keyframe is taken",
+     "return backlog.sinceKeyframe.map { $0 < wake } == true ? backlog.takenKeyframeBytes : 0", "return 0"),
+    ("A: the wake ignores how long the keyframe took", "let wake = max(followWake, backlog.keyframeTook)", "let wake = followWake"),
+    ("A: no least wake", "let wake = max(followWake, backlog.keyframeTook)", "let wake = backlog.keyframeTook"),
+    ("A: a stream's first keyframe followed", "state.followable = !away && !state.awaitingFirst", "state.followable = !away"),
+    ("B removed: a keyframe still being taken is late after a second",
+     "backlog.oldestWait >= (slack == nil ? 1 : keyframeLimit)", "backlog.oldestWait >= 1"),
+    ("B: no hard limit", "backlog.oldestWait >= (slack == nil ? 1 : keyframeLimit)",
+     "backlog.oldestWait >= (slack == nil ? 1 : .infinity)"),
+    ("C removed: no early repeat", "                        state.repeatsEarly = true\n", ""),
+    ("C: every repeat early", "            recoveryRequestedAt = uptime\n            repeatsEarly = false\n",
+     "            recoveryRequestedAt = uptime\n"),
+    ("C: an unanswered request repeats early", "let delay = repeatsEarly ? FramePacing.earlyRepeatDelay : 2",
+     "let delay = repeatsEarly || oneOffLoss ? FramePacing.earlyRepeatDelay : 2"),
+    ("C: a repeated loss repeats early", "state.oneOffLoss = oneOff && !behindSmall", "state.oneOffLoss = !late && !behindSmall"),
+    ("C: a loss behind a small keyframe repeats early", "state.oneOffLoss = oneOff && !behindSmall", "state.oneOffLoss = oneOff"),
+    ("C: an admitted keyframe keeps the early repeat",
+     "            needsKeyframe = false\n            wantsKeyframe = false\n            recoveryRequestedAt = nil\n            oneOffLoss = false\n            repeatsEarly = false\n",
+     "            needsKeyframe = false\n            wantsKeyframe = false\n            recoveryRequestedAt = nil\n            oneOffLoss = false\n"),
+    ("C: a restart keeps the early repeat",
+     "            wantsKeyframe = false\n            recoveryRequestedAt = nil\n            oneOffLoss = false\n            repeatsEarly = false\n        }\n\n        mutating func admittedKeyframe",
+     "            wantsKeyframe = false\n            recoveryRequestedAt = nil\n            oneOffLoss = false\n        }\n\n        mutating func admittedKeyframe"),
+    ("C: early beside a healthy home viewer", "if besideHealthyHome { return", "if besideHealthyHome, !early { return"),
+    ("C: the spacing ignores the early repeat", "return now - lastRequest >= (early ? earlyRepeatDelay : 2)",
+     "return now - lastRequest >= 2"),
+]
+source = open(F).read()
+caught = 0
+for name, old, new in M:
+    if source.count(old) != 1:
+        print(f"{name}: NOT APPLIED ({source.count(old)} places)"); continue
+    with tempfile.TemporaryDirectory() as t:
+        mutant = os.path.join(t, "FramePacing.swift"); open(mutant, "w").write(source.replace(old, new))
+        exe = os.path.join(t, "check")
+        subprocess.run(["swiftc", "-O", mutant, WIRE, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True, text=True)
+        if not os.path.exists(exe): print(f"{name}: did not compile"); continue
+        out = subprocess.run([exe], capture_output=True, text=True).stdout
+        fails = [l for l in out.splitlines() if l.startswith("FAIL")]
+        print(f"{name}: {'caught (' + fails[0][6:110] + ')' if fails else 'NOT CAUGHT'}")
+        caught += bool(fails)
+print(f"{caught} of {len(M)} mutants caught")
+sys.exit(0 if caught == len(M) else 1)

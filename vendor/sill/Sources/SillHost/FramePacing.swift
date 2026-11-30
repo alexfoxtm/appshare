@@ -8,6 +8,19 @@ enum FramePacing {
     private static let awayBudget = 256 << 10
     private static let awaySlack = 128 << 10
     private static let awayKeyframeHold = 512 << 10
+    /// A home viewer without credit (the loss that remains of Saffsanity/sill#442). A keyframe too
+    /// large for the socket buffer to hide (over `awayBudget`) waits in the connection on any link.
+    /// Deltas follow it while it is taken, and afterwards for as long again as it took (at least
+    /// `followWake`), while no more than half its size (at most `followSlack`) waits beyond it: on
+    /// a link that takes deltas at under half its rate, they have left by then. A smaller keyframe
+    /// that waits means the link is behind, and keeps the three-message rule. The wake is a span
+    /// of time. It never follows the queue down.
+    static let followWake: TimeInterval = 0.25
+    static let followSlack = 1 << 20
+    /// How long that keyframe may take before the queue behind it reads late.
+    static let keyframeLimit: TimeInterval = 2
+    /// A one-off loss's request repeats once this soon. Every later repeat keeps its 2 s.
+    static let earlyRepeatDelay: TimeInterval = 0.25
 
     /// A quick round trip alone says little about downlink capacity. Above LAN RTT,
     /// keep at least the original picker grace even on a short-delay path.
@@ -24,28 +37,42 @@ enum FramePacing {
         var lastLoss: TimeInterval?
         var backlogFloor = 0
         private(set) var recoveryRequestedAt: TimeInterval?
+        /// The last keyframe sent joined a running picture, so its deltas may follow it at home.
+        /// A stream's first keyframe and a restart's keep the startup rule. Every keyframe sent sets it.
+        fileprivate(set) var followable = false
+        /// A one-off loss whose answering keyframe has not come yet.
+        fileprivate(set) var oneOffLoss = false
+        /// That keyframe came before the queue had drained, so the request may repeat once
+        /// after `earlyRepeatDelay`. A request the encoder never answered keeps its 2 s.
+        fileprivate(set) var repeatsEarly = false
 
         mutating func restart() {
             needsKeyframe = true
             awaitingFirst = true
             wantsKeyframe = false
             recoveryRequestedAt = nil
+            oneOffLoss = false
+            repeatsEarly = false
         }
 
         mutating func admittedKeyframe() {
             needsKeyframe = false
             wantsKeyframe = false
             recoveryRequestedAt = nil
+            oneOffLoss = false
+            repeatsEarly = false
         }
 
         /// The encoder may drop a request without producing a frame. Keep the intent until a
         /// keyframe is admitted, with a slower retry than the first credit-based request.
         func recoveryRequestDue(uptime: TimeInterval) -> Bool {
-            needsKeyframe && wantsKeyframe && (recoveryRequestedAt.map { uptime - $0 >= 2 } ?? true)
+            let delay = repeatsEarly ? FramePacing.earlyRepeatDelay : 2
+            return needsKeyframe && wantsKeyframe && (recoveryRequestedAt.map { uptime - $0 >= delay } ?? true)
         }
 
         mutating func requestedRecovery(uptime: TimeInterval) {
             recoveryRequestedAt = uptime
+            repeatsEarly = false
         }
 
         var recovering: Bool { needsKeyframe && !awaitingFirst }
@@ -57,6 +84,11 @@ enum FramePacing {
         var frames = 0
         var oldestWait: TimeInterval = 0
         var keyframeBytes = 0
+        /// Since the last keyframe in flight was taken, its bytes, and how long the connection
+        /// took to take it. Nil before any was.
+        var sinceKeyframe: TimeInterval?
+        var takenKeyframeBytes = 0
+        var keyframeTook: TimeInterval = 0
     }
 
     enum Decision: Equatable {
@@ -67,7 +99,9 @@ enum FramePacing {
 
     static func frame(away: Bool, keyframe: Bool, hasFormat: Bool, backlog: Backlog,
                       now: TimeInterval, state: inout State) -> Decision {
-        let late = backlog.oldestWait >= 1
+        let slack = followSlack(away: away, backlog: backlog, state: state)
+        // A keyframe still being taken is not late for its own size until `keyframeLimit`.
+        let late = backlog.oldestWait >= (slack == nil ? 1 : keyframeLimit)
         if away { state.backlogFloor = min(state.backlogFloor, backlog.bytes) }
         if state.needsKeyframe {
             // A home recovery must not stack a fresh reference picture behind queued video.
@@ -75,13 +109,20 @@ enum FramePacing {
             let fits = away ? backlog.bytes <= awayBudget
                 : !late && backlog.frames == 0 && backlog.bytes <= awayBudget
             if keyframe, hasFormat, state.awaitingFirst || fits {
+                state.followable = !away && !state.awaitingFirst
                 state.awaitingFirst = false
                 state.admittedKeyframe()
                 return .send(parameterSets: true)
             }
             if !state.awaitingFirst {
                 if !away { state.lastLoss = now }
-                if keyframe { state.wantsKeyframe = true }
+                if keyframe {
+                    state.wantsKeyframe = true
+                    if state.oneOffLoss {
+                        state.oneOffLoss = false
+                        state.repeatsEarly = true
+                    }
+                }
             }
             return .wait(counted: !state.awaitingFirst)
         }
@@ -92,14 +133,37 @@ enum FramePacing {
                 ? backlog.bytes - backlog.keyframeBytes > awayKeyframeHold
                 : backlog.bytes > max(awayBudget, state.backlogFloor + awaySlack)
         } else {
-            overBudget = late || (!keyframe && backlog.messages > 2)
+            let follows = slack.map { backlog.bytes - backlog.keyframeBytes <= $0 } ?? false
+            overBudget = late || (!keyframe && backlog.messages > 2 && !follows)
         }
-        guard overBudget else { return .send(parameterSets: false) }
+        guard overBudget else {
+            if keyframe, !away { state.followable = true }
+            return .send(parameterSets: false)
+        }
         let oneOff = !away && !late && calm(state, now: now)
+        // A loss behind a keyframe the socket buffer should have hidden says the link is behind.
+        // Another keyframe so soon would wait as that one did.
+        let behindSmall = (1...awayBudget).contains(recentKeyframe(backlog))
         state.needsKeyframe = true
         state.wantsKeyframe = true
+        state.oneOffLoss = oneOff && !behindSmall
         if !away { state.lastLoss = now }
         return .drop(askNow: oneOff)
+    }
+
+    /// The bytes of a keyframe in flight, or of one whose wake still lasts. Zero without one.
+    private static func recentKeyframe(_ backlog: Backlog) -> Int {
+        if backlog.keyframeBytes > 0 { return backlog.keyframeBytes }
+        let wake = max(followWake, backlog.keyframeTook)
+        return backlog.sinceKeyframe.map { $0 < wake } == true ? backlog.takenKeyframeBytes : 0
+    }
+
+    /// What may wait beyond a home viewer's keyframe, in flight or within its wake.
+    /// Nil when no delta follows one: the three-message rule and the 1 s limit apply.
+    private static func followSlack(away: Bool, backlog: Backlog, state: State) -> Int? {
+        guard !away, state.followable else { return nil }
+        let keyframe = recentKeyframe(backlog)
+        return keyframe > awayBudget ? min(followSlack, keyframe / 2) : nil
     }
 
     static func calm(_ state: State, now: TimeInterval) -> Bool {
@@ -116,10 +180,12 @@ enum FramePacing {
         away || !recovering || (credit.confirmed && credit.video.oldest == nil && credit.pending <= awayBudget)
     }
 
+    /// `early`: the viewer's one early repeat (`State.repeatsEarly`). The idea is the note on
+    /// Saffsanity/sill#450. Beside a healthy home viewer the 4 s rule stands.
     static func requestDue(now: TimeInterval, lastRequest: TimeInterval, lastKeyframe: TimeInterval,
-                           besideHealthyHome: Bool) -> Bool {
+                           besideHealthyHome: Bool, early: Bool = false) -> Bool {
         if besideHealthyHome { return now - max(lastRequest, lastKeyframe) >= 4 }
-        return now - lastRequest >= 2
+        return now - lastRequest >= (early ? earlyRepeatDelay : 2)
     }
 
     enum Eviction: Equatable {
