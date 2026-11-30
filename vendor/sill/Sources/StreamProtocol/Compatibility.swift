@@ -176,6 +176,7 @@ public struct Hello: Codable, Sendable, Equatable {
     public var macTerminal: Int?
     /// Negotiates detaching and replaying a paired viewer's running Mac terminal.
     public var macTerminalResume: Int?
+    public var macTerminalPersistence: Int?
 
     public init(appVersion: String? = nil, build: String? = nil, protocol: Int? = nil, device: String? = nil,
                 audio: [String]? = nil, offConsoleView: Int? = nil) {

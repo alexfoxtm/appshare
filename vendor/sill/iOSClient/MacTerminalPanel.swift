@@ -10,6 +10,12 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     let id = UUID()
     let owner: NWConnection
     let resumable: Bool
+    let persistence: Persistence?
+    struct Persistence {
+        let pairing: MacTerminalSessionStore.Pairing
+        let session: UUID
+        let reattaching: Bool
+    }
     @Published private(set) var ready = false
     @Published private(set) var inputSuspended = false
     private var outputFilter = MacTerminal.OutputFilter()
@@ -25,9 +31,10 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         let rows: Int
     }
 
-    init(owner: NWConnection, client: StreamClient, resumable: Bool = false) {
+    init(owner: NWConnection, client: StreamClient, resumable: Bool, persistence: Persistence?) {
         self.owner = owner
         self.resumable = resumable
+        self.persistence = persistence
         self.client = client
         super.init()
         view.terminalDelegate = self
@@ -56,7 +63,15 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         let next = Grid(columns: min(terminal.cols, 360), rows: min(terminal.rows, 120))
         grid = next
         if sentGrid == nil {
-            guard send(.open(columns: next.columns, rows: next.rows)) else {
+            let command: MacTerminal.Command
+            if let persistence {
+                command = persistence.reattaching
+                    ? .reattach(session: persistence.session, columns: next.columns, rows: next.rows)
+                    : .start(session: persistence.session, columns: next.columns, rows: next.rows)
+            } else {
+                command = .open(columns: next.columns, rows: next.rows)
+            }
+            guard send(command) else {
                 client.closeMacTerminal(notice: "Couldn’t open Terminal.")
                 return
             }
@@ -109,7 +124,13 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         case .ended(let reason):
             let notice: String?
             switch reason {
-            case .exited: notice = "Terminal session ended."
+            case .exited:
+                client?.forgetEndedMacTerminal(self)
+                notice = "Terminal session ended."
+            case .missing:
+                guard persistence?.reattaching == true, !ready else { return }
+                client?.replaceMissingMacTerminal(self)
+                return
             case .unavailable: notice = "Terminal is unavailable on this Mac."
             case .busy: notice = "The Mac already has a Terminal session."
             case .failed: notice = "Terminal stopped unexpectedly."

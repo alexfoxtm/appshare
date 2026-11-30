@@ -4,6 +4,7 @@ import Foundation
 public enum MacTerminal {
     public static let generation = 1
     public static let resumeGeneration = 1
+    public static let persistenceGeneration = 1
     private static let headerBytes = 37
     public static let maxChunkBytes = 4096
     public static let maxPayloadBytes = headerBytes + maxChunkBytes
@@ -11,11 +12,13 @@ public enum MacTerminal {
     public enum Direction: Sendable { case viewer, host }
 
     public enum EndReason: UInt8, Sendable {
-        case exited, unavailable, busy, failed, locked, disconnected, paused
+        case exited, unavailable, busy, failed, locked, disconnected, paused, missing
     }
 
     public enum Command: Equatable, Sendable {
         case open(columns: Int, rows: Int)
+        case start(session: UUID, columns: Int, rows: Int)
+        case reattach(session: UUID, columns: Int, rows: Int)
         case opened
         case input(Data)
         case output(Data)
@@ -23,6 +26,20 @@ public enum MacTerminal {
         case close
         case detach
         case ended(EndReason)
+
+        public var opensAttachment: Bool {
+            switch self {
+            case .open, .start, .reattach: return true
+            default: return false
+            }
+        }
+
+        public var requiresPersistence: Bool {
+            switch self {
+            case .start, .reattach: return true
+            default: return false
+            }
+        }
     }
 
     public struct Frame: Equatable, Sendable {
@@ -42,6 +59,11 @@ public enum MacTerminal {
                 guard MacTerminal.validSize(columns, rows) else { return nil }
                 if case .open = command { operation = 1 } else { operation = 5 }
                 body = Data([UInt8(columns >> 8), UInt8(columns & 255), UInt8(rows >> 8), UInt8(rows & 255)])
+            case let .start(session, columns, rows), let .reattach(session, columns, rows):
+                guard MacTerminal.validSize(columns, rows) else { return nil }
+                if case .start = command { operation = 9 } else { operation = 10 }
+                body = Data([UInt8(columns >> 8), UInt8(columns & 255), UInt8(rows >> 8), UInt8(rows & 255)]
+                    + Array(session.uuidString.lowercased().utf8))
             case .opened:
                 operation = 2
                 body = Data()
@@ -73,13 +95,21 @@ public enum MacTerminal {
             let body = data.dropFirst(MacTerminal.headerBytes)
             let command: Command
             switch (direction, operation) {
-            case (.viewer, 1), (.viewer, 5):
-                guard body.count == 4 else { return nil }
-                let dimensions = Array(body)
+            case (.viewer, 1), (.viewer, 5), (.viewer, 9), (.viewer, 10):
+                let hasSession = operation == 9 || operation == 10
+                guard body.count == (hasSession ? 40 : 4) else { return nil }
+                let dimensions = Array(body.prefix(4))
                 let columns = Int(dimensions[0]) * 256 + Int(dimensions[1])
                 let rows = Int(dimensions[2]) * 256 + Int(dimensions[3])
                 guard MacTerminal.validSize(columns, rows) else { return nil }
-                command = operation == 1 ? .open(columns: columns, rows: rows) : .resize(columns: columns, rows: rows)
+                if hasSession {
+                    let token = String(decoding: body.dropFirst(4), as: UTF8.self)
+                    guard let session = UUID(uuidString: token), session.uuidString.lowercased() == token else { return nil }
+                    command = operation == 9 ? .start(session: session, columns: columns, rows: rows)
+                        : .reattach(session: session, columns: columns, rows: rows)
+                } else {
+                    command = operation == 1 ? .open(columns: columns, rows: rows) : .resize(columns: columns, rows: rows)
+                }
             case (.host, 2) where body.isEmpty:
                 command = .opened
             case (.viewer, 3), (.host, 4):

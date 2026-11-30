@@ -99,6 +99,7 @@ import sill.protocol.WindowList
 import sill.protocol.WindowPicker
 import java.io.IOException
 import java.security.SecureRandom
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -1232,7 +1233,7 @@ class MainActivity : Activity() {
                     busy = false
                     if (mac != null) {
                         mac.lastHost = host; mac.lastPort = port
-                        store.save(mac)
+                        store.save(mac, newPairing = true)
                         setStatus(null)
                         startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
                     } else if ((result.reason == PairResult.CODE && (result.triesLeft ?: 0) > 0) || result.reason == PairResult.BUSY) {
@@ -1281,7 +1282,7 @@ class MainActivity : Activity() {
                         busy = false
                         if (mac != null) {
                             mac.lastHost = host; mac.lastPort = port
-                            store.save(mac)
+                            store.save(mac, newPairing = true)
                             setStatus(null)
                             startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
                         } else setStatus(Pairing.describe(result, link.name))
@@ -1395,7 +1396,7 @@ class MainActivity : Activity() {
                                 if (mac != null) {
                                     mac.lastHost = host
                                     mac.lastPort = port
-                                    store.save(mac)
+                                    store.save(mac, newPairing = true)
                                     setStatus(null)
                                     startSession(Connection(Target(host, port, mac.fingerprint), mac.name, mac))
                                 } else setStatus(Pairing.describe(result, name))
@@ -1443,7 +1444,7 @@ class MainActivity : Activity() {
                         if (mac != null) {
                             mac.lastHost = dialHost
                             mac.lastPort = dialPort
-                            store.save(mac)
+                            store.save(mac, newPairing = true)
                             setStatus(null)
                             startSession(Connection(Target(dialHost, dialPort, mac.fingerprint), mac.name, mac))
                         } else setStatus(Pairing.describe(result, host))
@@ -1592,7 +1593,7 @@ class MainActivity : Activity() {
                     mac.nodeID = node
                     mac.lastHost = null
                     mac.lastPort = null
-                    store.save(mac, verifiedNode = true)
+                    store.save(mac, verifiedNode = true, newPairing = true)
                     store.selectedMacID = mac.macID
                     autoHold = false
                     if (!inForeground || stopped) return@post
@@ -1646,7 +1647,7 @@ class MainActivity : Activity() {
                     mac.nodeID = peer.id
                     mac.lastHost = null
                     mac.lastPort = null
-                    store.save(mac, verifiedNode = true)
+                    store.save(mac, verifiedNode = true, newPairing = true)
                     store.selectedMacID = mac.macID
                     autoHold = false
                     if (inForeground && !stopped) startEmbedded(mac, peer.id, explicit = true)
@@ -2959,14 +2960,40 @@ class MainActivity : Activity() {
             closeMacTerminal()
             return
         }
+        openMacTerminal()
+    }
+
+    private fun openMacTerminal(retryMissing: Boolean = true) {
         val bound = session ?: return
         val view = streamView ?: return
         if (!signInForeground || listedSession !== bound || !MacTerminal.offered(windowList) ||
-            !bound.canOpenMacTerminal()) return
-        MacTerminalPane(this, bound) { pane, reason ->
+            !bound.canOpenMacTerminal() || macTerminalPane != null) return
+        val mac = current?.mac?.let(::savedMac)?.takeIf {
+            bound.macFingerprint?.contentEquals(it.fingerprint) == true &&
+                bound.target.pin?.contentEquals(it.fingerprint) == true
+        } ?: return
+        val attachment = if (bound.canPersistMacTerminal()) {
+            val existing = store.terminalSession(mac)
+            val id = existing ?: UUID.randomUUID()
+            if (existing == null && !store.saveTerminalSession(mac, id)) {
+                tell("Couldn’t save the Terminal session on this device.")
+                return
+            }
+            MacTerminal.Attachment(id, reattach = existing != null)
+        } else null
+        MacTerminalPane(this, bound, attachment, onExited = { pane ->
+            if (macTerminalPane === pane && session === bound && attachment != null) {
+                store.clearTerminalSession(mac, attachment.session)
+            }
+        }) { pane, reason ->
             if (macTerminalPane !== pane || session !== bound) return@MacTerminalPane
             closeMacTerminal()
             if (!signInForeground) return@MacTerminalPane
+            if (reason == MacTerminal.EndReason.MISSING && retryMissing && attachment?.reattach == true &&
+                store.clearTerminalSession(mac, attachment.session)) {
+                openMacTerminal(retryMissing = false)
+                return@MacTerminalPane
+            }
             val message = when (reason) {
                 null -> null
                 MacTerminal.EndReason.EXITED -> "The Terminal session ended."
@@ -2976,6 +3003,7 @@ class MainActivity : Activity() {
                 MacTerminal.EndReason.LOCKED -> "The Mac was locked."
                 MacTerminal.EndReason.DISCONNECTED -> "The Mac connection ended."
                 MacTerminal.EndReason.PAUSED -> "The Mac paused Terminal."
+                MacTerminal.EndReason.MISSING -> "The saved Terminal session is no longer available."
             }
             if (message != null) tell(message)
         }.also {

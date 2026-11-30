@@ -130,6 +130,7 @@ extension StreamClient {
     /// Writes the list only (`recomputeMacs` itself writes what it learns of a Mac's door).
     func storeSavedMacs() {
         if !savedMacsSeeded { UserDefaults.standard.set(SavedMacs.encode(savedMacs), forKey: SavedMacs.defaultsKey) }
+        pruneMacTerminalSessions()
         pruneSavedPreviews()
         guard !savedMacsSeeded else { return }
         let kept = Set(savedMacs.map(\.macID))

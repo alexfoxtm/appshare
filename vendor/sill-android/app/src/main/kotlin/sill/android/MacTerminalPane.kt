@@ -58,6 +58,8 @@ import kotlin.math.roundToInt
 internal class MacTerminalPane(
     context: Context,
     val session: Session,
+    private val attachment: MacTerminal.Attachment?,
+    private val onExited: (MacTerminalPane) -> Unit,
     private val onFinished: (MacTerminalPane, MacTerminal.EndReason?) -> Unit,
 ) : LinearLayout(context) {
     private val requestId = UUID.randomUUID()
@@ -313,6 +315,7 @@ internal class MacTerminalPane(
             }
             is MacTerminal.Event.Ended -> main.post {
                 if (closed) return@post
+                if (event.reason == MacTerminal.EndReason.EXITED) onExited(this)
                 if (event.reason == MacTerminal.EndReason.EXITED && opened && isCurrent()) {
                     terminal.hideKeyboard()
                     rail.visibility = GONE
@@ -373,7 +376,7 @@ internal class MacTerminalPane(
         if (closed || size == requestedSize) return
         requestedSize = size
         if (sentSize == null) {
-            if (!session.openMacTerminal(requestId, size)) {
+            if (!session.openMacTerminal(requestId, size, attachment)) {
                 onFinished(this, MacTerminal.EndReason.UNAVAILABLE)
                 return
             }

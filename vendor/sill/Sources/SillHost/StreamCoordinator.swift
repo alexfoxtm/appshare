@@ -123,7 +123,7 @@ package final class StreamCoordinator {
     package var stagedAppleUpdate: (@MainActor () -> AppleUpdateCandidate?)?
 
     private lazy var fileTransfer = HostFileTransfer(server: server)
-    private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool)] = [:]
+    private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool, persistence: Bool)] = [:]
     private var macTerminalPairings: [ObjectIdentifier: HostMacTerminal.ResumeOwner] = [:]
     private lazy var macTerminal = HostMacTerminal(server: server) { [weak self] count in
         self?.status.update { $0.activeTerminalCount = count }
@@ -1119,11 +1119,13 @@ package final class StreamCoordinator {
                 defer { done() }
                 guard let self else { return }
                 let id = ObjectIdentifier(connection)
+                guard let pairing = self.currentMacTerminalPairing(for: id) else { return }
                 let owner = self.macTerminalResumeOwner(for: id, connection)
                 if frame.command == .detach, owner == nil { return }
+                if frame.command.requiresPersistence, self.macTerminalHellos[id]?.persistence != true { return }
                 self.macTerminal.receive(frame, from: connection, resumableOwner: owner, live: live) { [weak self] in
                     guard let self else { return false }
-                    return self.offersMacTerminal(to: id, connection)
+                    return self.currentMacTerminalPairing(for: id) == pairing && self.offersMacTerminal(to: id, connection)
                 }
             }
         }
@@ -1147,7 +1149,9 @@ package final class StreamCoordinator {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection,
                           self.routes[id]?.encrypted == true, self.sessionPaired(id) else { return }
-                    self.macTerminalHellos[id] = (connection, hello.macTerminalResume == MacTerminal.resumeGeneration)
+                    let resume = hello.macTerminalResume == MacTerminal.resumeGeneration
+                    self.macTerminalHellos[id] = (connection, resume,
+                        resume && hello.macTerminalPersistence == MacTerminal.persistenceGeneration)
                     if self.allowsMacTerminal { self.publishPicker(id) }
                 }
             }
@@ -6280,6 +6284,9 @@ extension StreamCoordinator {
             list.macTerminal = MacTerminal.generation
             if macTerminalResumeOwner(for: id, connection) != nil {
                 list.macTerminalResume = MacTerminal.resumeGeneration
+                if macTerminalHellos[id]?.persistence == true {
+                    list.macTerminalPersistence = MacTerminal.persistenceGeneration
+                }
             }
         }
         if let share {

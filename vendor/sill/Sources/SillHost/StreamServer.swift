@@ -190,6 +190,7 @@ final class StreamServer {
         var fileReceive = 0
         var macTerminal = false
         var macTerminalResume = false
+        var macTerminalPersistence = false
         let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
         var viewerDisconnected = false
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
@@ -1522,6 +1523,8 @@ final class StreamServer {
         client.macTerminal = client.route.fingerprint != nil && client.route.encrypted
             && hello.macTerminal == MacTerminal.generation
         client.macTerminalResume = client.macTerminal && hello.macTerminalResume == MacTerminal.resumeGeneration
+        client.macTerminalPersistence = client.macTerminalResume
+            && hello.macTerminalPersistence == MacTerminal.persistenceGeneration
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello)
@@ -2172,6 +2175,7 @@ final class StreamServer {
                           arrived == .unlocked, self.clients[ObjectIdentifier(c)] === client,
                           let frame = MacTerminal.Frame.decode(payload, from: .viewer),
                           frame.command != .detach || client.macTerminalResume,
+                          !frame.command.requiresPersistence || client.macTerminalPersistence,
                           let callback = self.onMacTerminalFrame else {
                         self.receiveLoop(client)
                         return

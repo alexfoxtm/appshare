@@ -11,6 +11,11 @@ final class HostMacTerminal {
         let pairedAt: Double
     }
 
+    private enum SessionKey: Hashable {
+        case legacy(UUID)
+        case persistent(ResumeOwner, UUID)
+    }
+
     private final class Attachment {
         let connection: NWConnection
         let id: UUID
@@ -37,16 +42,18 @@ final class HostMacTerminal {
     }
 
     private final class Session {
-        let key = UUID()
+        let key: SessionKey
         let resumeOwner: ResumeOwner?
         let process: MacTerminalProcess
         var attachment: Attachment?
+        var detachedUntil: ContinuousClock.Instant?
         var filter = MacTerminal.OutputFilter()
         var history: [Data] = []
         var historyBytes = 0
         var pump: Task<Void, Never>?
 
-        init(resumeOwner: ResumeOwner?, process: MacTerminalProcess) {
+        init(key: SessionKey, resumeOwner: ResumeOwner?, process: MacTerminalProcess) {
+            self.key = key
             self.resumeOwner = resumeOwner
             self.process = process
         }
@@ -69,11 +76,17 @@ final class HostMacTerminal {
 
     private let server: StreamServer
     private let countChanged: (Int) -> Void
-    private var sessions: [UUID: Session] = [:]
+    private let detachedLifetime: Duration
+    private let now: () -> ContinuousClock.Instant
+    private var sessions: [SessionKey: Session] = [:]
     private var attachments: [ObjectIdentifier: Session] = [:]
 
-    init(server: StreamServer, countChanged: @escaping (Int) -> Void) {
+    init(server: StreamServer, detachedLifetime: Duration = .seconds(30 * 60),
+         now: @escaping () -> ContinuousClock.Instant = { .now },
+         countChanged: @escaping (Int) -> Void) {
         self.server = server
+        self.detachedLifetime = detachedLifetime
+        self.now = now
         self.countChanged = countChanged
     }
 
@@ -84,53 +97,32 @@ final class HostMacTerminal {
         guard live(), allowed() else { return }
         switch frame.command {
         case let .open(columns, rows):
-            if let previous = attachments[owner] {
-                if previous.attachment?.authorized() != true {
-                    disconnect(owner)
-                } else if previous.attachment?.id == frame.id {
-                    return
-                } else if let resumableOwner, previous.resumeOwner == resumableOwner {
-                    // Hide may race a dropped detach. A fresh request from the same paired
-                    // owner replaces its attachment while retaining the Mac's shell.
-                    detach(previous, reason: .paused)
-                } else {
+            reapExpired()
+            let legacy = resumableOwner.flatMap { pairing in
+                sessions.values.first {
+                    if case .legacy = $0.key { return $0.resumeOwner == pairing }
+                    return false
+                }
+            }
+            attach(legacy, key: .legacy(UUID()), pairing: resumableOwner, id: frame.id,
+                   to: connection, columns: columns, rows: rows, live: live, allowed: allowed)
+        case let .start(token, columns, rows), let .reattach(token, columns, rows):
+            guard let resumableOwner else { return }
+            reapExpired()
+            let key = SessionKey.persistent(resumableOwner, token)
+            let existing = sessions[key]
+            if case .reattach = frame.command, existing == nil {
+                server.sendMacTerminalEnded(.missing, id: frame.id, to: connection)
+                return
+            }
+            if case .start = frame.command, let existing {
+                if existing.attachment?.connection !== connection || existing.attachment?.id != frame.id {
                     server.sendMacTerminalEnded(.busy, id: frame.id, to: connection)
-                    return
                 }
+                return
             }
-            let session: Session
-            if let resumableOwner,
-               let existing = sessions.values.first(where: { $0.resumeOwner == resumableOwner }) {
-                // One paired device owns one shell, with a single current attachment.
-                detach(existing, reason: .disconnected)
-                guard existing.process.resize(columns: columns, rows: rows) else {
-                    finish(existing, reason: .failed)
-                    server.sendMacTerminalEnded(.failed, id: frame.id, to: connection)
-                    return
-                }
-                session = existing
-            } else {
-                guard sessions.count < 4 else {
-                    server.sendMacTerminalEnded(.busy, id: frame.id, to: connection)
-                    return
-                }
-                guard let process = MacTerminalProcess(columns: columns, rows: rows) else {
-                    server.sendMacTerminalEnded(.failed, id: frame.id, to: connection)
-                    return
-                }
-                session = Session(resumeOwner: resumableOwner, process: process)
-                sessions[session.key] = session
-                countChanged(sessions.count)
-            }
-            session.attachment = Attachment(connection: connection, id: frame.id, replay: session.history,
-                                             authorized: live, allowed: allowed)
-            attachments[owner] = session
-            if session.pump == nil {
-                session.pump = Task { [weak self, weak session] in
-                    guard let self, let session else { return }
-                    await self.pump(session)
-                }
-            }
+            attach(existing, key: key, pairing: resumableOwner, id: frame.id,
+                   to: connection, columns: columns, rows: rows, live: live, allowed: allowed)
         case let .input(bytes):
             guard let session = current(owner, id: frame.id), session.attachment?.opened == true else { return }
             if !session.process.appendInput(bytes) { finish(session, reason: .failed) }
@@ -146,6 +138,64 @@ final class HostMacTerminal {
             if let session = current(owner, id: frame.id) { finish(session, reason: .exited) }
         case .opened, .output, .ended:
             return
+        }
+    }
+
+    private func attach(_ existing: Session?, key: SessionKey, pairing: ResumeOwner?, id: UUID,
+                        to connection: NWConnection, columns: Int, rows: Int,
+                        live: @escaping @Sendable () -> Bool, allowed: @escaping () -> Bool) {
+        let route = ObjectIdentifier(connection)
+        if let previous = attachments[route] {
+            if previous.attachment?.stillLive() != true || previous.attachment?.allowed() != true {
+                disconnect(route)
+            } else if previous.attachment?.id == id {
+                return
+            } else if previous !== existing {
+                server.sendMacTerminalEnded(.busy, id: id, to: connection)
+                return
+            }
+        }
+
+        let session: Session
+        if let existing {
+            detach(existing, reason: .disconnected)
+            guard existing.process.resize(columns: columns, rows: rows) else {
+                finish(existing, reason: .failed)
+                server.sendMacTerminalEnded(.failed, id: id, to: connection)
+                return
+            }
+            session = existing
+        } else {
+            guard sessions.count < 4 else {
+                server.sendMacTerminalEnded(.busy, id: id, to: connection)
+                return
+            }
+            guard let process = MacTerminalProcess(columns: columns, rows: rows) else {
+                server.sendMacTerminalEnded(.failed, id: id, to: connection)
+                return
+            }
+            session = Session(key: key, resumeOwner: pairing, process: process)
+            sessions[key] = session
+            countChanged(sessions.count)
+        }
+        session.detachedUntil = nil
+        session.attachment = Attachment(connection: connection, id: id, replay: session.history,
+                                         authorized: live, allowed: allowed)
+        attachments[route] = session
+        if session.pump == nil {
+            session.pump = Task { [weak self, weak session] in
+                guard let self, let session else { return }
+                await self.pump(session)
+            }
+        }
+    }
+
+    private func reapExpired() {
+        let instant = now()
+        for session in Array(sessions.values) {
+            if let deadline = session.detachedUntil, instant >= deadline {
+                finish(session, reason: .exited)
+            }
         }
     }
 
@@ -187,6 +237,7 @@ final class HostMacTerminal {
         attachment.live.withLock { $0 = false }
         attachments[ObjectIdentifier(attachment.connection)] = nil
         session.attachment = nil
+        session.detachedUntil = now().advanced(by: detachedLifetime)
         session.process.discardPendingInput()
         server.sendMacTerminalEnded(reason, id: attachment.id, to: attachment.connection)
     }
@@ -245,6 +296,10 @@ final class HostMacTerminal {
                     }
                 }
             } else {
+                if let deadline = session.detachedUntil, now() >= deadline {
+                    finish(session, reason: .exited)
+                    return
+                }
                 // Drain without a viewer so commands continue running. Only bounded filtered
                 // history survives, and it stays in this Mac process's memory.
                 for _ in 0..<16 {

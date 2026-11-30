@@ -702,6 +702,20 @@ check("Mac terminal: detach is an empty viewer frame, distinct from ending a she
       && MacTerminal.Frame.decode(detachBytes, from: .host) == nil
       && MacTerminal.Frame.decode(detachBytes + Data([0]), from: .viewer) == nil)
 let terminalBad = Data([5]) + Data(terminalID.uuidString.lowercased().utf8) + Data([0, 1, 0, 80])
+let savedTerminalID = UUID(uuidString: "fedcba98-7654-4321-9876-543210fedcba")!
+let savedTerminalBody = Data(terminalID.uuidString.lowercased().utf8) + Data([0, 120, 0, 40])
+    + Data(savedTerminalID.uuidString.lowercased().utf8)
+let startTerminal = MacTerminal.Frame(id: terminalID, command: .start(session: savedTerminalID, columns: 120, rows: 40))
+let reattachTerminal = MacTerminal.Frame(id: terminalID, command: .reattach(session: savedTerminalID, columns: 120, rows: 40))
+var malformedReattach = Data([10]) + savedTerminalBody
+malformedReattach[41] = 0x46
+check("Mac terminal: persistence uses a separate canonical session ID with tagged start and reattach frames",
+      startTerminal.encoded() == Data([9]) + savedTerminalBody
+      && reattachTerminal.encoded() == Data([10]) + savedTerminalBody
+      && MacTerminal.Frame.decode(Data([9]) + savedTerminalBody, from: .viewer) == startTerminal
+      && MacTerminal.Frame.decode(Data([10]) + savedTerminalBody, from: .viewer) == reattachTerminal
+      && MacTerminal.Frame.decode(malformedReattach, from: .viewer) == nil
+      && MacTerminal.Frame.decode(Data([10]) + savedTerminalBody, from: .host) == nil)
 let controlStrings = Array("A\u{1b}_Gf=file\u{1b}\\B\u{1b}]52;private\u{7}C".utf8)
     + [0x90, 0x31, 0x9c, 0x44, 0xc2, 0x9f, 0x47, 0x9c, 0x45]
 let filteredStrings = controlStrings.flatMap { outputFilter.filter(Data([$0])) }

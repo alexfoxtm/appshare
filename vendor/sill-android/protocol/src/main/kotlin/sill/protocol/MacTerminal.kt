@@ -7,6 +7,7 @@ import java.util.UUID
 object MacTerminal {
     const val GENERATION = 1
     const val RESUME_GENERATION = 1
+    const val PERSISTENCE_GENERATION = 1
     const val MAX_DATA = 4096
     private const val HEADER = 37
     const val MAX_PAYLOAD = HEADER + MAX_DATA
@@ -17,7 +18,10 @@ object MacTerminal {
         }
     }
 
-    enum class EndReason { EXITED, UNAVAILABLE, BUSY, FAILURE, LOCKED, DISCONNECTED, PAUSED }
+    enum class EndReason { EXITED, UNAVAILABLE, BUSY, FAILURE, LOCKED, DISCONNECTED, PAUSED, MISSING }
+
+    /** The saved shell stays the same while each connection gets a fresh attachment ID. */
+    data class Attachment(val session: UUID, val reattach: Boolean)
 
     sealed interface Event {
         val id: UUID
@@ -31,7 +35,13 @@ object MacTerminal {
 
     fun resumable(list: WindowList?) = offered(list) && list?.macTerminalResume == RESUME_GENERATION
 
+    fun persistent(list: WindowList?) = resumable(list) && list?.macTerminalPersistence == PERSISTENCE_GENERATION
+
     fun open(id: UUID, size: Size) = dimensions(1, id, size)
+    fun open(id: UUID, size: Size, attachment: Attachment): ByteArray =
+        header(if (attachment.reattach) 10 else 9, id, 40)
+            .putShort(size.columns.toShort()).putShort(size.rows.toShort())
+            .put(attachment.session.toString().toByteArray(Charsets.US_ASCII)).array()
     fun resize(id: UUID, size: Size) = dimensions(5, id, size)
     fun input(id: UUID, bytes: ByteArray): ByteArray {
         require(bytes.size in 1..MAX_DATA)

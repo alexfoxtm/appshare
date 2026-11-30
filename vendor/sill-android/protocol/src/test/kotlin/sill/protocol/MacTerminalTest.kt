@@ -58,7 +58,7 @@ class MacTerminalTest {
             host(1, body = byteArrayOf(0, 2, 0, 2)),
             host(2, body = byteArrayOf(0)),
             host(4),
-            host(7, body = byteArrayOf(7)),
+            host(7, body = byteArrayOf(8)),
             host(2).also { it[11] = 'A'.code.toByte() },
         )) assertNull(MacTerminal.readEvent(payload))
 
@@ -119,6 +119,41 @@ class MacTerminalTest {
         f.receive(host(2, next))
         assertTrue(f.session.endMacTerminal(next))
         assertContentEquals(host(6, next), f.frames().last())
+    }
+
+    @Test fun persistenceUsesSavedShellIdOnAFreshConnectionAndFencesMisses() {
+        val sessionId = UUID.fromString("fedcba98-7654-4321-9876-543210fedcba")
+        val start = MacTerminal.Attachment(sessionId, reattach = false)
+        val reattach = start.copy(reattach = true)
+        val hello = Payloads.hello("0.6.2", "1", "fixture", macTerminal = true)
+        assertEquals(MacTerminal.PERSISTENCE_GENERATION, hello["macTerminalPersistence"])
+        val body = byteArrayOf(0, 120, 0, 40) + sessionId.toString().toByteArray(Charsets.US_ASCII)
+        Fixture().use { first ->
+            assertFalse(first.session.openMacTerminal(id, size, start))
+            val offer = first.offer.copy(macTerminalResume = 1, macTerminalPersistence = 1)
+            first.publish(offer.copy(macTerminalResume = null))
+            assertFalse(first.session.openMacTerminal(id, size, start))
+            first.publish(offer)
+            assertTrue(first.session.openMacTerminal(id, size, start))
+            assertContentEquals(host(9, body = body), first.frames().single())
+            first.receive(host(7, body = byteArrayOf(7))) // Missing is only a reattach response.
+            assertTrue(first.events.isEmpty())
+        }
+        Fixture().use { reopened ->
+            val next = UUID.randomUUID()
+            reopened.publish(reopened.offer.copy(macTerminalResume = 1, macTerminalPersistence = 1))
+            assertTrue(reopened.session.openMacTerminal(next, size, reattach))
+            assertContentEquals(host(10, next, body), reopened.frames().single())
+            reopened.receive(host(4, next, byteArrayOf(42)))
+            assertFalse(reopened.session.inputMacTerminal(next, byteArrayOf(3)))
+            reopened.receive(host(7, id, byteArrayOf(7)))
+            assertEquals(1, reopened.events.size)
+            reopened.receive(host(7, next, byteArrayOf(7)))
+            assertEquals(MacTerminal.Event.Ended(next, MacTerminal.EndReason.MISSING), reopened.events.last())
+            assertFalse(reopened.session.inputMacTerminal(next, byteArrayOf(3)))
+            reopened.session.closeMacTerminal(next)
+            assertEquals(1, reopened.frames().size)
+        }
     }
 
     private class Fixture(paired: Boolean = true) : AutoCloseable {

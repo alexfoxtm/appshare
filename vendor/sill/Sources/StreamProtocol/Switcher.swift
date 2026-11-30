@@ -150,6 +150,7 @@ public struct WindowList: Codable {
     public var macTerminal: Int?
     /// Negotiates detaching and replaying a paired viewer's running Mac terminal.
     public var macTerminalResume: Int?
+    public var macTerminalPersistence: Int?
     /// File-transfer update controls are accepted on this paired AppShare connection.
     public var galaxyUpdate: Int?
     /// Paired viewers may check for an update installed by the Mac’s Apple device tools.

@@ -93,6 +93,7 @@
 		F4DEC36801864C4C8CC32E19 /* AppleFileReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */; };
 		69CF0B01CA744195BD00CA25 /* AppleFileReceiveViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */; };
 		D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */; };
+		D02711785DB943D0A26E1808 /* MacTerminalSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1809 /* MacTerminalSessionStore.swift */; };
 		D02711785DB943D0A26E1803 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = D02711785DB943D0A26E1804 /* SwiftTerm */; };
 		D02711785DB943D0A26E1805 /* SwiftTerm-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */; };
 /* End PBXBuildFile section */
@@ -184,6 +185,7 @@
 		0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleFileReceiver.swift; sourceTree = "<group>"; };
 		891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleFileReceiveViews.swift; sourceTree = "<group>"; };
 		D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTerminalPanel.swift; sourceTree = "<group>"; };
+		D02711785DB943D0A26E1809 /* MacTerminalSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTerminalSessionStore.swift; sourceTree = "<group>"; };
 		D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SwiftTerm-LICENSE.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -269,6 +271,7 @@
 				0427AE30CD79444684C95E8B /* AppleFileReceiver.swift */,
 				891E787AFAD34FF28968DE66 /* AppleFileReceiveViews.swift */,
 				D02711785DB943D0A26E1802 /* MacTerminalPanel.swift */,
+				D02711785DB943D0A26E1809 /* MacTerminalSessionStore.swift */,
 				D02711785DB943D0A26E1806 /* SwiftTerm-LICENSE.txt */,
 				E29EAA8F6CB64D5A87D0498D /* EmbeddedNetwork.swift */,
 				DD8425C753AD48BF8A9ED1B9 /* EmbeddedBridgeFramer.swift */,
@@ -460,6 +463,7 @@
 				F4DEC36801864C4C8CC32E19 /* AppleFileReceiver.swift in Sources */,
 				69CF0B01CA744195BD00CA25 /* AppleFileReceiveViews.swift in Sources */,
 				D02711785DB943D0A26E1801 /* MacTerminalPanel.swift in Sources */,
+				D02711785DB943D0A26E1808 /* MacTerminalSessionStore.swift in Sources */,
 				A7637D8EE8904749BA90DC99 /* EmbeddedNetwork.swift in Sources */,
 				F6758E39EEA04C6D9B5D28A7 /* EmbeddedBridgeFramer.swift in Sources */,
 				DC8FA9FF491A490CA4D4FF8F /* EmbeddedNetworkSection.swift in Sources */,

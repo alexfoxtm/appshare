@@ -435,6 +435,9 @@ full.desktopDisplay = 1
 full.desktopDisplayNames = ["Built-in Retina Display", "DELL U2723QE"]
 full.microphone = 1
 full.scopedFrameRate = ScopedFrameRate(scope: "ffeeddcc-bbaa-4988-b766-554433221100", full: true)
+full.macTerminal = MacTerminal.generation
+full.macTerminalResume = MacTerminal.resumeGeneration
+full.macTerminalPersistence = MacTerminal.persistenceGeneration
 let unlockedList = P.list(full, reading: .unlocked)
 check(sortedJSON(unlockedList) == sortedJSON(full) && Wire.encode(unlockedList).count == Wire.encode(full).count,
       "unlocked: the list as it is, byte for byte: \(sortedJSON(unlockedList))")
@@ -443,6 +446,8 @@ for rd in [Reading.screenLocked, .offConsole] {
     let l = P.list(full, reading: rd)
     check(l.windows.isEmpty && l.clipboard == nil && !json(l).contains("clipboard"), "\(rd): no windows, no clipboard")
     check(l.scopedFrameRate == nil && !json(l).contains("scopedFrameRate"), "\(rd): no cadence grant")
+    check(l.macTerminal == nil && l.macTerminalResume == nil && l.macTerminalPersistence == nil,
+          "\(rd): no Terminal grant")
     check(l.microphone == nil && !json(l).contains("microphone"), "\(rd): no microphone (a device sends no kind 48, and stops recording)")
     check(l.desktopDisplays == nil && l.desktopDisplay == nil && l.desktopDisplayNames == nil && !json(l).contains("desktopDisplay")
           && !json(l).contains("DELL"), "\(rd): no displays or their names either (one stop: a device sends no kind 47, and learns nothing of the Mac's screens)")

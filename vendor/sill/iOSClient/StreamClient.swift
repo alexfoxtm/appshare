@@ -1734,6 +1734,8 @@ final class StreamClient: ObservableObject {
 
     @Published private(set) var macTerminalOffered = false
     @Published private(set) var macTerminalResumeOffered = false
+    private var macTerminalPersistenceOffered = false
+    private let macTerminalSessions = MacTerminalSessionStore()
     @Published private(set) var macTerminal: MacTerminalPanelSession? {
         didSet { if macTerminal?.id != oldValue?.id { inputGrantRevision &+= 1 } }
     }
@@ -1759,6 +1761,9 @@ final class StreamClient: ObservableObject {
     }
 
     private func recheckPairedSessionTrust() {
+        if let persistence = macTerminal?.persistence, persistence.pairing != currentMacTerminalPairing {
+            closeMacTerminal()
+        }
         guard !pairedMacIsCurrent else { return }
         appleUpdateOffered = false
         if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
@@ -1770,6 +1775,7 @@ final class StreamClient: ObservableObject {
             closeMacTerminal()
         }
         macTerminalResumeOffered = false
+        macTerminalPersistenceOffered = false
     }
 
     private func fileSessionEligible(on owner: NWConnection, requireForeground: Bool) -> Bool {
@@ -1854,7 +1860,56 @@ final class StreamClient: ObservableObject {
               connected, sceneInFront, !appInBackground, lockWhy == nil, let connection,
               macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(connection) }) else { return }
         macTerminalNotice = nil
-        macTerminal = MacTerminalPanelSession(owner: connection, client: self, resumable: macTerminalResumeOffered)
+        var persistence: MacTerminalPanelSession.Persistence?
+        if macTerminalPersistenceOffered {
+            guard let pairing = currentMacTerminalPairing else { return }
+            do {
+                let existing = try macTerminalSessions.session(for: pairing)
+                let savedID = existing ?? UUID()
+                // Persist before the Mac is allowed to start the shell, including on an immediate app kill.
+                if existing == nil { try macTerminalSessions.save(savedID, for: pairing) }
+                persistence = .init(pairing: pairing, session: savedID, reattaching: existing != nil)
+            } catch {
+                macTerminalNotice = "Couldn’t save the Terminal session on this device."
+                return
+            }
+        }
+        macTerminal = MacTerminalPanelSession(owner: connection, client: self,
+                                             resumable: macTerminalResumeOffered, persistence: persistence)
+    }
+
+    private var currentMacTerminalPairing: MacTerminalSessionStore.Pairing? {
+        guard pairedMacIsCurrent, let id = session?.macID, let mac = savedMac(id) else { return nil }
+        return Self.terminalPairing(mac)
+    }
+
+    private static func terminalPairing(_ mac: SavedMac) -> MacTerminalSessionStore.Pairing {
+        .init(macID: mac.macID, fingerprint: mac.fingerprint, pairedAt: mac.pairedAt)
+    }
+
+    func pruneMacTerminalSessions() {
+        guard !savedMacsSeeded else { return }
+        let trusted = savedMacs.filter { $0.revoked != true && $0.newKey != true }
+        try? macTerminalSessions.prune(keeping: trusted.map(Self.terminalPairing))
+    }
+
+    func forgetEndedMacTerminal(_ terminal: MacTerminalPanelSession) {
+        guard macTerminal === terminal, let persistence = terminal.persistence else { return }
+        try? macTerminalSessions.remove(persistence.session, for: persistence.pairing)
+    }
+
+    func replaceMissingMacTerminal(_ terminal: MacTerminalPanelSession) {
+        guard macTerminal === terminal, let persistence = terminal.persistence else { return }
+        do {
+            guard try macTerminalSessions.remove(persistence.session, for: persistence.pairing) else {
+                closeMacTerminal(notice: "The saved Terminal session is no longer available.", sendClose: false)
+                return
+            }
+            closeMacTerminal(sendClose: false)
+            openMacTerminal()
+        } catch {
+            closeMacTerminal(notice: "Couldn’t update the saved Terminal session.", sendClose: false)
+        }
     }
 
     /// Release the local panel. A negotiated persistent shell remains on the paired Mac.
@@ -1885,19 +1940,23 @@ final class StreamClient: ObservableObject {
                                     isKeyframe: false, payload: payload)
         switch command {
         case .close:
-            return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
+            return macTerminalOfferLock.withLock {
+                macTerminalWireID == terminal.id && link.sendOnCurrent(message.serialized(), connection: terminal.owner)
+            }
         case .detach:
             guard terminal.resumable else { return false }
             return link.sendOnCurrent(message.serialized(), connection: terminal.owner)
         default:
             break
         }
-        if case .input = command, terminal.inputSuspended || fileReceiver.export != nil { return false }
+        if case .input = command, !terminal.ready || terminal.inputSuspended || fileReceiver.export != nil { return false }
+        if let persistence = terminal.persistence,
+           !macTerminalPersistenceOffered || persistence.pairing != currentMacTerminalPairing { return false }
         guard connected, macTerminalOffered, pairedMacIsCurrent, !appInBackground,
               lockWhy == nil, sceneInFront else { return false }
         return macTerminalOfferLock.withLock {
             guard macTerminalOfferOwner == ObjectIdentifier(terminal.owner) else { return false }
-            if case .open = command {
+            if command.opensAttachment {
                 guard macTerminalWireID == nil,
                       link.sendOnCurrent(message.serialized(), connection: terminal.owner) else { return false }
                 macTerminalWireID = terminal.id
@@ -1913,6 +1972,7 @@ final class StreamClient: ObservableObject {
               connection === owner, connected, macTerminalOffered, pairedMacIsCurrent,
               !appInBackground, lockWhy == nil,
               macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(owner) }) else { return }
+        if let persistence = terminal.persistence, persistence.pairing != currentMacTerminalPairing { return }
         terminal.receive(frame.command)
     }
 
@@ -1931,6 +1991,7 @@ final class StreamClient: ObservableObject {
                 fileReceiver.interrupt()
                 macTerminalOffered = false
                 macTerminalResumeOffered = false
+                macTerminalPersistenceOffered = false
                 macTerminalNotice = nil
                 fileWireLock.withLock {
                     fileWireOwner = nil
@@ -3188,6 +3249,7 @@ final class StreamClient: ObservableObject {
             hello.terminalInputFeedback = 1
             hello.macTerminal = MacTerminal.generation
             hello.macTerminalResume = MacTerminal.resumeGeneration
+            hello.macTerminalPersistence = MacTerminal.persistenceGeneration
             hello.fileReceive = FileTransfer.generation
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
@@ -6109,6 +6171,7 @@ final class StreamClient: ObservableObject {
                 if self.macTerminalOffered != terminalAvailable { self.macTerminalOffered = terminalAvailable }
                 let resumable = terminalAvailable && list.macTerminalResume == MacTerminal.resumeGeneration
                 if self.macTerminalResumeOffered != resumable { self.macTerminalResumeOffered = resumable }
+                self.macTerminalPersistenceOffered = resumable && list.macTerminalPersistence == MacTerminal.persistenceGeneration
                 if !terminalAvailable { self.closeMacTerminal() }
                 let appleUpdates = pairedConnection && why == nil && self.pairedMacIsCurrent
                     && list.appleUpdate == FileTransfer.appleUpdateGeneration
@@ -6455,6 +6518,7 @@ final class StreamClient: ObservableObject {
                 guard self.connection === from else { return }
                 self.macTerminalOffered = false
                 self.macTerminalResumeOffered = false
+                self.macTerminalPersistenceOffered = false
                 self.closeMacTerminal(sendClose: false)
                 self.goodbye = goodbye
                 self.appleUpdateOffered = false

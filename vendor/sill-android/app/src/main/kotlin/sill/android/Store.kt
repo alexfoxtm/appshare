@@ -1,10 +1,12 @@
 package sill.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
 import sill.protocol.DeviceIdentity
+import sill.protocol.B64u
 import sill.protocol.Json
 import sill.protocol.PairedMac
 import sill.protocol.RecentSharedApp
@@ -14,6 +16,7 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.spec.ECGenParameterSpec
+import java.util.UUID
 
 /**
  * What this device keeps: its own key (made once in Android Keystore, which never lets it out; the
@@ -82,22 +85,48 @@ class Store(context: Context) {
     }
 
     @Synchronized
-    fun save(mac: PairedMac, verifiedNode: Boolean = false) {
-        write(PairedMac.upsert(pairedMacs(), mac, verifiedNode))
+    fun save(mac: PairedMac, verifiedNode: Boolean = false, newPairing: Boolean = false) {
+        val edit = prefs.edit()
+        if (newPairing) edit.remove(terminalKey(mac.macID))
+        write(PairedMac.upsert(pairedMacs(), mac, verifiedNode), edit)
     }
 
     @Synchronized
     fun forget(macID: String) {
-        prefs.edit().remove("lastSharedApp.$macID").apply()
-        write(pairedMacs().filter { it.macID != macID })
+        val edit = prefs.edit().remove("lastSharedApp.$macID").remove(terminalKey(macID))
+        write(pairedMacs().filter { it.macID != macID }, edit)
     }
 
     @Synchronized
     fun forgetAll() {
         val edit = prefs.edit()
-        prefs.all.keys.filter { it.startsWith("lastSharedApp.") }.forEach { edit.remove(it) }
-        edit.apply()
-        write(emptyList())
+        prefs.all.keys.filter { it.startsWith("lastSharedApp.") || it.startsWith("terminalSession.") }
+            .forEach { edit.remove(it) }
+        write(emptyList(), edit)
+    }
+
+    private fun terminalKey(macID: String) = "terminalSession.$macID"
+
+    @Synchronized
+    fun terminalSession(mac: PairedMac): UUID? {
+        val text = prefs.getString(terminalKey(mac.macID), null) ?: return null
+        val prefix = "${B64u.encode(mac.fingerprint)}:"
+        if (!text.startsWith(prefix)) return null
+        val token = text.removePrefix(prefix)
+        return try { UUID.fromString(token).takeIf { it.toString() == token } }
+        catch (_: IllegalArgumentException) { null }
+    }
+
+    @Synchronized
+    fun saveTerminalSession(mac: PairedMac, session: UUID): Boolean {
+        if (pairedMacs().none { it.macID == mac.macID && it.fingerprint.contentEquals(mac.fingerprint) }) return false
+        // Commit before sending Start, so killing the process immediately after cannot lose the ID.
+        return prefs.edit().putString(terminalKey(mac.macID), "${B64u.encode(mac.fingerprint)}:$session").commit()
+    }
+
+    @Synchronized
+    fun clearTerminalSession(mac: PairedMac, session: UUID): Boolean {
+        return terminalSession(mac) == session && prefs.edit().remove(terminalKey(mac.macID)).commit()
     }
 
     @Synchronized
@@ -113,8 +142,8 @@ class Store(context: Context) {
 
     companion object { private const val KEY_ALIAS = "dev.appshare.android.device-key" }
 
-    private fun write(list: List<PairedMac>) {
-        prefs.edit().putString("pairedMacs", Json.write(list.map { it.toJson() })).apply()
+    private fun write(list: List<PairedMac>, edit: SharedPreferences.Editor) {
+        edit.putString("pairedMacs", Json.write(list.map { it.toJson() })).apply()
     }
 
     /** Addresses typed in "Connect by address", newest first. */
