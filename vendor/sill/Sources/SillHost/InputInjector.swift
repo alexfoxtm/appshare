@@ -551,10 +551,16 @@ final class InputInjector {
         }
     }
 
+    /// Carry an in-progress drag across an authenticated route move without posting an event.
+    func transferButtons(from device: KeyStrokes.Device, to successor: KeyStrokes.Device) {
+        if left.owner == device { left.owner = successor }
+        if right.owner == device { right.owner = successor }
+    }
+
     /// A device left: every key it still holds down goes up (KeyStrokes.release), so a key or a
     /// modifier whose up it never sent (its connection ended in between) does not stay down on the
-    /// Mac and make the next click a ⌘-click. Counted, `in.keyLetGo`, when posted. A device the Mac
-    /// no longer served (`revoked`) lets go of a button it holds down too, where the pointer is
+    /// Mac and make the next click a ⌘-click. Counted, `in.keyLetGo`, when posted. With
+    /// `revoked` true, also let go of buttons still owned by this connection, where the pointer is
     /// (RevokedInput.buttonsLetGo), or every later move would be a drag.
     func releaseKeys(of device: KeyStrokes.Device, revoked: Bool = false) {
         post(keys.release(device), letGo: true)

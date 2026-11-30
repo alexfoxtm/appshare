@@ -966,6 +966,8 @@ package final class StreamCoordinator {
                         self.stopScopedShare(reason: "disconnect", windowSwitch: false)
                     }
                 }
+                let handoffKey = !manualDisconnect && !self.revoked.contains(id) && self.sessionPaired(id)
+                    ? self.routes[id]?.fingerprint : nil
                 self.routes[id] = nil
                 self.scopedViewports[id] = nil
                 self.scopedFrameRates[id] = nil
@@ -980,11 +982,9 @@ package final class StreamCoordinator {
                 self.microphone?.left(connection)
                 self.micStates[id] = nil
                 self.displayWake.forget(id)
-                // Its keys go up, and its buttons when the Mac no longer served it (`revoked`, read before
-                // it is forgotten below). Its input still held for an activation is judged as a departed
-                // device's from here on (`gone`: `leftWhileHeld`), and an identifier a later connection
-                // takes is never revoked.
-                self.releaseKeys(of: id)
+                // Retire this connection's held input. A route move can carry its buttons
+                // to the same paired device's live connection.
+                self.releaseDepartedInput((connection, handoffKey))
                 self.revoked.remove(id)
                 self.status.update { $0.devices.removeAll { $0.id == id } }
                 // The last device at home left devices away behind: the away quality, at once.
@@ -3265,9 +3265,9 @@ package final class StreamCoordinator {
     private enum Held { case input(InputEvent, CGRect, KeyStrokes.Device), chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device) }
     private var heldInput: [Held] = []
     private var holdUntil: CFAbsoluteTime = 0
-    /// Devices that left while input was held: their keys go up after it (`releaseKeys`), and the
-    /// buttons of one the Mac no longer served (`revoked`).
-    private var leftWhileHeld: [(device: KeyStrokes.Device, revoked: Bool)] = []
+    /// Keep the old connection alive until its queued releases have been processed.
+    private typealias DepartedInput = (connection: NWConnection, handoffKey: Data?)
+    private var leftWhileHeld: [DepartedInput] = []
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
     private static let activationTimeout: TimeInterval = 0.6
 
@@ -3305,7 +3305,7 @@ package final class StreamCoordinator {
     /// A device the Mac no longer serves (`revoked`), or one that left while input was held
     /// (`leftWhileHeld`): of what it sent, only the up of a key or a button it holds down still goes.
     private func gone(_ device: KeyStrokes.Device) -> Bool {
-        revoked.contains(device) || leftWhileHeld.contains { $0.device == device }
+        revoked.contains(device) || leftWhileHeld.contains { ObjectIdentifier($0.connection) == device }
     }
 
     /// A device the lock's reading does not let type (LockPolicy.takesInput: an unpaired one at a locked
@@ -3366,20 +3366,33 @@ package final class StreamCoordinator {
         }
     }
 
-    /// A device left: the keys it still holds down on the Mac go up (InputInjector.releaseKeys), and
-    /// the buttons of one the Mac no longer served (`revoked`: RevokedInput.buttonsLetGo), after
-    /// whatever of its input is still held for an activation, so no up of its own is overtaken and no
-    /// down of its own comes after.
-    private func releaseKeys(of device: KeyStrokes.Device) {
-        let wasRevoked = revoked.contains(device)
-        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { leftWhileHeld.append((device, wasRevoked)); return }
-        injector.releaseKeys(of: device, revoked: wasRevoked)
+    /// Let queued ups go first. Only the departing connection's remaining input is released.
+    private func releaseDepartedInput(_ departure: DepartedInput) {
+        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+            leftWhileHeld.append(departure)
+            return
+        }
+        finishDepartedInput(departure)
     }
 
     private func releaseKeysOfDevicesThatLeft() {
         let left = leftWhileHeld
         leftWhileHeld = []
-        for (device, wasRevoked) in left { injector.releaseKeys(of: device, revoked: wasRevoked) }
+        for departure in left { finishDepartedInput(departure) }
+    }
+
+    private func finishDepartedInput(_ departure: DepartedInput) {
+        let device = ObjectIdentifier(departure.connection)
+        if let key = departure.handoffKey {
+            let successors = routes.keys.filter {
+                routes[$0]?.fingerprint == key && routes[$0]?.encrypted == true && !revoked.contains($0)
+                    && connections[$0]?.state == .ready
+            }
+            if successors.count == 1, let successor = successors.first, sessionPaired(successor) {
+                injector.transferButtons(from: device, to: successor)
+            }
+        }
+        injector.releaseKeys(of: device, revoked: true)
     }
 
     /// Where a held key's repeat would land now (InputInjector.repeatLanding, KeyRepeat), as a
