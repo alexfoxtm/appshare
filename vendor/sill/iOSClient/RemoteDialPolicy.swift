@@ -189,6 +189,26 @@ enum RemoteDialPolicy {
         return results.lock.withLock { results.values.flatMap { $0 } }
     }
 
+    /// Give each checked destination an opportunity within the original move's deadline.
+    struct LinkMoveAttempts<Destination> {
+        let deadline: DispatchTime
+        private var remaining: ArraySlice<Destination>
+
+        init(_ destinations: [Destination], deadline: DispatchTime) {
+            self.deadline = deadline
+            remaining = destinations[...]
+        }
+
+        mutating func next(now: DispatchTime) -> (destination: Destination, deadline: DispatchTime)? {
+            guard now < deadline, !remaining.isEmpty else { return nil }
+            if remaining.count == 1 { return (remaining.removeFirst(), deadline) }
+            let budget = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+            let slice = max(1, budget / UInt64(remaining.count))
+            let destination = remaining.removeFirst()
+            return (destination, DispatchTime(uptimeNanoseconds: now.uptimeNanoseconds + slice))
+        }
+    }
+
     struct LinkAddressBatch {
         private(set) var hosts: [String] = []
 

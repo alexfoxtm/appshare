@@ -415,5 +415,18 @@ let results = RemoteDialPolicy.resolveLinkRoutes(timeout: 0.5, jobs: [
 check("another link lookup starts while the first waits and an unusable answer does not end its batch",
       results == ["192.168.1.10"])
 
+func moveTime(_ milliseconds: UInt64) -> DispatchTime { DispatchTime(uptimeNanoseconds: milliseconds * 1_000_000) }
+var checkedMove = RemoteDialPolicy.LinkMoveAttempts(["wired/192.168.1.9", "wifi/192.168.1.9"], deadline: moveTime(80))
+let wiredAttempt = checkedMove.next(now: moveTime(30))
+let wifiAttempt = checkedMove.next(now: wiredAttempt?.deadline ?? moveTime(80))
+check("a timed-out wired connection leaves its checked Wi-Fi alternative and the original deadline",
+      wiredAttempt?.destination == "wired/192.168.1.9"
+      && wiredAttempt.map { moveTime(54) < $0.deadline && $0.deadline < moveTime(56) } == true
+      && wifiAttempt?.destination == "wifi/192.168.1.9" && wifiAttempt?.deadline == moveTime(80)
+      && checkedMove.next(now: moveTime(79)) == nil)
+var expiredMove = RemoteDialPolicy.LinkMoveAttempts(["checked destination"], deadline: moveTime(80))
+check("a late resolution or retry cannot open a socket at the original move deadline",
+      expiredMove.next(now: moveTime(80)) == nil && expiredMove.next(now: moveTime(81)) == nil)
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
