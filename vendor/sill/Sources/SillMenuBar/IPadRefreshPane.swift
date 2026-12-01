@@ -3,21 +3,43 @@ import IPadRefresh
 import StreamProtocol
 import SwiftUI
 
-/// Settings › iPhone & iPad, live: the controller's page model and actions. It scans for paired
-/// devices when the page comes on screen, and on Scan Again; nothing polls.
 struct LiveIPadRefreshPane: View {
     let model: AppModel
     var controller: IPadRefreshController { model.ipadRefresh }
 
+    /// Include the pairing date so a new trust grant cannot be revoked by an older confirmation.
+    private func linked(_ udid: String) -> [String: Date] {
+        let exact = Set(model.remote?.pairedFingerprints(matchingAppleUDID: udid) ?? [])
+        let paired = model.coordinator?.status.snapshot.remote?.paired ?? []
+        return Dictionary(uniqueKeysWithValues: paired.filter { exact.contains($0.id) }.map { ($0.id, $0.pairedAt) })
+    }
+
     var body: some View {
         IPadRefreshPane(page: controller.page, scanning: controller.scanning, scanProblem: controller.scanProblem,
                         running: controller.running, enabled: controller.enabled, notice: controller.notice,
-                        actions: IPadRefreshPane.Actions(scan: controller.scan, choose: controller.choose, setOn: controller.setOn,
-                                                         setAuto: controller.setAuto, refreshNow: controller.refreshNow,
-                                                         openXcode: Self.openXcode))
-            .task(id: model.visibleSettingsTab == .iosDevices) {
-                guard model.visibleSettingsTab == .iosDevices else { return }
-                controller.scan()
+                        active: controller.activeUDID, queued: controller.queuedUDIDs,
+                        actions: .init(scan: { controller.scan() }, add: controller.add,
+                                       setOn: controller.setOn, setAuto: controller.setAuto,
+                                       refresh: { controller.refresh($0) }, linked: linked,
+                                       remove: { row, confirmed in
+                                           controller.remove(row) {
+                                               guard linked(row.device.udid) == confirmed else {
+                                                   throw IPadRefreshController.ManagementError("The linked pairing changed. Review the device again.")
+                                               }
+                                               for id in confirmed.keys {
+                                                   if let problem = model.removeDevice(id) {
+                                                       throw IPadRefreshController.ManagementError(problem)
+                                                   }
+                                               }
+                                           }
+                                       }, openXcode: Self.openXcode))
+            .onChange(of: model.visibleSettingsTab == .iosDevices, initial: true) { _, visible in controller.setVisible(visible) }
+            .onDisappear { controller.setVisible(false) }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if model.visibleSettingsTab == .iosDevices { controller.becameActive() }
+            }
+            .onChange(of: model.coordinator?.status.snapshot.devices.count) { _, _ in
+                if model.visibleSettingsTab == .iosDevices { controller.becameActive() }
             }
     }
 
@@ -28,15 +50,15 @@ struct LiveIPadRefreshPane: View {
     }
 }
 
-/// The page itself, from a PageModel (live, or a preview sample). Developer-certificate mode only:
-/// no Apple ID, password or mode anywhere.
 struct IPadRefreshPane: View {
     struct Actions {
         var scan: () -> Void = {}
-        var choose: (PageModel.Device) -> Void = { _ in }
+        var add: (PageModel.Device) -> Void = { _ in }
         var setOn: (Bool) -> Void = { _ in }
         var setAuto: (Bool) -> Void = { _ in }
-        var refreshNow: () -> Void = {}
+        var refresh: ([PageModel.ManagedRow]) -> Void = { _ in }
+        var linked: (String) -> [String: Date] = { _ in [:] }
+        var remove: (PageModel.ManagedRow, [String: Date]) -> Void = { _, _ in }
         var openXcode: () -> Void = {}
     }
 
@@ -46,169 +68,160 @@ struct IPadRefreshPane: View {
     var running = false
     var enabled = true
     var notice: String?
+    var active: String?
+    var queued: [String] = []
     var actions = Actions()
+    private struct Removal {
+        let row: PageModel.ManagedRow
+        let linked: [String: Date]
+        let working: Bool
+    }
+    @State private var removal: Removal?
 
     var body: some View {
         Form {
             if !enabled {
-                Section {
-                    Text("Installing AppShare on iPhone and iPad from this Mac is available in AppShare.app.")
-                        .foregroundStyle(AppShareAppearance.secondary)
-                }
+                Section { Text("Installing AppShare on iPhone and iPad from this Mac is available in AppShare.app.") }
             } else if let page {
-                devicesSection(page)
-                if let configured = page.configured { controlSection(page, configured) }
-                statusSection(page)
+                Section {
+                    Toggle("Install and refresh AppShare from this Mac", isOn: Binding(get: { page.on }, set: actions.setOn))
+                        .accessibilityIdentifier("ipad-refresh-on")
+                    Toggle("Refresh automatically", isOn: Binding(get: { page.auto }, set: actions.setAuto))
+                        .disabled(!page.on).accessibilityIdentifier("ipad-refresh-auto")
+                    HStack {
+                        if let current = page.managedDevices.first(where: { $0.device.udid == active }) {
+                            ProgressView().controlSize(.small)
+                            Text("Refreshing \(current.device.name)…").foregroundStyle(AppShareAppearance.secondary)
+                        }
+                        Spacer()
+                        Button("Refresh All") { actions.refresh(page.managedDevices) }
+                            .appSharePrimaryAction().disabled(!canRefresh(page) || page.managedDevices.isEmpty)
+                            .accessibilityIdentifier("ipad-refresh-all")
+                    }
+                } footer: {
+                    Footnote("Automatic refresh starts \(page.rules.renewWhenLessThanDays) days before a device’s profile expires and retries after \(page.rules.retryAfterFailureHours) hours.")
+                }
+                if !page.managedDevices.isEmpty {
+                    Section("Managed iPhones and iPads") {
+                        ForEach(page.managedDevices, id: \.device.udid) { row in deviceRow(row.device, row: row, page: page) }
+                    }
+                }
+                Section("Available to Add") {
+                    let others = (page.devices ?? []).filter { device in !page.managedDevices.contains { $0.device.udid == device.udid } }
+                    ForEach(others, id: \.udid) { device in deviceRow(device, row: nil, page: page) }
+                    if others.isEmpty && !scanning {
+                        Text(page.devices == nil ? "Scan for iPhones and iPads paired with this Mac." : "No other paired iPhones or iPads found.")
+                            .foregroundStyle(AppShareAppearance.secondary)
+                    }
+                    if let scanProblem { Warning("Could not list devices: \(withoutFullStop(scanProblem)).") }
+                    HStack {
+                        if scanning {
+                            ProgressView().controlSize(.small)
+                            Text("Scanning…")
+                        } else if let time = page.lastScannedAt {
+                            Text("Last scanned \(time.local)").font(.caption)
+                        }
+                        Spacer()
+                        Button(page.devices == nil ? "Scan" : "Scan Again", action: actions.scan)
+                            .disabled(scanning).appShareSecondaryAction().accessibilityIdentifier("ipad-refresh-scan")
+                    }.foregroundStyle(AppShareAppearance.secondary)
+                }
+                Section("Status") {
+                    if let notice { Warning(notice) }
+                    if let stored = page.stored {
+                        detail("Stored app", "\(stored.version) (\(stored.build))" + (stored.stored.map { " · stored \($0.local)" } ?? ""))
+                    } else {
+                        Warning(page.storedProblem ?? RefreshEngine.noIPA)
+                    }
+                }
                 xcodeSection(page)
             } else {
                 Section { ProgressView().frame(maxWidth: .infinity) }
             }
         }
-    }
-
-    // MARK: Devices
-
-    @ViewBuilder private func devicesSection(_ page: PageModel) -> some View {
-        Section {
-            if let devices = page.devices {
-                if devices.isEmpty {
-                    Text("No paired iPhone or iPad. Connect one with a cable once and trust this Mac, then Scan Again.")
-                        .foregroundStyle(AppShareAppearance.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(devices, id: \.udid) { device in deviceRow(device, chosen: page.configured?.udid == device.udid) }
-            } else if !scanning {
-                Text("Scan for the iPhones and iPads paired with this Mac.")
-                    .foregroundStyle(AppShareAppearance.secondary)
-            }
-            if let configured = page.configured, page.devices?.contains(where: { $0.udid == configured.udid }) != true {
-                deviceRow(.init(udid: configured.udid, name: configured.name, type: configured.type, developerMode: nil),
-                          chosen: true, unseen: page.devices != nil)
-            }
-            if let scanProblem { Warning("Could not list devices: \(withoutFullStop(scanProblem)).") }
-            HStack {
-                if scanning {
-                    ProgressView().controlSize(.small)
-                    Text("Looking for paired devices…").foregroundStyle(AppShareAppearance.secondary)
-                }
-                Spacer()
-                Button(page.devices == nil ? "Scan" : "Scan Again", action: actions.scan)
-                    .disabled(scanning)
-                    .appShareSecondaryAction()
-                    .accessibilityIdentifier("ipad-refresh-scan")
-            }
-        } header: {
-            Text("Paired iPhones and iPads")
+        .alert("Remove “\(removal?.row.device.name ?? "")”?",
+               isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { actions.remove(item.row, item.linked) }
+        } message: { item in
+            let pairing = item.linked.isEmpty
+                ? "Any separately paired streaming device can be removed in Settings › Devices."
+                : "This also revokes its linked AppShare pairing on this Mac."
+            Text("AppShare will forget this device’s install receipt and refresh schedule. \(pairing) The installed app, shared profiles and Apple pairing stay in place."
+                 + (item.working ? " Its active or queued refresh will be cancelled." : ""))
         }
     }
 
-    private func deviceRow(_ device: PageModel.Device, chosen: Bool, unseen: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppShareDesign.Space.sm) {
+    private func canRefresh(_ page: PageModel) -> Bool { page.on && page.stored != nil && !running && !page.refreshing }
+
+    private func connection(_ device: PageModel.Device) -> String {
+        let label: String
+        switch device.connection {
+        case .connected: label = "Connected"
+        case .available: label = "Available"
+        case .unavailable: label = "Offline"
+        case .unknown: label = "Connection unknown"
+        }
+        let transport = device.transport == .wired ? " · USB" : device.transport == .localNetwork ? " · Wi-Fi" : ""
+        let mode = device.developerMode.map { $0 ? "enabled" : "off" } ?? "unknown"
+        return "\(label)\(transport) · Developer Mode \(mode)"
+    }
+
+    private func deviceRow(_ device: PageModel.Device, row: PageModel.ManagedRow?, page: PageModel) -> some View {
+        HStack(alignment: .top, spacing: AppShareDesign.Layout.iconGap) {
             Image(systemName: device.type == "iPhone" ? "iphone" : "ipad")
-                .foregroundStyle(AppShareAppearance.secondary)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(device.name)
-                Text("\(device.type) · \(device.udid)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(AppShareAppearance.secondary)
-                    .textSelection(.enabled)
-                if device.developerMode == false {
-                    Text("Developer Mode is off on this \(device.type).")
-                        .font(.caption)
-                        .foregroundStyle(AppShareAppearance.secondary)
+                .foregroundStyle(AppShareAppearance.secondary).frame(width: AppShareDesign.Layout.iconSlot)
+            VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
+                Text(device.name).font(.headline).foregroundStyle(AppShareAppearance.ink)
+                Text(device.udid).font(.caption.monospaced()).textSelection(.enabled)
+                Text(connection(device)).font(.callout)
+                if let row { metadata(row, page: page) }
+            }.foregroundStyle(AppShareAppearance.secondary).accessibilityElement(children: .combine)
+            Spacer(minLength: AppShareDesign.Space.xs)
+            VStack(alignment: .trailing, spacing: AppShareDesign.Space.xs) {
+                if let row {
+                    let action = row.installed?.installed == false ? "Install" : "Refresh"
+                    if active == device.udid { ProgressView().controlSize(.small).accessibilityLabel("Refreshing \(device.name)") }
+                    else if queued.contains(device.udid) { Text("Queued").font(.caption) }
+                    else {
+                        Button(action) { actions.refresh([row]) }.appShareSecondaryAction().disabled(!canRefresh(page))
+                            .accessibilityLabel("\(action) \(device.name)").accessibilityIdentifier("ipad-refresh-device-refresh-\(device.udid)")
+                    }
+                    Button("Remove…") {
+                        removal = .init(row: row, linked: actions.linked(device.udid), working: active == device.udid || queued.contains(device.udid))
+                    }.appShareSecondaryAction().accessibilityLabel("Remove \(device.name)").accessibilityIdentifier("ipad-refresh-device-remove-\(device.udid)")
+                } else {
+                    Button("Add") { actions.add(device) }.appShareSecondaryAction()
+                        .accessibilityLabel("Add \(device.name)").accessibilityIdentifier("ipad-refresh-device-add-\(device.udid)")
                 }
-                if unseen {
-                    Text("Not found in the last scan.")
-                        .font(.caption)
-                        .foregroundStyle(AppShareAppearance.secondary)
-                }
-            }
-            Spacer()
-            if chosen {
-                Image(systemName: "checkmark")
-                    .foregroundStyle(AppShareAppearance.ink)
-                    .accessibilityLabel("Chosen")
-            } else {
-                Button("Choose") { actions.choose(device) }
-                    .appShareSecondaryAction()
-            }
-        }
-        .accessibilityElement(children: .combine)
+            }.fixedSize(horizontal: true, vertical: false)
+        }.accessibilityElement(children: .contain).accessibilityIdentifier("ipad-refresh-row-\(device.udid)")
     }
 
-    // MARK: The switches and Refresh now
-
-    @ViewBuilder private func controlSection(_ page: PageModel, _ configured: PageModel.Configured) -> some View {
-        Section {
-            Toggle("Install and refresh AppShare from this Mac",
-                   isOn: Binding(get: { configured.on }, set: { actions.setOn($0) }))
-                .accessibilityIdentifier("ipad-refresh-on")
-            Toggle("Refresh automatically", isOn: Binding(get: { configured.auto }, set: { actions.setAuto($0) }))
-                .disabled(!configured.on)
-                .accessibilityIdentifier("ipad-refresh-auto")
-            HStack {
-                if running || page.refreshing {
-                    ProgressView().controlSize(.small)
-                    Text("Refreshing…").foregroundStyle(AppShareAppearance.secondary)
+    @ViewBuilder private func metadata(_ row: PageModel.ManagedRow, page: PageModel) -> some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
+            if let app = row.installed {
+                let build = app.build.map { " (\($0))" } ?? ""
+                let installed = app.installed ? "Installed \(app.version ?? "AppShare")\(build)" : "Not installed"
+                Text("\(installed) · \(app.source), \(app.checkedAt.local)")
+                if app.installed, let number = app.build.flatMap(Int.init), let staged = page.stored.flatMap({ Int($0.build) }), number < staged {
+                    Text("Update available · build \(staged)")
                 }
-                Spacer()
-                Button("Refresh Now", action: actions.refreshNow)
-                    .disabled(!configured.on || running || page.refreshing || page.stored == nil)
-                    .appSharePrimaryAction()
-                    .accessibilityIdentifier("ipad-refresh-now")
-            }
-        } header: {
-            Text(configured.name)
-        } footer: {
-            Footnote("AppShare signs the iPad app with this Mac’s developer certificate. It refreshes automatically when "
-                     + "less than \(page.rules.renewWhenLessThanDays) days remain on the profile, and tries again "
-                     + "\(page.rules.retryAfterFailureHours) hours after a failure. Refresh Now renews the profile first.")
-        }
-    }
-
-    // MARK: Status
-
-    @ViewBuilder private func statusSection(_ page: PageModel) -> some View {
-        Section {
-            if let notice { Warning(notice) }
-            if let stored = page.stored {
-                detail("Stored app", "\(stored.version) (\(stored.build))" + (stored.stored.map { " · stored \($0.local)" } ?? ""))
-            } else {
-                Warning(page.storedProblem ?? RefreshEngine.noIPA)
-            }
-            if let profile = page.profile {
-                detail("Profile expires", "\(profile.expiry.local) · \(profile.source)")
-            } else if page.configured != nil {
-                detail("Profile expires", "No valid profile for this device")
-            }
-            if let configured = page.configured {
-                let next = !configured.on ? "Off" : !configured.auto ? "Refresh automatically is off"
-                    : page.nextAutomatic?.local ?? "Not armed"
-                detail("Next automatic refresh", next)
-            }
-            if let retry = page.retryNotBefore { detail("Retry after failure", "Not before \(retry.local)") }
-            if let last = page.last {
-                detail("Last result", (last.ok ? "Succeeded" : "Failed") + (last.automatic ? " (automatic)" : " (Refresh Now)")
-                       + " · \(last.finished.local)")
-                Text(last.message)
-                    .font(.callout)
-                    .foregroundStyle(AppShareAppearance.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                if last.renewal == RenewalOutcome.State.newIdentity.rawValue {
-                    // Xcode made a signing certificate: never used or revoked, but the user should look.
-                    Warning(last.renewalMessage ?? RenewalOutcome.newIdentityMessage)
-                } else if let renewal = last.renewalMessage, !renewal.isEmpty, !last.message.contains(renewal) {
-                    Text("Renewal: \(renewal)")
-                        .font(.callout)
-                        .foregroundStyle(AppShareAppearance.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            } else { Text(row.device.connection == .unavailable ? "Installed build not checked while offline" : "Installed build unknown") }
+            if let profile = row.profile {
+                Text("Profile expires \(profile.expiry.local) · \(profile.source)")
+                if let newer = row.newerCachedProfileExpiry { Text("Newer cached profile expires \(newer.local)") }
+            } else { Text("No valid profile for this device") }
+            if let next = row.nextAutomatic { Text("Next automatic refresh \(next.local)") }
+            if let retry = row.retryNotBefore { Text("Retry after \(retry.local)") }
+            if let last = row.last {
+                DisclosureGroup("Last refresh \(last.ok ? "succeeded" : "failed") · \(last.finished.local)") {
+                    Text(last.message).textSelection(.enabled)
+                    if let renewal = last.renewalMessage, !renewal.isEmpty, !last.message.contains(renewal) { Text(renewal) }
                 }
             }
-        } header: {
-            Text("Status")
-        }
+        }.font(.caption).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func xcodeSection(_ page: PageModel) -> some View {
@@ -294,8 +307,22 @@ extension IPadRefreshPane {
                                      + "\(at(24 * 6).iso) (cached profile; not renewed)",
                                  renewal: RenewalOutcome.State.newIdentity.rawValue, renewalMessage: RenewalOutcome.newIdentityMessage)
 
+        func rows(_ sample: PageModel) -> PageModel {
+            var page = sample
+            page.on = true
+            page.auto = true
+            var ipad = PageModel.ManagedRow(device: device)
+            ipad.device.connection = .available; ipad.device.transport = .localNetwork
+            ipad.profile = page.profile; ipad.armed = page.armed; ipad.nextAutomatic = page.nextAutomatic
+            ipad.last = page.last; ipad.retryNotBefore = page.retryNotBefore
+            ipad.installed = .init(installed: true, version: "0.0.1", build: "17", checkedAt: at(-30), source: "last install")
+            let duo = PageModel.Device(udid: "00008160-0000000000000003", name: "Test Duo", type: "iPhone", developerMode: nil, connection: .unavailable)
+            page.managedDevices = [ipad, .init(device: duo)]
+            page.lastScannedAt = at(0)
+            return page
+        }
         return [Sample(name: "signedout", page: signedOut), Sample(name: "failed", page: failed),
                 Sample(name: "nostored", page: noStored), Sample(name: "refreshing", page: refreshing, running: true),
-                Sample(name: "newidentity", page: newIdentity)]
+                Sample(name: "newidentity", page: newIdentity)].map { Sample(name: $0.name, page: rows($0.page), running: $0.running) }
     }
 }

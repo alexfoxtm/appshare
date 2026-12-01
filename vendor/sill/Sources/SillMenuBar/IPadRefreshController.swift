@@ -3,57 +3,57 @@ import Foundation
 import IPadRefresh
 import Observation
 
-/// Settings › iPhone & iPad's live side and the automatic refresh's timer (Sources/IPadRefresh does
-/// the work). One one-shot timer for the next decision; re-evaluated at launch, on wake, and when the
-/// ios-developer folder changes (the page's controls, the CLI's `configure`, a receipt, a new stored
-/// build). It scans for devices only when the page opens or on request, never on a timer.
-///
-/// Only in AppShare.app itself (AppModel.bundled and isAppShare, not --synthetic): a bare or test
-/// binary never touches a device, a profile or the real ios-developer folder.
+/// The pane and CLI share the refresh engine. Listing devices runs independently of a long install.
 @MainActor @Observable
 final class IPadRefreshController {
     let enabled: Bool
     private(set) var page: PageModel?
-    private(set) var devices: [PairedDevice]?
     private(set) var scanning = false
     private(set) var scanProblem: String?
-    /// A Refresh now or automatic attempt of this process is running.
     private(set) var running = false
-    /// What the page says beside the schedule's last result: a setting that could not be saved, or a
-    /// Refresh now that another run (the CLI's) turned away, which never reaches the schedule.
+    private(set) var activeUDID: String?
+    private(set) var queuedUDIDs: [String] = []
     private(set) var notice: String?
 
     @ObservationIgnored private let engine: RefreshEngine
-    /// Quit stops the running command and unwinds the attempt through the renewal's restore.
     @ObservationIgnored private let cancellation = Cancellation()
-    /// Attempts and scans; reads (the page model, the schedule) go on their own queue so the page
-    /// follows while an attempt runs.
     @ObservationIgnored private let work = DispatchQueue(label: "dev.appshare.ipad-refresh.work", qos: .utility)
     @ObservationIgnored private let reads = DispatchQueue(label: "dev.appshare.ipad-refresh.reads", qos: .utility)
+    @ObservationIgnored private let scans = DispatchQueue(label: "dev.appshare.ipad-refresh.scans", qos: .utility)
+    @ObservationIgnored private var devices: [PairedDevice]?
+    @ObservationIgnored private var scannedAt: Date?
+    @ObservationIgnored private var probeAttempts: [String: (enrollment: UUID?, at: Date)] = [:]
+    @ObservationIgnored private var inventory: [String: RefreshEngine.Inventory] = [:]
+    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var scanEpoch = 0
+    @ObservationIgnored private var rescan = false
+    @ObservationIgnored private var forceProbe = false
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var poll: Timer?
     @ObservationIgnored private var armedLog = RefreshScheduler.LineLog()
     @ObservationIgnored private var lastPageLine: String?
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var accountWatcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var accountModified: Date?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private var evaluating = false
     @ObservationIgnored private var evaluateAgain = false
     @ObservationIgnored private var debounce: DispatchWorkItem?
-    /// This process's last automatic start: never two within 6 h, even if the schedule could not be
-    /// written.
-    @ObservationIgnored private var lastAutomaticStart: Date?
-    /// Another process (the CLI) held the run lock: look again no sooner than this.
+    @ObservationIgnored private var lastAutomaticStart: [String: (enrollment: UUID?, at: Date)] = [:]
     @ObservationIgnored private var busyUntil: Date?
 
-    init(enabled: Bool) {
+    init(enabled: Bool, environment: RefreshEngine.Environment? = nil) {
         self.enabled = enabled
-        engine = RefreshEngine(.live(cancellation: cancellation, log: { line in DispatchQueue.main.async { print(line) } }))
+        engine = RefreshEngine(environment ?? .live(cancellation: cancellation, log: { line in DispatchQueue.main.async { print(line) } }))
     }
 
-    /// Quit: the running command (xcodebuild, codesign, devicectl) is terminated and the attempt
-    /// unwinds; profiles a renewal moved aside go back then, or at the next launch.
     func stop() {
         guard enabled else { return }
         cancellation.cancel()
+        setVisible(false)
+        timer?.invalidate()
+        watcher?.cancel()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
 
     func start() {
@@ -61,175 +61,279 @@ final class IPadRefreshController {
         work.async { [engine] in engine.recoverInterruptedRenewal() }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                                          queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.evaluate() }
+            MainActor.assumeIsolated { self?.becameActive() }
         }
-        watch()
+        let dir = engine.env.store.dir
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        watcher = watch(dir) { [weak self] in self?.folderChanged() }
         evaluate()
     }
 
-    // MARK: The page's controls
+    func setVisible(_ value: Bool) {
+        guard enabled, visible != value else { return }
+        visible = value
+        scanEpoch += 1
+        poll?.invalidate()
+        accountWatcher?.cancel()
+        accountWatcher = nil
+        rescan = false
+        forceProbe = false
+        devices = nil
+        scannedAt = nil
+        inventory = [:]
+        probeAttempts = [:]
+        scanProblem = nil
+        guard visible else { return }
+        let prefs = engine.env.renewal.xcodePreferences
+        accountModified = (try? prefs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        accountWatcher = watch(prefs.deletingLastPathComponent()) { [weak self] in
+            guard let self else { return }
+            let modified = (try? prefs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if modified != self.accountModified {
+                self.accountModified = modified
+                self.evaluate()
+            }
+        }
+        becameActive()
+        let t = Timer(timeInterval: 8, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.evaluate(); self?.scan(probeNow: false) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        poll = t
+    }
 
-    func scan() {
-        guard enabled, !scanning else { return }
+    func becameActive() {
+        if visible {
+            scanEpoch += 1
+            devices = nil
+            scannedAt = nil
+            inventory = [:]
+            probeAttempts = [:]
+            scan(probeNow: true)
+        }
+        evaluate()
+    }
+
+    func scan(probeNow: Bool = true) {
+        guard enabled, visible else { return }
+        if scanning { rescan = true; forceProbe = forceProbe || probeNow; return }
         scanning = true
-        work.async { [engine] in
-            let result = Result { try DeviceControl(runner: engine.env.runner, scratch: engine.env.scratch, log: engine.env.log).list() }
+        let epoch = scanEpoch, previous = inventory, attempted = probeAttempts
+        scans.async { [engine] in
+            let control = DeviceControl(runner: engine.env.runner, scratch: engine.env.scratch, log: engine.env.log)
+            let result = Result { try control.list() }
+            let now = Date()
+            let members = engine.env.store.settings()
             DispatchQueue.main.async {
-                self.scanning = false
+                guard self.visible, epoch == self.scanEpoch else { return }
                 switch result {
-                case .success(let list): self.devices = list; self.scanProblem = nil
-                case .failure(let error): self.scanProblem = "\(error)"
+                case .success(let list):
+                    self.devices = list
+                    self.scannedAt = now
+                    self.inventory = previous.filter { key, cached in
+                        list.contains { $0.udid == key && $0.connection == .connected && $0.developerMode == true }
+                            && members.member(key)?.enrollment == cached.member.enrollment && members.member(key) != nil
+                    }
+                    self.scanProblem = nil
+                case .failure(let error):
+                    self.devices = nil
+                    self.scannedAt = nil
+                    self.inventory = [:]
+                    self.scanProblem = "\(error)"
                 }
                 self.evaluate()
             }
+            var attempts: [String: (enrollment: UUID?, at: Date)] = [:]
+            var probes: [String: RefreshEngine.Inventory] = [:]
+            if case .success(let list) = result {
+                for device in list where device.connection == .connected && device.developerMode == true {
+                    guard let member = members.member(device.udid) else { continue }
+                    if !probeNow, let last = attempted[device.udid], last.enrollment == member.enrollment,
+                       now.timeIntervalSince(last.at) < 30 {
+                        attempts[device.udid] = last
+                        probes[device.udid] = previous[device.udid]
+                    } else {
+                        attempts[device.udid] = (member.enrollment, now)
+                        probes[device.udid] = engine.probe(device, member: member)
+                    }
+                }
+            }
+            let complete = probes, checked = attempts
+            DispatchQueue.main.async {
+                self.scanning = false
+                if self.visible && epoch == self.scanEpoch {
+                    self.probeAttempts = checked
+                    self.inventory = complete
+                    self.evaluate()
+                }
+                if self.rescan {
+                    let force = self.forceProbe
+                    self.rescan = false
+                    self.forceProbe = false
+                    self.scan(probeNow: force)
+                }
+            }
         }
     }
 
-    func choose(_ device: PageModel.Device) { configure(device: device.udid, name: device.name, type: device.type, on: nil, auto: nil) }
-    func setOn(_ on: Bool) { configure(device: page?.configured?.udid, name: nil, type: nil, on: on, auto: nil) }
-    func setAuto(_ auto: Bool) { configure(device: page?.configured?.udid, name: nil, type: nil, on: nil, auto: auto) }
+    func add(_ device: PageModel.Device) { configure(device: device, on: nil, auto: nil) }
+    func setOn(_ on: Bool) { configure(device: nil, on: on, auto: nil) }
+    func setAuto(_ auto: Bool) { configure(device: nil, on: nil, auto: auto) }
 
-    private func configure(device: String?, name: String?, type: String?, on: Bool?, auto: Bool?) {
+    private func configure(device: PageModel.Device?, on: Bool?, auto: Bool?) {
         guard enabled else { return }
         reads.async { [engine] in
-            var problem: String?
-            do { try engine.configure(device: device, name: name, type: type, on: on, auto: auto) } catch {
-                problem = "Could not save the setting: \(error)"
-            }
+            let result = Result { try engine.configure(device: device?.udid, name: device?.name, type: device?.type, on: on, auto: auto) }
             DispatchQueue.main.async {
-                self.notice = problem
-                self.evaluate()
+                if case .failure(let error) = result { self.notice = "Could not save the setting: \(error)" } else { self.notice = nil }
+                self.becameActive()
             }
         }
     }
 
-    /// Refresh now: the CLI's `refresh-now` path, exactly one attempt.
-    func refreshNow() {
+    func remove(_ row: PageModel.ManagedRow, revoke: () throws -> Void) {
+        guard enabled else { return }
+        let udid = row.device.udid
+        do {
+            guard let member = engine.env.store.settings().member(udid), member.enrollment == row.enrollment else {
+                throw ManagementError("Device membership changed. Review the device again.")
+            }
+            try engine.remove(member, revoke: revoke)
+            inventory[udid] = nil
+            lastAutomaticStart[udid] = nil
+            queuedUDIDs.removeAll { $0 == udid }
+            notice = nil
+        } catch { notice = "Could not remove \(row.device.name): \(error)" }
+        becameActive()
+    }
+
+    struct ManagementError: LocalizedError, CustomStringConvertible {
+        var description: String
+        var errorDescription: String? { description }
+        init(_ description: String) { self.description = description }
+    }
+
+    func refresh(_ rows: [PageModel.ManagedRow], automatic: Bool = false) {
         guard enabled, !running else { return }
+        let settings = engine.env.store.settings()
+        let targets = rows.compactMap { row -> ManagedDevice? in
+            guard let member = settings.member(row.device.udid), member.enrollment == row.enrollment else { return nil }
+            return member
+        }
+        guard !targets.isEmpty else { evaluate(); return }
         running = true
-        evaluate()
+        queuedUDIDs = targets.map(\.udid)
+        notice = nil
         work.async { [engine] in
-            let result = engine.refreshNow()
+            let batch = engine.refreshAll(targets, automatic: automatic) { member, remaining in
+                DispatchQueue.main.async {
+                    self.activeUDID = member.udid
+                    self.queuedUDIDs = remaining.map(\.udid)
+                }
+            }
             DispatchQueue.main.async {
-                self.running = false
-                self.notice = result.message == RefreshEngine.busyMessage ? "\(result.message); try again when it finishes." : nil
-                self.evaluate()
+                let busy = batch.results.last?.message == RefreshEngine.busyMessage
+                if busy { self.busyUntil = Date().addingTimeInterval(300); self.notice = RefreshEngine.busyMessage }
+                if automatic {
+                    for result in batch.results where result.message != RefreshEngine.busyMessage && !result.ok {
+                        if let member = targets.first(where: { $0.udid == result.udid }) {
+                            self.lastAutomaticStart[result.udid] = (member.enrollment, result.started)
+                        }
+                    }
+                }
+                self.finished()
             }
         }
     }
 
-    /// A viewer chose a particular staged build for this configured device.
-    func installUpdate(udid: String, build: Int, sha256: String,
-                       canInstall: @escaping @MainActor () -> Bool,
-                       completion: @escaping @MainActor (Bool) -> Void) -> Bool {
-        guard enabled, !running, canInstall(), page?.configured?.udid == udid,
-              page?.configured?.on == true, page?.stored?.sha256 == sha256 else { return false }
+    func installUpdate(udid: String, enrollment: UUID?, build: Int, sha256: String,
+                       canInstall: @escaping @MainActor () -> Bool, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        guard enabled, !running, canInstall(), page?.on == true, page?.stored?.sha256 == sha256,
+              let member = engine.env.store.settings().member(udid), member.enrollment == enrollment else { return false }
         running = true
-        evaluate()
+        activeUDID = udid
         work.async { [engine] in
-            let result = engine.installUpdate(device: udid, build: build, sha256: sha256) {
+            let result = engine.installUpdate(member: member, build: build, sha256: sha256) {
                 DispatchQueue.main.sync { MainActor.assumeIsolated { canInstall() } }
             }
             DispatchQueue.main.async {
-                self.running = false
                 self.notice = result.ok ? nil : result.message
-                self.evaluate()
+                self.finished()
                 completion(result.ok)
             }
         }
         return true
     }
 
-    // MARK: The scheduler
-
-    /// Reads the page model and the arming off the main thread, logs what changed, sets the timer,
-    /// and starts the automatic attempt when it is due.
-    func evaluate() {
-        guard enabled else { return }
-        if evaluating { evaluateAgain = true; return }
-        evaluating = true
-        let listed = devices, running = running
-        reads.async { [engine] in
-            let page = engine.page(devices: listed, refreshing: running)
-            let arming = engine.arming().arming
-            DispatchQueue.main.async { self.apply(page, arming) }
-        }
+    private func finished() {
+        running = false
+        activeUDID = nil
+        queuedUDIDs = []
+        becameActive()
     }
 
-    private func apply(_ page: PageModel, _ arming: RefreshScheduler.Arming?) {
-        evaluating = false
-        self.page = page
-        if let arming, page.configured?.auto == true, let line = armedLog.line(for: arming) { print(line) }
-        let line = page.logLine
-        if line != lastPageLine { lastPageLine = line; print(line) }
-        if evaluateAgain { evaluateAgain = false; evaluate(); return }
-        schedule(page)
+    func evaluate() {
+        guard enabled, !cancellation.isCancelled else { return }
+        if evaluating { evaluateAgain = true; return }
+        evaluating = true
+        let listed = devices, running = running, checked = inventory, time = scannedAt
+        reads.async { [engine] in
+            let page = engine.page(devices: listed, refreshing: running, inventory: checked, scannedAt: time, maintainSchedule: true)
+            DispatchQueue.main.async {
+                self.evaluating = false
+                if self.evaluateAgain { self.evaluateAgain = false; self.evaluate(); return }
+                self.page = page
+                let line = page.logLine
+                if line != self.lastPageLine { self.lastPageLine = line; print(line) }
+                self.schedule(page)
+            }
+        }
     }
 
     private func schedule(_ page: PageModel) {
         timer?.invalidate()
         timer = nil
-        guard let iso = page.nextAutomatic?.iso, var at = ISO8601DateFormatter().date(from: iso) else { return }
-        if let last = lastAutomaticStart { at = max(at, last.addingTimeInterval(IPadRefreshRules.retryAfter)) }
-        if let busyUntil { at = max(at, busyUntil) }
-        if at <= Date() {
-            runAutomatic()
-            return
-        }
-        let t = Timer(fire: at, interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.evaluate() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    private func runAutomatic() {
-        guard !running else { return }
-        running = true
-        lastAutomaticStart = Date()
-        work.async { [engine] in
-            let result = engine.automaticIfDue()
-            DispatchQueue.main.async {
-                self.running = false
-                if let result {
-                    if result.message == RefreshEngine.busyMessage {
-                        // The CLI's run: its writes wake the watcher; until then, wait.
-                        self.lastAutomaticStart = nil
-                        self.busyUntil = Date().addingTimeInterval(300)
-                    }
-                } else {
-                    self.lastAutomaticStart = nil
-                }
-                self.evaluate()
+        guard !running, !cancellation.isCancelled else { return }
+        let parse = ISO8601DateFormatter()
+        let times = page.managedDevices.compactMap { row -> (PageModel.ManagedRow, Date)? in
+            if page.auto, let armed = row.armed, let source = RefreshScheduler.Source(rawValue: armed.source),
+               let expiry = parse.date(from: armed.profilesUntil.iso), let due = parse.date(from: armed.due.iso),
+               let line = armedLog.line(for: .init(udid: row.device.udid, source: source, expiry: expiry, due: due)) { print(line) }
+            guard let next = row.nextAutomatic, var at = parse.date(from: next.iso) else { return nil }
+            if let last = lastAutomaticStart[row.device.udid], last.enrollment == row.enrollment {
+                at = max(at, last.at.addingTimeInterval(IPadRefreshRules.retryAfter))
             }
+            return (row, max(at, busyUntil ?? .distantPast))
+        }
+        guard let next = times.map(\.1).min() else { return }
+        let now = Date()
+        if next <= now {
+            refresh(times.filter { $0.1 <= now }.map(\.0), automatic: true)
+        } else {
+            let t = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.evaluate() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
         }
     }
 
-    /// The ios-developer folder: settings.json, schedule.json, receipts and the stored build, written
-    /// by the page, the CLI and the stage script, each by a rename into the folder.
-    private func watch() {
-        let dir = engine.env.store.dir
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    private func watch(_ dir: URL, changed: @escaping @MainActor () -> Void) -> DispatchSourceFileSystemObject? {
         let fd = open(dir.path, O_EVTONLY)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.folderChanged() }
-        }
+        source.setEventHandler { MainActor.assumeIsolated { changed() } }
         source.setCancelHandler { close(fd) }
         source.resume()
-        watcher = source
+        return source
     }
 
     private func folderChanged() {
         debounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.busyUntil = nil
-                self?.evaluate()
-            }
+            MainActor.assumeIsolated { self?.evaluate() }
         }
         debounce = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
     }
 }

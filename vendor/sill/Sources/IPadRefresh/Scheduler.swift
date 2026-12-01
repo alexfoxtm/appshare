@@ -23,6 +23,9 @@ public enum RefreshScheduler {
         /// The expiry the schedule counts from (the receipt's, or the floor).
         public var expiry: Date
         public var due: Date
+        public init(udid: String, source: Source, expiry: Date, due: Date) {
+            self.udid = udid; self.source = source; self.expiry = expiry; self.due = due
+        }
     }
 
     /// The arming for the configured device, and the floor to keep for it (nil: none kept).
