@@ -565,20 +565,29 @@ final class MacSignIn: NSObject, ObservableObject, Identifiable, WKNavigationDel
 struct MacSignInScreen: View {
     @ObservedObject var signIn: MacSignIn
     let cancel: () -> Void
+    @Environment(\.duoEnvironment) private var duoEnvironment
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !signIn.pageCanCancel {
-                HStack {
-                    Spacer()
-                    Button("Cancel", action: cancel)
-                        .font(.body.weight(.semibold))
-                        .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+        GeometryReader { geometry in
+            let posture = DuoPosture.read(geometry, duoEnvironment)
+            let page = posture.info(in: geometry.size).band == nil
+                ? CGRect(origin: .zero, size: geometry.size) : posture.overlayPage(in: geometry.size)
+            VStack(spacing: 0) {
+                if !signIn.pageCanCancel {
+                    HStack {
+                        Spacer()
+                        Button("Cancel", action: cancel)
+                            .font(.body.weight(.semibold))
+                            .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                    }
+                    .padding(.horizontal, AppShareDesign.Space.lg)
+                    .foregroundStyle(Palette.text)
                 }
-                .padding(.horizontal, AppShareDesign.Space.lg)
-                .foregroundStyle(Palette.text)
+                MacSignInWebView(signIn: signIn)
             }
-            MacSignInWebView(signIn: signIn)
+            .frame(width: page.width, height: page.height)
+            .clipped()
+            .position(x: page.midX, y: page.midY)
         }
         .background(Palette.panel.ignoresSafeArea())
         .privacySensitive()

@@ -2383,8 +2383,11 @@ class StreamView(
         if (!receivedWindowFeature || width <= 0 || height <= 0) return
         val hinge = FoldWatch.hingeIn(this, windowFeature)
         val terminalLayout = FoldPosture.layout(width, streamWindowHeight, hinge)
-        val layout = if (!wholeHost && !trackpadMode) FoldPosture.layout(width, streamWindowHeight, hinge, directTouch = true)
-            else terminalLayout
+        // A flat continuous crease can still behave like one direct-touch surface.
+        // A half-open hinge separates the live picture and controls even with Trackpad off.
+        val layout = if (!wholeHost && !trackpadMode && hinge?.halfOpen != true) {
+            FoldPosture.layout(width, streamWindowHeight, hinge, directTouch = true)
+        } else terminalLayout
         val terminalChanged = terminalFoldLayout != terminalLayout
         terminalFoldLayout = terminalLayout
         val pictureChanged = foldLayout != layout
@@ -2534,7 +2537,7 @@ class StreamView(
         return terminalFoldLayout.largestPane(safe)
     }
 
-    /** Prefer the upper tabletop page when it can fit the dialog chrome and choices above the IME. */
+    /** Keep the picker on the tabletop controls page when it fits above the IME. */
     internal fun pickerDialogPane(): PixelRect? {
         if (terminalFoldLayout.pose == FoldPose.FULL) return null
         return pickerPane(inline = false)
@@ -2546,7 +2549,8 @@ class StreamView(
         val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
         val panes = if (inline) clear.map { StreamPicture.usableSlot(it, safe, barRect, null, null) } else clear
         if (terminalFoldLayout.pose == FoldPose.TABLETOP) {
-            return controlsPane(panes, minWidth = dp(DesignTokens.MinTarget.ANDROID), minHeight = dp(if (inline) 200 else 240))
+            return controlsPane(panes.asReversed(), minWidth = dp(DesignTokens.MinTarget.ANDROID),
+                minHeight = dp(if (inline) 200 else 240))
         }
         return panes.maxByOrNull { it.width.toLong() * it.height }
     }

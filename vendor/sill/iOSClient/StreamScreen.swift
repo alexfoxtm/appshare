@@ -308,6 +308,7 @@ struct StreamScreen: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     /// The Duo's hinge (iOS 27.1, DuoPostureReader): with the fold, the book and laptop poses.
     @Environment(\.duoEnvironment) private var duoEnvironment
+    @Environment(\.layoutDirection) private var layoutDirection
     /// This device's Larger Picture switch (the Settings panel's This iPhone; docs/larger-picture-plan.md).
     /// It acts only while a window streams (`largerPictureNow`).
     @AppStorage(StreamClient.largerPictureKey) private var largerPicture = false
@@ -2643,7 +2644,10 @@ struct StreamScreen: View {
             controlsTop: controlsTop, laptop: true) : nil
         let laptop = posture.scopedLaptop(size: size, glass: glass, headerHeight: scopedHeaderHeight,
                                           keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
-        let width = fold.verticalBand.map { max(0, size.width - $0.maxX) } ?? size.width
+        let bookPages = fold.verticalBand.flatMap { _ in fold.pages(in: CGRect(origin: .zero, size: size)) }
+        let pictureOnRight = fold.verticalBand.map { posture.bookPicturePage(in: size).minX >= $0.maxX } ?? false
+        let padPage = pictureOnRight ? bookPages?.leading : bookPages?.trailing
+        let padOnLeading = pictureOnRight != (layoutDirection == .rightToLeft)
         let pictureSize = laptop?.picture.size ?? size
         let showHeader = !hidden || client.showsInlineAppPicker
         return VStack(spacing: 0) {
@@ -2651,19 +2655,21 @@ struct StreamScreen: View {
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
-                        ScopedWindowPicker(client: client, inline: true) {}
+                        ScopedWindowPicker(client: client, inline: true,
+                                           headerHeight: laptop?.headerFits == true ? scopedHeaderHeight : 0) {}
                     } else {
                         Color.clear
                     }
                 }
                 .background(Palette.panel)
-                .frame(height: laptop?.picture.height)
             } else {
                 scopedPicture(size: pictureSize, hidden: hidden, room: room, laptop: laptop)
                     .frame(height: laptop?.picture.height)
             }
             if laptop == nil && !hidden && scopedTrackpadShown && scopedWindow != nil {
-                scopedPad(width: width, height: size.height)
+                scopedPad(width: padPage?.width ?? size.width, height: size.height)
+                    .frame(width: padPage?.width, alignment: .center)
+                    .frame(maxWidth: .infinity, alignment: padOnLeading ? .leading : .trailing)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2705,7 +2711,7 @@ struct StreamScreen: View {
                 .allowsHitTesting(laptop.headerFits)
                 .accessibilityHidden(!laptop.headerFits)
                 .frame(height: laptop.headerFits ? nil : 0)
-            if glass == nil && scopedTrackpadShown && scopedWindow != nil {
+            if glass == nil && scopedTrackpadShown && scopedWindow != nil && !showsInlinePicker {
                 ScrollView { scopedPad(width: page.width, height: page.height) }
             }
             Spacer(minLength: 0)
@@ -2737,6 +2743,20 @@ struct StreamScreen: View {
     }
 
     private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect, laptop: DuoPosture.ScopedLaptop?) -> some View {
+        GeometryReader { geometry in
+            let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size)
+            scopedPictureContent(hidden: hidden, laptop: laptop)
+                .frame(width: page.width, height: page.height)
+                .position(x: page.midX, y: page.midY)
+        }
+        .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
+                                     trailing: max(0, size.width - room.maxX)) : EdgeInsets())
+        .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
+        .accessibilityAction(named: Text("Zoom in")) { changeScopedZoom(1.25) }
+        .accessibilityAction(named: Text("Zoom out")) { changeScopedZoom(0.8) }
+    }
+
+    private func scopedPictureContent(hidden: Bool, laptop: DuoPosture.ScopedLaptop?) -> some View {
         GeometryReader { picture in
             let pictureFrame = picture.frame(in: .global)
             let keysOnPicture = terminalKeyBarShown && laptop?.keysBelow != true
@@ -2817,11 +2837,6 @@ struct StreamScreen: View {
                     }
                 }
         }
-        .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
-                                     trailing: max(0, size.width - room.maxX)) : EdgeInsets())
-        .accessibilityAction(named: Text("Fit window")) { fitScopedWindow() }
-        .accessibilityAction(named: Text("Zoom in")) { changeScopedZoom(1.25) }
-        .accessibilityAction(named: Text("Zoom out")) { changeScopedZoom(0.8) }
     }
 
     private func toggleScopedTrackpad() {
@@ -2842,20 +2857,22 @@ struct StreamScreen: View {
         ZStack(alignment: .topLeading) {
             Color.black
 
-            streamSurface()
-            // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
-            .background(hidden ? Color.black : Palette.panel)
-            // A locked Mac: its cover over the picture (LockedMac), under the link's line.
-            .overlay { LockedMacShade(client: client) }
-            .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
-            // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
-            .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "The Mac" : client.macName,
-                                            show: { showChrome(by: "an assistive technology") }) }
-            .clipShape(streamShape(hidden))
-            .overlay(streamShape(hidden).strokeBorder(Color.white.opacity(hidden ? 0 : 0.09), lineWidth: 1))
-            // The panel itself, inside the padding: the size the host fits the Mac window to.
-            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { panelSize = $0 })
-            .tourTarget(.stream)
+            GeometryReader { geometry in
+                let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size)
+                streamSurface()
+                    .background(hidden ? Color.black : Palette.panel)
+                    .overlay { LockedMacShade(client: client) }
+                    .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
+                    .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "The Mac" : client.macName,
+                                                    show: { showChrome(by: "an assistive technology") }) }
+                    .clipShape(streamShape(hidden))
+                    .overlay(streamShape(hidden).strokeBorder(Color.white.opacity(hidden ? 0 : 0.09), lineWidth: 1))
+                    // The panel itself: the size the host fits the Mac window to.
+                    .frame(width: page.width, height: page.height)
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { panelSize = $0 })
+                    .tourTarget(.stream)
+                    .position(x: page.midX, y: page.midY)
+            }
             // 8 pt all round; full screen, the room (the panel's frame is the room, in this area's space).
             .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, screen.height - room.maxY),
                                          trailing: max(0, screen.width - room.maxX))
@@ -2870,12 +2887,17 @@ struct StreamScreen: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
 
-                AppDrawer(client: client, drawerOpen: $drawerOpen, searchPending: $drawerSearchPending)
-                    .frame(width: 380)
-                    .frame(maxHeight: .infinity)
-                    .padding(.leading, 22)
-                    .padding(.top, 8)
-                    .padding(.bottom, 14)
+                GeometryReader { geometry in
+                    let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size)
+                    AppDrawer(client: client, drawerOpen: $drawerOpen, searchPending: $drawerSearchPending)
+                        .frame(width: min(380, max(0, page.width - 44)))
+                        .frame(maxHeight: .infinity)
+                        .padding(.leading, 22)
+                        .padding(.top, 8)
+                        .padding(.bottom, 14)
+                        .frame(width: page.width, height: page.height, alignment: .leading)
+                        .position(x: page.midX, y: page.midY)
+                }
                     .transition(.opacity)
             }
 
@@ -3448,6 +3470,7 @@ private struct ScopedPickerPresentation: ViewModifier {
 private struct ScopedWindowPicker: View {
     @ObservedObject var client: StreamClient
     var inline = false
+    var headerHeight: CGFloat = 0
     let close: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -3499,7 +3522,9 @@ private struct ScopedWindowPicker: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
+            let page = DuoPosture.read(geometry, duoEnvironment)
+                .pickerPage(in: geometry.size, headerHeight: headerHeight, minimumHeight: inline ? 200 : 240,
+                            minimumWidth: 2 * AppShareDesign.Layout.gutter + AppShareDesign.MinTarget.ios)
             navigation
                 .frame(width: page.width, height: page.height)
                 .clipped()

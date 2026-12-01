@@ -126,6 +126,29 @@ struct DuoPosture: Equatable {
         return leadingArea > trailingArea ? leading : trailing
     }
 
+    /// Below the fold when there is room for the picker chrome and choices. A docked
+    /// keyboard already shortens the reader's proposal, leaving the upper page as a fallback.
+    func pickerPage(in size: CGSize, headerHeight: CGFloat, minimumHeight: CGFloat, minimumWidth: CGFloat) -> CGRect {
+        let fold = info(in: size)
+        guard fold.horizontalBand != nil,
+              let pages = fold.pages(in: CGRect(origin: .zero, size: size)) else { return overlayPage(in: size) }
+        var lower = pages.trailing
+        let reserved = min(max(0, headerHeight), lower.height)
+        lower.origin.y += reserved
+        lower.size.height -= reserved
+        let bottom = clearOfOcclusions(lower)
+        let top = clearOfOcclusions(pages.leading)
+        if bottom.width >= minimumWidth && bottom.height >= minimumHeight { return bottom }
+        if top.width >= minimumWidth && top.height >= minimumHeight { return top }
+        return top.width * top.height >= bottom.width * bottom.height ? top : bottom
+    }
+
+    /// Only book mode narrows this reader; tabletop supplies its picture height upstream.
+    func bookPicturePage(in size: CGSize) -> CGRect {
+        if info(in: size).verticalBand != nil { return overlayPage(in: size) }
+        return CGRect(origin: .zero, size: size)
+    }
+
     /// Fixtures without an SDK region use their simulated hinge state.
     var foldActive: Bool { fold != nil && (divisionActive ?? (hinge == .partiallyOpen)) }
 

@@ -76,6 +76,18 @@ check(pickerLayout(cover).columns == 1 && pickerLayout(coverSide).columns == 1 &
 let largeTextOnWideIPad = pickerLayout(size(1194, 770), scale: 1.8)
 check(largeTextOnWideIPad.columns == 1 && largeTextOnWideIPad.width == 560,
       "both columns must fit the capped rail even when the wide iPad viewport fits them")
+let tabletopPicker = postures[1].0
+check(tabletopPicker.pickerPage(in: upright, headerHeight: 56, minimumHeight: 200, minimumWidth: 76)
+      == rect(0, 551.5, 669, 399.5) &&
+      tabletopPicker.pickerPage(in: size(669, 590), headerHeight: 56, minimumHeight: 200, minimumWidth: 76)
+      == rect(0, 0, 669, 455.5),
+      "the inline picker sits below its measured tabletop header and uses the upper page when the keyboard crowds it")
+let localBook = DuoPosture(hinge: .partiallyOpen, fold: bookFold.offsetBy(dx: -140, dy: -20))
+let localBookSize = size(811, 649)
+let flatAgain = DuoPosture(hinge: .fullyOpen, fold: localBook.fold)
+check(localBook.bookPicturePage(in: localBookSize) == rect(355.5, 0, 455.5, 649) &&
+      flatAgain.bookPicturePage(in: localBookSize) == rect(0, 0, 811, 649),
+      "a local book reader fits the picture on the wider clear page and fills the reader when it opens flat")
 
 // The Terminal workspace fills an uninterrupted display and keeps interactive content clear of a fold.
 let flatTerminal = rect(0, 0, 951, 669)
