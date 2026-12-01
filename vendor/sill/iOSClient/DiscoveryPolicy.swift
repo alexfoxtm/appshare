@@ -776,23 +776,105 @@ enum DiscoveryPolicy {
         let choices: Int
         var manualChoicePending = false
 
-        func stillAllows(_ current: Self, eligible: Bool) -> Bool {
-            eligible && !current.manualChoicePending && self == current
+        func stillAllows(_ current: Self, eligible: Bool, manual: Bool = false) -> Bool {
+            eligible && current.manualChoicePending == manual && self == current
         }
     }
 
-    /// The current catalog must reflect a manual choice before automatic restoration may replace it.
-    enum ManualSourceChoice<Source: Equatable> {
-        case source(Source)
-        case launch(bundleID: String, previous: Source)
+    struct ManualWindow: Equatable {
+        let id: UInt32
+        let bundleID: String
+        let title: String
+    }
 
-        func isReflected(in active: Source, activeBundleID: String?) -> Bool {
+    enum ManualSourceChoice: Equatable {
+        case desktop
+        case window(ManualWindow)
+        case launch(bundleID: String, previousWindow: UInt32?)
+        case nextDisplay(previous: Int?)
+
+        var canRepeatOnNewOwner: Bool {
             switch self {
-            case .source(let source):
-                return active == source
-            case .launch(let bundleID, let previous):
-                return active != previous && activeBundleID == bundleID
+            case .desktop, .window: return true
+            case .launch, .nextDisplay: return false
             }
+        }
+
+        func isReflected(in catalog: ManualSourceCatalog) -> Bool {
+            switch self {
+            case .desktop:
+                return catalog.desktopActive
+            case .window(let window):
+                return catalog.activeWindow == window.id && catalog.windows.contains(window)
+            case .launch(let bundleID, let previousWindow):
+                guard let id = catalog.activeWindow, id != previousWindow else { return false }
+                return catalog.windows.contains { $0.id == id && $0.bundleID == bundleID }
+            case .nextDisplay(let previous):
+                return catalog.desktopActive && catalog.display != nil && catalog.display != previous
+            }
+        }
+    }
+
+    struct ManualSourceCatalog {
+        let owner: ObjectIdentifier
+        let activeWindow: UInt32?
+        let desktopActive: Bool
+        let windows: [ManualWindow]
+        let display: Int?
+        let receivedAt: TimeInterval
+    }
+
+    /// A choice is never queued in the transport. Only a source pick can be reissued, once,
+    /// and only on a different socket after its list. Launch and display-step are one-shot.
+    struct ManualSourceIntent {
+        enum Decision: Equatable { case send, wait(until: TimeInterval), reflected, vanished, noResult }
+
+        let choice: ManualSourceChoice
+        let originalOwner: ObjectIdentifier
+        let began: TimeInterval
+        let deadline: TimeInterval
+        let missingWindowWait: TimeInterval
+        private var sent: [(owner: ObjectIdentifier, at: TimeInterval)] = []
+        private var missing: (owner: ObjectIdentifier, since: TimeInterval)?
+
+        init(choice: ManualSourceChoice, owner: ObjectIdentifier, now: TimeInterval, missingWindowWait: TimeInterval) {
+            self.choice = choice
+            originalOwner = owner
+            began = now
+            deadline = now + DiscoveryPolicy.autoDesktopSpacing
+            self.missingWindowWait = missingWindowWait
+        }
+
+        mutating func markSent(on owner: ObjectIdentifier, at: TimeInterval) {
+            sent.append((owner, at))
+        }
+
+        func hasAcceptedResult(_ catalog: ManualSourceCatalog) -> Bool {
+            guard let last = sent.last, catalog.receivedAt > last.at else { return false }
+            return choice.isReflected(in: catalog)
+        }
+
+        mutating func decide(_ catalog: ManualSourceCatalog?, now: TimeInterval) -> Decision {
+            // A replacement can confirm a pick the old socket actually delivered. A list received
+            // before the send cannot confirm it, even if its main-queue callback runs later.
+            if let catalog, hasAcceptedResult(catalog) {
+                return .reflected
+            }
+            guard now < deadline else { return .noResult }
+            guard let catalog else { return .wait(until: deadline) }
+
+            if case .window(let window) = choice,
+               !catalog.windows.contains(window) {
+                guard catalog.receivedAt >= began else { return .wait(until: deadline) }
+                if missing?.owner != catalog.owner { missing = (catalog.owner, catalog.receivedAt) }
+                let due = (missing?.since ?? now) + missingWindowWait
+                return now >= due ? .vanished : .wait(until: min(due, deadline))
+            }
+            missing = nil
+
+            if sent.isEmpty { return .send }
+            if choice.canRepeatOnNewOwner, sent.count == 1, sent.first?.owner != catalog.owner { return .send }
+            return .wait(until: deadline)
         }
     }
 

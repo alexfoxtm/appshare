@@ -313,9 +313,17 @@ final class StreamClient: ObservableObject {
     /// waits out a closed window stands down if this moved meanwhile: the user chose something,
     /// and the host cannot tell that request from a Desktop tap, so it could replace the choice.
     private var choicesSent = 0
-    /// A choice can be waiting in the network queue or held across a move. Only the Mac's accepted
-    /// list can confirm it, so adopting a new socket cannot resurrect the previously watched source.
-    private var pendingManualSource: DiscoveryPolicy.ManualSourceChoice<StreamSource>?
+    private struct PendingManualSource {
+        let pairing: SavedMacPairing?
+        var intent: DiscoveryPolicy.ManualSourceIntent
+    }
+    private var pendingManualSource: PendingManualSource?
+    private var queuedManualSource: UUID?
+    private var manualSourceWake: (at: TimeInterval, work: DispatchWorkItem)?
+    /// An unresolved or expired choice must not restore the source the user left.
+    private var manualSourceUnconfirmed = false
+    private var confirmedManualWindow: WindowInfo?
+    private var lastUnconfirmedManualSource: PendingManualSource?
     @Published var active: StreamSource = .none {
         didSet {
             // The pointer sprite shows nothing while nothing streams.
@@ -928,6 +936,7 @@ final class StreamClient: ObservableObject {
     /// The connection whose window list is reflected in `active` and `windows`. Main thread.
     private weak var sourceListOwner: NWConnection?
     private var sourceListRevision: UInt64 = 0
+    private var sourceListReceivedAt: TimeInterval = 0
     private var queuedAutomaticSource: UUID?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
@@ -4310,9 +4319,10 @@ final class StreamClient: ObservableObject {
             }
             old.forceCancel()
             closeSoon(released?.close ?? [])
-            if pendingManualSource == nil {
+            if !manualSourceUnconfirmed {
                 switch active {
-                case .none: break
+                case .none:
+                    if let confirmedManualWindow { resumeSource = (c, .window(confirmedManualWindow)) }
                 case .desktop: resumeSource = (c, .desktop)
                 case .window(let id):
                     resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
@@ -4328,6 +4338,7 @@ final class StreamClient: ObservableObject {
             backgroundWindowToResume = (c, previous.previous)
         }
         queuedAutomaticSource = nil
+        queuedManualSource = nil
         deferredAutomaticDesktopOwner = nil
         sound.sessionMoved(to: ObjectIdentifier(c), sendListen: soundSender(for: c))
         // The microphone's offer, with the recording's epoch, goes again on the new connection (behind the fence).
@@ -4875,7 +4886,10 @@ final class StreamClient: ObservableObject {
         resumeSource = nil
         backgroundWindowToResume = nil
         sourceListOwner = nil
-        pendingManualSource = nil
+        clearPendingManualSource()
+        manualSourceUnconfirmed = false
+        confirmedManualWindow = nil
+        lastUnconfirmedManualSource = nil
         clearAutomaticSources()
         #if DEBUG
         lastKept = nil
@@ -5482,10 +5496,15 @@ final class StreamClient: ObservableObject {
         let closingPiP = !hostScopedWindow && c.map { $0 === pictureInPictureEnd?.connection } == true
         let waitsForForeground = appInBackground && (closingPiP || backgroundGraceActive)
         let backgroundSource: ReconnectSource?
-        if !closingPiP, connected, !hostScopedWindow, pendingManualSource == nil, let pairing = currentMacTerminalPairing,
-           lockWhy == nil, lockShade == nil, goodbye == nil, case .window(let id) = active,
-           let window = windows.first(where: { $0.id == id }) {
-            backgroundSource = ReconnectSource(window: window, pairing: pairing)
+        let lastWindow: WindowInfo?
+        if case .window(let id) = active {
+            lastWindow = windows.first { $0.id == id }
+        } else {
+            lastWindow = active == .none ? confirmedManualWindow : nil
+        }
+        if !closingPiP, connected, !hostScopedWindow, !manualSourceUnconfirmed, let pairing = currentMacTerminalPairing,
+           lockWhy == nil, lockShade == nil, goodbye == nil, let lastWindow {
+            backgroundSource = ReconnectSource(window: lastWindow, pairing: pairing)
         } else {
             backgroundSource = nil
         }
@@ -5734,11 +5753,7 @@ final class StreamClient: ObservableObject {
             return
         }
         noteAction()
-        clearAutomaticSources()
-        choicesSent += 1
-        if connection != nil { pendingManualSource = .source(.desktop) }
-        desktopStepSentFrom = (hostDesktopDisplay, Date())
-        sendAfterInput(.nextDisplay, Data())
+        beginManualSource(.nextDisplay(previous: hostDesktopDisplay))
     }
 
     /// The Desktop button as the Mac's stops have it now (DesktopDisplays.button): its label, its dots while
@@ -5769,17 +5784,195 @@ final class StreamClient: ObservableObject {
         resumeSource = nil
     }
 
-    /// The person's source pick keeps its existing input ordering.
     private func request(_ source: StreamSource) {
         guard !hostScopedWindow, !appInBackground, sceneInFront else { return }
-        clearAutomaticSources()
-        choicesSent += 1
-        if connection != nil { pendingManualSource = .source(source) }
-        onCaretMayMove?()
-        sendAfterInput(.selectSource, Wire.encode(source))
         #if DEBUG
-        if connection == nil { DispatchQueue.main.async { self.active = source } }
+        if connection == nil {
+            clearAutomaticSources()
+            choicesSent += 1
+            onCaretMayMove?()
+            DispatchQueue.main.async { self.active = source }
+            return
+        }
         #endif
+        switch source {
+        case .none: break
+        case .desktop: beginManualSource(.desktop)
+        case .window(let id):
+            if let window = windows.first(where: { $0.id == id }) { beginManualSource(.window(Self.manualIdentity(window))) }
+        }
+    }
+
+    private func beginManualSource(_ choice: DiscoveryPolicy.ManualSourceChoice) {
+        guard let owner = connection, manualSourceEligible(on: owner) else { return }
+        clearAutomaticSources()
+        clearPendingManualSource()
+        desktopRecheck?.cancel()
+        desktopRecheck = nil
+        choicesSent += 1
+        manualSourceUnconfirmed = true
+        confirmedManualWindow = nil
+        lastUnconfirmedManualSource = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        pendingManualSource = PendingManualSource(pairing: session?.dialPairing,
+            intent: .init(choice: choice, owner: ObjectIdentifier(owner), now: now, missingWindowWait: missingWindowWait))
+        resumeDeferredSource()
+    }
+
+    private var missingWindowWait: TimeInterval { 2 + Double(lastRttMaxMs ?? 0) / 1000 }
+
+    private func manualSourceEligible(on owner: NWConnection) -> Bool {
+        connected && !hostScopedWindow && !switchingWindow && !appInBackground
+            && UIApplication.shared.applicationState == .active && sceneInFront
+            && lockWhy == nil && lockShade == nil && goodbye == nil && macSignIn == nil
+            && session?.dialPairing.map { $0.matches(savedMac($0.macID)) } != false
+            && !link.removalRecorded(on: owner)
+    }
+
+    private static func manualIdentity(_ window: WindowInfo) -> DiscoveryPolicy.ManualWindow {
+        .init(id: window.id, bundleID: window.bundleID, title: window.title)
+    }
+
+    private var manualActiveWindow: UInt32? {
+        if case .window(let id) = active { return id }
+        return nil
+    }
+
+    private func manualSourceCatalog(on owner: NWConnection) -> DiscoveryPolicy.ManualSourceCatalog? {
+        guard sourceListOwner === owner, sessionListed else { return nil }
+        return .init(owner: ObjectIdentifier(owner), activeWindow: manualActiveWindow, desktopActive: active == .desktop,
+                     windows: windows.map(Self.manualIdentity),
+                     display: hostDesktopDisplay, receivedAt: sourceListReceivedAt)
+    }
+
+    private func manualSourceCanContinue(_ pending: PendingManualSource, on owner: NWConnection) -> Bool {
+        pending.pairing.map { session?.dialPairing == $0 && $0.matches(savedMac($0.macID)) }
+            ?? (pending.intent.originalOwner == ObjectIdentifier(owner))
+    }
+
+    private func clearPendingManualSource() {
+        pendingManualSource = nil
+        queuedManualSource = nil
+        manualSourceWake?.work.cancel()
+        manualSourceWake = nil
+    }
+
+    private func wakeManualSource(at time: TimeInterval) {
+        guard manualSourceWake?.at != time else { return }
+        manualSourceWake?.work.cancel()
+        let generation = choicesSent
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.choicesSent == generation, self.manualSourceWake?.at == time else { return }
+            self.manualSourceWake = nil
+            self.resumeDeferredSource()
+        }
+        manualSourceWake = (time, work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, time - ProcessInfo.processInfo.systemUptime), execute: work)
+    }
+
+    private func confirmManualSource() {
+        manualSourceUnconfirmed = false
+        if case .window(let id) = active {
+            confirmedManualWindow = windows.first { $0.id == id }
+        } else {
+            confirmedManualWindow = nil
+        }
+        lastUnconfirmedManualSource = nil
+        clearPendingManualSource()
+    }
+
+    /// Returns true while a manual choice owns source recovery.
+    private func serviceManualSource() -> Bool {
+        guard var pending = pendingManualSource else { return false }
+        guard connected, let owner = connection, !hostScopedWindow, goodbye == nil,
+              !link.removalRecorded(on: owner),
+              manualSourceCanContinue(pending, on: owner) else {
+            clearPendingManualSource()
+            return false
+        }
+        let catalog = manualSourceCatalog(on: owner)
+        let decision = pending.intent.decide(catalog, now: ProcessInfo.processInfo.systemUptime)
+        pendingManualSource = pending
+        switch decision {
+        case .reflected:
+            confirmManualSource()
+            return false
+        case .vanished, .noResult:
+            // Observe a late positive result without keeping the send alive or blocking recovery.
+            lastUnconfirmedManualSource = pending
+            clearPendingManualSource()
+            // If nothing streams, let the ordinary Desktop spacing run. An inactive viewer
+            // can remember this fallback, but only its owning foreground scene can send it.
+            if catalog != nil, active == .none, !Self.noAutoDesktop {
+                switch DiscoveryPolicy.autoDesktop(watched: .nothing,
+                    sinceLastAuto: Date().timeIntervalSince(lastAutoDesktop), choseSinceLastAuto: false) {
+                case .ask: deferredAutomaticDesktopOwner = owner
+                case .askIn(let wait): recheckDesktop(in: wait)
+                default: break
+                }
+            }
+            return false
+        case .wait(let until):
+            wakeManualSource(at: until)
+        case .send:
+            wakeManualSource(at: pending.intent.deadline)
+            if manualSourceEligible(on: owner), queuedManualSource == nil {
+                orderManualSource(on: owner)
+            }
+        }
+        return true
+    }
+
+    private func orderManualSource(on owner: NWConnection) {
+        let token = UUID()
+        let captured = automaticSourceContext(on: owner)
+        queuedManualSource = token
+        onCaretMayMove?()
+        queue.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.queuedManualSource == token else { return }
+                self.queuedManualSource = nil
+                guard self.connection === owner, let catalog = self.manualSourceCatalog(on: owner),
+                      var pending = self.pendingManualSource,
+                      captured.stillAllows(self.automaticSourceContext(on: owner),
+                          eligible: self.manualSourceEligible(on: owner) && self.manualSourceCanContinue(pending, on: owner),
+                          manual: true) else {
+                    self.resumeDeferredSource()
+                    return
+                }
+                guard pending.intent.decide(catalog, now: ProcessInfo.processInfo.systemUptime) == .send else {
+                    self.resumeDeferredSource()
+                    return
+                }
+                let kind: StreamMessageKind
+                let payload: Data
+                switch pending.intent.choice {
+                case .desktop:
+                    kind = .selectSource
+                    payload = Wire.encode(StreamSource.desktop)
+                case .window(let window):
+                    kind = .selectSource
+                    payload = Wire.encode(StreamSource.window(window.id))
+                case .launch(let bundleID, _):
+                    kind = .launchApp
+                    payload = Wire.encode(LaunchApp(bundleID: bundleID))
+                case .nextDisplay:
+                    kind = .nextDisplay
+                    payload = Data()
+                }
+                let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: payload)
+                var sentAt: TimeInterval = 0
+                let deadline = pending.intent.deadline
+                guard self.link.sendOnCurrent(message.serialized(), connection: owner, beforeSend: {
+                    sentAt = ProcessInfo.processInfo.systemUptime
+                    return sentAt < deadline
+                }) else { return }
+                pending.intent.markSent(on: ObjectIdentifier(owner), at: sentAt)
+                self.pendingManualSource = pending
+                if kind == .nextDisplay { self.desktopStepSentFrom = (self.hostDesktopDisplay, Date()) }
+            }
+        }
     }
 
     private func askForDesktopByItself() {
@@ -5820,6 +6013,7 @@ final class StreamClient: ObservableObject {
     /// After that barrier, the current scene, pairing, list and socket decide whether bytes go out.
     @discardableResult
     private func resumeDeferredSource() -> Bool {
+        if serviceManualSource() { return true }
         guard connected, sessionListed, let owner = connection, sourceListOwner === owner else { return false }
         guard pendingManualSource == nil else { return false }
         if active != .none || hostScopedWindow || lockWhy != nil || goodbye != nil {
@@ -5846,6 +6040,9 @@ final class StreamClient: ObservableObject {
                                            isKeyframe: false, payload: Wire.encode(choice.source)).serialized()
                 guard self.link.sendOnCurrent(packet, connection: owner) else { return }
                 self.clearAutomaticSources()
+                self.confirmedManualWindow = nil
+                self.lastUnconfirmedManualSource = nil
+                self.manualSourceUnconfirmed = false
                 self.choicesSent += 1
                 if choice.desktopAsk {
                     self.desktopRecheck?.cancel()
@@ -5931,13 +6128,8 @@ final class StreamClient: ObservableObject {
 
     /// Ask the host to launch an installed app; the host selects its first window itself.
     func launch(bundleID: String) {
-        guard !hostScopedWindow else { return }
         noteAction()
-        clearAutomaticSources()
-        choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
-        if connection != nil { pendingManualSource = .launch(bundleID: bundleID, previous: active) }
-        onCaretMayMove?()
-        sendAfterInput(.launchApp, Wire.encode(LaunchApp(bundleID: bundleID)))
+        beginManualSource(.launch(bundleID: bundleID, previousWindow: manualActiveWindow))
     }
 
     /// Send one input event to the Mac. Safe to call from the main thread; the work hops to the
@@ -6785,6 +6977,7 @@ final class StreamClient: ObservableObject {
                 }
             }
         case .windowList:
+            let listReceivedAt = ProcessInfo.processInfo.systemUptime
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = receivedOn
             let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
@@ -7092,12 +7285,17 @@ final class StreamClient: ObservableObject {
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
                 self.sourceListOwner = from
+                self.sourceListReceivedAt = listReceivedAt
                 self.sourceListRevision &+= 1
-                if let manual = self.pendingManualSource {
-                    let bundleID: String?
-                    if case .window(let id) = list.active { bundleID = list.windows.first { $0.id == id }?.bundleID }
-                    else { bundleID = nil }
-                    if manual.isReflected(in: list.active, activeBundleID: bundleID) { self.pendingManualSource = nil }
+                if let confirmed = self.confirmedManualWindow, list.active != .none,
+                   list.active != .window(confirmed.id)
+                    || !list.windows.contains(where: { Self.manualIdentity($0) == Self.manualIdentity(confirmed) }) {
+                    self.confirmedManualWindow = nil
+                }
+                if !self.hostScopedWindow, why == nil, self.goodbye == nil,
+                   let late = self.lastUnconfirmedManualSource, self.manualSourceCanContinue(late, on: from),
+                   let catalog = self.manualSourceCatalog(on: from), late.intent.hasAcceptedResult(catalog) {
+                    self.confirmManualSource()
                 }
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
@@ -7132,7 +7330,7 @@ final class StreamClient: ObservableObject {
                         // Two seconds plus the worst recent round trip: from afar the host's next
                         // list, which would bring the window back, takes that much longer.
                         let choices = self.choicesSent
-                        let wait = 2 + Double(self.lastRttMaxMs ?? 0) / 1000
+                        let wait = self.missingWindowWait
                         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                             guard let self, self.connection === from, self.connected,
                                   self.active == .none, self.choicesSent == choices,

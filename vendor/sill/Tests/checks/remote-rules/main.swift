@@ -470,15 +470,61 @@ check("a queued automatic source needs the owning foreground, accepted catalog a
       && !readySource.stillAllows(manualPick, eligible: true)
       && laterList.stillAllows(laterList, eligible: true))
 
-let heldWindowPick = DiscoveryPolicy.ManualSourceChoice<StreamSource>.source(.window(2))
-let replacementWithHeldPick = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(afterMove),
-    listRevision: 2, choices: 5, manualChoicePending: true)
-check("an adopted socket's empty list cannot undo a held manual pick even with a fresh choice generation",
-      !heldWindowPick.isReflected(in: .window(1), activeBundleID: "first")
-      && !heldWindowPick.isReflected(in: .none, activeBundleID: nil)
-      && !replacementWithHeldPick.stillAllows(replacementWithHeldPick, eligible: true)
-      && heldWindowPick.isReflected(in: .window(2), activeBundleID: "second")
-      && manualPick.stillAllows(manualPick, eligible: true))
+let sourceOwner = ObjectIdentifier(beforeMove)
+let replacementOwner = ObjectIdentifier(afterMove)
+let targetWindow = DiscoveryPolicy.ManualWindow(id: 2, bundleID: "second", title: "B")
+let reusedWindow = DiscoveryPolicy.ManualWindow(id: 2, bundleID: "other", title: "Elsewhere")
+func manualCatalog(_ owner: ObjectIdentifier, at: Double, active: StreamSource = .none,
+                   windows: [DiscoveryPolicy.ManualWindow] = [targetWindow]) -> DiscoveryPolicy.ManualSourceCatalog {
+    let window: UInt32?
+    if case .window(let id) = active { window = id } else { window = nil }
+    return .init(owner: owner, activeWindow: window, desktopActive: active == .desktop, windows: windows, display: nil, receivedAt: at)
+}
+var heldPick = DiscoveryPolicy.ManualSourceIntent(choice: .window(targetWindow), owner: sourceOwner,
+                                                   now: 10, missingWindowWait: 2)
+let whileHeld = heldPick.decide(manualCatalog(sourceOwner, at: 10), now: 10)
+let heldAfterAdopt = heldPick.decide(manualCatalog(replacementOwner, at: 11), now: 11)
+heldPick.markSent(on: replacementOwner, at: 11)
+let noDuplicate = heldPick.decide(manualCatalog(replacementOwner, at: 12), now: 12)
+var preHoldPick = DiscoveryPolicy.ManualSourceIntent(choice: .window(targetWindow), owner: sourceOwner,
+                                                      now: 10, missingWindowWait: 2)
+preHoldPick.markSent(on: sourceOwner, at: 11)
+var deliveredBeforeHold = preHoldPick
+let alreadyMatching = deliveredBeforeHold.decide(manualCatalog(replacementOwner, at: 12, active: .window(2)), now: 12)
+let staleOldCatalog = preHoldPick.decide(manualCatalog(sourceOwner, at: 10.5, active: .window(2)), now: 11)
+let replacementPick = preHoldPick.decide(manualCatalog(replacementOwner, at: 12), now: 12)
+preHoldPick.markSent(on: replacementOwner, at: 12)
+let matchingB = preHoldPick.decide(manualCatalog(replacementOwner, at: 13, active: .window(2)), now: 13)
+let capturedManual = DiscoveryPolicy.AutomaticSourceContext(owner: sourceOwner, listRevision: 1, choices: 8, manualChoicePending: true)
+let newManual = DiscoveryPolicy.AutomaticSourceContext(owner: sourceOwner, listRevision: 1, choices: 9, manualChoicePending: true)
+let afterOwnerChange = DiscoveryPolicy.AutomaticSourceContext(owner: replacementOwner, listRevision: 2, choices: 8, manualChoicePending: true)
+check("held and pre-hold source picks use the replacement catalog, without replay on the same owner or stale acknowledgment",
+      whileHeld == .send && heldAfterAdopt == .send && noDuplicate == .wait(until: 20)
+      && staleOldCatalog == .wait(until: 20) && alreadyMatching == .reflected
+      && replacementPick == .send && matchingB == .reflected
+      && !capturedManual.stillAllows(capturedManual, eligible: false, manual: true)
+      && !capturedManual.stillAllows(capturedManual, eligible: originatingPairing.matches(embeddedReplacement), manual: true)
+      && !capturedManual.stillAllows(newManual, eligible: true, manual: true)
+      && !capturedManual.stillAllows(afterOwnerChange, eligible: true, manual: true)
+      && afterOwnerChange.stillAllows(afterOwnerChange, eligible: true, manual: true))
+
+var vanishedPick = DiscoveryPolicy.ManualSourceIntent(choice: .window(targetWindow), owner: sourceOwner,
+                                                       now: 10, missingWindowWait: 2)
+vanishedPick.markSent(on: sourceOwner, at: 10)
+let vanishedCatalog = manualCatalog(sourceOwner, at: 11, windows: [reusedWindow])
+let grace = vanishedPick.decide(vanishedCatalog, now: 11)
+let vanished = vanishedPick.decide(vanishedCatalog, now: 13)
+var launchIntent = DiscoveryPolicy.ManualSourceIntent(choice: .launch(bundleID: "second", previousWindow: nil),
+                                                      owner: sourceOwner, now: 10, missingWindowWait: 2)
+launchIntent.markSent(on: sourceOwner, at: 11)
+let noLaunchReplay = launchIntent.decide(manualCatalog(replacementOwner, at: 12), now: 12)
+var successfulLaunch = launchIntent
+let noLaunchResult = launchIntent.decide(manualCatalog(replacementOwner, at: 20), now: 20)
+let matchingLaunch = successfulLaunch.decide(manualCatalog(replacementOwner, at: 14, active: .window(2)), now: 14)
+check("absence waits through a Space gap, reused IDs cannot confirm, and a sent launch settles without a replay",
+      grace == .wait(until: 13) && vanished == .vanished
+      && noLaunchReplay == .wait(until: 20) && noLaunchResult == .noResult && matchingLaunch == .reflected
+      && launchIntent.hasAcceptedResult(manualCatalog(replacementOwner, at: 21, active: .window(2))))
 
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

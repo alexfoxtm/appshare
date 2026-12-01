@@ -494,6 +494,7 @@ func countMode(_ c0: NWConnection) -> Never {
     if link.sendOnCurrent(automaticChoice, connection: c14) { bad += 1 }
     _ = link.adopt(c15, from: c14)
     if link.recordRemoval(on: c14) || link.sendOnCurrent(automaticChoice, connection: c14)
+        || link.sendOnCurrent(automaticChoice, connection: c15, beforeSend: { false })
         || !link.sendOnCurrent(automaticChoice, connection: c15) { bad += 1 }
     // Every connection closed after what it carries, and read by the stand-in to its end, as the modes do.
     let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15]

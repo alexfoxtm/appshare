@@ -212,10 +212,18 @@ final class SessionLink {
 
     /// A scoped message belongs to the connection that granted its scope. Never hold it for a move.
     func sendOnCurrent(_ data: Data, connection expected: NWConnection,
+                       beforeSend: (() -> Bool)? = nil,
                        processed: @escaping @Sendable (NWError?) -> Void = { _ in }) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard fences.isEmpty, holding == nil, current === expected, awaitingHello !== expected, expected.state == .ready else { return false }
-        return withAuthority { expected.send(content: data, completion: .contentProcessed(processed)) }
+        var handed = false
+        _ = withAuthority {
+            // A caller may stamp this handoff or reject an expired intent without reentering either lock.
+            guard beforeSend?() != false else { return }
+            expected.send(content: data, completion: .contentProcessed(processed))
+            handed = true
+        }
+        return handed
     }
 
     /// What became of a microphone's packets message (`sendMicrophone`).
