@@ -11,6 +11,17 @@ public enum PointerAction: String, Codable {
     case rightUp
 }
 
+/// Extra hardware usages available from WindowList.keyRepeat generation 2.
+public enum ISOKeyboard {
+    public static let generation = 2
+    public static let nonUSHash: UInt16 = 0x32
+    public static let nonUSBackslash: UInt16 = 0x64
+
+    public static func contains(_ usage: UInt16) -> Bool {
+        usage == nonUSHash || usage == nonUSBackslash
+    }
+}
+
 public enum InputEvent: Codable, Hashable {
     case pointer(PointerAction, x: Double, y: Double)
 

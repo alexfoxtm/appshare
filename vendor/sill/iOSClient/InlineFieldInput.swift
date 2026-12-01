@@ -217,6 +217,11 @@ struct ScopedFieldKeyboardInput: UIViewRepresentable {
             let unhandled = presses.filter { press in
                 guard isFirstResponder, let key = press.key else { return true }
                 let modifiers = key.modifierFlags.subtracting([.numericPad, .alphaShift])
+                // Focused app fields accept composed text and a small set of editing keys.
+                // Let UIKit compose Option+ISO and send it through this same field grant.
+                if ISOKeyboard.contains(UInt16(key.keyCode.rawValue)), modifiers.subtracting(.shift) == .alternate {
+                    return true
+                }
                 guard modifiers.subtracting(.shift).isEmpty else { return false }
                 let input = InputEvent.key(hidUsage: UInt16(key.keyCode.rawValue), down: true,
                                            modifiers: UInt64(modifiers.rawValue))

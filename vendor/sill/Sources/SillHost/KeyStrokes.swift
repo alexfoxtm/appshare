@@ -55,7 +55,7 @@ package struct KeyStrokes: Sendable {
     package typealias Device = ObjectIdentifier
 
     /// Every key whose down went to the Mac and whose up has not, with the device that pressed it
-    /// (the last to, if two did). Only usages with a Mac key (`virtualKeys`), so at most 82.
+    /// (the last to, if two did). The two HID usages for Mac key 42 share one owner.
     package private(set) var down: [UInt16: Device] = [:]
 
     package init() {}
@@ -75,6 +75,13 @@ package struct KeyStrokes: Sendable {
         guard let virtualKey = Self.virtualKeys[usage] else { return nil }
         let said = Self.flags(fromDevice: modifiers)
         var strokes = letGo(of: device, keeping: said, except: usage)
+        // ANSI backslash and ISO Non-US # drive one Mac key. Only its latest down
+        // owns a release, including a late up or disconnect from the other keyboard.
+        if virtualKey == 42 {
+            let other: UInt16 = usage == ISOKeyboard.nonUSHash ? 0x31 : ISOKeyboard.nonUSHash
+            if isDown { down[other] = nil }
+            else if down[other] != nil { return strokes }
+        }
         let flags: UInt64
         if Self.modifierKeys[usage] != nil {
             down[usage] = isDown ? device : nil
@@ -202,6 +209,7 @@ package struct KeyStrokes: Sendable {
         0x2F: 33,   // [
         0x30: 30,   // ]
         0x31: 42,   // \
+        ISOKeyboard.nonUSHash: 42,  // kVK_ANSI_Backslash, also used for HID 0x31
         0x33: 41,   // ;
         0x34: 39,   // '
         0x35: 50,   // `
@@ -209,6 +217,7 @@ package struct KeyStrokes: Sendable {
         0x37: 47,   // .
         0x38: 44,   // /
         0x39: 57,   // Caps Lock
+        ISOKeyboard.nonUSBackslash: 10,  // kVK_ISO_Section, left of 1 on Apple Spanish ISO
         // F1…F12
         0x3A: 122, 0x3B: 120, 0x3C: 99, 0x3D: 118, 0x3E: 96, 0x3F: 97,
         0x40: 98, 0x41: 100, 0x42: 101, 0x43: 109, 0x44: 103, 0x45: 111,
@@ -243,8 +252,8 @@ package struct KeyStrokes: Sendable {
 /// in the log, a key whose up did not put the table back. As the gestures' chords are checked
 /// (InputInjector.checkModifiersLeft, #38).
 package struct KeyUpCheck: Sendable {
-    /// Each key whose down went to the Mac and whose up has not (by its Mac keycode, which names one
-    /// key: KeyStrokes' table has no two alike): the modifiers the down carried, and those the table
+    /// Each key whose down went to the Mac and whose up has not, indexed by its Mac keycode
+    /// (including both HID usages for key 42): the modifiers the down carried, and those the table
     /// held that this host had not put there (the Mac's own keyboard), which its up leaves alone.
     private var downs: [UInt16: (carried: UInt64, outside: UInt64)] = [:]
     /// The checks armed and not read yet, by number, with the modifiers each reads for. A down meanwhile

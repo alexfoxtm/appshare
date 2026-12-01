@@ -185,7 +185,7 @@ MUTANTS = [
      "\n            || (typing == .keys && characterUsages.contains(usage))", ""),
     ("the character keys go as keys whoever types (an input method never gets its letters)", CHORDS,
      "(typing == .keys && characterUsages.contains(usage))", "characterUsages.contains(usage)"),
-    ("a key pressed is judged as if iPadOS typed", CHORDS, "return began(usage, modifiers: modifiers, typing: typing).map", "return began(usage, modifiers: modifiers, typing: .text).map"),
+    ("a key pressed is judged as if iPadOS typed", CHORDS, "return began(usage, modifiers: modifiers, typing: typing, keyRepeat: keyRepeat).map", "return began(usage, modifiers: modifiers, typing: .text, keyRepeat: keyRepeat).map"),
     ("Shift's keys stay the text system's", CHORDS, ".union(0x33...0x38).union([0xE1, 0xE5])", ".union(0x33...0x38)"),
     ("the right Shift stays the text system's", CHORDS, ".union([0xE1, 0xE5])", ".union([0xE1])"),
     ("the letters stay the text system's", CHORDS, "Set(0x04...0x28)", "Set(0x1E...0x28)"),

@@ -134,12 +134,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// Ahlquist's finding, issue #81; reported again in #322). Sent as a move with the Mac's button still
     /// down, it drew a line from the stroke's end back to where it began.
     private var pencilTouching = false
-    /// Whether the session's Mac repeats a key held down (`StreamClient.hostKeyRepeat`, the window list's
-    /// `keyRepeat`): a hardware keyboard's characters go to it as keys only then (KeyTyping), as a Mac that
-    /// repeats none would type each once. Asked as each key goes down.
-    var macRepeatsKeys: () -> Bool = { false }
+    /// Read the active catalog at key-down. Generation 1 repeats keys and 2 includes ISO hardware usages.
+    var hostKeyRepeat: () -> Int? = { nil }
     var usesTerminalKeys: () -> Bool = { false }
-    var sendTerminalHardwareText: (String) -> Void = { _ in }
+    var sendScopedHardwareText: (_ text: String, _ isoFallback: Bool) -> Bool = { _, _ in false }
     /// A three- or four-finger gesture this view decided, for the Mac (`StreamClient.sendGesture`,
     /// which checks this device's switch and the Mac's `gestures`, and shows the Desktop first while
     /// a window streams). True when it went.
@@ -1372,8 +1370,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     //     on the host) and its own layout and dead keys make the characters. Always: what the text path
     //     never delivers, the arrows, escape, the function keys, home/end/page up/down, forward delete, ⌘,
     //     ⌃ and ⌥ themselves, *any* key while command, control or option is held, because those
-    //     combinations are shortcuts (⌘S, ⌃A, ⌥←) and never reach `insertText`, and return and tab with
-    //     shift, which the text path would hand over as a bare "\n" and "\t" (⇧Return a plain Return on
+    //     combinations are shortcuts (⌘S, ⌃A, ⌥←), except Option plus an ISO character on an older Mac.
+    //     Shift-Return and Shift-Tab also go as keys, since the text path would lose Shift (a plain Return on
     //     the Mac). And while the Mac types the characters (`KeyTyping.keys`: it says it repeats held keys,
     //     the keyboard selected on the iPad types the Latin alphabet directly, nothing is composed and no
     //     modifier is latched), every key that types one too: the letters, digits, punctuation, Space,
@@ -1385,7 +1383,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     //     and corrections: `TextComposition`) owns the rest: every key that produces characters while
     //     iPadOS's text system types them (`KeyTyping.text`: a Mac from before key repeat, a keyboard in
     //     another script, an input method's, while the key row has a modifier latched), with or without
-    //     shift, and return and tab without it, and the few character keys no Sill for Mac has (the
+    //     shift, and return and tab without it, and the remaining character keys (the
     //     keypad, the ISO keyboards' extra keys) and Caps Lock whoever types. Those arrive already
     //     composed — shifted, dead-keyed, chosen from an input method's candidates, dictated — which is
     //     exactly what we want to send as `.text`, as iPadOS types it: the Mac never repeats a key the
@@ -1400,7 +1398,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     /// The hardware keys down on the Mac, so each one's up follows its down.
     private var forwarded = ForwardedKeys()
-    private var swallowedTerminalKeys: Set<UInt16> = []
+    private var consumedHardwareKeys: Set<UInt16> = []
 
     /// Each press to the Mac as a key (`send`) or back to the text system (returned, for super), by
     /// ForwardedKeys: a key going down by `typing` (who types the characters now), a key coming up the way
@@ -1437,7 +1435,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                 unhandled.insert(press)
                 continue
             }
-            if !down, swallowedTerminalKeys.remove(usage) != nil { continue }
+            if !down, consumedHardwareKeys.remove(usage) != nil { continue }
             var pressTyping = typing
             if down, usesTerminalKeys() {
                 let flags = KeyModifiers(rawValue: modifiers)
@@ -1450,19 +1448,20 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                     if usage == UIKeyboardHIDUsage.keypadEnter.rawValue {
                         // The keypad's Enter has the same terminal meaning as Return.
                         KeyChord.press(HIDKey.returnOrEnter, with: flags).forEach(send)
-                        swallowedTerminalKeys.insert(usage)
+                        consumedHardwareKeys.insert(usage)
                         continue
                     }
                 } else if flags.isDisjoint(with: .shortcutMakers), TerminalDraft.hardwareCharacter(key.characters) {
                     // UIKit supplies this character from the active hardware layout.
-                    sendTerminalHardwareText(key.characters)
-                    swallowedTerminalKeys.insert(usage)
+                    _ = sendScopedHardwareText(key.characters, false)
+                    consumedHardwareKeys.insert(usage)
                     continue
                 } else if flags.isDisjoint(with: .shortcutMakers) && typing == .keys {
                     pressTyping = .text
                 }
             }
-            let outcome = down ? forwarded.pressed(usage, modifiers: modifiers, at: press.timestamp, typing: pressTyping)
+            let outcome = down ? forwarded.pressed(usage, modifiers: modifiers, at: press.timestamp,
+                                                   typing: pressTyping, keyRepeat: hostKeyRepeat())
                                : forwarded.released(usage)
             switch outcome {
             case .send(let event):
@@ -1471,9 +1470,19 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                 Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "to the Mac",
                            note: down ? typingNote(typing) : nil)
             case .text:
+                // Virtual Desktop has no general scoped text responder. A printable ISO press
+                // can use the character UIKit resolved for this key on the device.
+                if down, scopedWindow, latchedModifiers.isEmpty, ISOKeyboard.contains(usage),
+                   (typing == .keys || ForwardedKeys.isOptionISOCharacter(usage, modifiers: modifiers)),
+                   key.characters.count == 1, TerminalDraft.hardwareCharacter(key.characters),
+                   sendScopedHardwareText(key.characters, true) {
+                    consumedHardwareKeys.insert(usage)
+                    continue
+                }
                 unhandled.insert(press)
                 Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "the text system's",
-                           note: down ? typingNote(typing) : nil)
+                           note: down ? (ForwardedKeys.isOptionISOCharacter(usage, modifiers: modifiers)
+                               ? "UIKit types this ISO character for the Mac" : typingNote(typing)) : nil)
             case .swallow:
                 Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "the key command sent it")
             }
@@ -1529,7 +1538,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var keyTyping: KeyTyping {
         KeyTyping.of(inputMode: textInputMode?.primaryLanguage,
                      keyboards: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage),
-                     composing: composition.isComposing, latched: !latchedModifiers.isEmpty, macRepeats: macRepeatsKeys())
+                     composing: composition.isComposing, latched: !latchedModifiers.isEmpty,
+                     macRepeats: KeyTyping.macRepeats(keyRepeat: hostKeyRepeat()))
     }
 
     #if DEBUG
@@ -1539,7 +1549,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         switch typing {
         case .keys: return "the Mac types: " + keyboard
         case .text:
-            if !macRepeatsKeys() { return "iPadOS types: the Mac host doesn’t support key repeat" }
+            if !KeyTyping.macRepeats(keyRepeat: hostKeyRepeat()) { return "iPadOS types: the Mac host doesn’t support key repeat" }
             return "iPadOS types: " + (latchedModifiers.isEmpty ? keyboard : "a modifier latched on the key row")
         case .composing: return "the input method composes"
         }
@@ -1564,7 +1574,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// panel took the keyboard, the tour showed) or is leaving the screen, and UIKit sends it no
     /// release for them.
     private func releaseForwardedKeys() {
-        swallowedTerminalKeys.removeAll()
+        consumedHardwareKeys.removeAll()
         for up in forwarded.releaseAll() { send(up) }
     }
 }
@@ -2495,11 +2505,9 @@ struct InputOverlay: UIViewRepresentable {
     var makeScopedScrollInput: () -> ScopedScrollInput? = { nil }
     var scopedDivider: ScopedDivider? = nil
     var makeScopedDividerInput: (ScopedDivider) -> ((ScopedDividerDrag) -> Bool)? = { _ in nil }
-    /// Whether the session's Mac repeats a held key (`StreamClient.hostKeyRepeat`); see
-    /// `InputOverlayView.macRepeatsKeys`.
-    var macRepeatsKeys: () -> Bool = { false }
+    var hostKeyRepeat: () -> Int? = { nil }
     var usesTerminalKeys: () -> Bool = { false }
-    var sendTerminalHardwareText: (String) -> Void = { _ in }
+    var sendScopedHardwareText: (_ text: String, _ isoFallback: Bool) -> Bool = { _, _ in false }
     /// The picture's zoom, kept by the stream screen (its StreamZoomModel, which ZoomedStreamView draws):
     /// read for every touch, written while two fingers pinch or move the picture. Nil keeps it in the
     /// view.
@@ -2526,9 +2534,9 @@ struct InputOverlay: UIViewRepresentable {
         uiView.makeScopedScrollInput = makeScopedScrollInput
         uiView.scopedDivider = scopedDivider
         uiView.makeScopedDividerInput = makeScopedDividerInput
-        uiView.macRepeatsKeys = macRepeatsKeys
+        uiView.hostKeyRepeat = hostKeyRepeat
         uiView.usesTerminalKeys = usesTerminalKeys
-        uiView.sendTerminalHardwareText = sendTerminalHardwareText
+        uiView.sendScopedHardwareText = sendScopedHardwareText
         uiView.readZoom = readZoom
         uiView.writeZoom = writeZoom
         uiView.readPresentedVideoRect = readPresentedVideoRect

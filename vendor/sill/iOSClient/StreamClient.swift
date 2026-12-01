@@ -1716,10 +1716,7 @@ final class StreamClient: ObservableObject {
     /// six, nil from a Mac before 2026-09-27, which is sent none (`sendGesture`). Cleared with the
     /// session.
     @Published var hostGestures: Int?
-    /// Whether this session's Mac repeats a key held down (`WindowList.keyRepeat`, KeyRepeat on the host):
-    /// 1 from a Mac with key repeat, nil from one before it. The stream's input view sends a hardware
-    /// keyboard's characters as keys only to a Mac that says so (KeyTyping); to one before it they go
-    /// through iPadOS's text system, as they always did. Cleared with the session.
+    /// The current catalog's hardware keyboard generation. 1 supports repeat and 2 also maps ISO keys.
     var hostKeyRepeat: Int?
     /// How many stops this session's Mac's Desktop has and which it shows, or comes back to, from 1 (the
     /// main display), with their names (`WindowList.desktopDisplays`, `desktopDisplay`,
@@ -6570,7 +6567,7 @@ final class StreamClient: ObservableObject {
                 valid = false
                 return false
             }
-            self.sendInput(event, byPerson: true, scopedScrollOwner: owner)
+            self.sendInput(event, byPerson: true, scopedInputOwner: owner)
             return true
         }
     }
@@ -6639,9 +6636,18 @@ final class StreamClient: ObservableObject {
         return link.sendOnCurrent(message.serialized(), connection: owner)
     }
 
-    func sendTerminalHardwareText(_ text: String) {
-        guard UIApplication.shared.applicationState == .active, let startedAt = connectedAt else { return }
-        sendTerminalText(text, to: active, sessionStartedAt: startedAt)
+    /// UIKit already resolved this hardware character. iTerm has its own text sink.
+    /// A Virtual Desktop ISO fallback belongs to the exact catalog that was on screen.
+    func sendScopedHardwareText(_ text: String, isoFallback: Bool) -> Bool {
+        guard UIApplication.shared.applicationState == .active else { return false }
+        if terminalInputAvailable, let startedAt = connectedAt {
+            return sendTerminalText(text, to: active, sessionStartedAt: startedAt)
+        }
+        guard isoFallback, let owner = connection, virtualDesktopConnection === owner,
+              sourceListOwner === owner, let receipt = sourceListReceipt, case .window = active,
+              acceptsScopedWindowInput, liveInputGrantToken != nil else { return false }
+        sendInput(.text(text), byPerson: true, scopedInputOwner: owner, list: receipt)
+        return true
     }
 
     @discardableResult
@@ -6770,7 +6776,8 @@ final class StreamClient: ObservableObject {
 
     /// `byPerson` false: the device's own input (its pointer's move to a new frame's middle), which
     /// the device's auto-lock hold does not count as the person's use.
-    private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
+    private func sendInput(_ event: InputEvent, byPerson: Bool, scopedInputOwner: NWConnection? = nil,
+                           list: ViewerWindowListReceipt? = nil) {
         guard !inputPaused, fileReceiver.export == nil else { return }
         if appInBackground || !sceneInFront {
             // A view leaving the foreground may still owe a release for an already-held input.
@@ -6810,17 +6817,17 @@ final class StreamClient: ObservableObject {
         }
         queue.async { [weak self] in
             guard let self else { return }
-            if let scopedScrollOwner, self.connection !== scopedScrollOwner { return }
+            if let scopedInputOwner, self.connection !== scopedInputOwner { return }
             // Every input hands this device the pointer, coalesced moves included, here where the
             // Mac's reports are judged, so none can slip between an input and its count.
             self.pointerNoteSent(event)
             guard case .pointer(.move, _, _) = event else {
                 self.flushPendingMove()
                 let payload = ScopedWindowSwitch.encode(Wire.encode(event), scope: scope)
-                if let owner = scopedScrollOwner {
+                if let owner = scopedInputOwner {
                     let message = StreamMessage(kind: .input, timestamp: Date().timeIntervalSince1970,
                                                 isKeyframe: false, payload: payload)
-                    _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+                    _ = self.link.sendOnCurrent(message.serialized(), connection: owner, list: list)
                 } else {
                     self.send(.input, payload)
                 }

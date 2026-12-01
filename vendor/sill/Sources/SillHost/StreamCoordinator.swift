@@ -11748,6 +11748,10 @@ extension StreamCoordinator {
         }
         list.scopedWindow = true
         list.virtualDesktop = VirtualDesktopMode.helloGeneration
+        if let grant = publication.grant, grant.verifiedSurface, grant.control, grant.recipient == id,
+           grant.generation == virtualDesktopGrant, connections[id] === connection, !snapshot.reading.locked {
+            list.keyRepeat = KeyRepeat.generation
+        }
         list.clipboard = nil
         list.microphone = nil
         list.scopedMic = nil

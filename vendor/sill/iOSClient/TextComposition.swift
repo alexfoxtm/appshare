@@ -439,7 +439,7 @@ enum KeyTyping: Equatable {
     /// Whether the session's Mac repeats a key held down, by its window list's `keyRepeat` (KeyRepeat's
     /// generation on the host: 1, nil from every Mac before key repeat): any generation from 1, so a later
     /// one (one that also has the ISO keyboards' extra keys, say) is sent the characters as keys too. The
-    /// stream screens' `macRepeatsKeys`.
+    /// stream screens' `hostKeyRepeat`.
     static func macRepeats(keyRepeat: Int?) -> Bool { (keyRepeat ?? 0) >= 1 }
 
     /// The typing for a key going down now: `inputMode`, the selected keyboard's primary language (nil when

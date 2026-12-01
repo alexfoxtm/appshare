@@ -208,19 +208,20 @@ check(KeyStrokes.flags(fromDevice: (1 << 21) | (1 << 24) | 0xFFFF | (1 << 23)) =
 check(KeyStrokes.flags(fromDevice: 0x1F_0000 | (1 << 21)) == capsLock | modifierBits, "all five, nothing else")
 check(command == 0x10_0000 && shift == 0x02_0000 && control == 0x04_0000 && option == 0x08_0000 && capsLock == 0x01_0000,
       "CGEventFlags' masks")
-check(KeyStrokes.virtualKeys.count == 82, "82 keys a device can send, as before (got \(KeyStrokes.virtualKeys.count))")
+check(KeyStrokes.virtualKeys.count == 84, "84 hardware usages (got \(KeyStrokes.virtualKeys.count))")
 let modifierKeycodes: [(UInt16, UInt16)] = [(uLCtrl, 59), (uLShift, 56), (uLOpt, 58), (uLCmd, 55), (uRCtrl, 62), (uRShift, 60), (uROpt, 61), (uRCmd, 54)]
 check(modifierKeycodes.allSatisfy { KeyStrokes.virtualKeys[$0.0] == $0.1 }, "the eight modifier keys' keycodes")
 check(KeyStrokes.virtualKeys[uSpace] == kSpace && KeyStrokes.virtualKeys[uEsc] == kEsc && KeyStrokes.virtualKeys[0x04] == 0
       && KeyStrokes.virtualKeys[uS] == kS && KeyStrokes.virtualKeys[uC] == kC && KeyStrokes.virtualKeys[uLeft] == kLeft
       && KeyStrokes.virtualKeys[uRight] == kRight && KeyStrokes.virtualKeys[0x27] == 29 && KeyStrokes.virtualKeys[0x45] == 111,
       "space, escape, letters, arrows, digits and F12 as before")
-check(KeyStrokes.virtualKeys[0x32] == nil && KeyStrokes.virtualKeys[0x68] == nil, "0x32 (non-US #) and F13 are not keys a device sends")
+check(KeyStrokes.virtualKeys[0x32] == 42 && KeyStrokes.virtualKeys[0x64] == 10 && KeyStrokes.virtualKeys[0x35] == 50
+      && KeyStrokes.virtualKeys[0x68] == nil, "ISO #, ISO section, ANSI grave and unsupported F13")
 let modifierFlags: [(UInt16, UInt64)] = [(uLCtrl, control), (uLShift, shift), (uLOpt, option), (uLCmd, command),
                                          (uRCtrl, control), (uRShift, shift), (uROpt, option), (uRCmd, command)]
 check(KeyStrokes.modifierKeys.count == 8 && modifierFlags.allSatisfy { KeyStrokes.modifierKeys[$0.0] == $0.1 },
       "the eight modifier keys and the flag each holds")
-check(Set(KeyStrokes.virtualKeys.values).count == KeyStrokes.virtualKeys.count, "no two keys share a keycode")
+check(KeyStrokes.virtualKeys[0x31] == 42 && Set(KeyStrokes.virtualKeys.values).count == 83, "only ANSI backslash and ISO # share a Mac key")
 check(KeyStrokes.names(0) == "none" && KeyStrokes.names(command) == "command"
       && KeyStrokes.names(command | shift | control) == "control + shift + command"
       && KeyStrokes.names(capsLock | option) == "caps lock + option", "the flags' names, in the Mac's order")
@@ -1764,7 +1765,7 @@ struct OldMac {
     mutating func input(_ e: InputEvent) {
         switch e {
         case .key(let usage, let isDown, let modifiers):
-            guard let k = KeyStrokes.virtualKeys[usage] else { return }
+            guard usage != 0x32, usage != 0x64, let k = KeyStrokes.virtualKeys[usage] else { return }
             let f = KeyStrokes.flags(fromDevice: modifiers)
             log.append(.key(k, isDown, f)); table = f
             if isDown { down[k] = f } else { down[k] = nil }
@@ -2352,8 +2353,54 @@ check(characterKeys.allSatisfy { u in [KeyTyping.keys, .text].allSatisfy { Forwa
 let textAlways: [UInt16] = [uCapsLock, 0x32, 0x64, 0x53, 0x54, 0x58, 0x59, 0x62, 0x63, 0x67, 0x85, 0x87, 0x89]
 check(!textAlways.contains { ForwardedKeys.goesAsKey($0, modifiers: 0, typing: .keys) || ForwardedKeys.goesAsKey($0, modifiers: shift, typing: .keys) },
       "Caps Lock, the keypad, Non-US # and \\, the international keys: the text system's whoever types")
-check(textAlways.filter { $0 != uCapsLock }.allSatisfy { KeyStrokes.virtualKeys[$0] == nil },
+check(textAlways.filter { ![uCapsLock, 0x32, 0x64].contains($0) }.allSatisfy { KeyStrokes.virtualKeys[$0] == nil },
       "the keys left to the text system are ones a Mac from before has no key for (but Caps Lock)")
+
+// Follow a hardware press from the viewer through the host table and its release.
+do {
+    let owner = Conn(), next = Conn()
+    for usage: UInt16 in [0x32, 0x64] {
+        for generation: Int? in [nil, 0, 1, 2, 3] {
+            for flags in [option, option | shift, option | control, option | command, shift, 0] {
+                let shortcut = flags & (control | command) != 0
+                let raw = shortcut || ((generation ?? 0) >= 2 && flags & option != 0)
+                var viewer = ForwardedKeys()
+                let press = viewer.pressed(usage, modifiers: flags, at: 1, typing: .keys, keyRepeat: generation)
+                let expectedDown = key(usage, true, flags)
+                check(press == (raw ? .send(expectedDown) : .text), "ISO press: usage \(usage), generation \(String(describing: generation)), flags \(flags)")
+                if raw {
+                    var mac = Mac()
+                    mac.input(expectedDown, from: owner)
+                    let ups = viewer.releaseAll()
+                    mac.send(ups, from: owner)
+                    let code: UInt16 = usage == 0x32 ? 42 : 10
+                    check(ups == [key(usage, false, 0)] && mac.log == [.key(code, true, flags), .key(code, false, 0)]
+                          && mac.down.isEmpty && mac.table == 0, "ISO down and cancel release the mapped key")
+                } else {
+                    check(viewer.released(usage) == .text && viewer.releaseAll().isEmpty, "text input sends no orphan up")
+                    if usage == 0x64, flags == option {
+                        var legacy = OldMac()
+                        legacy.send([key(uLOpt, true, option), .text("\\"), key(uLOpt, false, 0)] + tap)
+                        check(legacy.log.contains(.text) && legacy.down.isEmpty && legacy.log.last == .pointer(0),
+                              "the composed Spanish backslash leaves Option clear on a legacy host")
+                    }
+                }
+            }
+        }
+    }
+    // Superseding a down with its alias must also transfer ownership of repeat and cleanup.
+    for (first, last): (UInt16, UInt16) in [(0x31, 0x32), (0x32, 0x31)] {
+        var mac = Mac()
+        mac.input(key(first, true), from: owner)
+        mac.input(key(last, true), from: next)
+        mac.input(key(first, false), from: owner)
+        mac.leave(owner)
+        check(mac.log == [.key(42, true, 0), .key(42, true, 0)] && mac.keys.down == [last: ObjectIdentifier(next)],
+              "the old alias cannot release the new owner's key")
+        mac.leave(next)
+        check(mac.log.last == .key(42, false, 0) && mac.down.isEmpty, "disconnect releases key 42 once")
+    }
+}
 
 /// A key's events on this Mac and on one from before (each left nothing held, the tap after plain): what
 /// the Mac posted.

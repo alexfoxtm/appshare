@@ -644,9 +644,9 @@ struct PortraitStreamScreen: View {
                              makeScopedScrollInput: { client.makeScopedScrollInput() },
                              scopedDivider: client.scopedDivider,
                              makeScopedDividerInput: { client.makeScopedDividerInput($0) },
-                             macRepeatsKeys: { KeyTyping.macRepeats(keyRepeat: client.hostKeyRepeat) },
+                             hostKeyRepeat: { client.hostKeyRepeat },
                              usesTerminalKeys: { client.terminalInputAvailable },
-                             sendTerminalHardwareText: { client.sendTerminalHardwareText($0) },
+                             sendScopedHardwareText: { client.sendScopedHardwareText($0, isoFallback: $1) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
                              inputGrantToken: { client.liveInputGrantToken })
