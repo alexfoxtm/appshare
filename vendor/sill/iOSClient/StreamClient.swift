@@ -702,14 +702,26 @@ final class StreamClient: ObservableObject {
         onFrame = { data, isKey in view.enqueue(data, isKeyframe: isKey) }
         onBlank = { view.blank() }
         onScopedPictureChange = { view.beginScopedPictureChange() }
-        onPiPSource = { view.setPiPSource($0) }
+        onPiPSource = { view.setPiPSource($0, locking: $1) }
         return view
     }()
     /// On `queue`: the picture removed until the next keyframe (a locked Mac, docs/locked-mac-plan.md).
     /// Nil until the display view exists: then there is no picture to remove.
     var onBlank: (() -> Void)?
     private var onScopedPictureChange: (() -> Void)?
-    private var onPiPSource: ((StreamSource) -> Void)?
+    private var onPiPSource: ((PiPPictureOwner?, Bool) -> Void)? {
+        didSet { queue.async { [weak self] in self?.applyPiPOwner() } }
+    }
+    // The catalog can precede or follow the new producer's first keyframe.
+    // Both inputs are scoped to the socket whose reader delivered them.
+    private weak var pipReader: NWConnection?
+    private var pipProducer: PiPPictureOwner?
+    private var pipCatalog: (source: StreamSource, display: Int?) = (.none, nil)
+
+    private func applyPiPOwner(locking: Bool = false) {
+        let matches = pipProducer?.matches(source: pipCatalog.source, display: pipCatalog.display) == true
+        onPiPSource?(matches ? pipProducer : nil, locking)
+    }
 
     var onParameterSets: ((ParameterSets, _ sameGrant: Bool) -> Void)? {
         didSet {
@@ -3672,6 +3684,7 @@ final class StreamClient: ObservableObject {
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.compactQuality = 1
             hello.viewerCredit = 1
+            hello.pipPictureOwner = 1
             hello.terminalInputFeedback = 1
             hello.macTerminal = MacTerminal.generation
             hello.macTerminalResume = MacTerminal.resumeGeneration
@@ -5775,6 +5788,10 @@ final class StreamClient: ObservableObject {
         // After the picture's keyframe was taken (the block above queued first): nothing of this
         // session's stream outlives it.
         queue.async {
+            self.pipReader = nil
+            self.pipProducer = nil
+            self.pipCatalog = (.none, nil)
+            self.onPiPSource?(nil, false)
             self.lastParameterSets = nil; self.lastKeyframe = nil; self.keyframeWanted = nil
             self.scopedFrameAdmission = nil
             self.incomingPictureScope = nil
@@ -7275,7 +7292,17 @@ final class StreamClient: ObservableObject {
     /// On the network queue.
     private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool,
                         listReceipt: ViewerWindowListReceipt?) {
+        if pipReader !== receivedOn {
+            pipReader = receivedOn
+            pipProducer = nil
+            pipCatalog = (.none, nil)
+            onPiPSource?(nil, false)
+        }
         switch header.kind {
+        case .pipPictureOwner:
+            pipProducer = pairedConnection && data.count <= 256 && !data.isEmpty
+                ? Wire.decode(PiPPictureOwner.self, from: data) : nil
+            applyPiPOwner()
         case .fileTransfer:
             if pairedConnection { deliverFileMessage(data, on: receivedOn) }
         case .terminalSession:
@@ -7429,7 +7456,9 @@ final class StreamClient: ObservableObject {
             let view = LockedMac.view(list)
             let wasOffConsole = offConsoleListed
             let covered = LockedMac.covers(why, view: view)
-            onPiPSource?(list.scopedWindow == true || covered ? .none : list.active)
+            pipCatalog = (pairedConnection && list.scopedWindow != true && why == nil ? list.active : .none,
+                          list.desktopDisplay)
+            applyPiPOwner(locking: why != nil && !lockListed)
             if covered, !wasOffConsole { onBlank?() }
             offConsoleListed = covered
             // The cover ends at the first keyframe after the Mac's picture comes back (LockedMac.shade): an

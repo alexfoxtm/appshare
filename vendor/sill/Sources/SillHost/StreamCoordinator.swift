@@ -3575,6 +3575,13 @@ package final class StreamCoordinator {
             }
         }
         let server = self.server
+        let cropOwner: PiPPictureOwner?
+        if scopedGeneration == nil, picture == .window || picture == .display {
+            let stop = DesktopDisplays.number(of: catalog.desktopDisplayID, in: catalog.desktopCandidates)
+            cropOwner = PiPPictureOwner(encoder: callbackEpoch, source: source, display: stop)
+        } else {
+            cropOwner = nil
+        }
         enc.onEncoded = { [weak self] data, isKey, parameterSets, sample in
             let now = Date().timeIntervalSince1970
             if picture == .verifiedSurface {
@@ -3592,7 +3599,7 @@ package final class StreamCoordinator {
                     self?.parameterSetsSent(sets, at: sentAt)
                 }
             }
-            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch, sample: sample)
+            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch, sample: sample, cropOwner: cropOwner)
         }
         if source == .desktop, picture != .placeholder, desktopStartsToFail > 0 {
             // TEST ONLY (SILL_TEST_DESKTOP_FAIL, a --synthetic host): this start fails where the capture

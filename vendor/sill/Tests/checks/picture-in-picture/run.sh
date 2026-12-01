@@ -10,5 +10,5 @@ source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O iOSClient/PictureInPicturePolicy.swift "$here/main.swift" -o "$out/check"
 "$out/check"
-swiftc -O iOSClient/PictureInPicturePolicy.swift iOSClient/PictureInPictureFrame.swift "$here/frame/main.swift" -o "$out/frame"
+swiftc -O Sources/StreamProtocol/*.swift iOSClient/PictureInPicturePolicy.swift iOSClient/PictureInPictureFrame.swift "$here/frame/main.swift" -o "$out/frame"
 "$out/frame"

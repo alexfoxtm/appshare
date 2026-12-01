@@ -43,7 +43,7 @@ final class HEVCDisplayView: UIView {
     private var frozen = false
     /// Render-queue state, retired together with the accepted grant and format.
     private var pipFrame: PictureInPictureFrame?
-    private var pipSource: StreamSource = .none
+    private var pipSource: PiPPictureOwner?
     private var pipSourceHasKeyframe = false
     private var pipSourceRevision: UInt64 = 0    // published under generationLock
     private var foregroundCrop: (generation: StreamFit.SampleGate<CMSampleBuffer>.Generation, sourceRevision: UInt64, rect: CGRect)?
@@ -645,13 +645,13 @@ final class HEVCDisplayView: UIView {
         }
     }
 
-    func beginPiPCrop(source: StreamSource) {
+    func beginPiPCrop(source: StreamSource, display: Int?) {
         if window?.windowScene?.activationState == .foregroundActive { rememberPiPCrop(fitted: pictureUnzoomedTarget) }
         guard pipGeneration == nil, let crop = foregroundCrop, let cursor = pipCursor else { return }
         let generation = crop.generation
         pipGeneration = generation
         activeRenderQueue.async { [weak self] in
-            guard let self, source != .none, self.pipSource == source, self.pipSourceRevision == crop.sourceRevision, self.pipSourceHasKeyframe,
+            guard let self, self.pipSource?.matches(source: source, display: display) == true, self.pipSourceRevision == crop.sourceRevision, self.pipSourceHasKeyframe,
                   self.sampleGate.generation == generation, !self.waitingForKeyframe,
                   !self.frozen, let format = self.formatDescription,
                   let frame = PictureInPictureFrame(format: format, crop: crop.rect, cursor: cursor) else { return }
@@ -660,38 +660,33 @@ final class HEVCDisplayView: UIView {
         }
     }
 
-    func endPiPCrop(restoringInline: Bool = false) {
+    func endPiPCrop() {
         guard let generation = pipGeneration else { return }
         pipGeneration = nil
         activeRenderQueue.async { [weak self] in
             guard let self, self.sampleGate.generation == generation else { return }
-            self.retirePiPCrop(restoringInline: restoringInline)
+            self.retirePiPCrop()
         }
     }
 
     /// The incoming catalog is serialized with video. A same-format source switch, lock or
     /// scoped grant retires the crop before its next packet, even while main is still catching up.
-    func setPiPSource(_ source: StreamSource) {
+    func setPiPSource(_ source: PiPPictureOwner?, locking: Bool) {
+        if locking && frozen { blank() }
         guard source != pipSource else { return }
         pipSource = source
         generationLock.withLock { pipSourceRevision &+= 1 }
         pipSourceHasKeyframe = false
-        retirePiPCrop(restoringInline: false)
+        retirePiPCrop()
     }
 
-    private func retirePiPCrop(restoringInline: Bool) {
-        guard let frame = pipFrame else { return }
+    // The next ordinary IDR supplies the full picture. A cached desktop image must
+    // never be replayed by a delayed AVKit stop, including after the Mac locks.
+    private func retirePiPCrop(replacingWithKeyframe: Bool = false) {
+        guard pipFrame != nil else { return }
         pipFrame = nil
-        if restoringInline {
-            guard let image = frame.lastImage else {
-                // A failed start before the requested keyframe never replaced inline playback.
-                if !waitingForKeyframe { onPictureBack?() }
-                return
-            }
-            if let full = PictureInPictureFrame.immediateSample(image) { displayLayer.enqueue(full) }
-        } else {
-            displayLayer.flushAndRemoveImage()
-        }
+        displayLayer.flushAndRemoveImage()
+        guard !replacingWithKeyframe else { return }
         waitingForKeyframe = true
         if !frozen { onNeedsKeyframe?() }
     }
@@ -741,12 +736,13 @@ final class HEVCDisplayView: UIView {
             if let sample = frame.sample() {
                 self.displayLayer.enqueue(sample)
             } else {
-                self.retirePiPCrop(restoringInline: true)
+                self.retirePiPCrop()
             }
         }
     }
 
     private func publishGeneration(_ gen: StreamFit.SampleGate<CMSampleBuffer>.Generation) {
+        if pipFrame != nil { displayLayer.flushAndRemoveImage() }
         pipFrame = nil
         generationLock.lock()
         latestGeneration = gen
@@ -921,7 +917,7 @@ final class HEVCDisplayView: UIView {
     /// A new grant or session: drop the image and forget the format so the source starts clean.
     /// A frozen session is let go by the client on the render queue after any queued freeze.
     func clear() {
-        pipSource = .none
+        pipSource = nil
         pipSourceHasKeyframe = false
         formatDescription = nil
         lastParameterSets = nil
@@ -1121,12 +1117,8 @@ final class HEVCDisplayView: UIView {
                     }
                 }
                 // A decoder or output failure falls back to ordinary HEVC at a decodable boundary.
-                pipFrame = nil
-                if !isKeyframe {
-                    waitingForKeyframe = true
-                    onNeedsKeyframe?()
-                    return false
-                }
+                retirePiPCrop(replacingWithKeyframe: isKeyframe)
+                if !isKeyframe { return false }
             }
             displayLayer.enqueue(sample)
             if isKeyframe { pipSourceHasKeyframe = true }

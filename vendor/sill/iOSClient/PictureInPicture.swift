@@ -294,7 +294,7 @@ final class PictureInPicture: NSObject {
 extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         if offered, let client, PictureInPicturePolicy.qualifies(client.pictureInPictureSession) {
-            client.displayView.beginPiPCrop(source: client.active)
+            client.displayView.beginPiPCrop(source: client.active, display: client.hostDesktopDisplay)
         }
         event("iOS starts Picture in Picture") { $0.willStart() }
     }
@@ -316,11 +316,6 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         }
     }
 
-    private func finishPiPCrop() {
-        guard let client else { return }
-        client.displayView.endPiPCrop(restoringInline: offered && PictureInPicturePolicy.qualifies(client.pictureInPictureSession))
-    }
-
     /// How long after Picture in Picture starts its window is looked at (`pictureInPictureControllerDidStart`).
     private static let settle = 0.5
 
@@ -334,19 +329,18 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         #if DEBUG
         print("pip: failed to start: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)")
         #endif
-        finishPiPCrop()
+        client?.displayView.endPiPCrop()
         event("it failed to start") { $0.ended() }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        finishPiPCrop()
         #if DEBUG
         print("pip: stopping (AVKit)")
         #endif
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        finishPiPCrop()
+        client?.displayView.endPiPCrop()
         event("it stopped") { $0.ended() }
     }
 

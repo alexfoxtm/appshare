@@ -137,6 +137,7 @@ public enum StreamMessageKind: UInt8 {
     case viewerCredit = 208 // paired viewer byte acknowledgements, negotiated by Hello.viewerCredit
     case terminalSession = 210 // both ways, negotiated by macTerminal on the authenticated connection
     case fileTransfer = 209 // both ways: explicit Mac → device one-file transfer, negotiated by Hello.fileReceive
+    case pipPictureOwner = 211 // host → paired Apple viewer, before video from a different producer
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

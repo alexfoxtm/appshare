@@ -60,6 +60,7 @@ final class StreamServer {
         let recovery: Bool
         let queuedAt: TimeInterval
         let encodedAt: TimeInterval
+        let cropOwner: PiPPictureOwner?
         let picture: LockPolicy.Picture?
         let generation: UUID?
         let captureEpoch: UUID?
@@ -182,6 +183,8 @@ final class StreamServer {
         var lastFrameDrainAt: TimeInterval?
         var pacing = FramePacing.State()
         var evicted = false
+        var reportsPiPOwner = false
+        var lastPiPOwner: PiPPictureOwner?
         var firstPictureQueued = false
         var deferredCatalog: [(StreamMessageKind, Data)]?
         var deferredCatalogBytes = 0
@@ -1675,6 +1678,7 @@ final class StreamServer {
     /// `queue`.
     private func took(_ hello: Hello, from client: Client) {
         client.helloSeen = true
+        client.reportsPiPOwner = hello.pipPictureOwner == 1 && client.route.pairedName != nil
         if hello.compactQuality == 1, client.route.isAway, client.route.fingerprint != nil {
             client.compactProbe = CompactQuality.Probe()
             client.compactProbeUntil = ProcessInfo.processInfo.systemUptime + 3.5
@@ -2679,7 +2683,8 @@ final class StreamServer {
     /// (LockPolicy.Picture; nil counts as a window's), for the gate: from the moment the Mac reads locked
     /// nothing of it goes out but the placeholder (a frame withheld here is never counted against a link).
     func broadcast(_ message: StreamMessage, picture: LockPolicy.Picture? = nil, scopedGeneration: UUID? = nil,
-                   captureEpoch: UUID? = nil, sample: VirtualDesktopMode.Sample? = nil) {
+                   captureEpoch: UUID? = nil, sample: VirtualDesktopMode.Sample? = nil,
+                   cropOwner: PiPPictureOwner? = nil) {
         let data = message.serialized()
         queue.async { [self] in
             let restricted: ScopedPublication.Grant?
@@ -2723,7 +2728,7 @@ final class StreamServer {
                 guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
                 if pace(client, message: message, data: data, now: now, picture: picture,
-                        generation: scopedGeneration, captureEpoch: captureEpoch, sample: sample) { wantKeyframe = true }
+                        generation: scopedGeneration, captureEpoch: captureEpoch, sample: sample, cropOwner: cropOwner) { wantKeyframe = true }
             }
         }
     }
@@ -2935,6 +2940,7 @@ final class StreamServer {
                                                                  followingKeyframe: isDelta,
                                                                  reservingAudio: isDelta && now - client.lastAudioSentAt < 1) else { return }
             client.waitingFrames.removeFirst()
+            sendPiPOwner(frame.cropOwner, to: client)
             if let format = frame.format { send(format, to: client) }
             client.pacing.awaitingFirst = false
             client.sentThisSecond += 1
@@ -3060,9 +3066,20 @@ final class StreamServer {
         client.pacing.requestedRecovery(uptime: uptime)
     }
 
+    // Keep the marker next to the admitted frame, including frames delayed by viewer credit.
+    private func sendPiPOwner(_ producer: PiPPictureOwner?, to client: Client) {
+        guard client.reportsPiPOwner else { return }
+        let owner = lockGate.locked || client.revoked || scopedPublication != nil ? nil : producer
+        guard client.lastPiPOwner != owner else { return }
+        client.lastPiPOwner = owner
+        let payload = owner.map { Wire.encode($0) } ?? Data()
+        send(StreamMessage(kind: .pipPictureOwner, timestamp: Date().timeIntervalSince1970,
+                           isKeyframe: false, payload: payload).serialized(), to: client)
+    }
+
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
                       picture: LockPolicy.Picture?, generation: UUID?, captureEpoch: UUID?,
-                      sample: VirtualDesktopMode.Sample?) -> Bool {
+                      sample: VirtualDesktopMode.Sample?, cropOwner: PiPPictureOwner?) -> Bool {
         updateAwayProbe(client, now: now)
         if let credit = client.credit, client.awayVideo?.probingUpward == true {
             let step = client.awayVideo?.recordProbeFrame(bytes: data.count, keyframe: message.isKeyframe,
@@ -3094,7 +3111,7 @@ final class StreamServer {
                         return false
                     }
                     client.waitingFrames.append(CreditFrame(bytes: data, format: sets, recovery: recovery,
-                                                            queuedAt: now, encodedAt: message.timestamp,
+                                                            queuedAt: now, encodedAt: message.timestamp, cropOwner: cropOwner,
                                                             picture: picture, generation: generation,
                                                             captureEpoch: captureEpoch,
                                                             window: sample?.window ?? 0, display: sample?.display ?? 0,
@@ -3120,6 +3137,7 @@ final class StreamServer {
                 Stats.shared.bump("net.dropped")
                 return false
             }
+            sendPiPOwner(cropOwner, to: client)
             if format, let sets = lastParameterSets { send(sets, to: client) }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1

@@ -4,4 +4,4 @@
 
 **Compiles:** `iOSClient/PictureInPicturePolicy.swift` (`swiftc`)
 
-The regular check also renders a synthetic zoomed Mac frame with the production compositor and checks the crop, the cursor hotspot, and a cursor outside the crop.
+The regular check also renders a synthetic zoomed Mac frame with the production compositor and checks the crop, the cursor hotspot, and a cursor outside the crop. The pixel fixture also checks switches between equal-size displays with either packet ordering. The lock, decoder-failure, and AVKit stop checks inspect the iOS call sites.

@@ -23,7 +23,7 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
-- 2026-12-01 — Adapted the zoomed viewer crop and cursor mapping from Wangnov’s [Saffsanity/sill#462](https://github.com/Saffsanity/sill/pull/462), base `16a7d44230e5c13eaa79fd170a83b90825669885`, head `fe708d5c3777c084b7c1bfd4706f5188c7e46b0c`. For an eligible zoomed Apple stream, AppShare draws the crop and cursor into samples on its existing AVKit playback layer.
+- 2026-12-01 — Adapted the zoomed viewer crop and cursor mapping from Wangnov’s [Saffsanity/sill#462](https://github.com/Saffsanity/sill/pull/462), base `16a7d44230e5c13eaa79fd170a83b90825669885`, head `fe708d5c3777c084b7c1bfd4706f5188c7e46b0c`. Paired Apple viewers negotiate capture-source markers before drawing a zoomed crop and cursor on the existing AVKit playback layer. Other hosts and viewers use full-frame playback.
 
 - 2026-12-01 — Adapted [Saffsanity/sill#449](https://github.com/Saffsanity/sill/pull/449), head `a1ef3c9a76560b5de33c574789ea2f727ad7fb2d`. With `keyRepeat` generation 2, the Apple viewer sends Option plus either ISO hardware key to the Mac for translation in its active layout. On Spanish ISO, Option plus the key left of 1 types a backslash. Earlier hosts use UIKit’s text path for those chords. Scoped text fields keep their existing focus and input grants.
 

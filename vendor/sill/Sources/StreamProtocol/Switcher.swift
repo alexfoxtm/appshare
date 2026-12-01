@@ -7,6 +7,23 @@ public enum StreamSource: Codable, Hashable {
     case desktop          // one of the Mac's displays: the main one unless a device stepped to another (kind 47)
 }
 
+/// Identifies the encoder and selected source of frames following a negotiated kind 211.
+public struct PiPPictureOwner: Codable, Equatable {
+    public let encoder: UUID
+    public let source: StreamSource
+    public let display: Int?
+
+    public init(encoder: UUID, source: StreamSource, display: Int?) {
+        self.encoder = encoder
+        self.source = source
+        self.display = source == .desktop ? (display ?? 1) : nil
+    }
+
+    public func matches(source: StreamSource, display: Int?) -> Bool {
+        self.source == source && source != .none && (source != .desktop || self.display == (display ?? 1))
+    }
+}
+
 /// Kind 6 uses the existing StreamSource object, with the current scoped grant alongside it.
 public enum ScopedWindowSwitch {
     public static let generation = 1
