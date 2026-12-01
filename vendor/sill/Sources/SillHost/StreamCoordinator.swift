@@ -1758,7 +1758,25 @@ package final class StreamCoordinator {
         darken.switched(new)
         // Turning darkening on clears a pause left by Stop, so a device already connected goes dark now.
         if darkenWasOff, new.darkenScreen != .off { darken.sharing(true) }
-        guard new != target else { return false }
+        // Desktop layout is the next fit's, not the pipeline's. It lands on the running config now,
+        // including while a bitrate change waits, so a fit reads it and the switch itself is never
+        // pending and never restarts anything. A live share is not refit for it.
+        var layoutMoved = false
+        if config.desktopLayout != new.desktopLayout {
+            var live = config
+            live.desktopLayout = new.desktopLayout
+            print("Settings: " + config.changes(to: live))
+            config = live
+            layoutMoved = true
+        }
+        if var waiting = pendingConfig, waiting.desktopLayout != config.desktopLayout {
+            waiting.desktopLayout = config.desktopLayout
+            pendingConfig = waiting == config ? nil : waiting
+        }
+        guard new != target else {
+            if layoutMoved { publishSettings() }
+            return layoutMoved
+        }
         pendingConfig = new
         if scopedWindowMode, microphoneChanged { sendScopedCatalog() }
         publishSettings()
@@ -8744,21 +8762,31 @@ extension StreamCoordinator {
                                   fullCadence: share.awayVideoProbing || share.fullFrameRate)
     }
 
-    /// Sizes the share's window through `element` (its exact Accessibility match) to its recipient's usable area
-    /// (ViewportBounds.sharedWindowSize, shrunk whole to the visible part of its display), or, with no viewport
-    /// asking for the fit, puts back a fit AppShare made. Then the bounds the window server reads back once they
-    /// hold still: an app may clamp to its minimum, snap to a grid, refuse or not answer, and the share binds to
-    /// what it got. Nil when the window is gone, hidden or off screen.
+    /// Sizes the share's window through `element` (its exact Accessibility match) to the one size
+    /// `ScopedWindowFit` asks for that recipient's viewport: a tablet-class area, with the Mac's
+    /// desktop-layout switch on and no resolved terminal session, widened to the layout floor, then
+    /// shrunk whole to the visible part of its display. The live bounds are compared to that same
+    /// size with `WindowRestore.same`, two points on either axis. A window already 1022 or 1023
+    /// wide when the target is 1024 stays as it is. The log's "asked" is that size, and the restore
+    /// record's `asked` is that size. The desktop-layout switch is the running config at this
+    /// moment. With no viewport asking for the fit, puts back a fit AppShare made. Then the bounds
+    /// the window server reads back once they hold still: an app may clamp to its minimum, snap to
+    /// a grid, refuse or not answer, and the share binds to what it got. Nil when the window is
+    /// gone, hidden or off screen.
     private func fitScopedWindow(_ share: ScopedWindowShare, element: AXUIElement, allowed: () -> Bool) async -> CGRect? {
         let windowID = share.window.windowID
         let pid = share.process.processIdentifier
         let wanted = scopedViewports[share.publication.recipient].flatMap {
             $0.connection === share.connection ? $0.viewport : nil
         }
-        var reportedFit: (before: CGRect, target: CGSize, viewport: CGSize)?
+        var reportedFit: (before: CGRect, target: CGSize, viewport: CGSize, desktopLayout: Bool)?
         guard let current = share.liveBounds(), current == share.frame, allowed() else { return nil }
+        // Read once: the iTerm style wait below suspends, and the log must name the switch this size used.
+        let desktopLayout = config.desktopLayout
         if let v = wanted, let area = WindowSizer.visibleArea(around: current),
-           let target = ViewportBounds.sharedWindowSize(v, within: area.size), !WindowRestore.same(current.size, target) {
+           let target = ScopedWindowFit.size(for: v, within: area.size, terminalSession: share.terminalSession,
+                                              desktopLayout: desktopLayout),
+           !WindowRestore.same(current.size, target) {
             var borrowedNow = false
             if share.process.bundleIdentifier == ITermAutomation.bundleIdentifier, share.iTermFitFrame == nil,
                ITermScopedWindowStyle.marked(.maximized, of: element, pid: pid, id: windowID) {
@@ -8791,7 +8819,7 @@ extension StreamCoordinator {
             }
             let fit = sizer.fit(element, of: share.window, to: target)
             if let fit {
-                reportedFit = (current, target, CGSize(width: v.width, height: v.height))
+                reportedFit = (current, target, CGSize(width: v.width, height: v.height), desktopLayout)
                 if share.iTermFitFrame != nil {
                     share.iTermFitFrame = fit.after
                 } else {
@@ -8839,11 +8867,11 @@ extension StreamCoordinator {
         return last
     }
 
-    private func logScopedFit(_ bounds: CGRect, reported: (before: CGRect, target: CGSize, viewport: CGSize)?) {
+    private func logScopedFit(_ bounds: CGRect, reported: (before: CGRect, target: CGSize, viewport: CGSize, desktopLayout: Bool)?) {
         guard let reported, !WindowRestore.same(bounds.size, reported.before.size) else { return }
         Stats.shared.bump("win.scopedFit")
-        print("Fitted the shared window to \(ViewportBounds.whole(bounds.size)) pt (asked \(ViewportBounds.whole(reported.target)) "
-              + "for a \(ViewportBounds.whole(reported.viewport)) area)")
+        print(ScopedWindowFit.note(fitted: bounds.size, asked: reported.target, viewport: reported.viewport,
+                                   desktopLayout: reported.desktopLayout))
     }
 
     private func settledITermFit(_ share: ScopedWindowShare, element: AXUIElement, before: CGRect,

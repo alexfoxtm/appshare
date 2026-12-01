@@ -57,6 +57,7 @@ final class HostSettings {
         static let deviceMicrophone = "deviceMicrophone"
         static let darkenScreen = "darkenScreen", darkenOnlyAway = "darkenOnlyAway", darkenKeysLock = "darkenKeysLock"
         static let darkenWait = "darkenWait", darkenHidesPointer = "darkenHidesPointer"
+        static let desktopLayout = "desktopLayout"
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
         static let allowMacTerminal = "allowMacTerminal"
@@ -238,6 +239,8 @@ final class HostSettings {
             Key.darkenKeysLock: base.darkenKeysLock,
             Key.darkenWait: base.darkenWait.rawValue,
             Key.darkenHidesPointer: base.darkenHidesPointer,
+            // On, like the CLI: a tablet-class area gets a desktop-width window unless the Mac's user says otherwise.
+            Key.desktopLayout: base.desktopLayout,
             // Off: whoever can see this Mac's screen remotely could read a code (PairingWindowSharing).
             Key.showPairingWindowToScreenSharing: false,
             // Off: a device's app choice never changes the Mac's default input unless this Mac's user says so.
@@ -269,7 +272,8 @@ final class HostSettings {
                                                              onlyAway: defaults.bool(forKey: Key.darkenOnlyAway)),
                             darkenKeysLock: defaults.bool(forKey: Key.darkenKeysLock),
                             darkenWait: HostConfig.DarkenWait(rawValue: defaults.integer(forKey: Key.darkenWait)) ?? base.darkenWait,
-                            darkenHidesPointer: defaults.bool(forKey: Key.darkenHidesPointer)).validated()
+                            darkenHidesPointer: defaults.bool(forKey: Key.darkenHidesPointer),
+                            desktopLayout: defaults.bool(forKey: Key.desktopLayout)).validated()
         darkenOnlyAway = defaults.bool(forKey: Key.darkenOnlyAway)
         remoteAddressName = defaults.string(forKey: Key.remoteAddressName) ?? ""
         updateCheck = defaults.bool(forKey: Key.updateCheck)
@@ -325,6 +329,7 @@ final class HostSettings {
         if config.darkenKeysLock != old.darkenKeysLock { defaults.set(config.darkenKeysLock, forKey: Key.darkenKeysLock) }
         if config.darkenWait != old.darkenWait { defaults.set(config.darkenWait.rawValue, forKey: Key.darkenWait) }
         if config.darkenHidesPointer != old.darkenHidesPointer { defaults.set(config.darkenHidesPointer, forKey: Key.darkenHidesPointer) }
+        if config.desktopLayout != old.desktopLayout { defaults.set(config.desktopLayout, forKey: Key.desktopLayout) }
     }
 
     // MARK: Remote devices seen (display only)

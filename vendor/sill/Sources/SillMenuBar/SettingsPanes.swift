@@ -549,6 +549,11 @@ private struct StreamingPane: View {
             } footer: {
                 Footnote("Lower latency when the Mac is busy, at a softer picture.")
             }
+            Section {
+                Toggle("Desktop layout on compact devices", isOn: $settings.config.desktopLayout)
+            } footer: {
+                Footnote("Sizes a shared window like a desktop when the device’s area is tablet-sized, then scales that window onto the device. A phone-sized area is left as it is. Off, the window matches the device’s area. Applies the next time a window is shared, or when the device’s screen size changes.")
+            }
             // The Mac's sound (docs/audio-plan.md §6), a beta: its switch and its footnote say so. A device's
             // Settings panel turns it on and off too, for every device, and mutes it for that device alone
             // (Q8 as Noah revised it on 2026-10-27).

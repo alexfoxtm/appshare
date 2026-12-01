@@ -229,7 +229,7 @@ check(coordinator.contains("noteHeadlessWant"), "the first empty look is the set
 check(coordinator.contains("mayFitWindow"), "View Only does not take the viewer's size")
 check(coordinator.contains("releaseOwnedHome(display:"), "a returned screen releases only the display it watched")
 if let permit = coordinator.range(of: "headlessWindowPermitted = appKitLoop && askedDisplay"),
-   let same = coordinator.range(of: "guard new != target else { return false }") {
+   let same = coordinator.range(of: "guard new != target else {") {
     check(permit.lowerBound < same.lowerBound, "the host setting is applied before the normalized config is compared")
 } else {
     check(false, "the host setting is applied before the normalized config is compared")

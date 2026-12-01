@@ -58,6 +58,10 @@ A device that receives no token keeps Choose App and the existing reconnect flow
 keeps the earlier `Hello.scopedSiblingFollow` path for a viewer that requests only that
 capability.
 
+## Scoped window size on a compact device
+
+The device still sends kind 9, a viewport, with each side from 1 to 16384. No new kind or field. The host fits the window only when that viewport carries the existing `fitSharedWindow` request. An older client that omits it is left alone. When the request is set and the Mac’s setting “Desktop layout on compact devices” is on (it is, until the person at the Mac turns it off) and the device’s area is tablet-class, about 600 points wide and under 1024, the host may ask the shared window for 1024 points of width at the same aspect, then shrink that frame into the display. The device still aspect-fits the picture and maps touches as fractions of the frame. A phone-sized area, a folded cover, an area already 1024 points wide, the setting turned off, and a share whose iTerm session resolved skip that floor. They still shrink into the display’s visible frame, the same cap as any other fit. The setting is the Mac’s alone: a device cannot turn it on or off. Changing it does not resize a window that is already shared. The host reads it the next time it fits a window, which is the next share or the next time the device’s screen size changes. On a visible frame about 944 points tall, a Fold-shaped area lands near 988×944. That is the display’s cap, and it applies whether or not the floor did.
+
 ## AppShare scoped field typing
 
 A focused `scopedField` grant permits one kind 201 committed insert. On connections that advertise `Hello.scopedFieldContinuation = 1`, an `inserted` receipt may also carry `nextToken` for the same verified field. The Galaxy continues typing only after the scoped window list publishes that token for the same host session, window and launch identifier. With an older peer, tap the field again to continue typing. The viewer discards pending text when the grant changes without a matching receipt.

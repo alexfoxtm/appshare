@@ -288,7 +288,11 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `stageHome`), `keepsStreaming` and `coversDisplay` for a window off the list
   on its way into or out of full screen, the ledger (`transfer`: a native tab
   switch's record to the tab that shows, #366), the lines; pure,
-  `Tests/checks/window-restore`), `VirtualDisplay` (private-API wrapper; its
+  `Tests/checks/window-restore`), `ScopedWindowFit` (the Mac-point size a scoped share
+  asks for: a tablet-class area, from 600 points wide up to the 1024-point floor, is widened
+  at the same aspect when `HostConfig.desktopLayout` is on, then shrunk whole into the
+  display's visible frame; a phone, a cover, desktop layout off, and a resolved terminal
+  session skip the floor and still shrink into that frame; pure, `Tests/checks/scoped-window-fit`), `VirtualDisplay` (private-API wrapper; its
   `TypeEncoding` says which type encodings the runtime may report for each method
   it calls, a `BOOL` return spelled "B" or "c" (#87, #62); pure,
   `Tests/checks/virtual-display-api`, which also runs `Runtime.method`'s decision

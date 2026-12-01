@@ -51,6 +51,14 @@ final class ScopedWindowShare {
     var terminalRequested = false
     var terminalBinding: ITermBinding<ITermSessionInput>?
     var terminal: ITermSessionInput? { terminalBinding?.input }
+    /// A terminal-grid session whose exact iTerm session resolved. The scoped fit leaves that window
+    /// at the device's area (`ScopedWindowFit`). A glyph grid has no responsive breakpoint, and a
+    /// shorter viewport from the on-screen keyboard must stay 1:1. The request alone is not enough:
+    /// a share whose session failed to resolve is pointer control and takes the desktop layout.
+    /// `terminalRequested` stays for the setup note and `terminalInput` 0. Losing the session
+    /// mid-share does not refit by itself: the next fit, a viewport change or the next share, reads
+    /// this again and the window keeps its size until then.
+    var terminalSession: Bool { terminal != nil }
     var routesInputToField: Bool {
         actions?.fieldEditor?.hasFieldSelection == true || actions?.inlineEditor?.grant != nil
     }

@@ -18,7 +18,7 @@ import StreamProtocol
 ///                                              prioritizeSpeed, virtualDisplay, directWireless,
 ///                                              sendAudio, remoteAccess, remotePort, internetAccess,
 ///                                              shareClipboard, offConsoleView, lockAfterSession,
-///                                              lockSleepsDisplay, lockOnlyAfterAway,
+///                                              lockSleepsDisplay, lockOnlyAfterAway, desktopLayout,
 ///                                              remoteAddressName=host[:port],
 ///                                              updateCheck, showPairingWindowToScreenSharing=0|1,
 ///                                              requirePairing=0|1). Saved like any change
@@ -386,6 +386,7 @@ enum DebugHooks {
         case "darkenKeysLock": config.darkenKeysLock = flag
         case "darkenHidesPointer": config.darkenHidesPointer = flag
         case "darkenWait": if let wait = Int(value).flatMap(HostConfig.DarkenWait.init(rawValue:)) { config.darkenWait = wait }
+        case "desktopLayout": config.desktopLayout = flag
         case "remoteAddressName": addressName = value
         case "requirePairing": requirePairing = flag
         case "updateCheck": updateCheck = flag

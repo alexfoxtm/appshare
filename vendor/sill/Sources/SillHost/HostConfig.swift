@@ -128,6 +128,15 @@ package struct HostConfig: Equatable, Sendable {
         case short = 5, long = 30
         package var seconds: Double { Double(rawValue) }
     }
+    /// Desktop layout on compact devices: a scoped share whose device area is tablet-class (about 600
+    /// points wide up to the 1024-point floor) asks the Mac window for that floor at the same aspect
+    /// (`ScopedWindowFit`). On in both `standard` and `app`. Off is the 1:1 fit. The Mac's alone, like
+    /// Share clipboard: absent from StreamSettings, HostSettingsChange, DeviceSettings.accepted,
+    /// `applying` and `restartNeeded`, so no device turns it on or off. Applied at once onto the
+    /// running config (`StreamCoordinator.setTarget`): it never restarts the pipeline and it is
+    /// never left pending, including beside a bitrate change. A live share is not refit for the
+    /// switch. The next fit reads it, which is the next share or the next viewport change.
+    package var desktopLayout: Bool
 
     /// Every knob is required, so the compiler finds each place that builds one when a knob is added.
     package init(maxFPS: Int, captureScale: CGFloat, bitrate: Int, awayBitrate: Int, awayCaptureScale: CGFloat,
@@ -135,7 +144,7 @@ package struct HostConfig: Equatable, Sendable {
                  internetAccess: Bool, requirePairing: Bool, shareClipboard: Bool, sendAudio: Bool, offConsoleView: Bool,
                  lockAfterSession: Bool, lockSleepsDisplay: Bool, lockOnlyAfterAway: Bool, deviceMicrophone: Bool = false,
                  darkenScreen: Darken = .off, darkenKeysLock: Bool = true, darkenWait: DarkenWait = .short,
-                 darkenHidesPointer: Bool = true) {
+                 darkenHidesPointer: Bool = true, desktopLayout: Bool = true) {
         self.maxFPS = maxFPS
         self.captureScale = captureScale
         self.bitrate = bitrate
@@ -159,6 +168,7 @@ package struct HostConfig: Equatable, Sendable {
         self.darkenKeysLock = darkenKeysLock
         self.darkenWait = darkenWait
         self.darkenHidesPointer = darkenHidesPointer
+        self.desktopLayout = desktopLayout
     }
 
     /// The spike's knobs, formerly the `let`s at the top of the CLI's main.swift: the CLI's values, and
@@ -268,6 +278,7 @@ package struct HostConfig: Equatable, Sendable {
         if darkenHidesPointer != new.darkenHidesPointer {
             parts.append("the pointer on the dark screen \(darkenHidesPointer ? "hidden" : "shown") → \(new.darkenHidesPointer ? "hidden" : "shown")")
         }
+        if desktopLayout != new.desktopLayout { parts.append("desktop layout \(onOff(desktopLayout)) → \(onOff(new.desktopLayout))") }
         return parts.isEmpty ? "no change" : parts.joined(separator: ", ")
     }
 

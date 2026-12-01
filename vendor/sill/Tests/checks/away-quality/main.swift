@@ -127,6 +127,29 @@ do {
           && !standard.applyingAway(all).deviceMicrophone, "a device's change never moves it, at home or away")
 }
 
+// Desktop layout on compact devices, the Mac's alone: on in `standard` and `app`, named in the log's
+// line, kept by `validated`, and never moved by a device's change. Off is the 1:1 scoped fit.
+do {
+    check(standard.desktopLayout && HostConfig.app.desktopLayout, "standard and app: desktop layout on")
+    var off = standard
+    off.desktopLayout = false
+    eq(standard.changes(to: off), "desktop layout on → off", "changes: the desktop layout's switch")
+    eq(off.changes(to: standard), "desktop layout off → on", "changes: and back")
+    check(!off.validated().desktopLayout && standard.validated().desktopLayout, "validated keeps it either way")
+    let made = HostConfig(maxFPS: 60, captureScale: 1, bitrate: 8_000_000, awayBitrate: 4_000_000, awayCaptureScale: 1, prioritizeSpeed: false,
+                          virtualDisplay: false, directWireless: false, remoteAccess: false, remotePort: 7455, internetAccess: false,
+                          requirePairing: true, shareClipboard: true, sendAudio: false, offConsoleView: false,
+                          lockAfterSession: false, lockSleepsDisplay: true, lockOnlyAfterAway: false, desktopLayout: false)
+    check(!made.desktopLayout && made.deviceMicrophone == false, "a HostConfig made with it off has it off")
+    let all = HostSettingsChange(token: 1, maxFPS: 60, bitrate: 25_000_000, captureScale: 1, prioritizeSpeed: true, virtualDisplay: true,
+                                 directWireless: true, sendAudio: true)
+    check(!off.applying(all).desktopLayout && !off.applyingAway(all).desktopLayout && standard.applying(all).desktopLayout
+          && standard.applyingAway(all).desktopLayout, "a device's change never moves it, at home or away")
+    var others = off
+    others.desktopLayout = true
+    check(others == standard, "turning it off moves no other knob")
+}
+
 // Show this account while another user is on the screen (docs/off-console-plan.md, issue #316), the Mac's alone:
 // off in `standard` and `app`, named in the log's line, kept by `validated`, and never moved by a device's change.
 do {

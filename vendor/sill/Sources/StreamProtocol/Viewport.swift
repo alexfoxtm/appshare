@@ -92,11 +92,23 @@ public enum ViewportBounds {
     /// whole, keeping its shape, to fit `area` (the visible part of the window's display) and rounded, each side at
     /// least 1. Nil when `v` does not ask for the fit, is outside `sides`, or `area` has no size: the window is left
     /// alone. The app may clamp further (its minimum, a grid); the host binds the share to what it reads back.
+    /// This stays the 1:1 size. A scoped share asks a tablet-class area for a wider same-aspect size
+    /// first (`ScopedWindowFit`), then shrinks with `fitting`.
     public static func sharedWindowSize(_ v: Viewport, within area: CGSize) -> CGSize? {
-        guard v.fitSharedWindow == true, sides.contains(v.width), sides.contains(v.height),
+        guard v.fitSharedWindow == true, sides.contains(v.width), sides.contains(v.height) else { return nil }
+        return fitting(CGSize(width: v.width, height: v.height), within: area)
+    }
+
+    /// `size` shrunk whole, keeping its shape, into `area`, then rounded down, each side at least 1.
+    /// Nil when `size` or `area` has no finite size of at least 1. `size` may be taller than `sides`
+    /// (a layout floor widens a narrow device area before the display caps it). The same rounding the
+    /// 1:1 fit has always used, so a size that already fits `area` is that size in whole points.
+    public static func fitting(_ size: CGSize, within area: CGSize) -> CGSize? {
+        let width = Double(size.width), height = Double(size.height)
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1,
               area.width.isFinite, area.height.isFinite, area.width >= 1, area.height >= 1 else { return nil }
-        let shrink = min(1, Double(area.width) / v.width, Double(area.height) / v.height)
-        return CGSize(width: max(1, (v.width * shrink).rounded(.down)), height: max(1, (v.height * shrink).rounded(.down)))
+        let shrink = min(1, Double(area.width) / width, Double(area.height) / height)
+        return CGSize(width: max(1, (width * shrink).rounded(.down)), height: max(1, (height * shrink).rounded(.down)))
     }
 
     /// A number for a log line as `Int(x)` prints it, toward zero ("1512" for 1512.7), without its
