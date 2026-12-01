@@ -405,10 +405,10 @@ enum HeadlessWindowPolicy {
 
     static func stopExitsProcess(_ stop: HostStop) -> Bool { stop == .quit }
 
-    /// A foreground that met a withdrawal reads its window once that withdrawal has settled, not when the
-    /// recipient returned: a window between Spaces is on no list. Nil ends the share, as any foreground does.
-    static func foregroundBounds(live: CGRect?) -> CGRect? {
+    /// Read the exact visible window after the wait. When a frame is required, a move invalidates that sample.
+    static func resumeBounds(live: CGRect?, matching required: CGRect? = nil) -> CGRect? {
         guard let live, live.width >= 1, live.height >= 1 else { return nil }
+        if let required, live != required { return nil }
         return live
     }
 
@@ -539,9 +539,8 @@ enum HeadlessWindowPolicy {
 
     /// A withdrawal crossed the restart that follows recovery's proof of its window: one already under
     /// way at the proof (claimed during recovery's last lookup, the window not yet moved), one claimed
-    /// during the last drain, or the restore that restart ran itself. With none, recovery starts exactly
-    /// as it did before, and a window the user moved meanwhile is the watch's to judge once the picture
-    /// is back.
+    /// during the last drain, or the restore that restart ran itself. An overlap requires a new lookup
+    /// even when the window came back to the same rectangle.
     static func withdrawalOverlapped(claimsAtProof: Int, claimsNow: Int, pendingAtProof: Bool) -> Bool {
         pendingAtProof || claimsNow != claimsAtProof
     }

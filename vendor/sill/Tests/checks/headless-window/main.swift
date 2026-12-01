@@ -977,7 +977,7 @@ struct World: Hashable {
     mutating func resume(_ i: Int) {
         guard resumeOwed, consent else { finishRestore(i); return }
         // The foreground's reading, made here: after every withdrawal of this turn has returned.
-        if foregroundOwed, HeadlessWindowPolicy.foregroundBounds(live: betweenSpaces ? nil : modelFrame) == nil {
+        if foregroundOwed, HeadlessWindowPolicy.resumeBounds(live: betweenSpaces ? nil : modelFrame) == nil {
             finishRestore(i)
             stopShare(byFlow: true)                                              // "resume.windowBounds"
             return
@@ -1610,6 +1610,25 @@ let restoredFrame = CGRect(x: 10, y: 10, width: 640, height: 480)
 let frameBeforeRecoveryActivation = restoredFrame.offsetBy(dx: 40, dy: 0)
 let recovery = body(of: coordinator, from: "private func restartInterruptedScopedCapture(",
                     to: "private func restartScopedCapture(for share: ScopedWindowShare")
+let movedSample = HeadlessWindowPolicy.resumeBounds(live: frameBeforeRecoveryActivation)
+check(movedSample == frameBeforeRecoveryActivation
+        && HeadlessWindowPolicy.resumeBounds(live: frameBeforeRecoveryActivation, matching: frameBeforeRecoveryActivation) == movedSample
+        && ordered(recovery, ["let requiredFrame = hardwareReturn == nil ? nil : share.frame",
+                              "resumeBounds(live: share.liveBounds(), matching: requiredFrame) else { break }",
+                              "await self.lookupPickerContent(", "$0.windowID == share.window.windowID",
+                              "$0.owningApplication?.processID == share.process.processIdentifier",
+                              "$0.isOnScreen && $0.frame == bounds", "var restartWindow = window",
+                              "captureWindow: restartWindow, provedAt: provedAt,"])
+        && ordered(restart, ["await capture.stop(owned: ownedStream)", "let placed = await placeApprovedWindowIfHeadless(",
+                             "if recoversCapture, case .inPlace = usable", "HeadlessWindowPolicy.withdrawalOverlapped(",
+                             "inPlaceBounds = again.bounds", "} else {", "guard attemptCurrent(),",
+                             "resumeBounds(live: share.liveBounds(), matching: window.frame) == bounds else { return false }",
+                             "if share.frame != bounds { applyPlacedFrame(bounds, to: share) }",
+                             "filter = SCContentFilter(desktopIndependentWindow: window)"]),
+      "a window moved before the first loss retry rebinds at its newly listed frame after the drain")
+check(HeadlessWindowPolicy.resumeBounds(live: restoredFrame, matching: frameBeforeRecoveryActivation) == nil
+        && HeadlessWindowPolicy.resumeBounds(live: frameBeforeRecoveryActivation, matching: restoredFrame) == nil,
+      "a second move invalidates the lookup, and an encoder return still requires its bound frame")
 check(!HeadlessWindowPolicy.mayActivateInstalled(
     restarted: true, epochMatches: true, consent: true, frameReady: true,
     boundsMatch: frameBeforeRecoveryActivation == restoredFrame)

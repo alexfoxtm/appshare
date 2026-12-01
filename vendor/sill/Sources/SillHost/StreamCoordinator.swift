@@ -6340,7 +6340,7 @@ extension StreamCoordinator {
             // A foreground asked for this restart. What a foreground reads is read here, with every
             // withdrawal of this turn returned: the exact window still listed on screen, and its frame.
             if headlessForegroundOwed == generation {
-                guard let bounds = HeadlessWindowPolicy.foregroundBounds(live: share.liveBounds()) else {
+                guard let bounds = HeadlessWindowPolicy.resumeBounds(live: share.liveBounds()) else {
                     stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
                     return
                 }
@@ -9255,7 +9255,10 @@ extension StreamCoordinator {
                 try? await Task.sleep(for: .seconds(delay))
                 guard current() else { break }
                 guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
-                guard let bounds = share.liveBounds(), bounds == share.frame, bounds.width >= 1, bounds.height >= 1 else { break }
+                // During a capture loss the watch is paused. The current bounds are a candidate for
+                // the exact-window lookup below. A voluntary encoder return keeps its bound frame.
+                let requiredFrame = hardwareReturn == nil ? nil : share.frame
+                guard let bounds = HeadlessWindowPolicy.resumeBounds(live: share.liveBounds(), matching: requiredFrame) else { break }
                 // No wait since the withdrawal wait above: a withdrawal taken from here on crossed the
                 // lookup that proves the window, whether or not it moved it.
                 var provedAt = self.headlessWithdrawalClaims
@@ -9416,13 +9419,20 @@ extension StreamCoordinator {
         // The drain and the placement are over and so is any move. In place, #453 captures the window
         // where it is now: one a withdrawal sent home since the proof is looked up again, with its bounds.
         var inPlaceBounds = bounds
-        if recoversCapture, case .inPlace = usable,
-           HeadlessWindowPolicy.withdrawalOverlapped(claimsAtProof: claimsAtProof, claimsNow: headlessWithdrawalClaims,
-                                                     pendingAtProof: pendingAtProof) {
-            guard let again = await reacquireRecoveredWindow(share, sampled: bounds, window: window,
-                                                             current: attemptCurrent) else { return false }
-            window = again.window
-            inPlaceBounds = again.bounds
+        if recoversCapture, case .inPlace = usable {
+            if HeadlessWindowPolicy.withdrawalOverlapped(claimsAtProof: claimsAtProof, claimsNow: headlessWithdrawalClaims,
+                                                        pendingAtProof: pendingAtProof) {
+                guard let again = await reacquireRecoveredWindow(share, sampled: bounds, window: window,
+                                                                 current: attemptCurrent) else { return false }
+                window = again.window
+                inPlaceBounds = again.bounds
+            } else {
+                // The approved window can move while delivery is suspended. Rebind picture and input
+                // only if the live window still matches the exact ScreenCaptureKit lookup after the drain.
+                guard attemptCurrent(),
+                      HeadlessWindowPolicy.resumeBounds(live: share.liveBounds(), matching: window.frame) == bounds else { return false }
+                if share.frame != bounds { applyPlacedFrame(bounds, to: share) }
+            }
         }
         let activateDirectRefit = activateInstalled && !recovering
         if activateDirectRefit {
