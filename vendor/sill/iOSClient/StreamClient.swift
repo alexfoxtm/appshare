@@ -313,6 +313,9 @@ final class StreamClient: ObservableObject {
     /// waits out a closed window stands down if this moved meanwhile: the user chose something,
     /// and the host cannot tell that request from a Desktop tap, so it could replace the choice.
     private var choicesSent = 0
+    /// A choice can be waiting in the network queue or held across a move. Only the Mac's accepted
+    /// list can confirm it, so adopting a new socket cannot resurrect the previously watched source.
+    private var pendingManualSource: DiscoveryPolicy.ManualSourceChoice<StreamSource>?
     @Published var active: StreamSource = .none {
         didSet {
             // The pointer sprite shows nothing while nothing streams.
@@ -2113,6 +2116,7 @@ final class StreamClient: ObservableObject {
         let revokeOwner: (() -> Void)? = newValue == nil ? nil : origin.map { origin in
             { [weak self] in
                 guard let self, let next = SavedMacs.revoking(origin, in: self.savedMacs) else { return }
+                if origin.embeddedPeerID != nil { EmbeddedNetwork.shared.suppressAutomaticSelection() }
                 self.savedMacs = next
                 self.storeSavedMacs()
             }
@@ -4306,11 +4310,13 @@ final class StreamClient: ObservableObject {
             }
             old.forceCancel()
             closeSoon(released?.close ?? [])
-            switch active {
-            case .none: break
-            case .desktop: resumeSource = (c, .desktop)
-            case .window(let id):
-                resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
+            if pendingManualSource == nil {
+                switch active {
+                case .none: break
+                case .desktop: resumeSource = (c, .desktop)
+                case .window(let id):
+                    resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
+                }
             }
             #if DEBUG
             let waiting = (released?.waiting ?? 0) > 0 ? " (\(released!.waiting) wait for an earlier hand-over's fence)" : ""
@@ -4869,6 +4875,7 @@ final class StreamClient: ObservableObject {
         resumeSource = nil
         backgroundWindowToResume = nil
         sourceListOwner = nil
+        pendingManualSource = nil
         clearAutomaticSources()
         #if DEBUG
         lastKept = nil
@@ -5475,7 +5482,7 @@ final class StreamClient: ObservableObject {
         let closingPiP = !hostScopedWindow && c.map { $0 === pictureInPictureEnd?.connection } == true
         let waitsForForeground = appInBackground && (closingPiP || backgroundGraceActive)
         let backgroundSource: ReconnectSource?
-        if !closingPiP, connected, !hostScopedWindow, let pairing = currentMacTerminalPairing,
+        if !closingPiP, connected, !hostScopedWindow, pendingManualSource == nil, let pairing = currentMacTerminalPairing,
            lockWhy == nil, lockShade == nil, goodbye == nil, case .window(let id) = active,
            let window = windows.first(where: { $0.id == id }) {
             backgroundSource = ReconnectSource(window: window, pairing: pairing)
@@ -5729,6 +5736,7 @@ final class StreamClient: ObservableObject {
         noteAction()
         clearAutomaticSources()
         choicesSent += 1
+        if connection != nil { pendingManualSource = .source(.desktop) }
         desktopStepSentFrom = (hostDesktopDisplay, Date())
         sendAfterInput(.nextDisplay, Data())
     }
@@ -5766,6 +5774,7 @@ final class StreamClient: ObservableObject {
         guard !hostScopedWindow, !appInBackground, sceneInFront else { return }
         clearAutomaticSources()
         choicesSent += 1
+        if connection != nil { pendingManualSource = .source(source) }
         onCaretMayMove?()
         sendAfterInput(.selectSource, Wire.encode(source))
         #if DEBUG
@@ -5774,7 +5783,8 @@ final class StreamClient: ObservableObject {
     }
 
     private func askForDesktopByItself() {
-        guard !hostScopedWindow, !Self.noAutoDesktop, let owner = connection, sourceListOwner === owner else { return }
+        guard !hostScopedWindow, !Self.noAutoDesktop, pendingManualSource == nil,
+              let owner = connection, sourceListOwner === owner else { return }
         deferredAutomaticDesktopOwner = owner
         resumeDeferredSource()
     }
@@ -5797,12 +5807,13 @@ final class StreamClient: ObservableObject {
     private var automaticSourceEligible: Bool {
         !appInBackground && UIApplication.shared.applicationState == .active && sceneInFront
             && lockWhy == nil && lockShade == nil && goodbye == nil
-            && !hostScopedWindow && !switchingWindow && active == .none
+            && !hostScopedWindow && !switchingWindow && active == .none && pendingManualSource == nil
             && session?.dialPairing.map({ $0.matches(savedMac($0.macID)) }) != false
     }
 
     private func automaticSourceContext(on owner: NWConnection) -> DiscoveryPolicy.AutomaticSourceContext {
-        .init(owner: ObjectIdentifier(owner), listRevision: sourceListRevision, choices: choicesSent)
+        .init(owner: ObjectIdentifier(owner), listRevision: sourceListRevision, choices: choicesSent,
+              manualChoicePending: pendingManualSource != nil)
     }
 
     /// Keep an unsent selection as intent on main. The network queue only orders prior input.
@@ -5810,6 +5821,7 @@ final class StreamClient: ObservableObject {
     @discardableResult
     private func resumeDeferredSource() -> Bool {
         guard connected, sessionListed, let owner = connection, sourceListOwner === owner else { return false }
+        guard pendingManualSource == nil else { return false }
         if active != .none || hostScopedWindow || lockWhy != nil || goodbye != nil {
             clearAutomaticSources()
             return false
@@ -5923,6 +5935,7 @@ final class StreamClient: ObservableObject {
         noteAction()
         clearAutomaticSources()
         choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
+        if connection != nil { pendingManualSource = .launch(bundleID: bundleID, previous: active) }
         onCaretMayMove?()
         sendAfterInput(.launchApp, Wire.encode(LaunchApp(bundleID: bundleID)))
     }
@@ -7080,6 +7093,12 @@ final class StreamClient: ObservableObject {
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
                 self.sourceListOwner = from
                 self.sourceListRevision &+= 1
+                if let manual = self.pendingManualSource {
+                    let bundleID: String?
+                    if case .window(let id) = list.active { bundleID = list.windows.first { $0.id == id }?.bundleID }
+                    else { bundleID = nil }
+                    if manual.isReflected(in: list.active, activeBundleID: bundleID) { self.pendingManualSource = nil }
+                }
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
@@ -7088,7 +7107,7 @@ final class StreamClient: ObservableObject {
                 // most once every 10 s, so a host that cannot start the Desktop does not loop; and once
                 // more when those 10 s end if its own request brought nothing that lasted (`askIn`: on
                 // 2026-10-28 the Mac could not start it, and the panel stayed black).
-                if list.active == .none, !Self.noAutoDesktop, !self.hostScopedWindow {
+                if list.active == .none, !Self.noAutoDesktop, !self.hostScopedWindow, self.pendingManualSource == nil {
                     let watched: DiscoveryPolicy.Watched
                     switch previous {
                     case .none: watched = .nothing

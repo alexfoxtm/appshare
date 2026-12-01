@@ -470,5 +470,15 @@ check("a queued automatic source needs the owning foreground, accepted catalog a
       && !readySource.stillAllows(manualPick, eligible: true)
       && laterList.stillAllows(laterList, eligible: true))
 
+let heldWindowPick = DiscoveryPolicy.ManualSourceChoice<StreamSource>.source(.window(2))
+let replacementWithHeldPick = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(afterMove),
+    listRevision: 2, choices: 5, manualChoicePending: true)
+check("an adopted socket's empty list cannot undo a held manual pick even with a fresh choice generation",
+      !heldWindowPick.isReflected(in: .window(1), activeBundleID: "first")
+      && !heldWindowPick.isReflected(in: .none, activeBundleID: nil)
+      && !replacementWithHeldPick.stillAllows(replacementWithHeldPick, eligible: true)
+      && heldWindowPick.isReflected(in: .window(2), activeBundleID: "second")
+      && manualPick.stillAllows(manualPick, eligible: true))
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

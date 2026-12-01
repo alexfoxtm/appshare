@@ -774,9 +774,25 @@ enum DiscoveryPolicy {
         let owner: ObjectIdentifier
         let listRevision: UInt64
         let choices: Int
+        var manualChoicePending = false
 
         func stillAllows(_ current: Self, eligible: Bool) -> Bool {
-            eligible && self == current
+            eligible && !current.manualChoicePending && self == current
+        }
+    }
+
+    /// The current catalog must reflect a manual choice before automatic restoration may replace it.
+    enum ManualSourceChoice<Source: Equatable> {
+        case source(Source)
+        case launch(bundleID: String, previous: Source)
+
+        func isReflected(in active: Source, activeBundleID: String?) -> Bool {
+            switch self {
+            case .source(let source):
+                return active == source
+            case .launch(let bundleID, let previous):
+                return active != previous && activeBundleID == bundleID
+            }
         }
     }
 
