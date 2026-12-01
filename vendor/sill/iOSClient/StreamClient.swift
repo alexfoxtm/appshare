@@ -140,6 +140,7 @@ final class StreamClient: ObservableObject {
     @Published var connected = false {
         didSet {
             guard connected != oldValue else { return }
+            if !connected { endBackgroundGrace() }
             DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
             PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
             MicrophoneHub.shared.update()            // the window the microphone goes from
@@ -720,7 +721,8 @@ final class StreamClient: ObservableObject {
     /// stay in the background that Picture in Picture covered throughout is no return from the background:
     /// iOS never suspended the app, so no browser is made again (`cameForward`). Main thread.
     private(set) var appInForeground = UIApplication.shared.applicationState != .background
-    private var backgroundGrace: (id: UIBackgroundTaskIdentifier, visit: UUID)?
+    private var backgroundGrace: (id: UIBackgroundTaskIdentifier, visit: UUID, connection: NWConnection,
+                                  pairing: MacTerminalSessionStore.Pairing)?
     #if DEBUG
     /// `-SillBrowserFail N`: each of the first N network browsers is reported failed with
     /// kDNSServiceErr_DefunctConnection (-65569) half a second after it starts, as iOS reports a
@@ -854,7 +856,7 @@ final class StreamClient: ObservableObject {
     /// it stops the stream (a staged window goes home). The new connection's first window list picks
     /// it again if nothing streams, the Desktop for a window that has gone. Nil otherwise.
     private var resumeSource: StreamSource?
-    private var backgroundWindowToResume: WindowInfo?
+    private var backgroundWindowToResume: ReconnectSource?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
     private var lastKept: DiscoveryPolicy.Keep?
@@ -950,6 +952,11 @@ final class StreamClient: ObservableObject {
         var tapped = false
     }
 
+    struct ReconnectSource {
+        let window: WindowInfo
+        let pairing: MacTerminalSessionStore.Pairing
+    }
+
     /// An automatic reconnect after a session ended on its own (docs/remote-access-plan.md §7.4).
     struct Reconnect {
         /// A saved Mac: its network row, its Direct row, then its saved addresses. Nil: today's
@@ -988,7 +995,7 @@ final class StreamClient: ObservableObject {
         var embeddedPeerID: String? = nil
         /// The reconnect after PiP ends in the background starts when the app returns.
         var waitsForForeground = false
-        var backgroundSource: WindowInfo? = nil
+        var backgroundSource: ReconnectSource? = nil
     }
     var reconnect: Reconnect?
     /// The key the last session at home under each Bonjour name saw on an open door (`p=0`), in
@@ -1030,6 +1037,7 @@ final class StreamClient: ObservableObject {
     @Published var hostProtocol: Int?
     @Published var hostScopedWindow = false {
         didSet {
+            if hostScopedWindow { endBackgroundGrace() }
             if hostScopedWindow != oldValue { PictureInPictureHub.shared.update() }
         }
     }
@@ -1633,10 +1641,17 @@ final class StreamClient: ObservableObject {
     /// say why where the windows would be (`LockedMac.line`). Nil from a Mac before it. Cleared with the
     /// session.
     @Published var lockWhy: LockedMac.Why? {
-        didSet { if lockWhy != nil { invalidateQuitSharedApp() } }
+        didSet {
+            if lockWhy != nil {
+                endBackgroundGrace()
+                invalidateQuitSharedApp()
+            }
+        }
     }
     @Published var macSignInOffer: MacSignInOffer?
-    @Published var macSignIn: MacSignIn?
+    @Published var macSignIn: MacSignIn? {
+        didSet { if macSignIn != nil { endBackgroundGrace() } }
+    }
     @Published var macSignInIssue: String?
     var macSignInHold: MacSignInHold?
     var macSignInHoldTimer: DispatchWorkItem?
@@ -1687,7 +1702,10 @@ final class StreamClient: ObservableObject {
     /// lock (`HEVCDisplayView.blank`), so the last frame from before the lock never shows. Cleared with
     /// the session. While one shows the picture is not offered to Picture in Picture (#291).
     @Published var lockShade: LockedMac.Shade? {
-        didSet { if (lockShade == nil) != (oldValue == nil) { PictureInPictureHub.shared.update() } }
+        didSet {
+            if lockShade != nil { endBackgroundGrace() }
+            if (lockShade == nil) != (oldValue == nil) { PictureInPictureHub.shared.update() }
+        }
     }
     /// "Unlocking…"'s timeout.
     private var lockShadeExpiry: DispatchWorkItem?
@@ -1777,6 +1795,9 @@ final class StreamClient: ObservableObject {
     }
 
     private func recheckPairedSessionTrust() {
+        if let grace = backgroundGrace, grace.pairing != currentMacTerminalPairing {
+            endBackgroundGrace()
+        }
         if let persistence = macTerminal?.persistence, persistence.pairing != currentMacTerminalPairing {
             closeMacTerminal()
         }
@@ -1998,6 +2019,7 @@ final class StreamClient: ObservableObject {
         get { link.connection }
         set {
             if link.connection !== newValue {
+                endBackgroundGrace()
                 invalidateQuitSharedApp()
                 appleUpdateOffered = false
                 if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
@@ -2146,7 +2168,9 @@ final class StreamClient: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self, self.appInBackground, self.backgroundGrace != nil else { return }
-            if !self.pictureInPictureState.active, self.pictureInPictureEnd == nil { self.endSession() }
+            if self.backgroundGraceActive, !self.pictureInPictureState.active, self.pictureInPictureEnd == nil {
+                self.endSession()
+            }
             self.endBackgroundGrace()
         }
         // The clipboard's chip looks when Sill becomes active (StreamClient+Clipboard).
@@ -2249,6 +2273,7 @@ final class StreamClient: ObservableObject {
             sessionOwnsPictureInPicture = new.active && connected && !hostScopedWindow
         }
         pictureInPictureState = new
+        if new.active { endBackgroundGrace() }
         let frozen = PictureInPicturePolicy.frozen(new)
         let view = displayView
         queue.async { view.setFrozen(frozen) }
@@ -2328,11 +2353,15 @@ final class StreamClient: ObservableObject {
     /// (`shownOnlyInPictureInPicture`). Main thread.
     private var deviceInputHeld: Bool { inputPaused || backgroundGraceActive || shownOnlyInPictureInPicture }
 
-    var backgroundGraceActive: Bool { appInBackground && backgroundGrace != nil }
+    var backgroundGraceActive: Bool {
+        guard appInBackground, let grace = backgroundGrace else { return false }
+        return connection === grace.connection && currentMacTerminalPairing == grace.pairing
+    }
 
     private func beginBackgroundGrace() {
         guard UserDefaults.standard.bool(forKey: Self.keepInBackgroundKey),
-              connected, !hostScopedWindow, pairedMacIsCurrent, connection?.state == .ready,
+              connected, !hostScopedWindow, let pairing = currentMacTerminalPairing,
+              let owner = connection, owner.state == .ready,
               lockWhy == nil, lockShade == nil, macSignIn == nil,
               appInBackground, !pictureInPictureState.active, pictureInPictureEnd == nil,
               UIApplication.shared.isProtectedDataAvailable, backgroundGrace == nil else { return }
@@ -2340,13 +2369,13 @@ final class StreamClient: ObservableObject {
         let id = UIApplication.shared.beginBackgroundTask(withName: "Keep the Mac session") { [weak self] in
             guard let self, self.backgroundGrace?.visit == visit else { return }
             // PiP may have started after the app left. Its existing stop settles and closes its own session.
-            if self.appInBackground, !self.pictureInPictureState.active, self.pictureInPictureEnd == nil {
+            if self.backgroundGraceActive, !self.pictureInPictureState.active, self.pictureInPictureEnd == nil {
                 self.endSession()
             }
             self.endBackgroundGrace()
         }
         guard id != .invalid else { return }
-        backgroundGrace = (id, visit)
+        backgroundGrace = (id, visit, owner, pairing)
         queue.async { [weak self] in self?.pendingMove = nil }
     }
 
@@ -3917,6 +3946,7 @@ final class StreamClient: ObservableObject {
         // only until the fence's pong (`deliver`), or stops at once without a fence.
         let reconnected = sessionDead
         let fenced = kind != .toWifi && !reconnected
+        endBackgroundGrace()
         if fenced {
             let nonce = withUnsafeBytes(of: UInt64.random(in: .min ... .max)) { Data($0) }
             let fencePing = StreamMessage(kind: .ping, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: nonce)
@@ -4975,11 +5005,12 @@ final class StreamClient: ObservableObject {
         if freshPictureWait != nil { finishDisconnect(); return }    // a Disconnect waiting for its keyframe stands
         let c = connection
         let closingPiP = !hostScopedWindow && c.map { $0 === pictureInPictureEnd?.connection } == true
-        let waitsForForeground = appInBackground && (closingPiP || backgroundGrace != nil)
-        let backgroundSource: WindowInfo?
-        if waitsForForeground, backgroundGrace != nil, !closingPiP, !hostScopedWindow,
-           lockWhy == nil, goodbye == nil, case .window(let id) = active {
-            backgroundSource = windows.first { $0.id == id }
+        let waitsForForeground = appInBackground && (closingPiP || backgroundGraceActive)
+        let backgroundSource: ReconnectSource?
+        if !closingPiP, connected, !hostScopedWindow, let pairing = currentMacTerminalPairing,
+           lockWhy == nil, lockShade == nil, goodbye == nil, case .window(let id) = active,
+           let window = windows.first(where: { $0.id == id }) {
+            backgroundSource = ReconnectSource(window: window, pairing: pairing)
         } else {
             backgroundSource = nil
         }
@@ -6495,10 +6526,11 @@ final class StreamClient: ObservableObject {
                 if let previous = self.backgroundWindowToResume {
                     self.backgroundWindowToResume = nil
                     if list.active == .none, !self.hostScopedWindow, why == nil,
+                       self.currentMacTerminalPairing == previous.pairing,
                        list.windows.contains(where: {
-                           $0.id == previous.id && $0.bundleID == previous.bundleID && $0.title == previous.title
+                           $0.id == previous.window.id && $0.bundleID == previous.window.bundleID && $0.title == previous.window.title
                        }) {
-                        self.request(.window(previous.id))
+                        self.request(.window(previous.window.id))
                         return
                     }
                 }
