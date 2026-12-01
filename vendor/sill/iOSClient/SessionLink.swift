@@ -70,7 +70,6 @@ final class SessionLink {
 
     private let lock = NSLock()
     private var current: NWConnection?
-    private var awaitingHello: NWConnection?
     /// Hand-overs whose fence is still up, oldest first.
     private var fences: [Fence] = []
     /// The session's connection has lost its path, and a move to another is under way.
@@ -108,34 +107,13 @@ final class SessionLink {
     /// Setting it leaves the fences and the hold alone; `dropHandOver` ends them.
     var connection: NWConnection? {
         get { lock.lock(); defer { lock.unlock() }; return current }
-        set {
-            lock.lock(); defer { lock.unlock() }
-            current = newValue
-            if newValue !== awaitingHello { awaitingHello = nil }
-            inputs = waitingInputs
-        }
-    }
-
-    /// Set before installing a link's Bonjour connection. Its resolved route must be checked
-    /// before it can send even the hello, and stale viewer writes must never overtake it.
-    func deferHello(on connection: NWConnection) {
-        lock.lock(); defer { lock.unlock() }
-        awaitingHello = connection
-    }
-
-    func sendDeferredHello(_ data: Data, on connection: NWConnection) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard current === connection, awaitingHello === connection else { return false }
-        connection.send(content: data, completion: .contentProcessed { _ in })
-        awaitingHello = nil
-        return true
+        set { lock.lock(); current = newValue; inputs = waitingInputs; lock.unlock() }
     }
 
     /// One message to the Mac: on the session's connection, or kept, in order, while a fence or a
     /// hold stands.
     func send(_ data: Data) {
         lock.lock(); defer { lock.unlock() }
-        guard awaitingHello == nil || current !== awaitingHello else { return }
         if !fences.isEmpty || holding != nil {
             waiting.append(data)
             if Self.isInput(data) { inputs += 1 }
@@ -149,8 +127,7 @@ final class SessionLink {
     func sendOnCurrent(_ data: Data, connection expected: NWConnection,
                        processed: @escaping @Sendable (NWError?) -> Void = { _ in }) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard fences.isEmpty, holding == nil, current === expected, awaitingHello !== expected,
-              expected.state == .ready else { return false }
+        guard fences.isEmpty, holding == nil, current === expected, expected.state == .ready else { return false }
         expected.send(content: data, completion: .contentProcessed(processed))
         return true
     }
@@ -166,7 +143,6 @@ final class SessionLink {
         lock.lock(); defer { lock.unlock() }
         guard fences.isEmpty, holding == nil else { return .fenced }
         guard let c = current else { return .noConnection }
-        guard awaitingHello !== c else { return .fenced }
         guard micUnsent < unsentAtMost else { return .behind }
         micUnsent += 1
         c.send(content: data, completion: .contentProcessed { [weak self] _ in self?.microphoneTaken() })

@@ -155,6 +155,25 @@ enum RemoteDialPolicy {
         }
     }
 
+    static func validLinkLiteral(_ host: String, port: Int, allowLoopback: Bool) -> Bool {
+        let parts = host.split(separator: "%", omittingEmptySubsequences: false)
+        guard let literal = parts.first, parts.count <= 2, (1...65535).contains(port),
+              isLocalLiteral(String(literal), allowLoopback: allowLoopback) else { return false }
+        guard parts.count == 2 else { return true }
+        var address = in6_addr()
+        return !parts[1].isEmpty
+            && literal.withCString { inet_pton(AF_INET6, $0, &address) } == 1
+            && withUnsafeBytes(of: &address) { $0[0] == 0xfe && ($0[1] & 0xc0) == 0x80 }
+    }
+
+    static func checkedLinkLiterals(_ hosts: [String], port: Int, allowLoopback: Bool) -> [Candidate] {
+        var seen = Set<String>()
+        return hosts.compactMap { host in
+            guard validLinkLiteral(host, port: port, allowLoopback: allowLoopback), seen.insert(host).inserted else { return nil }
+            return Candidate(host: host, port: port, kind: MacAddress.lan, via: "", connectionLink: true)
+        }
+    }
+
     static func isLocalName(_ host: String, allowLoopback: Bool) -> Bool {
         let lower = host.lowercased()
         return lower.hasSuffix(".local") || lower.hasSuffix(".local.") ||

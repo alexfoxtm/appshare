@@ -241,7 +241,6 @@ final class Stub {
     private func process(_ h: StreamHeader, _ payload: Data, _ c: NWConnection, _ i: Int) {
         guard !closed.contains(i), !muted.contains(i) else { return }
         switch h.kind {
-        case .hello: hellosOn[i, default: 0] += 1
         case .ping: c.send(content: message(.pong, payload), completion: .contentProcessed { _ in })
         case .input:
             arrived.append(payload.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
@@ -251,7 +250,6 @@ final class Stub {
         default: break
         }
     }
-    var hellosOn: [Int: Int] = [:]
 
     // What a mode does to the stand-in, each on its queue.
     /// It takes nothing more from connection `i` (its path is gone): what it reads of it from now on, it drops.
@@ -370,17 +368,6 @@ func countMode(_ c0: NWConnection) -> Never {
         return nonce
     }
     expect("a new session's connection", 0)
-    let hello = message(.hello, Data())
-    link.deferHello(on: c0)
-    link.connection = nil
-    if link.sendDeferredHello(hello, on: c0) { bad += 1 }
-    link.deferHello(on: c0)
-    link.connection = c0
-    link.send(message(.input, be32(0)))
-    if link.sendOnCurrent(message(.viewport, Data()), connection: c0)
-        || link.sendMicrophone(message(.microphone, Data()), unsentAtMost: 1) != .fenced
-        || !link.sendDeferredHello(hello, on: c0) { bad += 1 }
-    expect("a deferred hello drops earlier writes on its connection", 0)
     inputs(3); notInput()
     expect("three inputs and a viewport on it", 3)
     let c1 = connect()
@@ -465,7 +452,6 @@ func countMode(_ c0: NWConnection) -> Never {
     let got = script.map { c in stubIndex(of: c).map { i in stub.queue.sync { stub.inputsOn[i] ?? 0 } } ?? -1 }
     print("count: the stand-in read \(got) inputs on the eleven connections, want \(want)")
     if got != want { bad += 1 }
-    if stub.queue.sync(execute: { stub.hellosOn }) != [0: 1] { bad += 1 }
     print(bad == 0 ? "PASS" : "FAIL")
     exit(bad == 0 ? 0 : 1)
 }

@@ -42,6 +42,7 @@ struct FoundMac: Identifiable, Hashable {
     /// a session that lost the cable dials it on (`wifiDial`); nil for none, for a Direct row and for
     /// a Remote row.
     let wifi: NWInterface?
+    var linkInterface: NWInterface? = nil
     /// How the Mac's home door speaks, from its TXT record's `p` (HomeDoorTXT, docs/home-pairing-plan.md
     /// §7.3): plain, TLS for paired devices only, or TLS for any device. What a tap on the row and
     /// the automatic reconnect do follows from it (DiscoveryPolicy.homeDial). `.plain` for a Remote row.
@@ -52,11 +53,12 @@ struct FoundMac: Identifiable, Hashable {
 
     init(name: String, endpoint: NWEndpoint?, route: Route, macID: String? = nil, savedByName: String? = nil,
          carriesTag: Bool = false, method: DiscoveryPolicy.Method? = nil, wired: NWInterface? = nil, wifi: NWInterface? = nil,
-         door: DiscoveryPolicy.HomeDoor = .plain, homeWord: DiscoveryPolicy.RowWord? = nil) {
+         door: DiscoveryPolicy.HomeDoor = .plain, homeWord: DiscoveryPolicy.RowWord? = nil, linkInterface: NWInterface? = nil) {
         self.name = name; self.endpoint = endpoint; self.route = route; self.macID = macID; self.savedByName = savedByName
         self.carriesTag = carriesTag
         self.method = method; self.wired = wired; self.wifi = wifi
         self.door = door; self.homeWord = homeWord ?? .method(method)
+        self.linkInterface = wired ?? wifi ?? linkInterface
     }
 
     /// Reached over peer-to-peer Wi-Fi alone: the one kind of row connected with includePeerToPeer.
@@ -174,10 +176,45 @@ final class StreamClient: ObservableObject {
 
     // Remote access (StreamClient+Remote.swift). Published on main; the DEBUG harness seeds them.
     /// The Macs this device paired with (SavedMacs), persisted in `SavedMacs.defaultsKey`.
-    @Published var savedMacs: [SavedMac] = [] {
-        didSet {
+    private static let pairingAuthority = SavedMacAuthority(
+        SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey)))
+    private static let pairingsChanged = Notification.Name("AppShare.savedMacsChanged")
+    private var fixtureMacs: [SavedMac]?
+    var savedMacs: [SavedMac] {
+        get { fixtureMacs ?? Self.pairingAuthority.snapshot }
+        set {
+            dispatchPrecondition(condition: .onQueue(.main))
+            if savedMacsSeeded || mockDiscoveryEnabled {
+                fixtureMacs = newValue
+            } else {
+                guard Self.pairingAuthority.replace(newValue) else { return }
+                UserDefaults.standard.set(SavedMacs.encode(newValue), forKey: SavedMacs.defaultsKey)
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.pairingsChanged, object: nil)
+                }
+            }
+            objectWillChange.send()
             recheckMacSignInTrust()
             recheckPairedSessionTrust()
+        }
+    }
+
+    private var mockDiscoveryEnabled: Bool {
+        #if DEBUG
+        mockDiscovery
+        #else
+        false
+        #endif
+    }
+
+    func linkAuthorization(_ target: ConnectionLink.Target) -> RemoteConnector.Authorization {
+        let authority = fixtureMacs.map(SavedMacAuthority.init) ?? Self.pairingAuthority
+        return { action in
+            authority.withMac(target.macID) { mac in
+                guard target.matches(mac) else { return false }
+                action()
+                return true
+            }
         }
     }
     /// Custom group names assigned to saved Macs (ConnectionList), persisted in `ConnectionList.groupsKey`.
@@ -768,7 +805,8 @@ final class StreamClient: ObservableObject {
     /// A move is under way, or carries on a session whose connection has gone (`sessionDead`): the
     /// automatic reconnect (StreamClient+Remote's `reconnectIfListed`) never runs meanwhile, so it
     /// cannot dial beside the move. Main thread.
-    var moveUnderWay: Bool { moving != nil || sessionDead }
+    private var linkMoveResolution: UUID?
+    var moveUnderWay: Bool { moving != nil || linkMoveResolution != nil || sessionDead }
     /// When this session's last move from AWDL started, so one that did not complete waits `moveRetry`.
     private var lastMoveAttempt: Double?
     /// The move's look at the moment the network row has been listed for `moveAfter`.
@@ -996,6 +1034,7 @@ final class StreamClient: ObservableObject {
         /// The reconnect after PiP ends in the background starts when the app returns.
         var waitsForForeground = false
         var backgroundSource: ReconnectSource? = nil
+        var connectionLink: ConnectionLink.Target? = nil
     }
     var reconnect: Reconnect?
     /// The key the last session at home under each Bonjour name saw on an open door (`p=0`), in
@@ -1183,6 +1222,7 @@ final class StreamClient: ObservableObject {
     private enum WindowHandoffRoute {
         case embedded(String)
         case remote(RemoteDialPolicy.Candidate)
+        case link(ConnectionLink.Target)
         case home(NWEndpoint, name: String, peerToPeer: Bool)
     }
 
@@ -1451,7 +1491,10 @@ final class StreamClient: ObservableObject {
               let macID = selection.macID, old.macID == macID,
               let saved = savedMac(macID), let pin = selection.pin, saved.fingerprintData == pin,
               saved.revoked != true, saved.newKey != true else { return false }
-        if let peerID = old.embeddedPeerID {
+        if let target = old.connectionLink {
+            guard target.matches(saved) else { return false }
+            selection.handoffRoute = .link(target)
+        } else if let peerID = old.embeddedPeerID {
             selection.handoffRoute = .embedded(peerID)
         } else if old.route.isRemote, let candidate = old.candidate {
             selection.handoffRoute = .remote(candidate)
@@ -1504,6 +1547,9 @@ final class StreamClient: ObservableObject {
             }
         case .remote(let candidate):
             dialSaved(macID, why: .tap, handoffCandidate: candidate)
+        case .link(let target):
+            guard target.matches(saved) else { failWindowSelection(); return }
+            dialSaved(macID, why: .connectionLink, linkTarget: target)
         case .home(let endpoint, let name, let peerToPeer):
             connect(to: endpoint, name: name, peerToPeer: peerToPeer, macID: macID, trust: .saved(pin: pin))
         }
@@ -2121,10 +2167,8 @@ final class StreamClient: ObservableObject {
         // property list but is not one, and JSON's "[" is such a start.
         let arguments = CommandLine.arguments
         if let i = arguments.firstIndex(of: "-" + SavedMacs.defaultsKey), i + 1 < arguments.count {
-            savedMacs = SavedMacs.decode(arguments[i + 1])
             savedMacsSeeded = true
-        } else {
-            savedMacs = SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey))
+            fixtureMacs = SavedMacs.decode(arguments[i + 1])
         }
         if let i = arguments.firstIndex(of: "-" + ConnectionList.groupsKey), i + 1 < arguments.count {
             macGroups = ConnectionList.decodeGroups(arguments[i + 1])
@@ -2142,10 +2186,17 @@ final class StreamClient: ObservableObject {
             UserDefaults.standard.register(defaults: [key: arguments[i + 1]])
         }
         #else
-        savedMacs = SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey))
         macGroups = ConnectionList.decodeGroups(UserDefaults.standard.string(forKey: ConnectionList.groupsKey))
         #endif
         syncPreviews(to: connectionStyle)
+        NotificationCenter.default.addObserver(forName: Self.pairingsChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.fixtureMacs == nil else { return }
+            self.objectWillChange.send()
+            self.recheckMacSignInTrust()
+            self.recheckPairedSessionTrust()
+            self.invalidateStaleConnectionLinks()
+            self.discoveryChanged()
+        }
         // Back from the background: the pings stopped while the app was suspended, which is no loss;
         // and the browsers, whose connection to mDNSResponder iOS may have made defunct meanwhile, are
         // made again (`cameForward`, issue #69).
@@ -2790,7 +2841,8 @@ final class StreamClient: ObservableObject {
                             macID: macID, savedByName: savedByName, carriesTag: carriesTag, method: method,
                             wired: wired.flatMap { name in seen.interfaces.first { $0.name == name } },
                             wifi: wifi.flatMap { name in seen.interfaces.first { $0.name == name } },
-                            door: door, homeWord: word)
+                            door: door, homeWord: word,
+                            linkInterface: seen.interfaces.first { $0.type == .wifi || $0.type == .wiredEthernet })
         }
         for mac in next where mac.route == .network && paths.wifi[mac.name] != nil { lastWifiRow[mac.name] = mac }
         // The moment a saved Mac's network row goes is what holds back its remote dial; the last
@@ -2989,18 +3041,16 @@ final class StreamClient: ObservableObject {
     /// (§7.6). True when it dialed. Main thread.
     @discardableResult
     func dialRow(_ mac: FoundMac, macID: String?, trust: DiscoveryPolicy.HomeTrust, tagNamed: Bool, tried: [String] = [],
-                 tap: Bool = false, connectionLink: ConnectionLink.Target? = nil) -> Bool {
+                 tap: Bool = false) -> Bool {
         guard let endpoint = mac.endpoint else { return false }
         let row = HomeRow(id: mac.id, tagNamed: tagNamed, tried: tried, tapped: tap)
         if let wired = wiredDial(for: mac) {
             #if DEBUG
             print("dialing \(mac.name) on \(wired.via)")
             #endif
-            return connect(to: wired.endpoint, name: mac.name, macID: macID, fallback: endpoint, trust: trust, row: row,
-                           connectionLink: connectionLink)
+            return connect(to: wired.endpoint, name: mac.name, macID: macID, fallback: endpoint, trust: trust, row: row)
         }
-        return connect(to: endpoint, name: mac.name, peerToPeer: mac.direct, macID: macID, trust: trust, row: row,
-                       connectionLink: connectionLink)
+        return connect(to: endpoint, name: mac.name, peerToPeer: mac.direct, macID: macID, trust: trust, row: row)
     }
 
     /// Where a row whose Mac the network browser saw on a wired interface (`FoundMac.wired`, the
@@ -3050,9 +3100,7 @@ final class StreamClient: ObservableObject {
     /// none can be made (the status says so).
     @discardableResult
     func connect(to endpoint: NWEndpoint, name: String, peerToPeer: Bool = false, macID: String? = nil, fallback: NWEndpoint? = nil,
-                 trust: DiscoveryPolicy.HomeTrust = .plain, row: HomeRow? = nil,
-                 connectionLink: ConnectionLink.Target? = nil) -> Bool {
-        if let connectionLink, !connectionLink.matches(savedMac(connectionLink.macID)) { return false }
+                 trust: DiscoveryPolicy.HomeTrust = .plain, row: HomeRow? = nil) -> Bool {
         // A TLS dial's parameters need this device's key, made now at its first one. A pin refused
         // (-9808) ends the dial as its `.waiting` would have: a Bonjour row's connection never says
         // so itself, it prepares again and again (DeviceTLS.options), and the tap's "Connecting to…"
@@ -3074,7 +3122,6 @@ final class StreamClient: ObservableObject {
                 c.cancel()
             }
         }) else { return false }
-        if connectionLink != nil { params.prohibitedInterfaceTypes = [.cellular, .other] }
         // One connection at a time. A tap on the connect screen racing the reconnect timer used to
         // open two: both then read from whichever `connection` pointed at, interleaving headers
         // and payloads, while the other was never read and the host evicted it after 4 s.
@@ -3095,7 +3142,7 @@ final class StreamClient: ObservableObject {
         var bonjourName: String?
         if case .service(let service, _, _, _) = endpoint { bonjourName = service }
         session = Session(route: peerToPeer ? .direct : .network, macID: macID, bonjourName: bonjourName, home: trust, row: row,
-                          endpoint: endpoint, connectionLink: connectionLink)
+                          endpoint: endpoint)
         goodbye = nil
         status = peerToPeer ? "Connecting to \(name) directly…" : "Connecting to \(name)…"
         #if DEBUG
@@ -3108,10 +3155,9 @@ final class StreamClient: ObservableObject {
         // stream screen goes, the pointer's viewport 200 ms after a tear-down), and a send made
         // before `.ready` goes out once it is ready, in the order made. Sent at `.ready`, the hello
         // came after such a message, and a Mac with a device floor refuses a device whose first
-        // message is not its hello. Over TLS the send waits for the handshake. A connection link
-        // also checks the resolved route at .ready, with SessionLink keeping writes out until its hello.
+        // message is not its hello. Over TLS the send waits for the handshake.
         let paired = Self.isPaired(trust)
-        if connectionLink == nil { sendHello(on: c, paired: paired) }
+        sendHello(on: c, paired: paired)
         var wasReady = false   // the handler runs on `queue`, one state at a time
         c.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -3120,17 +3166,6 @@ final class StreamClient: ObservableObject {
                 // Ready again after waiting: the session reads `c` already (a second read loop would
                 // split its messages), and its path is back.
                 guard !wasReady else { self.sessionReadyAgain(c); return }
-                if let target = connectionLink {
-                    guard let path = c.currentPath, !path.usesInterfaceType(.other),
-                          case .hostPort(let host, _)? = path.remoteEndpoint,
-                          RemoteDialPolicy.isLocalLiteral("\(host)", allowLoopback: Self.keepsLoopback),
-                          RemoteTLS.peerFingerprint(c) == target.pin else {
-                        self.connectionLost(c, end: .notSill)
-                        c.cancel()
-                        return
-                    }
-                    guard self.sendHello(on: c, paired: paired, deferred: true) else { c.cancel(); return }
-                }
                 wasReady = true
                 let direct = peerToPeer && Self.runsPeerToPeer(c.currentPath)
                 let path = c.currentPath
@@ -3210,7 +3245,6 @@ final class StreamClient: ObservableObject {
         }
         refused.connection = c
         followRoute(of: c)
-        if connectionLink != nil { link.deferHello(on: c) }
         connection = c        // before start: .ready can be delivered before the next line runs
         c.start(queue: queue)
         if reconnect == nil {
@@ -3303,7 +3337,7 @@ final class StreamClient: ObservableObject {
         #endif
         let shown = status
         // Cancels `c`, whose .cancelled finds it replaced; the same trust, so never plain for a TLS door.
-        connect(to: fallback, name: name, macID: macID, trust: trust, row: row, connectionLink: session?.connectionLink)
+        connect(to: fallback, name: name, macID: macID, trust: trust, row: row)
         status = shown
     }
 
@@ -3387,21 +3421,15 @@ final class StreamClient: ObservableObject {
     /// and each one's fallback; nothing else goes out on it before the hand-over); a remote dial's
     /// winner before it becomes the session's (`adopt`). Never on a pairing connection, whose one
     /// message is kind 19. Older Macs skip it. Any thread.
-    @discardableResult
-    private func sendHello(on c: NWConnection, paired: Bool, deferred: Bool = false) -> Bool {
+    private func sendHello(on c: NWConnection, paired: Bool) {
         let payload = paired ? Self.helloPayload.paired : Self.helloPayload.unpaired
         let message = StreamMessage(kind: .hello, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
-        if deferred {
-            guard link.sendDeferredHello(message.serialized(), on: c) else { return false }
-        } else {
-            c.send(content: message.serialized(), completion: .contentProcessed { _ in })
-        }
+        c.send(content: message.serialized(), completion: .contentProcessed { _ in })
         #if DEBUG
         if let hello = Wire.decode(Hello.self, from: payload) {
             print("hello: sent AppShare \(hello.appVersion ?? "?") (\(hello.build ?? "?")), protocol \(hello.protocol ?? 0)")
         }
         #endif
-        return true
     }
 
     // MARK: Moving a session over AWDL to the network
@@ -3416,7 +3444,7 @@ final class StreamClient: ObservableObject {
         guard !hostScopedWindow else { return }
         moveCheck?.cancel()
         moveCheck = nil
-        guard connected, connectedDirectly, sessionListed, moving == nil, connection != nil,
+        guard connected, connectedDirectly, sessionListed, moving == nil, linkMoveResolution == nil, connection != nil,
               let mac = macs.first(where: { $0.name == hostName && $0.route == .network }) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let decision = DiscoveryPolicy.moveToNetwork(listedSince: sightings.since[mac.name], lastAttempt: lastMoveAttempt,
@@ -3487,7 +3515,7 @@ final class StreamClient: ObservableObject {
         homeMoveCheck = nil
         // A row no longer listed is forgotten, its refusal and its tries: listed again, it is tried afresh.
         homeMoveRows = homeMoveRows.keeping(listed: Set(macs.filter { $0.route == .network }.map(\.id)))
-        guard connected, let s = session, s.route.isRemote, s.embeddedPeerID == nil, s.why != .connectRemotely, sessionListed, moving == nil, !sessionDead,
+        guard connected, let s = session, s.route.isRemote, s.embeddedPeerID == nil, s.why != .connectRemotely, sessionListed, moving == nil, linkMoveResolution == nil, !sessionDead,
               connection != nil, homeInfo.latest != nil, let id = s.macID, let saved = savedMac(id) else { return }
         // Every network row whose tag names the session's saved Mac, by row: one not refused, at a door
         // that speaks TLS, dialed pinned to the saved Mac's key, never plain, never an ask (a plain door
@@ -3633,9 +3661,61 @@ final class StreamClient: ObservableObject {
     /// DiscoveryPolicy.wiredWait, or unable to go on (`moveUnconstrained`). A move to the cable has
     /// none (the row as listed could be Wi-Fi again, and never Wi-Fi to Wi-Fi): its wired dial not
     /// ready within wiredWait, or unable to go on, ends the move (`giveUpMove`). Main thread.
-    private func startMove(to endpoint: NWEndpoint, kind: MoveKind, fallback: NWEndpoint?) {
+    private static func serviceLabel(_ endpoint: NWEndpoint) -> String? {
+        if case .service(let name, _, _, _) = endpoint { return name }
+        return nil
+    }
+
+    private func startMove(to endpoint: NWEndpoint, kind: MoveKind, fallback: NWEndpoint?,
+                           checkedRoute: RemoteConnector.BonjourRoute? = nil) {
+        let target = session?.connectionLink
+        if let target, checkedRoute == nil {
+            guard linkMoveResolution == nil, let owner = connection else { return }
+            let row = macs.first { $0.savedID == target.macID && $0.name == Self.serviceLabel(endpoint) }
+            let route = RemoteConnector.BonjourRoute(endpoint: endpoint, interface: row?.linkInterface, direct: false)
+            let alternate = fallback.flatMap {
+                RemoteConnector.BonjourRoute(endpoint: $0, interface: row?.linkInterface, direct: false)
+            }
+            let token = UUID()
+            linkMoveResolution = token
+            let start = { [weak self] (route: RemoteConnector.BonjourRoute?, candidate: RemoteDialPolicy.Candidate?) in
+                guard let self, self.linkMoveResolution == token, self.connection === owner else { return }
+                self.linkMoveResolution = nil
+                guard target.matches(self.savedMac(target.macID)),
+                      let route, let candidate, let port = NWEndpoint.Port(rawValue: UInt16(candidate.port)) else {
+                    if self.sessionDead {
+                        self.endSession()
+                    } else {
+                        self.closeSoon(self.link.unhold(owner)?.close ?? [])
+                        self.status = "Connected to \(self.hostName)"
+                        self.homeInfo.moveEnded()
+                    }
+                    return
+                }
+                self.startMove(to: .hostPort(host: NWEndpoint.Host(candidate.host), port: port),
+                               kind: kind, fallback: nil, checkedRoute: route)
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let primary = route.flatMap { RemoteConnector.resolve($0).first }
+                let secondary = primary == nil ? alternate.flatMap { RemoteConnector.resolve($0).first } : nil
+                DispatchQueue.main.async { start(primary == nil ? alternate : route, primary ?? secondary) }
+            }
+            return
+        }
         let refused = WeakConnection()
-        let c = NWConnection(to: endpoint, using: moveParameters(kind, refused: refused))
+        let params: NWParameters
+        if let target {
+            guard let checkedRoute, target.matches(savedMac(target.macID)),
+                  let pinned = sessionParameters(.saved(pin: target.pin), peerToPeer: checkedRoute.direct,
+                                                  onPinRefused: { refused.connection?.cancel() }) else { return }
+            params = pinned
+            params.prohibitedInterfaceTypes = [.cellular, .other]
+            params.requiredInterface = checkedRoute.interface
+        } else {
+            params = moveParameters(kind, refused: refused)
+        }
+        let authorize = target.map(linkAuthorization)
+        let c = NWConnection(to: endpoint, using: params)
         refused.connection = c
         // Its own hello first, written to `c` as it is made, as `connect(to:)` does: every move's
         // connection (from AWDL, to the cable, to Wi-Fi, a rescue's, each fallback's) is a new
@@ -3643,7 +3723,7 @@ final class StreamClient: ObservableObject {
         // message (inside TLS at a TLS home door). Nothing else goes out on it before the
         // hand-over: what the session sends meanwhile waits in SessionLink (a fence, a hold), which
         // releases it onto `c` only after.
-        sendHello(on: c, paired: Self.isPaired(kind == .fromRemote ? homeMoveTrust : session?.home))
+        if target == nil { sendHello(on: c, paired: Self.isPaired(kind == .fromRemote ? homeMoveTrust : session?.home)) }
         moving = Move(connection: c, kind: kind)
         // A move up gives up; a reconnect over the cable (`sessionDead`) has the row as listed for
         // its fallback instead, whose own dial has the move's 5 s.
@@ -3667,6 +3747,11 @@ final class StreamClient: ObservableObject {
             switch state {
             case .ready:
                 guard !wasReady else { self.sessionReadyAgain(c); return }   // as in `connect`
+                if let target, let authorize {
+                    guard RemoteConnector.matchesCheckedPath(c, endpoint: endpoint),
+                          RemoteTLS.peerFingerprint(c) == target.pin,
+                          authorize({ self.sendHello(on: c, paired: true) }) else { c.cancel(); return }
+                }
                 wasReady = true
                 if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
                 self.probeMove(c, untilMacInfo: kind == .fromRemote)
@@ -3842,6 +3927,7 @@ final class StreamClient: ObservableObject {
         guard let move = moving, move.connection === c else { c.cancel(); return }   // given up meanwhile (its 5 s, a new session)
         // Failed since its list came: its handler's `moveEnded` follows, so `moving` is left for it.
         guard c.state == .ready else { c.cancel(); return }
+        if let target = session?.connectionLink, !target.matches(savedMac(target.macID)) { c.cancel(); return }
         if move.kind == .fromRemote {
             // The same launch of Sill, and a kind 18 the saved Mac signed at least as recently as this
             // session's own when the move began. The handshake, pinned to the saved Mac's key, has
@@ -4152,6 +4238,7 @@ final class StreamClient: ObservableObject {
     /// Stops a move under way and its timer (a new session, or none), and drops a hand-over still
     /// waiting for its fence, or a hold: what it held belonged to the session that ended. Main thread.
     private func abandonMove() {
+        linkMoveResolution = nil
         moveCheck?.cancel()
         moveCheck = nil
         if let move = moving {
@@ -4173,7 +4260,7 @@ final class StreamClient: ObservableObject {
     /// browsers' results change, when iOS says something of the session connection's path, at the
     /// session's first window list, after a move, and at the plan's own look again. Main thread.
     private func followBestPath() {
-        guard !hostScopedWindow else { return }
+        guard !hostScopedWindow, linkMoveResolution == nil else { return }
         pathCheck?.cancel()
         pathCheck = nil
         guard connected, connection != nil, sessionListed else { return }
@@ -4304,6 +4391,11 @@ final class StreamClient: ObservableObject {
     /// words that goodbye deserves rather than after a dial to a Mac that is going). Main thread.
     private func rescue(from c: NWConnection) -> Bool {
         guard connected, sessionListed, goodbye == nil else { return false }
+        if linkMoveResolution != nil {
+            sessionDead = true
+            holdSends(c)
+            return true
+        }
         // The remote connection went while the move home is under way (the hotspot dropped as the
         // home Wi-Fi joined): the move carries the session, without a fence (nothing sent on a dead
         // connection comes back). What the device sends waits from this moment: unlike a move to
@@ -4696,7 +4788,7 @@ final class StreamClient: ObservableObject {
         resetPointerFeed()   // the Mac has the pointer until this device's first input (Q6)
         // Away from home through a VPN or the internet: away's cover, its start and bounds (rule 2). By
         // address (a LAN address through the remote door) is home, as the Mac's AwayPolicy counts it.
-        beginSoundSession(on: c, away: s.route != .remote(.address))
+        beginSoundSession(on: c, away: s.route.isRemote && s.route != .remote(.address))
         microphoneSessionStarted()
         session = s
         goodbye = nil
@@ -4727,10 +4819,15 @@ final class StreamClient: ObservableObject {
         // The winner is `.ready` already: its hello goes out before anything the session sends,
         // which only starts once it is `connection`.
         let paired = s.macID != nil
+        if !s.route.isRemote {
+            connectedDirectly = s.route == .direct
+            setRoute(from: c.currentPath, fresh: true)
+            followRoute(of: c)
+        }
         sendHello(on: c, paired: paired)
         connection = c
         queue.async { [weak self] in
-            self?.startMeasuring(c, remote: true)
+            self?.startMeasuring(c, remote: s.route.isRemote)
             self?.startReading(c, paired: paired)
         }
     }
@@ -6303,10 +6400,16 @@ final class StreamClient: ObservableObject {
                 // Only from the current connection: a list queued by a replaced one must not
                 // describe the next session.
                 guard self.connection === from else { return }
-                if !self.connected, let target = self.session?.connectionLink,
-                   !target.matches(self.savedMac(target.macID)) {
-                    self.finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
-                    return
+                if !self.connected, let target = self.session?.connectionLink {
+                    guard target.matches(self.savedMac(target.macID)) else {
+                        self.finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
+                        return
+                    }
+                    guard RemoteConnector.matchesCheckedPath(from, endpoint: from.endpoint),
+                          RemoteTLS.peerFingerprint(from) == target.pin else {
+                        self.finishDisconnect(status: ConnectionLink.Failure.outsideLAN.message)
+                        return
+                    }
                 }
                 self.macSignInListChanged(signInList, from: from, why: why)
                 let terminalAvailable = terminalOffered && self.pairedMacIsCurrent

@@ -404,9 +404,10 @@ extension StreamClient {
         #endif
         switch end {
         case .other:
-            if !connected, let target = s.connectionLink {
+            if !connected, s.connectionLink != nil {
+                if reconnectingWindow { retryWindowSelection(); return true }
+                if reconnect != nil { return false }
                 endAtHome(DiscoveryPolicy.HomeCopy.noAnswer(mac: name))
-                dialSaved(target.macID, why: .connectionLink)
                 return true
             }
             return false

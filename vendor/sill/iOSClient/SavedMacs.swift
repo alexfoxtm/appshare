@@ -1,6 +1,29 @@
 import Foundation
 import StreamProtocol
 
+/// Shared by all real viewer scenes. TCP admission reads under the same lock as pairing writes.
+final class SavedMacAuthority: @unchecked Sendable {
+    private let lock = NSLock()
+    private var records: [SavedMac]
+
+    init(_ records: [SavedMac]) { self.records = records }
+
+    var snapshot: [SavedMac] { lock.withLock { records } }
+
+    @discardableResult
+    func replace(_ next: [SavedMac]) -> Bool {
+        lock.withLock {
+            guard records != next else { return false }
+            records = next
+            return true
+        }
+    }
+
+    func withMac<T>(_ id: String, _ action: (SavedMac?) -> T) -> T {
+        lock.withLock { action(records.first { $0.macID == id }) }
+    }
+}
+
 /// A Mac this device paired with (docs/remote-access-plan.md §7.2): what it needs to recognise the
 /// Mac on a network (the recognition key resolves its Bonjour TXT tag) and to reach it from afar
 /// (its pin, port and addresses). Saved only after a pairing whose proof_M checked; refreshed only

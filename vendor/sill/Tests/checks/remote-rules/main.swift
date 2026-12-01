@@ -368,5 +368,22 @@ check("connection links reject stale pairings, forwarded, internet and VPN addre
               && RemoteDialPolicy.classify(.goodbye(Goodbye.removed), candidate: $0, usedTunnel: false) == .revoked
       } == true)
 
+let pairingAuthority = SavedMacAuthority([linkedMac])
+let originallyCurrent = pairingAuthority.withMac(linkedMac.macID) { linkedTarget?.matches($0) == true }
+pairingAuthority.replace([])
+let forgottenRejected = pairingAuthority.withMac(linkedMac.macID) { linkedTarget?.matches($0) == false }
+pairingAuthority.replace([replacedLink])
+check("a second viewer's pending link loses authority on Forget and same-key re-pair",
+      originallyCurrent && forgottenRejected
+      && pairingAuthority.withMac(linkedMac.macID) { linkedTarget?.matches($0) == false }
+      && pairingAuthority.snapshot == [replacedLink])
+
+let answers = ["192.0.2.10", "100.64.0.2", "fd7a:115c:a1e0::2", "mac.local",
+               "192.168.1.9", "fe80::1%en0", "192.168.1.9", "192.168.1.9%en0"]
+check("link DNS answers become only usable numeric LAN candidates with the resolved port",
+      RemoteDialPolicy.checkedLinkLiterals(answers, port: 49000, allowLoopback: false).map(\.key)
+        == ["192.168.1.9|49000", "fe80::1%en0|49000"]
+      && RemoteDialPolicy.checkedLinkLiterals(answers, port: 0, allowLoopback: false).isEmpty)
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
