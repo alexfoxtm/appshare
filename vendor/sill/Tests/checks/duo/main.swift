@@ -88,6 +88,22 @@ let flatAgain = DuoPosture(hinge: .fullyOpen, fold: localBook.fold)
 check(localBook.bookPicturePage(in: localBookSize) == rect(355.5, 0, 455.5, 649) &&
       flatAgain.bookPicturePage(in: localBookSize) == rect(0, 0, 811, 649),
       "a local book reader fits the picture on the wider clear page and fills the reader when it opens flat")
+let asymmetricFold = localBook.info(in: localBookSize)
+let ltrHeader = asymmetricFold.bookHeaderWidths(in: localBookSize.width, rightToLeft: false)
+let rtlHeader = asymmetricFold.bookHeaderWidths(in: localBookSize.width, rightToLeft: true)
+check(ltrHeader?.leading == 315.5 && ltrHeader?.trailing == 455.5 &&
+      rtlHeader?.leading == 455.5 && rtlHeader?.trailing == 315.5,
+      "the scoped header mirrors its widths so tabs and actions fit their physical book page in both directions")
+
+let headerOcclusion = rect(0, 0, bookFold.minX, 56)
+let bookWithCutout = DuoPosture(hinge: .partiallyOpen, fold: bookFold, occlusions: [headerOcclusion])
+let belowHeader = DuoPosture(hinge: .partiallyOpen, fold: bookFold.offsetBy(dx: 0, dy: -headerOcclusion.height))
+let belowHeaderSize = size(book.width, book.height - headerOcclusion.height)
+let scopedBookSide = bookWithCutout.bookPictureSide(in: book)
+check(scopedBookSide == .right &&
+      belowHeader.bookPicturePage(in: belowHeaderSize) == rect(0, 0, 455.5, 613) &&
+      belowHeader.bookPicturePage(in: belowHeaderSize, side: scopedBookSide) == rect(495.5, 0, 455.5, 613),
+      "the child reader keeps the outer picture side after the header-only obstruction leaves its coordinates")
 
 // The Terminal workspace fills an uninterrupted display and keeps interactive content clear of a fold.
 let flatTerminal = rect(0, 0, 951, 669)

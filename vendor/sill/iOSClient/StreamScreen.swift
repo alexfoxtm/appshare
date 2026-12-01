@@ -2586,10 +2586,11 @@ struct StreamScreen: View {
     }
 
     private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
-        ScopedWindowHeader(
+        let pages = fold?.bookHeaderWidths(in: width, rightToLeft: layoutDirection == .rightToLeft)
+        return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
-            leadingPageWidth: fold?.verticalBand?.minX,
-            trailingPageWidth: fold?.verticalBand.map { width - $0.maxX },
+            leadingPageWidth: pages?.leading,
+            trailingPageWidth: pages?.trailing,
             inlineFieldKeyboard: inlineFieldKeyboard,
             scopedFieldKeyboard: scopedFieldKeyboard,
             showTrackpad: scopedTrackpadShown,
@@ -2645,7 +2646,8 @@ struct StreamScreen: View {
         let laptop = posture.scopedLaptop(size: size, glass: glass, headerHeight: scopedHeaderHeight,
                                           keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
         let bookPages = fold.verticalBand.flatMap { _ in fold.pages(in: CGRect(origin: .zero, size: size)) }
-        let pictureOnRight = fold.verticalBand.map { posture.bookPicturePage(in: size).minX >= $0.maxX } ?? false
+        let bookSide = posture.bookPictureSide(in: size)
+        let pictureOnRight = bookSide == .right
         let padPage = pictureOnRight ? bookPages?.leading : bookPages?.trailing
         let padOnLeading = pictureOnRight != (layoutDirection == .rightToLeft)
         let pictureSize = laptop?.picture.size ?? size
@@ -2663,7 +2665,7 @@ struct StreamScreen: View {
                 }
                 .background(Palette.panel)
             } else {
-                scopedPicture(size: pictureSize, hidden: hidden, room: room, laptop: laptop)
+                scopedPicture(size: pictureSize, hidden: hidden, room: room, laptop: laptop, bookSide: bookSide)
                     .frame(height: laptop?.picture.height)
             }
             if laptop == nil && !hidden && scopedTrackpadShown && scopedWindow != nil {
@@ -2742,9 +2744,10 @@ struct StreamScreen: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedKeysHeight = $0 }
     }
 
-    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect, laptop: DuoPosture.ScopedLaptop?) -> some View {
+    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect, laptop: DuoPosture.ScopedLaptop?,
+                               bookSide: DuoPosture.BookSide?) -> some View {
         GeometryReader { geometry in
-            let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size)
+            let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size, side: bookSide)
             scopedPictureContent(hidden: hidden, laptop: laptop)
                 .frame(width: page.width, height: page.height)
                 .position(x: page.midX, y: page.midY)
