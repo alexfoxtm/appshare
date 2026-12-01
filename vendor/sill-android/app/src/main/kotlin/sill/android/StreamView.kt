@@ -376,6 +376,8 @@ class StreamView(
         val next = if (show) VISIBLE else GONE
         val changed = inlinePicker.visibility != next
         inlinePicker.visibility = next
+        status.alpha = if (show) 0f else 1f
+        status.importantForAccessibility = if (show) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         refreshWaitChrome()
         if (changed && isAttachedToWindow) updateAppBar()
     }
@@ -2532,6 +2534,23 @@ class StreamView(
         return terminalFoldLayout.largestPane(safe)
     }
 
+    /** Prefer the upper tabletop page when it can fit the dialog chrome and choices above the IME. */
+    internal fun pickerDialogPane(): PixelRect? {
+        if (terminalFoldLayout.pose == FoldPose.FULL) return null
+        return pickerPane(inline = false)
+    }
+
+    private fun pickerPane(inline: Boolean): PixelRect? {
+        val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
+        val clear = terminalFoldLayout.clearPanes(safe)
+        val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        val panes = if (inline) clear.map { StreamPicture.usableSlot(it, safe, barRect, null, null) } else clear
+        if (terminalFoldLayout.pose == FoldPose.TABLETOP) {
+            return controlsPane(panes, minWidth = dp(DesignTokens.MinTarget.ANDROID), minHeight = dp(if (inline) 200 else 240))
+        }
+        return panes.maxByOrNull { it.width.toLong() * it.height }
+    }
+
     private fun PixelRect.toRectF() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
 
     private fun pictureRoom(): RectF = pictureSlot().toRectF()
@@ -2784,26 +2803,24 @@ class StreamView(
     }
 
     private fun positionStatus() {
-        val room = pictureRoom()
-        val width = room.width().toInt().coerceAtLeast(0)
-        val height = room.height().toInt().coerceAtLeast(0)
+        val room = pictureSlot()
         if (waitBox.visibility == VISIBLE) {
-            val bounds = pictureSlot()
-            val pane = terminalFoldLayout.largestPane(bounds)
             val list = inlineListShowing()
+            val bounds = if (list) pickerPane(inline = true) ?: room else room
+            val pane = if (list) bounds else terminalFoldLayout.largestPane(bounds)
             val x = minOf(pane.width / 4, dp(if (list) DesignTokens.Layout.GUTTER_DP else DesignTokens.Layout.WINDOW_PADDING_DP))
             val y = minOf(pane.height / 4, dp(if (list) DesignTokens.Space.SM_DP else DesignTokens.Layout.WINDOW_PADDING_DP))
             waitBox.setPadding(pane.left - bounds.left + x, pane.top - bounds.top + y,
                 bounds.right - pane.right + x, bounds.bottom - pane.bottom + y)
             waitBox.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
-            waitBox.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-            waitBox.layout(room.left.toInt(), room.top.toInt(), room.right.toInt(), room.bottom.toInt())
+            waitBox.measure(MeasureSpec.makeMeasureSpec(bounds.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(bounds.height, MeasureSpec.EXACTLY))
+            waitBox.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
         } else if (status.visibility == VISIBLE) {
-            status.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
-            val left = room.centerX().toInt() - status.measuredWidth / 2
-            val top = room.centerY().toInt() - status.measuredHeight / 2
+            status.measure(MeasureSpec.makeMeasureSpec(room.width, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(room.height, MeasureSpec.AT_MOST))
+            val left = room.left + room.width / 2 - status.measuredWidth / 2
+            val top = room.top + room.height / 2 - status.measuredHeight / 2
             status.layout(left, top, left + status.measuredWidth, top + status.measuredHeight)
         }
     }

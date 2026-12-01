@@ -215,6 +215,18 @@ struct DuoPosture: Equatable {
     }
 }
 
+/// The picker measures its rail after navigation chrome, safe areas and the active fold.
+struct ConnectedPickerLayout {
+    let width: CGFloat
+    let columns: Int
+
+    init(size: CGSize, gutter: CGFloat, gap: CGFloat, minimumColumn: CGFloat, minimumHeight: CGFloat) {
+        let available = max(0, size.width - 2 * gutter)
+        columns = available >= 2 * minimumColumn + gap && size.height >= minimumHeight ? 2 : 1
+        width = min(available, columns == 2 ? 960 : 560)
+    }
+}
+
 // MARK: - The laptop pose: the crease across a screen held upright
 
 extension DuoPosture {

@@ -254,7 +254,7 @@ class MainActivity : Activity() {
     private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
     private var userEnded = false
     private val windowChoice = WindowChoice()
-    private val choiceDialog by lazy { WindowChoiceDialog(this, ::dialogWorkspace) }
+    private val choiceDialog by lazy { WindowChoiceDialog(this, ::pickerDialogWorkspace) }
     private var chooserOpen = false
     private var queuedPickerRefresh: Pair<Session, String?>? = null
     /** All Apps tab. A new session starts on Running. */
@@ -3682,6 +3682,16 @@ class MainActivity : Activity() {
 
     private fun refreshTransferBanner() {
         streamView?.setTransferBanner(fileTransfer.progressBanner ?: galaxyUpdate.progressBanner)
+    }
+
+    private fun pickerDialogWorkspace(): android.graphics.Rect? {
+        val view = streamView ?: return null
+        val pane = view.pickerDialogPane() ?: return null
+        val origin = IntArray(2)
+        view.getLocationOnScreen(origin)
+        return android.graphics.Rect(pane.left, pane.top, pane.right, pane.bottom).apply {
+            offset(origin[0], origin[1])
+        }
     }
 
     private fun dialogWorkspace(): android.graphics.Rect? {

@@ -89,6 +89,8 @@ internal object GalaxyChrome {
         pane: Rect? = null,
         workspace: (() -> Rect?)? = null,
         keyboardInput: Boolean = false,
+        maxWidthDp: Int = if (sheet) 480 else 420,
+        keepKeyboardInPane: Boolean = false,
     ): AlertDialog {
         val firstShow = !dialog.isShowing
         if (firstShow) dialog.show()
@@ -104,7 +106,7 @@ internal object GalaxyChrome {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.let { action(it, Tone.TEXT) }
         }
         var current = workspace?.invoke() ?: pane
-        position(dialog, sheet, anchor, current, keyboardInput)
+        position(dialog, sheet, anchor, current, keyboardInput, maxWidthDp, keepKeyboardInPane)
         if (firstShow && workspace != null && anchor != null) {
             val initialObserver = anchor.viewTreeObserver
             var anchorWidth = anchor.width
@@ -118,7 +120,7 @@ internal object GalaxyChrome {
                     anchorWidth = anchor.width
                     anchorHeight = anchor.height
                     density = anchor.resources.configuration.densityDpi
-                    position(dialog, sheet, anchor, next, keyboardInput)
+                    position(dialog, sheet, anchor, next, keyboardInput, maxWidthDp, keepKeyboardInPane)
                 }
             }
             initialObserver.addOnGlobalLayoutListener(listener)
@@ -135,7 +137,10 @@ internal object GalaxyChrome {
         return dialog
     }
 
-    private fun position(dialog: AlertDialog, sheet: Boolean, anchor: View?, pane: Rect?, keyboardInput: Boolean) {
+    private fun position(
+        dialog: AlertDialog, sheet: Boolean, anchor: View?, pane: Rect?, keyboardInput: Boolean, maxWidthDp: Int,
+        keepKeyboardInPane: Boolean,
+    ) {
         val window = dialog.window ?: return
         val context = dialog.context
         val manager = (anchor?.context ?: context).getSystemService(WindowManager::class.java) ?: return
@@ -153,14 +158,17 @@ internal object GalaxyChrome {
         if (pane != null && !region.intersect(pane)) region.set(safe)
         val sideMargin = dp(context, DesignTokens.Layout.GUTTER_DP)
         val gap = dp(context, DesignTokens.Space.SM_DP)
-        val maxWidth = dp(context, if (sheet) 480 else 420)
+        val maxWidth = dp(context, maxWidthDp)
         val width = minOf(region.width() - sideMargin * 2, maxWidth).coerceAtLeast(1)
         val paneLimitsHeight = region.top != safe.top || region.bottom != safe.bottom
         if (keyboardInput) {
             val adjustMask = WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
             val oldMode = window.attributes.softInputMode
-            val adjustMode = if (paneLimitsHeight) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-                else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            val adjustMode = when {
+                paneLimitsHeight && keepKeyboardInPane -> WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                paneLimitsHeight -> WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                else -> WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            }
             if ((oldMode and adjustMask) != adjustMode) window.setSoftInputMode((oldMode and adjustMask.inv()) or adjustMode)
         }
         val height = if (paneLimitsHeight) {

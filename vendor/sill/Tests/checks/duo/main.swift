@@ -58,6 +58,22 @@ let obstructedOverlay = DuoPosture(hinge: .partiallyOpen, fold: bookFold, occlus
 check(obstructedOverlay.overlayPage(in: book) == rect(bookFold.maxX, 0, book.width - bookFold.maxX, book.height),
       "overlay switches pages when the leading book page is occluded")
 
+func pickerLayout(_ room: CGSize, scale: CGFloat = 1) -> ConnectedPickerLayout {
+    ConnectedPickerLayout(size: room, gutter: 16, gap: 12, minimumColumn: 282 * scale, minimumHeight: 344 * scale)
+}
+check([book, upright, size(1200, 850), size(800, 650)].allSatisfy {
+    let layout = pickerLayout($0)
+    return layout.columns == 2 && layout.width == min(960, $0.width - 32)
+}, "the flat inner display and wide iPad inline and sheet rails have two readable columns")
+let bookRoom = postures[0].0.overlayPage(in: book)
+let tabletopWithKeyboard = postures[1].0.overlayPage(in: size(669, 590))
+check(pickerLayout(cover).columns == 1 && pickerLayout(coverSide).columns == 1 &&
+      pickerLayout(size(569, 720)).columns == 1 && pickerLayout(size(800, 320)).columns == 1 &&
+      pickerLayout(size(800, 650), scale: 1.5).columns == 1 &&
+      bookRoom.maxX <= bookFold.minX && pickerLayout(bookRoom.size).columns == 1 &&
+      tabletopWithKeyboard.maxY <= laptopFold.minY,
+      "cover, split, large text and IME stay compact and book/tabletop stay off active creases")
+
 // The Terminal workspace fills an uninterrupted display and keeps interactive content clear of a fold.
 let flatTerminal = rect(0, 0, 951, 669)
 check(FoldInfo.known(nil).preferredPage(in: flatTerminal, minimumLeadingExtent: 200) == flatTerminal,

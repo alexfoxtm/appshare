@@ -480,6 +480,7 @@ struct StreamScreen: View {
                 windowPickerSheetShowing = false
             }) {
                 ScopedWindowPicker(client: client) { windowPickerPresented = false }
+                    .modifier(ScopedPickerPresentation())
                     .presentationBackground(Palette.panel)
                     .onAppear { windowPickerSheetShowing = true }
             }
@@ -626,7 +627,7 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
-                .ignoresSafeArea(.keyboard)
+                .ignoresSafeArea(usesScopedViewer && client.showsInlineAppPicker ? [] : .keyboard)
                 .opacity(client.macTerminal == nil ? 1 : 0)
                 .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen && client.macTerminal == nil)
                 .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOwnsInput)
@@ -3429,6 +3430,16 @@ struct ScopedWindowHeader: View {
     }
 }
 
+private struct ScopedPickerPresentation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.presentationSizing(.page)
+        } else {
+            content
+        }
+    }
+}
+
 private struct ScopedWindowPicker: View {
     @ObservedObject var client: StreamClient
     var inline = false
@@ -3446,7 +3457,8 @@ private struct ScopedWindowPicker: View {
     @State private var searchRequestID = UUID()
     @State private var searchInFlight = false
     @FocusState private var searchFocused: Bool
-    private var contentWidth: CGFloat { inline ? 560 : .infinity }
+    @ScaledMetric(relativeTo: .body) private var minimumColumn: CGFloat = 282
+    @ScaledMetric(relativeTo: .body) private var minimumHeight: CGFloat = 344
 
     private struct AppGroup: Identifiable {
         let id: String
@@ -3482,9 +3494,7 @@ private struct ScopedWindowPicker: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let bounds = CGRect(origin: .zero, size: geometry.size)
-            let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
-            let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
+            let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
             navigation
                 .frame(width: page.width, height: page.height)
                 .clipped()
@@ -3495,28 +3505,20 @@ private struct ScopedWindowPicker: View {
 
     private var navigation: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                if scenePhase == .active, let picker = client.windowPicker {
-                    if picker.allApps == WindowPickerState.allAppsVersion {
-                        Picker("Mac apps", selection: $showsInstalledApps) {
-                            ForEach(AppShareSurfaces.sessionAppCatalog.prefix(2), id: \.id) { slot in
-                                Text(slot.label).tag(slot.id == "allApps")
-                            }
+            pickerRail { columns in
+                VStack(spacing: AppShareDesign.Space.sm) {
+                    if scenePhase == .active, let picker = client.windowPicker {
+                        if picker.allApps == WindowPickerState.allAppsVersion {
+                            catalogTabs
                         }
-                        .pickerStyle(.segmented)
-                        .frame(minHeight: AppShareDesign.MinTarget.ios)
-                        .padding(.horizontal, AppShareDesign.Space.lg)
-                        .padding(.top, inline ? AppShareDesign.Space.md : 0)
-                        .disabled(loading)
+                        if picker.search == 1 {
+                            searchField
+                        }
+                        pickerContents(picker, columns: columns)
                     }
-                    if picker.search == 1 {
-                        searchField
-                    }
-                    pickerContents(picker)
                 }
+                .padding(.top, AppShareDesign.Space.sm)
             }
-            .frame(maxWidth: contentWidth, maxHeight: .infinity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.panel.ignoresSafeArea())
             .foregroundStyle(Palette.text)
             .navigationTitle("Choose App")
@@ -3524,10 +3526,13 @@ private struct ScopedWindowPicker: View {
             .navigationDestination(for: String.self) { appID in
                 if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
                    let app = apps.first(where: { $0.id == appID }) {
-                    windowList(app, offer: offer)
-                        .frame(maxWidth: contentWidth)
-                        .frame(maxWidth: .infinity)
-                        .toolbar(.visible, for: .navigationBar)
+                    pickerRail { columns in
+                        windowList(app, offer: offer, columns: columns)
+                            .padding(.top, AppShareDesign.Space.sm)
+                    }
+                    .navigationTitle(app.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(.visible, for: .navigationBar)
                 }
             }
             .toolbar {
@@ -3594,16 +3599,58 @@ private struct ScopedWindowPicker: View {
         }
     }
 
+    private var catalogTabs: some View {
+        HStack(spacing: AppShareDesign.Space.xs) {
+            ForEach(AppShareSurfaces.sessionAppCatalog.prefix(2), id: \.id) { slot in
+                let allApps = slot.id == "allApps"
+                let selected = showsInstalledApps == allApps
+                Button {
+                    showsInstalledApps = allApps
+                } label: {
+                    Text(slot.label)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(AppShareDesign.Space.xs)
+                        .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios)
+                        .background(selected ? Palette.controlOpen : Palette.bar, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(AppShareDesign.Space.xs)
+        .background(Palette.bar, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mac apps")
+        .disabled(loading)
+    }
+
+    private func pickerRail<Content: View>(@ViewBuilder content: @escaping (Int) -> Content) -> some View {
+        GeometryReader { geometry in
+            let layout = ConnectedPickerLayout(size: geometry.size, gutter: AppShareDesign.Layout.gutter,
+                                               gap: AppShareDesign.Space.md, minimumColumn: minimumColumn,
+                                               minimumHeight: minimumHeight)
+            content(layout.columns)
+                .frame(width: layout.width)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
     private var searchField: some View {
         HStack(spacing: AppShareDesign.Space.sm) {
             Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
-            TextField("Search apps and windows", text: $query)
+            TextField(text: $query, prompt: Text("Search apps and windows")
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))) {
+                Text("Search apps and windows")
+            }
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
                 .focused($searchFocused)
                 .onSubmit(submitSearch)
+                .frame(minHeight: AppShareDesign.MinTarget.ios)
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -3614,8 +3661,11 @@ private struct ScopedWindowPicker: View {
                 }
                 .accessibilityLabel("Clear search")
             }
-            Button("Search", action: submitSearch)
-                .frame(minHeight: AppShareDesign.MinTarget.ios)
+            Button(action: submitSearch) {
+                Text("Search")
+                    .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                    .contentShape(Rectangle())
+            }
         }
         .padding(.leading, AppShareDesign.Space.md)
         .padding(.trailing, AppShareDesign.Space.sm)
@@ -3623,8 +3673,6 @@ private struct ScopedWindowPicker: View {
         .background(RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius).fill(Palette.control))
         .contentShape(Rectangle())
         .onTapGesture { searchFocused = true }
-        .padding(.horizontal, AppShareDesign.Space.lg)
-        .padding(.vertical, AppShareDesign.Space.sm)
         .disabled(loading)
     }
 
@@ -3653,7 +3701,7 @@ private struct ScopedWindowPicker: View {
     }
 
     @ViewBuilder
-    private func pickerContents(_ picker: WindowPickerState) -> some View {
+    private func pickerContents(_ picker: WindowPickerState, columns: Int) -> some View {
         if loading {
             status(searchInFlight ? "Searching…" : "Loading apps…", busy: true)
         } else if let requestProblem {
@@ -3663,7 +3711,7 @@ private struct ScopedWindowPicker: View {
             status("App List Unavailable", detail: note.isEmpty ? "The Mac didn’t provide its app list." : note)
         } else if picker.state == .ready, (picker.catalog == WindowPickerState.installedCatalog) == showsInstalledApps {
             if let offer = picker.offer, !apps.isEmpty {
-                appList(apps, offer: offer)
+                appList(apps, offer: offer, columns: columns)
             } else if picker.query?.isEmpty == false {
                 status("No Matching Apps", detail: "Try another app or window name.")
             } else if showsInstalledApps {
@@ -3700,7 +3748,7 @@ private struct ScopedWindowPicker: View {
         }
     }
 
-    private func appList(_ apps: [AppGroup], offer: String) -> some View {
+    private func appList(_ apps: [AppGroup], offer: String, columns: Int) -> some View {
         let names = Dictionary(grouping: apps, by: \.name)
         let reopenSuggested = client.canSuggestWindowPickerReopen
             ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
@@ -3709,21 +3757,17 @@ private struct ScopedWindowPicker: View {
             apps.first(where: { $0.bundleID == bundleID })
         }
         let rest = suggested == nil ? apps : apps.filter { $0.id != suggested?.id }
-        return List {
+        return PickerRows(items: rest, id: \.id, columns: columns, heading: suggested == nil ? nil : "Running Apps") { app in
+            appButton(app, offer: offer, names: names)
+        } pinned: {
             if let suggested {
-                Section("Last Shared") {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    PickerRowsHeading("Last Shared")
                     appButton(suggested, offer: offer, names: names)
-                }
-            }
-            if !rest.isEmpty {
-                Section(suggested == nil ? "" : "Running Apps") {
-                    ForEach(rest) { app in
-                        appButton(app, offer: offer, names: names)
-                    }
+                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
         }
-        .scrollContentBackground(.hidden)
     }
 
     private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]]) -> some View {
@@ -3735,30 +3779,81 @@ private struct ScopedWindowPicker: View {
             }
         } label: {
             pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
-                      icon: app.iconPNG)
+                      icon: app.iconPNG, accessory: app.windows.count > 1)
         }
         .buttonStyle(.plain)
-        .listRowBackground(Palette.bar)
-        .listRowSeparatorTint(Palette.controlOpen)
     }
 
-    private func windowList(_ app: AppGroup, offer: String) -> some View {
-        List {
-            ForEach(app.windows, id: \.id) { window in
-                Button {
-                    choose(window, offer: offer)
-                } label: {
-                    pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG)
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Palette.bar)
-                .listRowSeparatorTint(Palette.controlOpen)
+    private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {
+        PickerRows(items: app.windows, id: \.id, columns: columns, heading: nil) { window in
+            Button {
+                choose(window, offer: offer)
+            } label: {
+                pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG, accessory: false)
             }
+            .buttonStyle(.plain)
+        } pinned: {
+            EmptyView()
         }
-        .scrollContentBackground(.hidden)
-        .background(Palette.panel)
-        .navigationTitle(app.name)
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private struct PickerRows<Item, ID: Hashable, Row: View, Pinned: View>: View {
+        let items: [Item]
+        let id: KeyPath<Item, ID>
+        let columns: Int
+        let heading: String?
+        @ViewBuilder let row: (Item) -> Row
+        @ViewBuilder let pinned: () -> Pinned
+        @State private var visibleItem: ID?
+
+        var body: some View {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                    pinned()
+                    if !items.isEmpty {
+                        if let heading { PickerRowsHeading(heading) }
+                        grid
+                    }
+                }
+                .padding(.bottom, AppShareDesign.Space.sm)
+            }
+            .scrollPosition(id: $visibleItem, anchor: .top)
+        }
+
+        private var grid: some View {
+            let tracks = Array(repeating: GridItem(.flexible(), spacing: AppShareDesign.Space.md, alignment: .top),
+                               count: min(columns, items.count))
+            let firstRow = Set(items.prefix(tracks.count).map { $0[keyPath: id] })
+            return LazyVGrid(columns: tracks, spacing: 0) {
+                ForEach(items, id: id) { item in
+                    row(item)
+                        .overlay(alignment: .topLeading) {
+                            if !firstRow.contains(item[keyPath: id]) {
+                                Rectangle().fill(Palette.controlOpen)
+                                    .frame(height: AppShareDesign.Layout.hairline)
+                                    .padding(.leading, AppShareDesign.Layout.textRail)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+            }
+            .scrollTargetLayout()
+            .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+        }
+    }
+
+    private struct PickerRowsHeading: View {
+        let title: String
+
+        init(_ title: String) { self.title = title }
+
+        var body: some View {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+                .accessibilityAddTraits(.isHeader)
+        }
     }
 
     private func windowTitle(_ choice: WindowPickerState.Choice) -> String {
@@ -3800,7 +3895,7 @@ private struct ScopedWindowPicker: View {
         return title == app.name || first.kind == WindowPickerState.Choice.appKind ? nil : title
     }
 
-    private func pickerRow(_ title: String, detail: String? = nil, icon: String?) -> some View {
+    private func pickerRow(_ title: String, detail: String? = nil, icon: String?, accessory: Bool) -> some View {
         HStack(spacing: AppShareDesign.Layout.iconGap) {
             PickerAppIcon(encoded: icon)
             VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
@@ -3812,12 +3907,16 @@ private struct ScopedWindowPicker: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right")
-                .font(.footnote)
-                .frame(width: AppShareDesign.Layout.accessorySlot)
-                .accessibilityHidden(true)
+            if accessory {
+                Image(systemName: "chevron.forward")
+                    .font(.footnote)
+                    .frame(width: AppShareDesign.Layout.accessorySlot)
+                    .accessibilityHidden(true)
+            }
         }
-        .frame(minHeight: AppShareDesign.Layout.rowMinHeight)
+        .padding(.horizontal, AppShareDesign.Layout.gutter)
+        .padding(.vertical, AppShareDesign.Space.xs)
+        .frame(minHeight: detail == nil ? AppShareDesign.MinTarget.ios : AppShareDesign.Layout.rowMinHeight)
         .contentShape(Rectangle())
     }
 

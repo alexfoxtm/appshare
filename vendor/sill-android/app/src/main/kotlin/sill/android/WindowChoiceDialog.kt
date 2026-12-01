@@ -8,12 +8,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -35,6 +37,8 @@ import sill.protocol.DesignTokens
 import sill.protocol.RecentSharedApp
 import sill.protocol.Surfaces
 import sill.protocol.WindowPicker
+
+private const val PICKER_MAX_WIDTH_DP = 960 + 2 * DesignTokens.Layout.GUTTER_DP
 
 /**
  * Native app list for a paired Mac. Opening it asks for the list; a row chooses that app.
@@ -83,6 +87,14 @@ internal class WindowChoiceDialog(
     private var tabsHost: FrameLayout? = null
     private var searchHost: FrameLayout? = null
     private var listHost: FrameLayout? = null
+    private val cards = mutableListOf<PickerCard>()
+    private var viewportFitsTwoColumns = false
+
+    private val bodyTextScale: Float
+        get() = activity.resources.displayMetrics.let { metrics ->
+            (TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / (16f * metrics.density))
+                .coerceAtLeast(1f)
+        }
 
     fun show(
         phase: WindowPicker.Phase,
@@ -190,6 +202,8 @@ internal class WindowChoiceDialog(
         tabsHost = null
         searchHost = null
         listHost = null
+        cards.clear()
+        viewportFitsTwoColumns = false
         choose = { _, _ -> }
         request = {}
         onPage = { _, _ -> }
@@ -291,7 +305,7 @@ internal class WindowChoiceDialog(
         mountDialog(scroll, title)
     }
 
-    /** Tabs, the search field, and the list stay in one column so a tick does not rebuild the field. */
+    /** Keep the controls and reflowing cards on the same measured rail. */
     private fun ensureColumn() {
         if (chooserColumn != null) return
         val column = LinearLayout(activity).apply {
@@ -314,11 +328,12 @@ internal class WindowChoiceDialog(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
-        val scroll = ScrollView(activity).apply {
+        val scroll = PickerScroll().apply {
             isFillViewport = true
             addView(column, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL,
             ))
         }
         chooserColumn = column
@@ -457,6 +472,7 @@ internal class WindowChoiceDialog(
             drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }
         }
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        cards.clear()
         val failure = searchFailure
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
@@ -528,6 +544,7 @@ internal class WindowChoiceDialog(
         dialog = created
         GalaxyChrome.show(
             created, sheet = true, anchor = activity.window.decorView, workspace = dialogWorkspace, keyboardInput = true,
+            maxWidthDp = PICKER_MAX_WIDTH_DP, keepKeyboardInPane = true,
         )
         created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
     }
@@ -605,9 +622,6 @@ internal class WindowChoiceDialog(
                 body.addView(sectionHeader(WindowPicker.RUNNING_SECTION, topSpace = DesignTokens.Space.SM_DP))
                 body.addView(card(rest.map { appRow(it, capturedOffer) }))
             }
-        } else if (!installed && supportsAllApps && groups.isNotEmpty()) {
-            body.addView(sectionHeader(WindowPicker.RUNNING_SECTION, topSpace = DesignTokens.Space.XS_DP))
-            body.addView(card(groups.map { appRow(it, capturedOffer) }))
         } else {
             body.addView(card(groups.map { appRow(it, capturedOffer) }))
         }
@@ -615,27 +629,124 @@ internal class WindowChoiceDialog(
     }
 
     private fun card(rows: List<View>): View {
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+        val box = PickerCard().apply {
             background = GalaxyChrome.surface(activity)
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
         }
-        rows.forEachIndexed { index, row ->
-            if (index > 0) {
-                box.addView(View(activity).apply {
-                    setBackgroundColor(DesignTokens.Neutral.DIVIDER)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(DesignTokens.Layout.HAIRLINE_DP),
-                ).apply {
-                    marginStart = dp(DesignTokens.Layout.TEXT_RAIL_DP)
-                })
-            }
-            box.addView(row)
-        }
+        rows.forEach { row -> box.addView(row) }
+        cards.add(box)
         return box
+    }
+
+    private inner class PickerScroll : ScrollView(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val column = getChildAt(0)
+            val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(PICKER_MAX_WIDTH_DP))
+            column.layoutParams.width = width
+            val tallEnough = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                MeasureSpec.getSize(heightMeasureSpec) >= dp(360) * bodyTextScale
+            if (tallEnough != viewportFitsTwoColumns) {
+                viewportFitsTwoColumns = tallEnough
+                // A scroll child is measured with unbounded height. Invalidate that cached measure
+                // when the window, IME or fold changes its actual viewport.
+                column.forceLayout()
+                listHost?.forceLayout()
+                listHost?.getChildAt(0)?.forceLayout()
+                cards.forEach { it.forceLayout() }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            // Retain the first visible choice when the same rows move between columns.
+            val anchor = if (changed && scrollY > 0 && !searchFocused()) visibleChoice() else null
+            val offset = anchor?.let { choiceTop(it) - scrollY }
+            super.onLayout(changed, left, top, right, bottom)
+            if (anchor != null && offset != null) scrollTo(0, choiceTop(anchor) - offset)
+        }
+
+        private fun visibleChoice(): View? {
+            for (card in cards) for (index in 0 until card.childCount) {
+                val child = card.getChildAt(index)
+                val top = choiceTop(child)
+                if (top > scrollY) return null
+                if (top + child.height > scrollY) return child
+            }
+            return null
+        }
+
+        private fun choiceTop(choice: View): Int = Rect().also {
+            offsetDescendantRectToMyCoords(choice, it)
+        }.top
+    }
+
+    /** Keeps native row focus and accessibility order when only the geometry changes. */
+    private inner class PickerCard : ViewGroup(activity) {
+        private var columns = 1
+        private val gap get() = dp(DesignTokens.Space.MD_DP)
+        private val divider = Paint().apply { color = DesignTokens.Neutral.DIVIDER }
+
+        override fun generateDefaultLayoutParams(): LayoutParams =
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            columns = if (childCount > 1 && viewportFitsTwoColumns &&
+                width >= 2 * dp(282) * bodyTextScale + gap) 2 else 1
+            var height = 0
+            for (first in 0 until childCount step columns) {
+                val end = minOf(first + columns, childCount)
+                var rowHeight = 0
+                for (index in first until end) {
+                    val child = getChildAt(index)
+                    child.measure(
+                        MeasureSpec.makeMeasureSpec(columnWidth(width, index % columns), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                    )
+                    rowHeight = maxOf(rowHeight, child.measuredHeight)
+                }
+                height += rowHeight
+            }
+            setMeasuredDimension(width, height)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+            var y = 0
+            for (first in 0 until childCount step columns) {
+                val end = minOf(first + columns, childCount)
+                var rowBottom = y
+                for (index in first until end) {
+                    val child = getChildAt(index)
+                    val start = if (index == first) 0 else columnWidth(width, 0) + gap
+                    val x = if (rtl) width - start - child.measuredWidth else start
+                    child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
+                    rowBottom = maxOf(rowBottom, child.bottom)
+                }
+                y = rowBottom
+            }
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+            val inset = dp(DesignTokens.Layout.TEXT_RAIL_DP)
+            val thickness = dp(DesignTokens.Layout.HAIRLINE_DP)
+            for (index in columns until childCount) {
+                val child = getChildAt(index)
+                canvas.drawRect(
+                    (child.left + if (rtl) 0 else inset).toFloat(), child.top.toFloat(),
+                    (child.right - if (rtl) inset else 0).toFloat(), (child.top + thickness).toFloat(), divider,
+                )
+            }
+        }
+
+        private fun columnWidth(width: Int, column: Int): Int {
+            if (columns == 1) return width
+            val usable = width - gap
+            return if (column == 0) usable / 2 else usable - usable / 2
+        }
     }
 
     private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
@@ -741,7 +852,7 @@ internal class WindowChoiceDialog(
     private fun row(title: String, detail: String?, icon: View? = null, accessory: Boolean = true, action: () -> Unit): View {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            minimumHeight = dp(DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
+            minimumHeight = dp(if (detail.isNullOrEmpty()) DesignTokens.MinTarget.ANDROID else DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
             gravity = Gravity.CENTER_VERTICAL
             val gutter = dp(DesignTokens.Layout.GUTTER_DP)
             val vertical = dp(DesignTokens.Space.SM_DP)
@@ -843,7 +954,14 @@ internal class WindowChoiceDialog(
                 lineTo(width - insetX, height / 2f)
                 lineTo(insetX, height - insetY)
             }
-            canvas.drawPath(path, paint)
+            if (layoutDirection == LAYOUT_DIRECTION_RTL) {
+                val saved = canvas.save()
+                canvas.scale(-1f, 1f, width / 2f, height / 2f)
+                canvas.drawPath(path, paint)
+                canvas.restoreToCount(saved)
+            } else {
+                canvas.drawPath(path, paint)
+            }
         }
     }
 }
