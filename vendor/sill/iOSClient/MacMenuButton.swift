@@ -10,8 +10,8 @@ import UIKit
 /// (SillAppDelegate); this is the way in everywhere else, on iPhone, on the Duo's outer display,
 /// before iPadOS 26, and with the bar hidden.
 ///
-/// The look is the bar's own BarButton, only drawn; the touch, the menu and VoiceOver belong to a
-/// clear UIKit button over it (`MacMenuTrigger`). UIKit rather than SwiftUI's `Menu`, which has no
+/// The icon and caption are decorative. The touch, the menu and VoiceOver belong to the
+/// UIKit button (`MacMenuTrigger`). UIKit rather than SwiftUI's `Menu`, which has no
 /// lazy element and no callback when a submenu opens: every Mac menu would have to be fetched ahead,
 /// each validated by the app on the Mac, a round trip each, at every change of the tree. The UIKit
 /// pull-down runs the same deferred elements as the iPad's bar (MacMenuElements).
@@ -38,26 +38,25 @@ struct MacMenuButton: View {
     static let symbol: String = UIImage(systemName: "filemenu.and.selection") != nil ? "filemenu.and.selection" : "menubar.rectangle"
 
     var body: some View {
-        BarButton(open: open, width: width, height: height, radius: radius, accessibilityLabel: "", action: {}) {
-            VStack(spacing: spacing) {
-                Image(systemName: Self.symbol)
-                    .font(.system(size: iconSize))
-                    .foregroundStyle(open ? Palette.accent : Palette.text)
-                    .frame(height: iconBox)
-                Text("Menus")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(open ? Palette.accent : Palette.barLabel)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .overlay {
-            MacMenuTrigger(client: client, open: $open, onOpen: onOpen, onClose: onClose)
+        MacMenuTrigger(client: client, open: $open, onOpen: onOpen, onClose: onClose)
+            .frame(width: width, height: height)
+            .background {
+                VStack(spacing: spacing) {
+                    Image(systemName: Self.symbol)
+                        .font(.system(size: iconSize))
+                        .foregroundStyle(open ? Palette.accent : Palette.text)
+                        .frame(height: iconBox)
+                    Text("Menus")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(open ? Palette.accent : Palette.barLabel)
+                }
                 .frame(width: width, height: height)
-        }
-        // The first-run tour's bar card lights it wherever it is drawn, and only then (TourPolicy):
-        // nothing drawn, nothing hit-tested.
-        .tourTarget(.menus)
+                .background(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(open ? Palette.controlOpen : Palette.control))
+                // A visible phone row can override accessibilityHidden on its children.
+                .accessibilityRepresentation { EmptyView() }
+            }
+            .tourTarget(.menus)
     }
 
     /// Whether a bar holds the Menus button beside its other buttons and still one whole thumbnail
