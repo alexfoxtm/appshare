@@ -2895,6 +2895,8 @@ struct LockedMacShade: View {
                 StreamOverlayPage {
                     explanation(shade, signIn: signIn)
                 }
+                // A passive shade, including its overflow scroll view, passes touches to the picture.
+                .allowsHitTesting(signIn != nil)
                 .transition(.opacity)
             }
         }
