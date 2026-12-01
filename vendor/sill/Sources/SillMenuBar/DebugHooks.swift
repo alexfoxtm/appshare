@@ -662,19 +662,26 @@ enum DebugHooks {
     private static func renderIPadRefreshPanes(appearances: [(String, NSAppearance.Name)], to out: URL) {
         var live = RefreshEngine(.live(log: { _ in })).page(devices: nil)
         // The PNG names a synthetic device, never this Mac's real iPad name or UDID.
-        if let real = live.configured {
-            let udid = "00008142-000000000000001E", name = "Test \(real.type)"
-            live.configured = .init(udid: udid, name: name, type: real.type, on: real.on, auto: real.auto)
-            func scrub(_ s: String) -> String {
-                let s = s.replacingOccurrences(of: real.udid, with: udid)
-                return real.name == real.type || real.name.isEmpty ? s : s.replacingOccurrences(of: real.name, with: name)
-            }
-            if var last = live.last {
-                last.message = scrub(last.message)
-                last.renewalMessage = last.renewalMessage.map(scrub)
-                live.last = last
+        let original = live.managedDevices
+        func scrub(_ text: String) -> String {
+            original.enumerated().reduce(text) { value, entry in
+                let (index, row) = entry
+                let alias = "Test \(row.device.type) \(index + 1)"
+                let safe = value.replacingOccurrences(of: row.device.udid, with: String(format: "00008142-%016X", index + 1))
+                return row.device.name.isEmpty || row.device.name == row.device.type ? safe :
+                    safe.replacingOccurrences(of: row.device.name, with: alias)
             }
         }
+        for i in original.indices {
+            live.managedDevices[i].device.udid = String(format: "00008142-%016X", i + 1)
+            live.managedDevices[i].device.name = "Test \(original[i].device.type) \(i + 1)"
+            if var last = original[i].last {
+                last.message = scrub(last.message)
+                last.renewalMessage = last.renewalMessage.map(scrub)
+                live.managedDevices[i].last = last
+            }
+        }
+        live.mirrorFirstDevice()
         var states: [(String, PageModel, Bool)] = [("live", live, false)]
         states += IPadRefreshPane.samples(now: previewNow).map { ($0.name, $0.page, $0.running) }
         for (state, page, running) in states {

@@ -258,13 +258,15 @@ final class AppModel {
                 settings.saveLastSharedAppsData(data)
             }
             if ipadRefresh.enabled {
-                c.stagedAppleUpdate = { [weak ipadRefresh] in
-                    guard let ipadRefresh, let target = ipadRefresh.page?.configured, target.on,
-                          let staged = ipadRefresh.page?.stored, let build = Int(staged.build),
-                          (1...999_999_999).contains(build) else { return nil }
-                    return .init(udid: target.udid, version: staged.version, build: build) { [weak ipadRefresh] allowed, done in
-                        ipadRefresh?.installUpdate(udid: target.udid, build: build, sha256: staged.sha256,
-                                                   canInstall: allowed, completion: done) ?? false
+                c.stagedAppleUpdates = { [weak ipadRefresh] in
+                    guard let ipadRefresh, let page = ipadRefresh.page, page.on,
+                          let staged = page.stored, let build = Int(staged.build),
+                          (1...999_999_999).contains(build) else { return [] }
+                    return page.managedDevices.map { row in
+                        .init(udid: row.device.udid, version: staged.version, build: build) { [weak ipadRefresh] allowed, done in
+                            ipadRefresh?.installUpdate(udid: row.device.udid, enrollment: row.enrollment, build: build,
+                                                       sha256: staged.sha256, canInstall: allowed, completion: done) ?? false
+                        }
                     }
                 }
             }

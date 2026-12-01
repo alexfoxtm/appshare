@@ -517,6 +517,13 @@ package final class RemoteAccess {
         windowClosed(.cancelled, reopen: false)
     }
 
+    package func pairedFingerprints(matchingAppleUDID udid: String) -> [String] {
+        paired.compactMap { device in
+            guard let cable = device.cableDevice, CableLink.matchesAppleUDID(udid, cableDevice: cable) else { return nil }
+            return device.fingerprint
+        }.sorted()
+    }
+
     /// Removes a paired device: from the store, then the snapshot (its next handshake fails in the
     /// verify block, at either door), then every session of it, home and remote, gets goodbye
     /// `removed`. Nil when done; otherwise why not, and nothing changed: a removal the store did

@@ -189,7 +189,7 @@ package final class StreamCoordinator {
     }
 
     /// Installed by the Mac app. The CLI and synthetic hosts have no Apple installation service.
-    package var stagedAppleUpdate: (@MainActor () -> AppleUpdateCandidate?)?
+    package var stagedAppleUpdates: (@MainActor () -> [AppleUpdateCandidate])?
 
     private lazy var fileTransfer = HostFileTransfer(server: server)
     private var macTerminalHellos: [ObjectIdentifier: (connection: NWConnection, resume: Bool, persistence: Bool)] = [:]
@@ -5584,20 +5584,16 @@ extension StreamCoordinator {
     }
 
     private func offerAppleUpdate(_ check: FileTransfer.AppleUpdateCheck, to recipient: ScopedRecipientChoice) {
-        guard let stagedAppleUpdate,
+        guard let stagedAppleUpdates,
               let foreground = server.viewerUpdateForeground(on: recipient.connection) else { return }
         let id = recipient.id
         let now = ProcessInfo.processInfo.systemUptime
         guard now - (viewerUpdateChecks[id] ?? -.infinity) >= 0.75 else { return }
         viewerUpdateChecks[id] = now
         appleUpdateOffers[id] = nil
-        guard let config = stagedAppleUpdate() else {
-            replyAppleUpdate(check.id, to: recipient, note: "Choose this device in the Mac’s AppShare Settings under iPhone & iPad and stage an AppShare build.")
-            return
-        }
         guard let paired = remote?.pairedDevice(for: recipient.fingerprint), let cable = paired.cableDevice,
-              CableLink.matchesAppleUDID(config.udid, cableDevice: cable) else {
-            replyAppleUpdate(check.id, to: recipient, note: "Connect to this Mac with a cable once and select this iPhone or iPad in the Mac’s AppShare Settings.")
+              let config = stagedAppleUpdates().first(where: { CableLink.matchesAppleUDID($0.udid, cableDevice: cable) }) else {
+            replyAppleUpdate(check.id, to: recipient, note: "Connect by cable once, add this device in the Mac’s iPhone & iPad Settings and stage an AppShare build.")
             return
         }
         guard config.build > check.build else {
@@ -8132,7 +8128,7 @@ extension StreamCoordinator {
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
             list.galaxyUpdate = FileTransfer.updateGeneration
-            if stagedAppleUpdate != nil { list.appleUpdate = FileTransfer.appleUpdateGeneration }
+            if stagedAppleUpdates != nil { list.appleUpdate = FileTransfer.appleUpdateGeneration }
         }
         if let connection = connections[id], offersMacTerminal(to: id, connection) {
             list.macTerminal = MacTerminal.generation
