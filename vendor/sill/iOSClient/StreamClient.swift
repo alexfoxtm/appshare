@@ -797,7 +797,13 @@ final class StreamClient: ObservableObject {
         let connection: NWConnection
         let owner: NWConnection
         let kind: MoveKind
-        var checkedDeadline: DispatchTime? = nil
+        var checked: CheckedMoveAttempt? = nil
+        var checkedDeadline: DispatchTime? { checked?.receipt.deadline }
+    }
+    private struct CheckedMoveAttempt {
+        let token: UUID
+        let receipt: RemoteDialPolicy.LinkMoveReceipt
+        let authorize: RemoteConnector.Authorization
     }
     /// What a move does: brings a session over AWDL to the network (`fromDirect`,
     /// `moveToNetworkIfListed`), or, `followBestPath`'s, one over Wi-Fi to the cable that came
@@ -3814,6 +3820,13 @@ final class StreamClient: ObservableObject {
             params = moveParameters(kind, refused: refused)
         }
         let authorize = pairing.map(pairingAuthorization)
+        let checked: CheckedMoveAttempt?
+        if let checkedDeadline {
+            guard let authorize, let linkMove, linkMove.owner === owner else { return }
+            checked = CheckedMoveAttempt(token: linkMove.token, receipt: .init(deadline: checkedDeadline), authorize: authorize)
+        } else {
+            checked = nil
+        }
         let c = NWConnection(to: endpoint, using: params)
         refused.connection = c
         // Its own hello first, written to `c` as it is made, as `connect(to:)` does: every move's
@@ -3823,7 +3836,7 @@ final class StreamClient: ObservableObject {
         // hand-over: what the session sends meanwhile waits in SessionLink (a fence, a hold), which
         // releases it onto `c` only after.
         if authorize == nil { sendHello(on: c, paired: Self.isPaired(kind == .fromRemote ? homeMoveTrust : session?.home)) }
-        moving = Move(connection: c, owner: owner, kind: kind, checkedDeadline: checkedDeadline)
+        moving = Move(connection: c, owner: owner, kind: kind, checked: checked)
         // A move up gives up; a reconnect over the cable (`sessionDead`) has the row as listed for
         // its fallback instead, whose own dial has the move's 5 s.
         let givesUp = checkedDeadline == nil && kind == .toCable && !sessionDead
@@ -3858,8 +3871,12 @@ final class StreamClient: ObservableObject {
                               authorize({
                                   self.sendHello(on: c, paired: true)
                                   if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
-                              }) else { c.cancel(); return }
-                        self.queue.async { self.probeMove(c, untilMacInfo: kind == .fromRemote) }
+                              }) else {
+                            checked?.receipt.stopReceiving()
+                            c.cancel()
+                            return
+                        }
+                        self.queue.async { self.probeMove(c, untilMacInfo: kind == .fromRemote, checked: checked) }
                     }
                 } else {
                     if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
@@ -3883,10 +3900,12 @@ final class StreamClient: ObservableObject {
                 if let fallback {   // queued first: the moveEnded below then finds the move gone on
                     DispatchQueue.main.async { self.moveUnconstrained(after: c, fallback, why: "failed (\(e))") }
                 }
+                checked?.receipt.stopReceiving()
                 c.cancel()
                 self.connectionLost(c, error: e)
                 DispatchQueue.main.async { self.moveEnded(c) }
             case .cancelled:
+                checked?.receipt.stopReceiving()
                 self.connectionLost(c)
                 DispatchQueue.main.async { self.moveEnded(c) }
             default:
@@ -3955,11 +3974,15 @@ final class StreamClient: ObservableObject {
     /// ID) to the kind 18 that follows it when it comes from this session's launch (the catalog's
     /// order is 2, 16, 18: a millisecond more), and `moveProbed` checks that against the saved Mac.
     private func probeMove(_ c: NWConnection, kept: [(header: StreamHeader, payload: Data)] = [], untilMacInfo: Bool = false,
-                           listed: String?? = nil) {
+                           listed: String?? = nil, checked: CheckedMoveAttempt? = nil) {
+        let stop = {
+            checked?.receipt.stopReceiving()
+            c.cancel()
+        }
         c.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             guard let data, let header = StreamMessage.parseHeader(data) else {
-                if isComplete || error != nil { c.cancel() }
+                if isComplete || error != nil { stop() }
                 return
             }
             // The session reader's caps (docs/remote-access-plan.md §3.7): nothing a Sill host sends
@@ -3973,16 +3996,26 @@ final class StreamClient: ObservableObject {
             }
             guard header.payloadLength <= cap else {
                 print("move to the network: closing, the host announced a \(header.payloadLength)-byte message (kind \(header.kind.rawValue))")
-                c.cancel()
+                stop()
                 return
             }
             let next = { (payload: Data) in
                 if header.kind == .fileTransfer {
-                    self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed)
+                    self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed, checked: checked)
                     return
                 }
                 let kept = kept + [(header, payload)]
                 if header.kind == .goodbye {
+                    if let checked {
+                        // Record the authenticated refusal before dispatching to main. The timeout
+                        // may already be queued, but it must settle whatever this socket recorded.
+                        if checked.receipt.record(payload, authorize: checked.authorize) {
+                            DispatchQueue.main.async { self.moveEnded(c) }
+                        } else {
+                            stop()
+                        }
+                        return
+                    }
                     // Queued on main before the `.cancelled` that the Mac's close brings (read on
                     // below), so `moveEnded` finds what it said. One that does not decode is a
                     // reason this build does not know, as in `handle`.
@@ -3991,13 +4024,13 @@ final class StreamClient: ObservableObject {
                 }
                 if untilMacInfo, let host = listed {
                     // The move home: after the window list, read on to kind 18.
-                    guard header.kind == .macInfo else { self.probeMove(c, kept: kept, untilMacInfo: true, listed: listed); return }
+                    guard header.kind == .macInfo else { self.probeMove(c, kept: kept, untilMacInfo: true, listed: listed, checked: checked); return }
                     let signed = Wire.decode(SignedMacInfo.self, from: payload)
                     DispatchQueue.main.async { self.moveProbed(c, kept: kept, host: host, macInfo: signed) }
                     return
                 }
-                guard header.kind == .windowList else { self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed); return }
-                guard let list = Wire.decode(WindowList.self, from: payload) else { c.cancel(); return }
+                guard header.kind == .windowList else { self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed, checked: checked); return }
+                guard let list = Wire.decode(WindowList.self, from: payload) else { stop(); return }
                 if untilMacInfo { DispatchQueue.main.async { self.homeListProbed(c, kept: kept, host: list.launchID) }; return }
                 DispatchQueue.main.async { self.moveProbed(c, kept: kept, host: list.launchID) }
             }
@@ -4006,7 +4039,7 @@ final class StreamClient: ObservableObject {
                 // As in MessageReader: fewer bytes than announced is the connection ending
                 // mid-message, never a message to keep.
                 guard let data, data.count == header.payloadLength else {
-                    if isComplete || error != nil || data != nil { c.cancel() }
+                    if isComplete || error != nil || data != nil { stop() }
                     return
                 }
                 next(data)
@@ -4028,7 +4061,7 @@ final class StreamClient: ObservableObject {
             refuseHomeMove(c, why: "\(hostName) on the network is another launch of AppShare, or another Mac")
             return
         }
-        probeMove(c, kept: kept, untilMacInfo: true, listed: .some(host))
+        probeMove(c, kept: kept, untilMacInfo: true, listed: .some(host), checked: move.checked)
     }
 
     /// A row the move home found not to be this session's Mac: not dialed again while it is listed
@@ -4108,29 +4141,17 @@ final class StreamClient: ObservableObject {
     /// session still running stays where it is, and a move up does not try the listing that
     /// refused it again while that lasts, as with another Mac (`moveProbed`). Main thread.
     private func moveSaidGoodbye(_ c: NWConnection, _ goodbye: Goodbye) {
-        guard let move = moving, move.connection === c else { return }   // given up meanwhile
-        let checkedAttempt = move.checkedDeadline != nil
-        if let checked = linkMove, move.checkedDeadline != nil {
-            guard connection === checked.owner, DispatchTime.now() < (move.checkedDeadline ?? checked.deadline) else { return }
-            // An authenticated refusal is for the pairing. Another address must not bypass it.
-            linkMove = nil
-            if goodbye.reason == Goodbye.removed {
-                if let next = SavedMacs.revoking(checked.pairing, in: savedMacs) {
-                    savedMacs = next
-                    persistSavedMacs()
-                }
-                finishDisconnect(status: DiscoveryPolicy.HomeCopy.removed(mac: hostName, device: Self.deviceWord))
-                return
-            }
-        }
-        let reason = goodbye.reason.isEmpty ? "unreadable" : goodbye.reason
+        guard let move = moving, move.connection === c else { return }
         if sessionDead {
-            print("path: the Mac said goodbye (\(reason)) on the new connection: the session ends with its words")
             self.goodbye = goodbye
-            if checkedAttempt { moveEnded(c); c.cancel() }
-            return
+        } else {
+            noteMoveRefusal(move.kind, goodbye: goodbye)
         }
-        switch move.kind {
+    }
+
+    private func noteMoveRefusal(_ kind: MoveKind, goodbye: Goodbye) {
+        let reason = goodbye.reason.isEmpty ? "unreadable" : goodbye.reason
+        switch kind {
         case .fromRemote:
             print("remote: move home refused: \(homeMoveName ?? hostName) on the network said goodbye (\(reason))")
             if let row = homeMoveRow { homeMoveRows.refused.insert(row.id) }
@@ -4143,7 +4164,37 @@ final class StreamClient: ObservableObject {
         case .toWifi:
             print("path: move refused: \(hostName) on Wi\u{2011}Fi said goodbye (\(reason))")
         }
-        if checkedAttempt { moveEnded(c); c.cancel() }
+    }
+
+    private func currentLinkMove(_ move: Move, candidate: CheckedMoveAttempt) -> LinkMove? {
+        guard let checked = linkMove, checked.token == candidate.token, connection === move.owner,
+              checked.owner === move.owner, session?.dialPairing == checked.pairing else { return nil }
+        return checked
+    }
+
+    private func revokeLinkMovePairing(_ checked: LinkMove) {
+        if let next = SavedMacs.revoking(checked.pairing, in: savedMacs) {
+            savedMacs = next
+            persistSavedMacs()
+        }
+    }
+
+    /// Settlement after the candidate receipt has been sealed. Main thread.
+    private func settleLinkMoveRefusal(_ move: Move, candidate: CheckedMoveAttempt, goodbye: Goodbye,
+                                       ownerEnding: Bool = false) {
+        guard let checked = currentLinkMove(move, candidate: candidate) else { return }
+        linkMove = nil
+        guard checked.pairing.matches(savedMac(checked.pairing.macID)) else {
+            finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
+            return
+        }
+        if goodbye.reason == Goodbye.removed {
+            revokeLinkMovePairing(checked)
+            finishDisconnect(status: DiscoveryPolicy.HomeCopy.removed(mac: hostName, device: Self.deviceWord))
+            return
+        }
+        noteMoveRefusal(move.kind, goodbye: goodbye)
+        settleFailedMove(owner: move.owner, kind: move.kind, refusal: goodbye, ownerEnding: ownerEnding)
     }
 
     /// The move's connection reaches this session's host: it takes the session over and the old one
@@ -4159,6 +4210,12 @@ final class StreamClient: ObservableObject {
     /// Mac's settings come again on this connection (the ledger's rule 7), the Desktop rule starts
     /// over, and the panel gives the first state its two seconds. Main thread.
     private func finishMove(_ c: NWConnection, kind: MoveKind, kept: [(header: StreamHeader, payload: Data)]) {
+        if let move = moving, let candidate = move.checked, let goodbye = candidate.receipt.seal() {
+            moving = nil
+            c.cancel()
+            settleLinkMoveRefusal(move, candidate: candidate, goodbye: goodbye)
+            return
+        }
         linkMove = nil
         moving = nil
         // The session this move was for must still run: over AWDL for a move from AWDL (a direct
@@ -4348,29 +4405,40 @@ final class StreamClient: ObservableObject {
     /// complete ends the session. Main thread.
     private func moveEnded(_ c: NWConnection) {
         guard let move = moving, move.connection === c else { return }
+        let refusal = move.checked?.receipt.seal()
         moving = nil
+        if move.checked != nil { c.cancel() }
         guard connection === move.owner else { return }
         if let pairing = session?.dialPairing, !pairing.matches(savedMac(pairing.macID)) {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
             return
         }
-        if let checked = linkMove, move.checkedDeadline != nil {
-            c.cancel()
-            startNextLinkMove(checked.token)
+        if let candidate = move.checked {
+            if let refusal {
+                settleLinkMoveRefusal(move, candidate: candidate, goodbye: refusal)
+            } else {
+                startNextLinkMove(candidate.token)
+            }
             return
         }
         settleFailedMove(owner: move.owner, kind: move.kind)
     }
 
-    private func settleFailedMove(owner: NWConnection, kind: MoveKind) {
+    private func settleFailedMove(owner: NWConnection, kind: MoveKind, refusal: Goodbye? = nil,
+                                  ownerEnding: Bool = false) {
         guard connection === owner else { return }
-        if sessionDead || (kind == .toWifi && session?.connectionLink != nil && !cableCanReplay(on: owner)) {
+        let requiresCable = kind == .toWifi && session?.connectionLink != nil
+        let settlement = GoodbyePolicy.MoveFailure(sessionDead: sessionDead || ownerEnding,
+            rollbackAvailable: !requiresCable || cableCanReplay(on: owner), refusal: refusal)
+        if case .end(let refusal) = settlement {
+            if let refusal { goodbye = refusal }
             #if DEBUG
             print(kind == .toCable ? "path: the reconnect over the cable did not complete, and the old connection is gone: the session ends"
                   : kind == .fromRemote ? "remote: the move home did not complete, and the remote connection is gone: the session ends"
                   : "path: the move to Wi\u{2011}Fi did not complete, and the old connection is gone: the session ends")
             #endif
             endSession()
+            if refusal != nil { owner.cancel() }
             return
         }
         if connected { status = "Connected to \(hostName)" }
@@ -4390,12 +4458,12 @@ final class StreamClient: ObservableObject {
             homeMoveTrust = nil
             homeMoveRow = nil
             homeInfo.moveEnded()
-            moveHomeIfListed()
+            if refusal == nil { moveHomeIfListed() }
         case .fromDirect:
             #if DEBUG
             print("discovery: the move did not complete; the session stays direct")
             #endif
-            moveToNetworkIfListed()
+            if refusal == nil { moveToNetworkIfListed() }
         case .toCable:
             if let listing = upListing {
                 failedUps = (listing, failedUps.map { $0.listing == listing ? $0.count + 1 : 1 } ?? 1)
@@ -4403,7 +4471,7 @@ final class StreamClient: ObservableObject {
             #if DEBUG
             print("path: the move to the cable did not complete (\(failedUps?.count ?? 0) in a row); the session stays on Wi\u{2011}Fi")
             #endif
-            followBestPath()
+            if refusal == nil { followBestPath() }
         case .toWifi:
             let released = connection.flatMap { link.unhold($0) }
             closeSoon(released?.close ?? [])
@@ -4411,7 +4479,7 @@ final class StreamClient: ObservableObject {
             #if DEBUG
             print("path: the move to Wi\u{2011}Fi did not complete; the session stays on the cable (\(released?.held ?? 0) held messages went out on it)")
             #endif
-            followBestPath()
+            if refusal == nil { followBestPath() }
         }
     }
 
@@ -4422,6 +4490,7 @@ final class StreamClient: ObservableObject {
         moveCheck?.cancel()
         moveCheck = nil
         if let move = moving {
+            _ = move.checked?.receipt.seal()
             moving = nil
             move.connection.cancel()
         }
@@ -4452,10 +4521,15 @@ final class StreamClient: ObservableObject {
         }
         if let pending = linkMove {
             guard pending.kind == .toWifi, !sessionDead, cableCanReplay(on: pending.owner) else { return }
-            linkMove = nil
-            let candidate = moving?.connection
+            let move = moving
+            let refusal = move?.checked?.receipt.seal()
             moving = nil
-            candidate?.cancel()
+            move?.connection.cancel()
+            if let move, let candidate = move.checked, let refusal {
+                settleLinkMoveRefusal(move, candidate: candidate, goodbye: refusal)
+                return
+            }
+            linkMove = nil
             closeSoon(link.unhold(pending.owner)?.close ?? [])
             status = "Connected to \(hostName)"
             return
@@ -5127,6 +5201,11 @@ final class StreamClient: ObservableObject {
     }
 
     func finishDisconnect(status: String = StreamClient.lookingOnNetwork) {
+        if let move = moving, let candidate = move.checked,
+           candidate.receipt.seal()?.reason == Goodbye.removed,
+           let checked = currentLinkMove(move, candidate: candidate) {
+            revokeLinkMovePairing(checked)
+        }
         pendingConnectionLink = nil
         scopedBackgroundHoldTimer?.cancel()
         scopedBackgroundHoldTimer = nil
@@ -5310,6 +5389,13 @@ final class StreamClient: ObservableObject {
     /// `followBestPath`). Main thread.
     private func endSession(error: NWError? = nil, end: RemoteDialPolicy.End? = nil) {
         if freshPictureWait != nil { finishDisconnect(); return }    // a Disconnect waiting for its keyframe stands
+        if let move = moving, let candidate = move.checked,
+           currentLinkMove(move, candidate: candidate) != nil, let refusal = candidate.receipt.seal() {
+            moving = nil
+            move.connection.cancel()
+            settleLinkMoveRefusal(move, candidate: candidate, goodbye: refusal, ownerEnding: true)
+            return
+        }
         let c = connection
         let closingPiP = !hostScopedWindow && c.map { $0 === pictureInPictureEnd?.connection } == true
         let waitsForForeground = appInBackground && (closingPiP || backgroundGraceActive)

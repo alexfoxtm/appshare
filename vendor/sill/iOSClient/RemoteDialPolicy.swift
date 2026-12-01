@@ -209,6 +209,42 @@ enum RemoteDialPolicy {
         }
     }
 
+    /// A candidate's authenticated receive and main-queue retirement share this ordering.
+    /// Retiring a socket consumes its recorded refusal once, even after its deadline.
+    final class LinkMoveReceipt: @unchecked Sendable {
+        let deadline: DispatchTime
+        private let lock = NSLock()
+        private var pending: Goodbye?
+        private var sealed = false
+
+        init(deadline: DispatchTime) { self.deadline = deadline }
+
+        func record(_ payload: Data, authorize: (() -> Void) -> Bool,
+                    now: () -> DispatchTime = { .now() }) -> Bool {
+            lock.withLock {
+                guard !sealed, pending == nil else { return false }
+                let goodbye = Wire.decode(Goodbye.self, from: payload) ?? Goodbye(reason: "")
+                guard now() < deadline else { return false }
+                return authorize { pending = goodbye }
+            }
+        }
+
+        func seal() -> Goodbye? {
+            lock.withLock {
+                sealed = true
+                let goodbye = pending
+                pending = nil
+                return goodbye
+            }
+        }
+
+        /// Network-side cancellation closes admission. The main-queue timer can still consume
+        /// any refusal recorded before the socket stopped receiving.
+        func stopReceiving() {
+            lock.withLock { sealed = true }
+        }
+    }
+
     struct LinkAddressBatch {
         private(set) var hosts: [String] = []
 

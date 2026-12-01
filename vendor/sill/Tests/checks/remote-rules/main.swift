@@ -428,5 +428,34 @@ var expiredMove = RemoteDialPolicy.LinkMoveAttempts(["checked destination"], dea
 check("a late resolution or retry cannot open a socket at the original move deadline",
       expiredMove.next(now: moveTime(80)) == nil && expiredMove.next(now: moveTime(81)) == nil)
 
+let removal = Goodbye(reason: Goodbye.removed)
+let removalBytes = Wire.encode(removal)
+let receipt = RemoteDialPolicy.LinkMoveReceipt(deadline: moveTime(80))
+let timeoutWillRunFirst = { receipt.seal() }
+let permitReceipt: (() -> Void) -> Bool = { action in action(); return true }
+let recordedOnNetwork = receipt.record(removalBytes, authorize: permitReceipt, now: { moveTime(79) })
+receipt.stopReceiving()
+let afterDeadline = moveTime(81)
+let lateReceipt = RemoteDialPolicy.LinkMoveReceipt(deadline: moveTime(80))
+check("the timeout settles a removal already decoded before the deadline and seals replacement or cancellation",
+      recordedOnNetwork && timeoutWillRunFirst() == removal && receipt.seal() == nil
+      && !receipt.record(removalBytes, authorize: permitReceipt, now: { moveTime(79) })
+      && !lateReceipt.record(removalBytes, authorize: permitReceipt, now: { afterDeadline })
+      && !lateReceipt.record(removalBytes, authorize: { _ in false }, now: { moveTime(79) })
+      && lateReceipt.seal() == nil)
+
+let updateNotice = Goodbye(reason: Goodbye.update, message: "Update the viewer", reconnect: false)
+let failedWifi = GoodbyePolicy.MoveFailure(sessionDead: false, rollbackAvailable: false, refusal: updateNotice)
+let viableCable = GoodbyePolicy.MoveFailure(sessionDead: false, rollbackAvailable: true, refusal: updateNotice)
+let reconnectNotice = Goodbye(reason: Goodbye.restarting, message: "Restarting", reconnect: true)
+let canReconnectAfterNotice = GoodbyePolicy.MoveFailure(sessionDead: false, rollbackAvailable: false, refusal: reconnectNotice)
+func moveEndOutcome(_ failure: GoodbyePolicy.MoveFailure) -> GoodbyePolicy.Outcome? {
+    guard case .end(let refusal) = failure else { return nil }
+    return GoodbyePolicy.outcome(refusal, mac: "Mac", device: "iPad", saved: true)
+}
+check("a live but nonviable cable preserves the candidate's notice and reconnect choice, while recovery may replay",
+      moveEndOutcome(failedWifi)?.text == "Update the viewer" && moveEndOutcome(failedWifi)?.reconnect == false
+      && moveEndOutcome(canReconnectAfterNotice)?.reconnect == true && viableCable == .rollback)
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

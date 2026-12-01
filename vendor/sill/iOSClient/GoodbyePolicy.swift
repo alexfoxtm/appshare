@@ -18,6 +18,17 @@ enum GoodbyePolicy {
         hasSelection ? reason == Goodbye.windowSwitch : reason == Goodbye.siblingFollow
     }
 
+    /// A failed move can stay on its old socket only if that route can still carry the session.
+    /// Otherwise the authenticated refusal is the reason for termination, even before a close.
+    enum MoveFailure: Equatable {
+        case rollback
+        case end(Goodbye?)
+
+        init(sessionDead: Bool, rollbackAvailable: Bool, refusal: Goodbye?) {
+            self = sessionDead || !rollbackAvailable ? .end(refusal) : .rollback
+        }
+    }
+
     struct Outcome: Equatable {
         /// The connect screen's status line.
         var text: String
