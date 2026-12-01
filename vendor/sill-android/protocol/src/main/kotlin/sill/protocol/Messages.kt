@@ -107,6 +107,8 @@ data class WindowList(
      * Mac is pacing that window. Absent on an older host. The menu's check is this `full` value.
      */
     val scopedFrameRate: ScopedFrameRate? = null,
+    /** 1 when this catalog is the verified Virtual Desktop. Older hosts omit it. */
+    val virtualDesktop: Int? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -180,6 +182,7 @@ data class WindowList(
                 screenSignIn = signIn,
                 screenSignInDisplay = signInDisplay,
                 screenSignInStatus = ScreenSignIn.Feedback.entries.find { it.wire == m.str("screenSignInStatus") },
+                virtualDesktop = WindowPicker.exactOne(m["virtualDesktop"]),
                 screenSignInHandoff = ScreenSignIn.HANDOFF_GENERATION.takeIf {
                     signInDisplay != null && locked == true && m.bool("offConsole") != true &&
                         scopedWindow == true && active == Source.None && picker == null &&
@@ -335,7 +338,8 @@ object Payloads {
               inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
-              compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false): Map<String, Any?> =
+              compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
+              virtualDesktop: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
@@ -350,6 +354,7 @@ object Payloads {
                 put("macTerminalResume", MacTerminal.RESUME_GENERATION)
                 put("macTerminalPersistence", MacTerminal.PERSISTENCE_GENERATION)
             }
+            if (virtualDesktop) put("virtualDesktop", 1)
             if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
@@ -385,11 +390,15 @@ object Payloads {
         fps: Int,
         scale: Double? = null,
         fitSharedWindow: Boolean? = null,
+        virtualDesktopTurn: Int? = null,
+        virtualDesktopCustom: Boolean? = null,
     ): Map<String, Any?> {
         val m = linkedMapOf<String, Any?>("width" to width, "height" to height)
         if (scale != null) m["scale"] = scale
         m["fps"] = fps
         if (fitSharedWindow == true) m["fitSharedWindow"] = true
+        if (virtualDesktopTurn != null) m["virtualDesktopTurn"] = virtualDesktopTurn
+        if (virtualDesktopCustom != null) m["virtualDesktopCustom"] = virtualDesktopCustom
         return m
     }
 

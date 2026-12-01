@@ -202,7 +202,7 @@ struct DevicesPane: View {
             Text("Paired Devices")
         } footer: {
             if AppModel.isAppShare {
-                Footnote("Paired devices can connect on your local network or over AppShare Network and choose any open app on this Mac to share, one app window at a time, without asking here each time. Stop sharing from the menu bar. Remove a device here to revoke access.")
+                Footnote("Paired devices can connect on your local network or over AppShare Network and choose any open app on this Mac to share, one app window at a time, without asking here each time. Stop sharing from the menu bar. Remove a device here to revoke access. Virtual Desktop, in General, is a separate choice for one paired device and does not replace this.")
             } else {
                 Footnote("A paired device can see and control this Mac on your network, nearby, and from afar while Remote Access is on. If one is lost, remove it here.")
             }

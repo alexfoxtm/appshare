@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(StreamProtocol)
 import StreamProtocol
+#endif
 
 /// Display creation, provenance and teardown for a headless window stage and for a later
 /// owned desktop (Saffsanity/sill#395, then #408/#452, then #400).
@@ -185,6 +187,13 @@ enum DisplayTopology {
             revision += 1
             retired.append(claim)
             return claim
+        }
+
+        /// The owning desktop's delayed teardown must still name the same live display.
+        @discardableResult
+        mutating func tearDown(_ cause: Cause, lane: Lane, object: UInt64, revision expected: UInt64) -> Claim? {
+            guard let claim = live[lane], claim.object == object, claim.revision == expected else { return nil }
+            return tearDown(cause, lane: lane)
         }
 
         mutating func tearDownAll(_ cause: Cause) {

@@ -173,7 +173,7 @@ class Session(
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
-            fileReceive = paired, macTerminal = supportsMacTerminal))
+            fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */

@@ -19,11 +19,38 @@ extension StreamClient {
     /// Held to what a Mac takes (ViewportBounds.held: each side 1 to 16384 points, a scale 0.25 to 4),
     /// so no Mac refuses it; a panel not measured yet sends nothing. A no-op on the wire without a
     /// connection. Main thread.
-    func sendViewport(_ v: Viewport) {
-        guard var v = ViewportBounds.held(v) else { return }
+    func sendViewport(_ requested: Viewport) {
+        guard var measured = ViewportBounds.held(requested) else { return }
         // Cadence choices are explicit one-shot requests and are never retained with geometry.
-        v.scopedFrameRate = nil
-        if v.localCursor == nil { v.localCursor = localCursorState.wanted }
+        measured.scopedFrameRate = nil
+        if measured.localCursor == nil { measured.localCursor = localCursorState.wanted }
+        if virtualDesktopConnection === connection {
+            var panel = measured
+            panel.virtualDesktopTurn = Self.virtualDesktopTurn
+            panel.virtualDesktopCustom = false
+            panel.fitSharedWindow = nil
+            measuredPanel = panel
+            var outgoing = panel
+            if let size = virtualDesktopCustomSize {
+                outgoing.width = size.width
+                outgoing.height = size.height
+                outgoing.scale = 1
+                outgoing.virtualDesktopCustom = true
+            }
+            lastViewport = panel
+            if shownOnlyInPictureInPicture {
+                viewportHeld = panel
+                return
+            }
+            guard let owner = connection, connected, sceneInFront else { return }
+            let message = StreamMessage(kind: .viewport, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: Wire.encode(outgoing))
+            _ = sessionLink.sendOnCurrent(message.serialized(), connection: owner)
+            return
+        }
+        var v = measured
+        v.virtualDesktopTurn = nil
+        v.virtualDesktopCustom = nil
         // While the picture shows only in Picture in Picture (#291), a layout iOS makes for its snapshots
         // must not resize the Mac's window or restart its stream: the viewport waits for Sill's window
         // (`pictureBackInSill`), the last one sent standing meanwhile.
@@ -89,6 +116,29 @@ extension StreamClient {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.localCursorDebounce, execute: work)
     }
 
+    /// Fit uses the panel. A custom size is one of the host's bounded choices, sent only on this connection.
+    func setVirtualDesktopCustom(width: Double?, height: Double?) {
+        guard virtualDesktopConnection === connection else { return }
+        if let width, let height,
+           Self.virtualDesktopCustomChoices.contains(where: { $0.width == width && $0.height == height }) {
+            virtualDesktopCustomSize = (width, height)
+        } else {
+            virtualDesktopCustomSize = nil
+        }
+        if let latest = measuredPanel ?? lastViewport { sendViewport(latest) }
+    }
+
+    /// Quarter turns of this device, sent only on a Virtual Desktop catalog. An unknown orientation stays upright.
+    static var virtualDesktopTurn: Int {
+        switch UIDevice.current.orientation {
+        case .portrait: return 0
+        case .landscapeLeft: return 1
+        case .portraitUpsideDown: return 2
+        case .landscapeRight: return 3
+        default: return 0
+        }
+    }
+
     private static let localCursorDebounce: TimeInterval = 0.2
 
     /// Whether Aa's ruler has Off (`TextScale.offersOff`): not while the window streams on the Mac's
@@ -114,6 +164,7 @@ extension StreamClient {
         localCursorState.pending?.cancel()
         localCursorState.pending = nil
         lastViewport = nil
+        measuredPanel = nil
         viewportHeld = nil
         scopedViewportConnection = nil
         scopedViewportNeedsRetry = false

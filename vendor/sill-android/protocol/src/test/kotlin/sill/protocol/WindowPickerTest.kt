@@ -18,6 +18,17 @@ class WindowPickerTest {
     private val third = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     private val mac = "mac-1"
 
+    @Test fun virtualDesktopMarkerIsExactAndKeepsTheActionDetail() {
+        assertEquals(1, WindowPicker.exactOne(1))
+        assertEquals(1, WindowPicker.exactOne(1L))
+        assertEquals(1, WindowPicker.exactOne(1.0))
+        assertNull(WindowPicker.exactOne(1.5))
+        assertNull(WindowPicker.exactOne("1"))
+        val choice = WindowPicker.Choice(first, "Notes", "Notes", detail = WindowPicker.INSTALLED_DETAIL, virtualDesktop = 1)
+        assertEquals("Open & share · Virtual Desktop", choice.actionDetail())
+        assertEquals(WindowPicker.INSTALLED_DETAIL, choice.detail)
+    }
+
     @Test fun siblingSelectionRequiresTheLiveWindowListScope() {
         val payload = """{"windows":[{"id":41},{"id":42}],"active":{"window":{"_0":41}},
             "scopedWindow":true,"scopedWindowSwitch":"$offer"}"""

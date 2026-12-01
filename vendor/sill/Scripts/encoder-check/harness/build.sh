@@ -51,6 +51,12 @@ build() {   # NAME TREE
     sed '/^import StreamProtocol$/d' $tree/Sources/SillHost/LinkJudge.swift > $d/LinkJudge.swift
     extra+=($d/LinkJudge.swift)
   fi
+  # An encoder that names the verified-surface sample of each frame (onEncoded's fourth argument)
+  # compiles with the type and what it reads.
+  if grep -q 'VirtualDesktopMode.Sample' $d/HEVCEncoder.swift; then
+    extra+=($tree/Sources/SillHost/VirtualDesktopMode.swift $tree/Sources/SillHost/StreamRate.swift
+            $tree/Sources/SillHost/DisplayTopology.swift)
+  fi
   swiftc -O -package-name sill -module-name Harness -o $OUT/harness-$name \
     $ROOT/Scripts/encoder-check/harness/main.swift $d/HEVCEncoder.swift $tree/Sources/SillHost/EncoderProbe.swift \
     $tree/Sources/SillHost/Stats.swift $tree/Sources/StreamProtocol/*.swift $extra

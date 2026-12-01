@@ -331,6 +331,11 @@ class FoldFeaturesTest {
         assertTrue(ScopedFit.mayFit(waiting, paired = true, sessionMac = "mac-a", sessionLaunch = null, callbackMac = "mac-a", callbackLaunch = "L1"))
         val wire = Json.write(Payloads.viewport(360.0, 736.0, 120, fitSharedWindow = true))
         assertTrue(wire.contains("\"fitSharedWindow\":true"))
+        val desktop = Json.write(Payloads.viewport(800.0, 600.0, 60, virtualDesktopTurn = 1, virtualDesktopCustom = false))
+        assertTrue(desktop.contains("\"virtualDesktopTurn\":1"))
+        assertTrue(desktop.contains("\"virtualDesktopCustom\":false"))
+        val plain = Json.write(Payloads.viewport(800.0, 600.0, 60))
+        assertFalse(plain.contains("virtualDesktop"))
     }
 
     @Test fun scopedFitRefusesWholeHostStaleMacAndPrematureSend() {

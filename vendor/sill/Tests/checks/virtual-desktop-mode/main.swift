@@ -1,0 +1,746 @@
+import CoreGraphics
+import Foundation
+
+let mode = VirtualDesktopMode.self
+var failed = 0
+func check(_ name: String, _ ok: Bool) {
+    if ok { return }
+    failed += 1
+    print("FAIL \(name)")
+}
+
+let recipient = "abcDEF12-_"
+let other = "otherDeviceKey"
+let app = "com.apple.TextEdit"
+let stranger = "com.example.Other"
+
+func approval(on: Bool = true, who: String = recipient, bundles: [String] = [app], control: Bool = false,
+              retention: VirtualDesktopMode.Retention = .five) -> VirtualDesktopMode.Approval {
+    VirtualDesktopMode.Approval(enabled: on, recipient: who, bundleIDs: bundles, control: control, retention: retention).normalized()
+}
+
+func request(_ approval: VirtualDesktopMode.Approval, bundle: String = app, paired: Bool = true,
+             who: String = recipient, hello: Int? = VirtualDesktopMode.helloGeneration, locked: Bool = false,
+             offConsole: Bool = false, revoked: Bool = false, connected: Bool = true, owner: UInt64 = 1,
+             permissions: [String] = [], bypass: Bool = false) -> VirtualDesktopMode.Request {
+    .init(approval: approval, paired: paired, recipient: who, peerGeneration: hello, bundleID: bundle,
+          locked: locked, offConsole: offConsole, revoked: revoked, connected: connected, owner: owner,
+          permissionChanges: permissions, screenSignInBypass: bypass)
+}
+
+func binding(_ id: UInt32 = 7) -> VirtualDesktopMode.Binding {
+    .init(objectID: 99, displayID: id, topology: 3)
+}
+
+func seen(_ id: UInt32 = 7, object: UInt64 = 99, topology: UInt64 = 3, mirrored: Bool = false,
+          headless: Bool = false, physical: Bool = false, main: Bool = false) -> VirtualDesktopMode.Observation {
+    .init(objectID: object, displayID: id, topology: topology, mirrored: mirrored, headlessMain: headless,
+          physical: physical, main: main)
+}
+
+let off = approval(on: false)
+check("default is scoped", VirtualDesktopMode.Book().decide(request(off)) == .scoped)
+check("wrong recipient stays scoped", VirtualDesktopMode.Book().decide(request(approval(), who: other)) == .scoped)
+check("older peer stays scoped", VirtualDesktopMode.Book().decide(request(approval(), hello: nil)) == .scoped)
+check("unapproved app stays scoped", VirtualDesktopMode.Book().decide(request(approval(), bundle: stranger)) == .scoped)
+check("hello 2 stays scoped", VirtualDesktopMode.Book().decide(request(approval(), hello: 2)) == .scoped)
+check("cadence is unchanged", VirtualDesktopMode.frameRate(120) == 120 && VirtualDesktopMode.frameRate(30) == 30)
+check("approval starts off", VirtualDesktopMode.Approval().enabled == false && VirtualDesktopMode.Approval().control == false)
+check("wait starts at 5", VirtualDesktopMode.Approval().retention == .five)
+check("listed id is physical", VirtualDesktopMode.claim(id: 1, physical: [1], main: 2) == .physical(1))
+check("main id is main", VirtualDesktopMode.claim(id: 2, physical: [1], main: 2) == .main(2))
+check("new id is dedicated", VirtualDesktopMode.claim(id: 7, physical: [1], main: 2) == .dedicated(7))
+check("zero is not a display", VirtualDesktopMode.claim(id: 0, physical: [], main: 1) == .missing)
+
+var book = VirtualDesktopMode.Book()
+let ask = request(approval(control: true))
+check("approved route", book.decide(ask) == .virtualDesktop)
+check("physical claim does not start", book.begin(ask, claim: .physical(1), homes: [:], binding: binding(1), grant: UUID()) == nil)
+check("main claim does not start", book.begin(ask, claim: .main(2), homes: [:], binding: binding(2), grant: UUID()) == nil)
+check("vendor match is not a binding", book.begin(ask, claim: .dedicated(7), homes: [:], binding: .init(objectID: 0, displayID: 7, topology: 3), grant: UUID()) == nil)
+check("nothing allocated", book.resources == .init() && book.session == nil)
+
+let grant = UUID()
+let started = book.begin(ask, claim: .dedicated(7), homes: [4: CGRect(x: 10, y: 20, width: 30, height: 40)], binding: binding(), grant: grant)
+check("dedicated start", started?.displayID == 7 && started?.grant == grant && started?.control == true)
+check("one display and one wake", book.resources == .init(displays: 1, wakes: 1))
+check("frames while bound", book.framesAllowed(seen()))
+check("id change stops frames", !book.framesAllowed(seen(8)))
+check("object change stops frames", !book.framesAllowed(seen(object: 100)))
+check("topology change stops frames", !book.framesAllowed(seen(topology: 4)))
+check("mirror stops frames", !book.framesAllowed(seen(mirrored: true)))
+check("headless main stops frames", !book.framesAllowed(seen(headless: true)))
+check("physical stops frames", !book.framesAllowed(seen(physical: true)))
+check("main stops frames", !book.framesAllowed(seen(main: true)))
+check("control on the bound display", book.admitsControl(ask, windowOnBoundDisplay: true))
+check("control off the display", !book.admitsControl(ask, windowOnBoundDisplay: false))
+
+var viewOnly = VirtualDesktopMode.Book()
+let viewAsk = request(approval(control: false))
+_ = viewOnly.begin(viewAsk, claim: .dedicated(7), homes: [:], binding: binding(), grant: UUID())
+check("view does not include control", viewOnly.session?.control == false && !viewOnly.admitsControl(viewAsk, windowOnBoundDisplay: true))
+
+check("unapproved while live is denied", book.decide(request(approval(), bundle: stranger)) == .deny(.unapprovedApp))
+check("locked is denied", book.decide(request(approval(), locked: true)) == .deny(.locked))
+check("off console is denied", book.decide(request(approval(), offConsole: true)) == .deny(.offConsole))
+check("revoked is denied", book.decide(request(approval(), revoked: true)) == .deny(.revoked))
+check("disconnected is denied", book.decide(request(approval(), connected: false)) == .deny(.disconnected))
+check("sign-in bypass is denied", book.decide(request(approval(), bypass: true)) == .deny(.lockBypass))
+check("a permission change is denied", book.decide(request(approval(), permissions: ["clipboard"])) == .deny(.permission))
+check("another owner is stale", book.decide(request(approval(), owner: 2)) == .deny(.staleOwner))
+
+let from = CGRect(x: 0, y: 0, width: 1000, height: 800)
+let to = CGRect(x: 0, y: 0, width: 500, height: 400)
+let flush = VirtualDesktopMode.placed(CGRect(x: 800, y: 100, width: 200, height: 100), from: from, to: to)
+check("flush right stays flush", flush.maxX == to.maxX && flush.width == 200)
+let oversized = VirtualDesktopMode.placed(CGRect(x: 0, y: 0, width: 2000, height: 50), from: from, to: to)
+check("window is not larger than the display", oversized.width == 500)
+
+let desk = CGRect(x: 0, y: 0, width: 1000, height: 800)
+let windows = [
+    VirtualDesktopMode.WindowSnap(id: 4, bundleID: app, frame: CGRect(x: 10, y: 20, width: 80, height: 60)),
+    VirtualDesktopMode.WindowSnap(id: 6, bundleID: "dev.appshare.mac", frame: CGRect(x: 20, y: 20, width: 40, height: 40)),
+]
+check("approved contents", VirtualDesktopMode.contentsAllowed(windows, approved: app, ownBundle: "dev.appshare.mac", on: desk))
+check("empty owner is refused", !VirtualDesktopMode.contentsAllowed(windows + [.init(id: 5, bundleID: "", frame: CGRect(x: 30, y: 30, width: 40, height: 40))], approved: app, ownBundle: "dev.appshare.mac", on: desk))
+check("unknown geometry is refused", !VirtualDesktopMode.contentsAllowed([.init(id: 4, bundleID: app, frame: .zero)], approved: app, ownBundle: "dev.appshare.mac", on: desk))
+check("no approved window is refused", !VirtualDesktopMode.contentsAllowed([windows[1]], approved: app, ownBundle: "dev.appshare.mac", on: desk))
+check("stranger contents", !VirtualDesktopMode.contentsAllowed(windows + [.init(id: 8, bundleID: stranger, frame: CGRect(x: 40, y: 40, width: 50, height: 50), layer: 3)], approved: app, ownBundle: "dev.appshare.mac", on: desk))
+check("one exact window", VirtualDesktopMode.oneWindow(windows, approved: app, exact: 4, on: desk)?.id == 4)
+check("several windows are not one apps action", VirtualDesktopMode.oneWindow(windows + [.init(id: 9, bundleID: app, frame: CGRect(x: 100, y: 100, width: 80, height: 60))], approved: app, exact: nil, on: desk) == nil)
+let plan = VirtualDesktopMode.openPlan(windows, approved: app, from: from, to: to)
+check("only the approved window moves", plan.moves.map(\.id) == [4] && plan.homes[4]?.origin.x == 10)
+let homes = VirtualDesktopMode.homePlan(plan.homes)
+check("return uses the recorded frame", homes == [.init(id: 4, frame: plan.homes[4]!)])
+
+let stopped = book.endAccess(1, at: 10, reason: .stopped)
+check("stop revokes the grant at once", stopped.grantRevoked && book.session == nil && book.resources.wakes == 0)
+check("stop keeps the display for 5 s", !stopped.releaseDisplay && book.resources.displays == 1 && book.hold?.until == 15)
+check("no frames during the hold", !book.framesAllowed(seen()) && !book.grantLive)
+check("no control during the hold", !book.admitsControl(ask, windowOnBoundDisplay: true))
+check("same owner cannot reacquire", book.decide(ask) == .deny(.staleOwner))
+check("hold blocks a second display", book.begin(request(approval(), owner: 9), claim: .dedicated(7), homes: [:], binding: binding(), grant: UUID()) == nil)
+let early = book.tick(at: 14)
+check("hold remains until 5 s", !early.releaseDisplay && book.resources.displays == 1)
+let due = book.tick(at: 15)
+check("display is gone at 5 s", due.releaseDisplay && book.resources == .init() && book.hold == nil)
+let again = book.tick(at: 20)
+check("a second tick does not go negative", !again.releaseDisplay && book.resources == .init())
+
+var longer = VirtualDesktopMode.Book()
+_ = longer.begin(request(approval(retention: .thirty)), claim: .dedicated(7), homes: [:], binding: binding(), grant: UUID())
+let waited = longer.endAccess(1, at: 0, reason: .stopped)
+check("30 s is the other host wait", !waited.releaseDisplay && longer.hold?.until == 30)
+check("30 s has no grant", longer.session == nil && longer.resources.wakes == 0 && longer.resources.displays == 1)
+_ = longer.tick(at: 30)
+check("30 s then zero", longer.resources == .init())
+
+for reason in [VirtualDesktopMode.EndReason.lock, .revoke, .offConsole, .approval, .provenance, .quit] {
+    var one = VirtualDesktopMode.Book()
+    _ = one.begin(ask, claim: .dedicated(7), homes: [1: .zero], binding: binding(), grant: UUID())
+    let ended = one.endAccess(1, at: 0, reason: reason)
+    check("\(reason) drops the display now", ended.grantRevoked && ended.releaseDisplay && one.resources == .init() && one.hold == nil)
+}
+
+var replaced = VirtualDesktopMode.Book()
+_ = replaced.begin(ask, claim: .dedicated(7), homes: [4: CGRect(x: 8, y: 0, width: 1, height: 1)], binding: binding(), grant: grant)
+let moved = replaced.retarget(request(approval(bundles: [app, "com.apple.Preview"], control: false), bundle: "com.apple.Preview"), homes: [:])
+check("retarget keeps the display", moved?.session.displayID == 7 && moved?.session.binding == binding() && replaced.resources.displays == 1)
+check("retarget restores the previous frame", moved?.previous == [.init(id: 4, frame: CGRect(x: 8, y: 0, width: 1, height: 1))])
+check("retarget can remove control", replaced.session?.control == false)
+
+check("unreadable observation stops frames", !replaced.framesAllowed(VirtualDesktopMode.Observation(objectID: 99, displayID: 7, topology: 3, unreadable: true)))
+let surface = VirtualDesktopMode.surface(width: 1280, height: 800, turn: 1, custom: false, scale: nil, fps: 60)
+check("rotation is already in the panel", surface?.width == 1280 && surface?.height == 800 && surface?.scale == 2 && surface?.hertz == 60 && surface?.fps == 60)
+let custom = VirtualDesktopMode.surface(width: 1600, height: 900, turn: 0, custom: true, scale: 1, fps: 120)
+check("custom stays inside the limits", custom?.scale == 1 && custom?.hertz == 120 && custom?.width == 1600 && custom?.fps == 120)
+check("an unlisted custom size is refused", VirtualDesktopMode.surface(width: 1500, height: 900, turn: 0, custom: true, scale: 1, fps: 60) == nil)
+check("the listed custom sizes are the only ones", VirtualDesktopMode.boundedCustom(width: 1920, height: 1080)?.width == 1920 && VirtualDesktopMode.boundedCustom(width: 1000, height: 800) == nil)
+check("custom scale is bounded", VirtualDesktopMode.surface(width: 1600, height: 900, turn: 0, custom: true, scale: 3, fps: 60) == nil)
+check("a desktop picture is not delivered", !VirtualDesktopMode.delivers(picture: .display, surfaceGrant: true, locked: false, epochMatches: true, catalogMatches: true, recipientMatches: true, grantAllows: true))
+check("the paired recipient gets the verified surface", VirtualDesktopMode.delivers(picture: .verifiedSurface, surfaceGrant: true, locked: false, epochMatches: true, catalogMatches: true, recipientMatches: true, grantAllows: true))
+check("a second viewer gets nothing", !VirtualDesktopMode.delivers(picture: .verifiedSurface, surfaceGrant: true, locked: false, epochMatches: true, catalogMatches: false, recipientMatches: false, grantAllows: true))
+check("a window grant does not accept the surface", !VirtualDesktopMode.delivers(picture: .verifiedSurface, surfaceGrant: false, locked: false, epochMatches: true, catalogMatches: true, recipientMatches: true, grantAllows: true))
+let matched = VirtualDesktopMode.Cadence(asked: 60, pixels: 1280 * 800, software: false, delivered: 60, frameAgeMs: 12, reportedAgeMs: 12)
+check("delivered rate and age match", VirtualDesktopMode.cadenceMatches(matched))
+check("a changed age does not match", !VirtualDesktopMode.cadenceMatches(VirtualDesktopMode.Cadence(asked: 60, pixels: 1280 * 800, software: false, delivered: 60, frameAgeMs: 12, reportedAgeMs: 40)))
+check("approved marker is the window", VirtualDesktopMode.seesApprovedMarker(frameIsSelectedWindow: true, captured: "IN", approved: "IN", excluded: "OUT"))
+check("excluded marker is not in the frame", !VirtualDesktopMode.seesApprovedMarker(frameIsSelectedWindow: true, captured: "OUT", approved: "IN", excluded: "OUT"))
+check("a display frame is not the window", !VirtualDesktopMode.seesApprovedMarker(frameIsSelectedWindow: false, captured: "IN", approved: "IN", excluded: "OUT"))
+let local = VirtualDesktopMode.localCrop(CGRect(x: 100, y: 50, width: 80, height: 60), display: CGRect(x: 100, y: 50, width: 500, height: 400))
+check("crop is display-local", local == CGRect(x: 0, y: 0, width: 80, height: 60))
+check("global origin is not a crop", VirtualDesktopMode.localCrop(CGRect(x: 0, y: 0, width: 80, height: 60), display: CGRect(x: 100, y: 50, width: 500, height: 400)) == nil)
+check("pointer hits the approved window", VirtualDesktopMode.controlHits(pointer: true, point: CGPoint(x: 4, y: 4), focused: nil, approved: 4, local: CGRect(x: 0, y: 0, width: 80, height: 60)))
+check("pointer misses outside it", !VirtualDesktopMode.controlHits(pointer: true, point: CGPoint(x: 90, y: 4), focused: 4, approved: 4, local: CGRect(x: 0, y: 0, width: 80, height: 60)))
+check("keys need the focused window", VirtualDesktopMode.controlHits(pointer: false, point: nil, focused: 4, approved: 4, local: CGRect(x: 0, y: 0, width: 80, height: 60)) && !VirtualDesktopMode.controlHits(pointer: false, point: nil, focused: 5, approved: 4, local: CGRect(x: 0, y: 0, width: 80, height: 60)))
+let placedFrame = CGRect(x: 10, y: 10, width: 80, height: 60)
+check("a later user move is kept", VirtualDesktopMode.restoreTarget(original: CGRect(x: 1, y: 1, width: 80, height: 60), originalDisplayAlive: true, placed: placedFrame, current: CGRect(x: 40, y: 40, width: 80, height: 60), fallback: desk) == nil)
+check("an unchanged window returns home", VirtualDesktopMode.restoreTarget(original: CGRect(x: 1, y: 1, width: 80, height: 60), originalDisplayAlive: true, placed: placedFrame, current: placedFrame, fallback: desk)?.minX == 1)
+let parked = VirtualDesktopMode.reachableTitle(CGRect(x: -20, y: 900, width: 80, height: 60), on: desk)
+check("the title bar stays on the remaining display", parked.maxY <= desk.maxY && parked.maxY >= desk.minY + 28)
+var stage = DisplayTopology.Ledger()
+var desktop = DisplayTopology.Ledger()
+let stageClaim = stage.noteCreated(lane: .windowStage, object: 5, id: 5)
+let desktopClaim = desktop.noteCreated(lane: .ownedDesktop, object: 7, id: 7)
+check("each lane has its own lease", stageClaim?.revision == 1 && desktopClaim?.revision == 1)
+let replacedDesktop = desktop.noteCreated(lane: .ownedDesktop, object: 9, id: 9)
+check("a late teardown does not remove the replacement", desktop.tearDown(.stop, lane: .ownedDesktop, object: 7, revision: desktopClaim?.revision ?? 0) == nil && desktop.authorizes(lane: .ownedDesktop, object: 9, id: 9, revision: replacedDesktop?.revision ?? 0))
+_ = desktop.tearDown(.stop, lane: .ownedDesktop, object: 9, revision: replacedDesktop?.revision ?? 0)
+check("stopping the desktop leaves the window stage", stage.authorizes(lane: .windowStage, object: 5, id: 5, revision: 1) && !desktop.authorizes(lane: .ownedDesktop, object: 9, id: 9, revision: replacedDesktop?.revision ?? 0))
+let fence = VirtualDesktopMode.AttemptFence(owner: 3, stop: 1, approval: approval(), lockRevision: 4, epoch: nil)
+check("the same attempt may continue", VirtualDesktopMode.attemptCurrent(fence, stop: 1, approval: approval(), lockRevision: 4, paired: true, connected: true, revoked: false, locked: false, offConsole: false, epoch: nil))
+check("stop ends the attempt", !VirtualDesktopMode.attemptCurrent(fence, stop: 2, approval: approval(), lockRevision: 4, paired: true, connected: true, revoked: false, locked: false, offConsole: false, epoch: nil))
+var fresh = VirtualDesktopMode.Book()
+_ = fresh.begin(request(approval(), owner: 3), claim: .dedicated(7), homes: [:], binding: binding(), grant: UUID())
+_ = fresh.endAccess(3, at: 0, reason: .approval)
+fresh.retire(3)
+check("a retired owner stays denied", fresh.decide(request(approval(), owner: 3)) == .deny(.staleOwner))
+check("the next start uses a new owner", fresh.decide(request(approval(), owner: 4)) == .virtualDesktop)
+let otherDisplay = CGRect(x: 2000, y: 0, width: 1000, height: 800)
+let away = VirtualDesktopMode.WindowSnap(id: 41, bundleID: app, frame: CGRect(x: 2100, y: 40, width: 80, height: 60), pid: 9)
+check("the selected window is found on another display", VirtualDesktopMode.sourceWindow([away], approved: app, exact: 41)?.pid == 9)
+check("a window on the destination is not required", VirtualDesktopMode.sourceWindow([away], approved: app, exact: 41)?.frame.minX == 2100)
+check("two windows are not one apps action", VirtualDesktopMode.sourceWindow([away, VirtualDesktopMode.WindowSnap(id: 42, bundleID: app, frame: CGRect(x: 2200, y: 40, width: 80, height: 60))], approved: app, exact: nil) == nil)
+let otherCopy = VirtualDesktopMode.WindowSnap(id: 42, bundleID: app, frame: CGRect(x: 100, y: 40, width: 80, height: 60), pid: 8)
+check("another copy of the bundle is not the launched process", VirtualDesktopMode.sourceWindow([away, otherCopy], approved: app, exact: nil, pid: 9)?.id == 41)
+let home = CGRect(x: 2100, y: 40, width: 80, height: 60)
+check("home is recorded before a partial move can count", !VirtualDesktopMode.placementKept(homeRecorded: true, writesSucceeded: false, readBackMatches: false))
+check("a verified move keeps the recorded home", VirtualDesktopMode.placementKept(homeRecorded: true, writesSucceeded: true, readBackMatches: true))
+let global = VirtualDesktopMode.globalTarget(x: 0.5, y: 0.25, window: home)
+check("a normalized pointer lands in the window", global?.x == 2140 && global?.y == 55)
+check("a pointer outside the window is refused", VirtualDesktopMode.globalTarget(x: 1.2, y: 0.25, window: home) == nil)
+let epoch = UUID()
+let crop = CGRect(x: 8, y: 8, width: 80, height: 60)
+let admitted = VirtualDesktopMode.QueuedFrame(epoch: epoch, liveEpoch: epoch, window: 41, liveWindow: 41, display: 7, liveDisplay: 7, displayActive: true, topology: 3, liveTopology: 3, crop: crop, liveCrop: crop)
+check("a queued frame matches the live capture", VirtualDesktopMode.queuedFrameAdmitted(admitted))
+var stale = admitted
+stale.liveEpoch = UUID()
+check("a queued frame from the previous epoch is dropped", !VirtualDesktopMode.queuedFrameAdmitted(stale))
+stale = admitted
+stale.liveWindow = 42
+check("a queued frame for another window is dropped", !VirtualDesktopMode.queuedFrameAdmitted(stale))
+stale = admitted
+stale.liveDisplay = 8
+check("a queued frame from another display is dropped", !VirtualDesktopMode.queuedFrameAdmitted(stale))
+stale = admitted
+stale.liveCrop = CGRect(x: 40, y: 8, width: 80, height: 60)
+check("a moved crop is dropped", !VirtualDesktopMode.queuedFrameAdmitted(stale))
+let sampleCrop = CGRect(x: 8, y: 8, width: 80, height: 60)
+let boundSample = VirtualDesktopMode.Sample(epoch: epoch, window: 41, display: 7, topology: 3, crop: sampleCrop, stream: 5)
+check("a sample matches the bound geometry", VirtualDesktopMode.sampleAdmitted(boundSample, bound: boundSample))
+var movedSample = boundSample
+movedSample.crop = CGRect(x: 40, y: 8, width: 80, height: 60)
+check("a sample from a moved window is not admitted", !VirtualDesktopMode.sampleAdmitted(movedSample, bound: boundSample))
+var otherStream = boundSample
+otherStream.stream = 6
+check("a sample from another stream is not admitted", !VirtualDesktopMode.sampleAdmitted(otherStream, bound: boundSample))
+check("a waiting list does not reach the live recipient", !VirtualDesktopMode.waitingListAdmitted(recipientIsGrant: true))
+check("another viewer's waiting list still goes", VirtualDesktopMode.waitingListAdmitted(recipientIsGrant: false))
+check("the fourth software hang does not restart", !VirtualDesktopMode.recoveryMayRestart(softwareHangs: 4) && VirtualDesktopMode.recoveryMayRestart(softwareHangs: 3))
+let ownedDisplay = CGRect(x: 2000, y: 0, width: 1000, height: 800)
+check("the window under the point is the selection", VirtualDesktopMode.hitAdmitted(point: CGPoint(x: 2140, y: 55), under: 41, approved: 41, frame: home, display: ownedDisplay))
+check("a sibling under the point is refused", !VirtualDesktopMode.hitAdmitted(point: CGPoint(x: 2140, y: 55), under: 42, approved: 41, frame: home, display: ownedDisplay))
+check("focus follows the retained element", VirtualDesktopMode.focusAdmitted(sameElement: true) && !VirtualDesktopMode.focusAdmitted(sameElement: false))
+check("a failed restore keeps the home", VirtualDesktopMode.homeRecordKept(confirmed: false, userMoved: false))
+check("a confirmed restore drops the home", !VirtualDesktopMode.homeRecordKept(confirmed: true, userMoved: false))
+check("a later move after a verified placement may drop the home", !VirtualDesktopMode.homeRecordKept(confirmed: false, userMoved: true))
+check("a partial placement keeps the first home", VirtualDesktopMode.partialHomeKept(landed: false, confirmed: false))
+check("a confirmed partial restore drops the home", !VirtualDesktopMode.partialHomeKept(landed: false, confirmed: true))
+let launchURL = URL(fileURLWithPath: "/Applications/Example.app")
+check("the launched process is the one that returned", VirtualDesktopMode.launchedProcess(bundleURL: launchURL, returnedURL: launchURL, pid: 9, terminated: false, identityMatches: true, bundleID: app, returnedBundleID: app))
+check("another bundle url is not the launch", !VirtualDesktopMode.launchedProcess(bundleURL: launchURL, returnedURL: URL(fileURLWithPath: "/Applications/Other.app"), pid: 9, terminated: false, identityMatches: true, bundleID: app, returnedBundleID: app))
+check("a dead process is not the launch", !VirtualDesktopMode.launchedProcess(bundleURL: launchURL, returnedURL: launchURL, pid: 9, terminated: true, identityMatches: true, bundleID: app, returnedBundleID: app))
+check("the next window waits until the previous one has left", !VirtualDesktopMode.retargetMayPlace(previousStillOnDisplay: true) && VirtualDesktopMode.retargetMayPlace(previousStillOnDisplay: false))
+check("a second connection does not own the live picker", VirtualDesktopMode.pickerReserved(liveOwner: 4, connectionOwner: nil) && !VirtualDesktopMode.pickerReserved(liveOwner: 4, connectionOwner: 4))
+check("an acquired display is released with its owner", VirtualDesktopMode.releaseAcquired(sessionOwner: 4, acquiredOwner: 4, acquiredRevision: 8, liveRevision: 8) && !VirtualDesktopMode.releaseAcquired(sessionOwner: 9, acquiredOwner: 4, acquiredRevision: 8, liveRevision: 8))
+check("a successor revision keeps the display", !VirtualDesktopMode.releaseAcquired(sessionOwner: 4, acquiredOwner: 4, acquiredRevision: 8, liveRevision: 9))
+check("an overlay is not the approved window", !VirtualDesktopMode.hitTarget(front: 90, approved: 41) && VirtualDesktopMode.hitTarget(front: 41, approved: 41))
+let replayGrant = UUID()
+let replayEpoch = UUID()
+check("replay keeps the grant and window", VirtualDesktopMode.replayOwns(sender: 3, eventSender: 3, grant: replayGrant, liveGrant: replayGrant, window: 41, liveWindow: 41, epoch: replayEpoch, liveEpoch: replayEpoch))
+check("replay refuses another grant", !VirtualDesktopMode.replayOwns(sender: 3, eventSender: 3, grant: replayGrant, liveGrant: UUID(), window: 41, liveWindow: 41, epoch: replayEpoch, liveEpoch: replayEpoch))
+check("replay refuses another sender", !VirtualDesktopMode.replayOwns(sender: 3, eventSender: 4, grant: replayGrant, liveGrant: replayGrant, window: 41, liveWindow: 41, epoch: replayEpoch, liveEpoch: replayEpoch))
+check("replay refuses another capture", !VirtualDesktopMode.replayOwns(sender: 3, eventSender: 3, grant: replayGrant, liveGrant: replayGrant, window: 41, liveWindow: 41, epoch: replayEpoch, liveEpoch: UUID()))
+check("a partial write keeps the home", VirtualDesktopMode.failedPlacementKeepsHome(readBackMatches: false) && !VirtualDesktopMode.failedPlacementKeepsHome(readBackMatches: true))
+check("an unread inventory does not say the previous window left", !VirtualDesktopMode.previousLeft(inventoryRead: false, stillThere: false) && VirtualDesktopMode.previousLeft(inventoryRead: true, stillThere: false))
+let cleanupEpoch = UUID()
+check("ordinary cleanup does not take a virtual successor", !VirtualDesktopMode.cleanupOwns(virtualGrant: true, epoch: cleanupEpoch, liveEpoch: cleanupEpoch))
+check("ordinary cleanup keeps its own epoch", VirtualDesktopMode.cleanupOwns(virtualGrant: false, epoch: cleanupEpoch, liveEpoch: cleanupEpoch) && !VirtualDesktopMode.cleanupOwns(virtualGrant: false, epoch: cleanupEpoch, liveEpoch: UUID()))
+var owned = VirtualDesktopMode.AttemptFence(owner: 4, stop: 1, approval: approval(), lockRevision: 4, epoch: nil, ticket: "ticket-a", connection: 11, revision: 8)
+check("the continuation keeps its own connection", VirtualDesktopMode.attemptOwns(owned, connection: 11, liveRevision: 8))
+check("a missing revision is not this attempt", !VirtualDesktopMode.attemptOwns(owned, connection: 11, liveRevision: nil))
+check("a newer attempt ends the older continuation", !VirtualDesktopMode.attemptOwns(owned, connection: 11, liveRevision: 9))
+check("another connection is not this attempt", !VirtualDesktopMode.attemptOwns(owned, connection: 12, liveRevision: nil))
+check("the exact window is required", VirtualDesktopMode.contentsAllowed([away], approved: app, ownBundle: "dev.appshare.mac", on: otherDisplay, exact: 41))
+check("another window of the same app is not the selection", !VirtualDesktopMode.contentsAllowed([away], approved: app, ownBundle: "dev.appshare.mac", on: otherDisplay, exact: 99))
+check("empty bundle is refused", VirtualDesktopMode.bundleID("") == nil)
+var retiredBook = VirtualDesktopMode.Book()
+for owner in UInt64(1)...80 { retiredBook.retire(owner) }
+check("retired owners stay bounded", retiredBook.retired.count <= VirtualDesktopMode.Book.retiredLimit && retiredBook.retired.contains(80) && !retiredBook.retired.contains(1))
+check("a recent retired owner stays denied", retiredBook.decide(request(approval(), owner: 80)) == .deny(.staleOwner))
+check("bad recipient is dropped", VirtualDesktopMode.Approval(enabled: true, recipient: "bad recipient", bundleIDs: ["ok.app"]).normalized().recipient == "")
+
+// Astra 9b9c580d: live surface, capture arm, capture captureSlot, input admission, pick inheritance, homes, row process.
+let vdOwned: UInt32 = 7
+let vdBounds = CGRect(x: 2000, y: 0, width: 1200, height: 900)
+func reading(active: Set<UInt32>? = [1, 7], mirrored: Bool = false, main: UInt32 = 1,
+             window: CGRect? = CGRect(x: 2100, y: 100, width: 400, height: 300)) -> VirtualDesktopMode.SurfaceReading {
+    .init(owned: vdOwned, active: active, mirrored: mirrored, main: main, displayBounds: vdBounds, windowBounds: window)
+}
+let calmSurface = VirtualDesktopMode.liveSurface(reading())
+check("a live frame names the owned display and the window's place",
+      calmSurface.display == vdOwned && calmSurface.crop == CGRect(x: 100, y: 100, width: 400, height: 300))
+check("the topology is the other displays", calmSurface.topology == VirtualDesktopMode.topologyHash([1]) && calmSurface.topology != 0)
+check("another display changes the topology with the window unmoved",
+      VirtualDesktopMode.liveSurface(reading(active: [1, 2, 7])).topology != calmSurface.topology)
+check("a reLost display changes the topology", VirtualDesktopMode.liveSurface(reading(active: [7])).topology != calmSurface.topology)
+check("an unreadable display list matches nothing",
+      VirtualDesktopMode.liveSurface(reading(active: nil)) == .init(display: 0, topology: 0, crop: .zero))
+check("the owned display gone is display 0", VirtualDesktopMode.liveSurface(reading(active: [1])).display == 0)
+check("a mirrored display is display 0", VirtualDesktopMode.liveSurface(reading(mirrored: true)).display == 0)
+check("the owned display as main is display 0", VirtualDesktopMode.liveSurface(reading(main: vdOwned)).display == 0)
+check("an unread window is display 0", VirtualDesktopMode.liveSurface(reading(window: nil)).display == 0)
+let armEpoch = UUID()
+let armSample = VirtualDesktopMode.Sample(epoch: armEpoch, window: 41, display: vdOwned, topology: calmSurface.topology,
+                                              crop: calmSurface.crop, stream: 5)
+func frame(_ live: VirtualDesktopMode.LiveSurface) -> VirtualDesktopMode.Sample {
+    .init(epoch: armEpoch, window: 41, display: live.display, topology: live.topology, crop: live.crop, stream: 5)
+}
+check("a frame read as the binding is admitted", VirtualDesktopMode.sampleAdmitted(frame(calmSurface), bound: armSample))
+check("a frame after a topology change is refused with the window unmoved",
+      !VirtualDesktopMode.sampleAdmitted(frame(VirtualDesktopMode.liveSurface(reading(active: [1, 2, 7]))), bound: armSample))
+check("a frame from a mirrored display is refused",
+      !VirtualDesktopMode.sampleAdmitted(frame(VirtualDesktopMode.liveSurface(reading(mirrored: true))), bound: armSample))
+
+var arm = VirtualDesktopMode.CaptureArm(epoch: armEpoch, window: 41, armed: true)
+check("an armed binding publishes its epoch and window", VirtualDesktopMode.bindingPublishable(arm, epoch: armEpoch, window: 41))
+check("no binding publishes nothing", !VirtualDesktopMode.bindingPublishable(nil, epoch: armEpoch, window: 41))
+check("another epoch is not this binding", !VirtualDesktopMode.bindingPublishable(arm, epoch: UUID(), window: 41))
+check("another window is not this binding", !VirtualDesktopMode.bindingPublishable(arm, epoch: armEpoch, window: 42))
+check("an armed binding is not resumed", !VirtualDesktopMode.bindingResumable(arm, revision: 9, liveRevision: 9, liveEpoch: armEpoch, window: 41))
+arm.armed = false
+check("a disarmed binding is not published by its watcher", !VirtualDesktopMode.bindingPublishable(arm, epoch: armEpoch, window: 41))
+check("the live revision resumes the binding it disarmed", VirtualDesktopMode.bindingResumable(arm, revision: 9, liveRevision: 9, liveEpoch: armEpoch, window: 41))
+check("a replaced revision does not resume", !VirtualDesktopMode.bindingResumable(arm, revision: 9, liveRevision: 10, liveEpoch: armEpoch, window: 41))
+check("a new capture is not resumed as the old", !VirtualDesktopMode.bindingResumable(arm, revision: 9, liveRevision: 9, liveEpoch: UUID(), window: 41))
+check("a new window is not resumed as the old", !VirtualDesktopMode.bindingResumable(arm, revision: 9, liveRevision: 9, liveEpoch: armEpoch, window: 42))
+
+func retarget(_ ticket: Bool, contents: Bool = true, geometry: Bool = true, grant: Bool = true, frames: Bool = true,
+              epoch: Bool = true, current: Bool = true, owns: Bool = true) -> VirtualDesktopMode.RetargetCommit {
+    VirtualDesktopMode.retargetCommit(ticketHolds: ticket, contentsAllowed: contents, geometryMatches: geometry,
+                                      grantMatches: grant, framesAllowed: frames, epochReady: epoch,
+                                      attemptCurrent: current, ownsRevision: owns)
+}
+check("a retarget commits when the final placement and the original ticket both hold", retarget(true) == .commit)
+check("a retarget whose window moved tears its own revision down", retarget(true, geometry: false) == .tearDown)
+check("a retarget whose contents no longer match tears its own revision down", retarget(true, contents: false) == .tearDown)
+check("an expired original ticket tears the owning revision down", retarget(false) == .tearDown)
+check("a failed final placement does not tear down the revision that replaced it",
+      retarget(true, geometry: false, current: false, owns: false) == .resume)
+check("a lost connection resumes the binding this revision disarmed", retarget(true, current: false) == .resume)
+
+var captureSlot = VirtualDesktopMode.CaptureReservation()
+let startA = captureSlot.reserve()
+check("the only start owns the captureSlot", captureSlot.owns(startA))
+let startB = captureSlot.reserve()
+check("a start that was overtaken while it waited installs nothing", !captureSlot.owns(startA) && captureSlot.owns(startB))
+check("no ticket owns nothing", !captureSlot.owns(0))
+
+let inputGrant = UUID()
+let admittedInput = VirtualDesktopMode.InputAdmission(grant: inputGrant, recipient: 3, epoch: armEpoch, window: 41, proof: 7)
+func owns(_ admitted: VirtualDesktopMode.InputAdmission?, sender: UInt64 = 3, grant: UUID? = inputGrant, recipient: UInt64 = 3,
+          epoch: UUID? = armEpoch, window: UInt32 = 41, armed: Bool = true, proof: UInt64 = 7) -> Bool {
+    VirtualDesktopMode.inputOwns(admitted, sender: sender, liveGrant: grant, liveRecipient: recipient, liveEpoch: epoch,
+                                 liveWindow: window, armed: armed, liveProof: proof)
+}
+check("input lands under what admitted it", owns(admittedInput))
+check("input with no admission lands nowhere", !owns(nil))
+check("input admitted with no capture lands nowhere",
+      !owns(.init(grant: inputGrant, recipient: 3, epoch: nil, window: 41, proof: 0), epoch: nil, proof: 0))
+check("input admitted before a retarget does not take the new capture", !owns(admittedInput, epoch: UUID()))
+check("input admitted before a retarget does not take the new window", !owns(admittedInput, window: 42))
+check("input does not cross to another grant", !owns(admittedInput, grant: UUID()))
+check("input does not cross to another recipient", !owns(admittedInput, recipient: 4) && !owns(admittedInput, sender: 4))
+check("input does not land while the binding is disarmed", !owns(admittedInput, armed: false))
+
+let pickStarter = VirtualDesktopMode.AttemptFence(owner: 4, stop: 1, approval: approval(), lockRevision: 4, epoch: nil,
+                                              ticket: "ticket-a", connection: 11, revision: 8)
+check("a viewport of the same owner takes the pick over",
+      VirtualDesktopMode.successorInheritsPick(replaced: pickStarter, owner: 4, connection: 11, successorHasTicket: false, replacedOwesPick: true))
+check("a new pick inherits nothing",
+      !VirtualDesktopMode.successorInheritsPick(replaced: pickStarter, owner: 4, connection: 11, successorHasTicket: true, replacedOwesPick: true))
+check("a settled start owes nothing",
+      !VirtualDesktopMode.successorInheritsPick(replaced: pickStarter, owner: 4, connection: 11, successorHasTicket: false, replacedOwesPick: false))
+check("another owner inherits nothing",
+      !VirtualDesktopMode.successorInheritsPick(replaced: pickStarter, owner: 5, connection: 11, successorHasTicket: false, replacedOwesPick: true))
+check("another connection inherits nothing",
+      !VirtualDesktopMode.successorInheritsPick(replaced: pickStarter, owner: 4, connection: 12, successorHasTicket: false, replacedOwesPick: true))
+check("no replaced attempt, nothing to inherit",
+      !VirtualDesktopMode.successorInheritsPick(replaced: nil, owner: 4, connection: 11, successorHasTicket: false, replacedOwesPick: true))
+
+let homeFrame = CGRect(x: 40, y: 60, width: 800, height: 600)
+let placedOnce = CGRect(x: 2040, y: 60, width: 800, height: 600)
+let placedTwice = CGRect(x: 2010, y: 30, width: 700, height: 500)
+check("the first placement records the frame it found", VirtualDesktopMode.firstHome(recorded: nil, current: homeFrame) == homeFrame)
+check("a second placement keeps the first home", VirtualDesktopMode.firstHome(recorded: homeFrame, current: placedOnce) == homeFrame)
+let rePlaced = VirtualDesktopMode.replaced(previous: placedOnce, asked: placedTwice, verified: true, rollbackConfirmed: false)
+check("a verified second placement is where the window is", rePlaced.placed == placedTwice && rePlaced.landed)
+check("the window at its second placement is not a user move, and goes to the first home",
+      VirtualDesktopMode.restoreTarget(original: VirtualDesktopMode.firstHome(recorded: homeFrame, current: placedOnce),
+                                       originalDisplayAlive: true, placed: rePlaced.placed, current: placedTwice,
+                                       fallback: vdBounds) == homeFrame)
+let reRolled = VirtualDesktopMode.replaced(previous: placedOnce, asked: placedTwice, verified: false, rollbackConfirmed: true)
+check("a failed second placement reRolled back is at the first placement", reRolled.placed == placedOnce && reRolled.landed)
+let reLost = VirtualDesktopMode.replaced(previous: placedOnce, asked: placedTwice, verified: false, rollbackConfirmed: false)
+check("a failed second placement that cannot be read back is unknown", reLost.placed == placedOnce && !reLost.landed)
+check("an unknown placement keeps its home until a restore is read back",
+      VirtualDesktopMode.partialHomeKept(landed: reLost.landed, confirmed: false) && !VirtualDesktopMode.partialHomeKept(landed: reLost.landed, confirmed: true))
+
+check("the running row's own process is the one placed", VirtualDesktopMode.rowProcess(rowPID: 500, returnedPID: 500, rowIdentityMatches: true))
+check("another running copy of the bundle is refused", !VirtualDesktopMode.rowProcess(rowPID: 500, returnedPID: 501, rowIdentityMatches: true))
+check("the same PID from another launch is refused", !VirtualDesktopMode.rowProcess(rowPID: 500, returnedPID: 500, rowIdentityMatches: false))
+check("a row with no process is not a running row", !VirtualDesktopMode.rowProcess(rowPID: 0, returnedPID: 0, rowIdentityMatches: true))
+
+// The sample's own attachment. The binding's crop (100,100,400,300) on a display at (2000,0).
+let onScreen = VirtualDesktopMode.boundFrame(calmSurface.crop, on: vdBounds)
+func attachedFrame(screen: CGRect? = CGRect(x: 2100, y: 100, width: 400, height: 300),
+                   content: CGRect? = CGRect(x: 0, y: 0, width: 400, height: 300),
+                   scale: Double? = 1) -> VirtualDesktopMode.FrameAttachment {
+    .init(screenRect: screen, contentRect: content, contentScale: scale)
+}
+check("the binding's crop on its display is the expected rectangle", onScreen == CGRect(x: 2100, y: 100, width: 400, height: 300))
+check("a frame attached at the binding's rectangle is proven", VirtualDesktopMode.frameProof(attachedFrame(), expected: onScreen) == .proven)
+check("a frame with no attachment is unavailable", VirtualDesktopMode.frameProof(nil, expected: onScreen) == .unavailable)
+check("a frame with no on-screen rectangle is unavailable",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: nil), expected: onScreen) == .unavailable)
+check("a frame with no content rectangle is unavailable",
+      VirtualDesktopMode.frameProof(attachedFrame(content: nil), expected: onScreen) == .unavailable)
+check("a frame with no content scale is unavailable",
+      VirtualDesktopMode.frameProof(attachedFrame(scale: nil), expected: onScreen) == .unavailable)
+check("a stale attachment, where the window was, is mismatched",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 2140, y: 100, width: 400, height: 300)), expected: onScreen) == .mismatched)
+check("the same crop on a display that moved is mismatched",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 100, y: 100, width: 400, height: 300)), expected: onScreen) == .mismatched)
+check("a display-local rectangle is not the global one",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: calmSurface.crop), expected: onScreen) == .mismatched)
+check("a bottom-left origin is mismatched",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 2100, y: 680, width: 400, height: 300)), expected: onScreen) == .mismatched)
+check("a rectangle in pixels at 2x is incompatible",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 4200, y: 200, width: 800, height: 600)), expected: onScreen) == .incompatible)
+check("pixels at 2x at the expected origin are incompatible",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 2100, y: 100, width: 800, height: 600)), expected: onScreen) == .incompatible)
+check("content scaled to half is still the same points",
+      VirtualDesktopMode.frameProof(attachedFrame(content: CGRect(x: 0, y: 0, width: 200, height: 150), scale: 0.5), expected: onScreen) == .proven)
+check("a content scale of zero is incompatible", VirtualDesktopMode.frameProof(attachedFrame(scale: 0), expected: onScreen) == .incompatible)
+check("a content scale that is not a number is incompatible", VirtualDesktopMode.frameProof(attachedFrame(scale: Double.nan), expected: onScreen) == .incompatible)
+check("an infinite on-screen rectangle is incompatible", VirtualDesktopMode.frameProof(attachedFrame(screen: .infinite), expected: onScreen) == .incompatible)
+check("an empty on-screen rectangle is incompatible", VirtualDesktopMode.frameProof(attachedFrame(screen: .zero), expected: onScreen) == .incompatible)
+check("an on-screen rectangle with no origin is incompatible",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: CGFloat.nan, y: 100, width: 400, height: 300)), expected: onScreen) == .incompatible)
+check("content wider than its on-screen rectangle is incompatible",
+      VirtualDesktopMode.frameProof(attachedFrame(content: CGRect(x: 0, y: 0, width: 800, height: 300)), expected: onScreen) == .incompatible)
+check("content taller than its on-screen rectangle is incompatible",
+      VirtualDesktopMode.frameProof(attachedFrame(content: CGRect(x: 0, y: 0, width: 400, height: 600)), expected: onScreen) == .incompatible)
+check("one point of rounding is proven",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 2101, y: 100, width: 400, height: 300)), expected: onScreen) == .proven)
+check("two points away is mismatched",
+      VirtualDesktopMode.frameProof(attachedFrame(screen: CGRect(x: 2102, y: 100, width: 400, height: 300)), expected: onScreen) == .mismatched)
+check("a binding with no rectangle proves nothing", VirtualDesktopMode.frameProof(attachedFrame(), expected: .zero) == .mismatched)
+
+// Frame proof: who may prove, what a refused frame takes away, and what a late callback cannot touch.
+let ledgerEpoch = UUID()
+func bound(_ epoch: UUID = ledgerEpoch, stream: UInt64 = 5, x: CGFloat = 100) -> VirtualDesktopMode.Sample {
+    VirtualDesktopMode.Sample(epoch: epoch, window: 41, display: 7, topology: 9,
+                              crop: CGRect(x: x, y: 100, width: 400, height: 300), stream: stream)
+}
+var ledger = VirtualDesktopMode.ProofLedger()
+ledger.publish(bound())
+check("a binding for a capture nobody announced is not published", ledger.bound == nil)
+check("a frame of a capture nobody announced proves nothing", ledger.prove(bound()) == .stale && ledger.proven == nil)
+ledger.begin(ledgerEpoch)
+ledger.publish(bound())
+check("a published binding no frame has proven is not handed out", ledger.bound != nil && ledger.live == nil && ledger.proof == 0)
+check("a never-proven binding gives input no proof", ledger.currentProof(for: ledgerEpoch) == 0)
+ledger.publish(bound())
+check("the watcher publishing it again proves nothing", ledger.live == nil && ledger.proof == 0)
+check("another stream's failed frame does not close an unproven binding",
+      !ledger.invalidate(epoch: ledgerEpoch, stream: 6) && ledger.bound != nil)
+check("a proven frame of the published capture and stream opens it",
+      ledger.prove(bound()) == .admitted && ledger.live == bound() && ledger.proof != 0)
+let firstProof = ledger.proof
+check("the proof is the published capture's", ledger.currentProof(for: ledgerEpoch) == firstProof
+        && ledger.currentProof(for: UUID()) == 0 && ledger.currentProof(for: nil) == 0)
+ledger.publish(bound())
+check("the same binding published again keeps its proof", ledger.proof == firstProof)
+check("a second proven frame keeps the same proof", ledger.prove(bound()) == .admitted && ledger.proof == firstProof)
+check("another capture's frame changes nothing", ledger.prove(bound(UUID())) == .stale && ledger.proof == firstProof)
+check("another stream's frame changes nothing", ledger.prove(bound(stream: 6, x: 300)) == .stale && ledger.proof == firstProof)
+check("another capture's failed frame closes nothing",
+      !ledger.invalidate(epoch: UUID(), stream: 5) && ledger.proof == firstProof && ledger.bound != nil)
+check("another stream's failed frame closes nothing",
+      !ledger.invalidate(epoch: ledgerEpoch, stream: 6) && ledger.proof == firstProof && ledger.bound != nil)
+check("a frame somewhere else takes the binding and its proof",
+      ledger.prove(bound(x: 300)) == .refused && ledger.bound == nil && ledger.proven == nil && ledger.proof == 0)
+ledger.publish(bound())
+check("the watcher reopening it after a refused frame has no proof",
+      ledger.bound != nil && ledger.live == nil && ledger.currentProof(for: ledgerEpoch) == 0)
+check("a new proven frame is a new proof", ledger.prove(bound()) == .admitted && ledger.proof != 0 && ledger.proof != firstProof)
+check("input stamped under the earlier proof does not pass for the new one",
+      !VirtualDesktopMode.proofHolds(firstProof, live: ledger.proof))
+check("a failed frame of this capture and stream takes the binding and its proof",
+      ledger.invalidate(epoch: ledgerEpoch, stream: 5) && ledger.bound == nil && ledger.proven == nil && ledger.proof == 0)
+ledger.publish(bound())
+check("reopened after a failed frame, it has no proof", ledger.live == nil && ledger.proof == 0)
+
+var waitingLedger = VirtualDesktopMode.ProofLedger()
+waitingLedger.begin(ledgerEpoch)
+check("a proven frame before publication waits", waitingLedger.prove(bound()) == .pending && waitingLedger.live == nil && waitingLedger.proof == 0)
+check("another stream's failed frame does not drop the waiting frame",
+      !waitingLedger.invalidate(epoch: ledgerEpoch, stream: 6) && waitingLedger.proven == bound())
+waitingLedger.publish(bound())
+check("the binding that names the waiting frame is proven by it", waitingLedger.live == bound() && waitingLedger.proof != 0)
+let earlyProof = waitingLedger.proof
+waitingLedger.publish(nil)
+check("a closed binding has no proof", waitingLedger.live == nil && waitingLedger.currentProof(for: ledgerEpoch) == 0)
+waitingLedger.publish(bound())
+check("opened again by the main actor, its proof is a new one", waitingLedger.proof != 0 && waitingLedger.proof != earlyProof)
+var elsewhere = VirtualDesktopMode.ProofLedger()
+elsewhere.begin(ledgerEpoch)
+_ = elsewhere.prove(bound(x: 300))
+elsewhere.publish(bound())
+check("a waiting frame from somewhere else proves no binding", elsewhere.live == nil && elsewhere.proof == 0)
+
+let successorEpoch = UUID()
+waitingLedger.begin(successorEpoch)
+check("a new capture starts with no binding, frame or proof", waitingLedger.bound == nil && waitingLedger.proven == nil && waitingLedger.proof == 0)
+check("the old capture's late frame does not prove its successor", waitingLedger.prove(bound()) == .stale && waitingLedger.proven == nil)
+waitingLedger.publish(bound())
+check("the old capture's binding is not published over its successor", waitingLedger.bound == nil)
+waitingLedger.publish(bound(successorEpoch, stream: 8))
+check("the old capture's late failed frame does not close its successor",
+      !waitingLedger.invalidate(epoch: ledgerEpoch, stream: 5) && !waitingLedger.invalidate(epoch: ledgerEpoch, stream: 8) && waitingLedger.bound != nil)
+check("the successor is proven by its own frame", waitingLedger.prove(bound(successorEpoch, stream: 8)) == .admitted && waitingLedger.proof != 0)
+check("the old capture's late failed frame does not take the successor's proof",
+      !waitingLedger.invalidate(epoch: ledgerEpoch, stream: 8) && waitingLedger.proof != 0)
+waitingLedger.begin(nil)
+check("after the stop nothing is published or proven",
+      waitingLedger.bound == nil && waitingLedger.proof == 0 && waitingLedger.prove(bound(successorEpoch, stream: 8)) == .stale)
+
+check("a proven binding is not waiting", VirtualDesktopMode.proofOutcome(proof: 4, since: nil, now: 10) == .proven)
+check("an unproven binding waits inside the limit", VirtualDesktopMode.proofOutcome(proof: 0, since: 10, now: 12.9) == .waiting)
+check("an unproven binding is overdue at the limit", VirtualDesktopMode.proofOutcome(proof: 0, since: 10, now: 13) == .overdue)
+check("an unproven binding with no start is overdue", VirtualDesktopMode.proofOutcome(proof: 0, since: nil, now: 10) == .overdue)
+check("a clock that ran backwards is overdue", VirtualDesktopMode.proofOutcome(proof: 0, since: 10, now: 9) == .overdue)
+check("a clock that cannot be read is overdue", VirtualDesktopMode.proofOutcome(proof: 0, since: 10, now: Double.nan) == .overdue)
+
+check("input admitted with no proof lands nowhere",
+      !owns(.init(grant: inputGrant, recipient: 3, epoch: armEpoch, window: 41, proof: 0), proof: 0)
+        && !owns(.init(grant: inputGrant, recipient: 3, epoch: armEpoch, window: 41, proof: 0)))
+check("input does not outlive the proof it was admitted under", !owns(admittedInput, proof: 0))
+check("input admitted under an earlier proof does not take the next", !owns(admittedInput, proof: 8))
+check("held input replays only under its own proof",
+      VirtualDesktopMode.proofHolds(7, live: 7) && !VirtualDesktopMode.proofHolds(7, live: 8)
+        && !VirtualDesktopMode.proofHolds(7, live: 0) && !VirtualDesktopMode.proofHolds(0, live: 0))
+
+check("stamped input goes to its own grant's check after Virtual Desktop ended",
+      VirtualDesktopMode.inputRoute(stamped: true, virtualPending: false) == .verifiedSurface)
+check("the ended grant owns none of it", !owns(admittedInput, grant: nil, epoch: nil, window: 0, armed: false, proof: 0))
+check("input while Virtual Desktop is pending is its own", VirtualDesktopMode.inputRoute(stamped: false, virtualPending: true) == .verifiedSurface)
+check("ordinary input is ordinary", VirtualDesktopMode.inputRoute(stamped: false, virtualPending: false) == .ordinary)
+
+check("parameter sets with no sample are not a verified surface's", !VirtualDesktopMode.parameterSetsAdmitted(verifiedSurface: true, sampleAdmitted: nil))
+check("parameter sets queued before a clear are not sent", !VirtualDesktopMode.parameterSetsAdmitted(verifiedSurface: true, sampleAdmitted: false))
+check("parameter sets of an admitted sample are sent", VirtualDesktopMode.parameterSetsAdmitted(verifiedSurface: true, sampleAdmitted: true))
+check("another picture's parameter sets are not this rule's", VirtualDesktopMode.parameterSetsAdmitted(verifiedSurface: false, sampleAdmitted: nil))
+
+// Capture slot: A reserves, B reserves and installs, then A reaches the slot.
+var slot = VirtualDesktopMode.CaptureReservation()
+var installed: Int? = 1
+var frame: Int? = 9
+var attached: Int? = 8
+let delayed = slot.reserve()
+let successor = slot.reserve()
+var took = slot.detach(successor, from: &installed, frame: &frame, attached: &attached)
+check("the newest start takes the predecessor out to stop it", took.owned && took.previous == 1 && installed == nil)
+check("detaching the predecessor drops its callbacks with its stream", frame == nil && attached == nil)
+installed = 2
+frame = 9
+attached = 8
+took = slot.detach(delayed, from: &installed, frame: &frame, attached: &attached)
+check("a delayed start does not stop its successor", !took.owned && took.previous == nil && installed == 2 && frame == 9 && attached == 8)
+installed = nil
+frame = 4
+attached = 5
+let empty = slot.reserve()
+took = slot.detach(empty, from: &installed, frame: &frame, attached: &attached)
+check("an empty slot keeps callbacks that are not a predecessor's", took.owned && took.previous == nil && frame == 4 && attached == 5)
+frame = 4
+attached = 5
+installed = 2
+let reservedBeforeStop = slot.reserve()
+slot.revoke()
+check("the owner's teardown revokes a start that has not installed", !slot.owns(reservedBeforeStop))
+took = slot.detach(reservedBeforeStop, from: &installed, frame: &frame, attached: &attached)
+check("a revoked start takes nothing", !took.owned && installed == 2 && frame == 4 && attached == 5)
+let afterStop = slot.reserve()
+check("a start reserved after the teardown owns the slot", slot.owns(afterStop))
+
+check("no ticket of either kind lets a revision go on", VirtualDesktopMode.pickHolds(own: nil, owed: nil))
+check("its own live ticket lets it go on", VirtualDesktopMode.pickHolds(own: true, owed: nil))
+check("an inherited live ticket lets it go on", VirtualDesktopMode.pickHolds(own: nil, owed: true))
+check("an inherited ticket past its deadline stops the successor", !VirtualDesktopMode.pickHolds(own: nil, owed: false))
+check("its own ticket past its deadline stops it", !VirtualDesktopMode.pickHolds(own: false, owed: nil))
+check("a live own ticket does not cover an expired inherited one", !VirtualDesktopMode.pickHolds(own: true, owed: false))
+
+check("the named process in its verified launch is placed",
+      VirtualDesktopMode.placementOwner(expectedPID: 50, windowPID: 50, launchCarried: true, launchMatches: true))
+check("the same PID from another launch is not placed, first placement or later",
+      !VirtualDesktopMode.placementOwner(expectedPID: 50, windowPID: 50, launchCarried: true, launchMatches: false))
+check("another process's window is not placed",
+      !VirtualDesktopMode.placementOwner(expectedPID: 50, windowPID: 51, launchCarried: true, launchMatches: true))
+check("a pick that named no process places by its window",
+      VirtualDesktopMode.placementOwner(expectedPID: 0, windowPID: 51, launchCarried: false, launchMatches: false))
+check("a window with no process is not placed",
+      !VirtualDesktopMode.placementOwner(expectedPID: 0, windowPID: 0, launchCarried: false, launchMatches: false))
+
+let listedFrame = CGRect(x: 2100, y: 100, width: 400, height: 300)
+func target(window: UInt32 = 41, frame: CGRect? = listedFrame, filterScale: Double = 2, surfaceScale: Int = 2) -> Bool {
+    VirtualDesktopMode.filterTarget(window: window, placed: 41, frame: frame, expected: listedFrame,
+                                    filterScale: filterScale, surfaceScale: surfaceScale)
+}
+check("the placed window where it was placed is the capture source", target())
+check("another window is not the capture source", !target(window: 42) && !target(window: 0))
+check("a window listed somewhere else is not the capture source",
+      !target(frame: CGRect(x: 100, y: 100, width: 400, height: 300)) && !target(frame: nil))
+check("a filter at another scale is not the negotiated picture", !target(filterScale: 1) && !target(filterScale: Double.nan))
+check("a surface with no scale has no capture source", !target(filterScale: 0, surfaceScale: 0))
+
+// The coordinator's own publication order. Helper decisions do not prove this.
+let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+func sourceText(_ path: String) -> String {
+    (try? String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)) ?? ""
+}
+let coordinator = sourceText("Sources/SillHost/StreamCoordinator.swift")
+let captureSource = sourceText("Sources/SillHost/WindowCapture.swift")
+check("the coordinator and capture sources read (\(sourceRoot.path))", !coordinator.isEmpty && !captureSource.isEmpty)
+
+func slice(_ source: String, from: String, to: String) -> String {
+    guard let start = source.range(of: from),
+          let end = source.range(of: to, range: start.upperBound..<source.endIndex) else { return "" }
+    return String(source[start.lowerBound..<end.lowerBound])
+}
+func inOrder(_ body: String, _ markers: [String], _ name: String) {
+    var cursor = body.startIndex
+    for marker in markers {
+        guard let found = body.range(of: marker, range: cursor..<body.endIndex) else {
+            check("\(name) keeps \(marker) in order", false)
+            return
+        }
+        cursor = found.upperBound
+    }
+    check(name, true)
+}
+
+let catalogDelivery = slice(coordinator, from: "private func virtualDesktopCatalogDelivery(", to: "private func sendVirtualDesktopCatalog(")
+check("the catalog builder is present", !catalogDelivery.isEmpty)
+check("the catalog builder uses only the window it was given",
+      !catalogDelivery.contains("virtualDesktopWindow") && !catalogDelivery.contains("virtualDesktopPresented"))
+let catalogSend = slice(coordinator, from: "private func sendVirtualDesktopCatalog(", to: "private func noteVirtualDesktopContents(")
+check("the generic catalog sender reads the committed window", catalogSend.contains("window: virtualDesktopCommittedCatalog"))
+check("the generic catalog sender does not read a staged window",
+      !catalogSend.contains("virtualDesktopPresented") && !catalogSend.contains("stagedVirtualDesktopCatalog"))
+check("a picker republish goes through the generic catalog sender",
+      slice(coordinator, from: "private func publishPicker(", to: "private func republishPickers(").contains("sendVirtualDesktopCatalog("))
+check("picker expiry republishes through that sender",
+      slice(coordinator, from: "private func armPickerTick(", to: "private func startPick(").contains("republishPickers()"))
+let placement = slice(coordinator, from: "private func placeOneVirtualDesktopWindow(", to: "private static func axTitle(")
+check("placement keeps the candidate window out of the committed catalog",
+      !placement.isEmpty && !placement.contains("virtualDesktopCommittedCatalog"))
+
+let retarget = slice(coordinator, from: "private func retargetVirtualDesktop(", to: "private func publishCommittedVirtualDesktop(")
+inOrder(retarget, [
+    "try await startPipeline(",
+    "let stagedCatalog = stagedVirtualDesktopCatalog()",
+    "let catalogDelivery = virtualDesktopCatalogDelivery(to: connection, window: stagedCatalog)",
+    "let contentsAllowed = virtualDesktopContentsAllowed(bundleID)",
+    "let placedCrop = readVirtualDesktopCrop()",
+    "let ticketHolds = VirtualDesktopMode.pickHolds(",
+    "switch VirtualDesktopMode.retargetCommit(",
+    "releaseVirtualDesktopAcquisition(grant, owner: fence.owner, revision: fence.revision)",
+    "publishCommittedVirtualDesktop(",
+], "a retarget reads and builds the catalog before the original ticket, then publishes")
+check("a retarget publishes the committed catalog once",
+      retarget.components(separatedBy: "publishCommittedVirtualDesktop(").count == 2)
+check("a retarget throw reports failure", retarget.contains("} catch {\n            return false\n        }"))
+check("a retarget throw does not become granted when the grant changed",
+      !retarget.contains("virtualDesktopGrant != previous\n"))
+check("no startup throw reports granted", !coordinator.contains("return virtualDesktopGrant != previous"))
+
+let publisher = slice(coordinator, from: "private func publishCommittedVirtualDesktop(", to: "private func stopVirtualDesktop(")
+inOrder(publisher, [
+    "openVerifiedCapture(epoch: epoch, crop: crop, arm: arm, publicationDeadline:",
+    "virtualDesktopStill(fence, connection: connection)",
+    "pickerBroker.deadline(for:",
+    "return min(own, owed)",
+    "virtualDesktopAttempt = next",
+    "virtualDesktopCapture = arm",
+    "virtualDesktopCommittedCatalog = staged",
+    "server.sendScoped(delivery.message",
+    "watchVirtualDesktopGeometry()",
+], "the binding opens before the candidate catalog is committed, sent, and watched")
+check("the commit records a candidate catalog exactly once",
+      publisher.components(separatedBy: "virtualDesktopCommittedCatalog = staged").count == 2)
+check("publishing the binding does not read the window again",
+      !publisher.contains("readVirtualDesktopCrop") && !publisher.contains("liveBounds")
+      && !publisher.contains("virtualDesktopContentsAllowed"))
+
+let opener = slice(coordinator, from: "private func openVerifiedCapture(", to: "private func publishVerifiedCapture(")
+inOrder(opener, [
+    "virtualDesktopHost.framesAllowed()",
+    "let streamID = capture.currentStream",
+    "let topology = virtualDesktopHost.session",
+    "let deadline = publicationDeadline()",
+    "guard pickerNow < deadline",
+    "server.setVerifiedCapture(",
+    "publishBefore: deadline",
+    "virtualDesktopFrames.open(epoch)",
+], "the last topology and stream reads precede the picker deadline and any binding publication")
+let setter = slice(sourceText("Sources/SillHost/StreamServer.swift"),
+                   from: "func setVerifiedCapture(", to: "func clearVerifiedCapture(")
+inOrder(setter, ["verifiedLock.lock()", "guard ProcessInfo.processInfo.systemUptime < deadline",
+                 "verified.publish(VirtualDesktopMode.Sample"],
+        "waiting on the publication lock cannot let an expired ticket open")
+
+let starting = slice(coordinator, from: "private func startVirtualDesktop(", to: "private func openApprovedApp(")
+check("a start does not publish the catalog through the generic sender", !starting.contains("sendVirtualDesktopCatalog("))
+check("a start publishes the committed catalog once",
+      starting.components(separatedBy: "publishCommittedVirtualDesktop(").count == 2)
+inOrder(starting, [
+    "try await startPipeline(",
+    "let stagedCatalog = stagedVirtualDesktopCatalog()",
+    "let catalogDelivery = virtualDesktopCatalogDelivery(to: connection, window: stagedCatalog)",
+    "let contentsAllowed = virtualDesktopContentsAllowed(bundleID)",
+    "let placedCrop = readVirtualDesktopCrop()",
+    "virtualDesktopStill(fence, connection: connection)",
+    "publishCommittedVirtualDesktop(",
+], "a start reads and builds the catalog before its final ticket check, then publishes")
+check("a start throw releases only that revision and reports denied",
+      starting.contains("} catch {\n            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)\n            return .denied("))
+check("an inherited ticket still reports nothing for the start that was replaced",
+      slice(coordinator, from: "private func consumeVirtualDesktop(", to: "private func startVirtualDesktop(").contains("return .inherited"))
+check("a successor still inherits on the existing owner and connection",
+      slice(coordinator, from: "private func adoptVirtualDesktopAttempt(", to: "private func settleVirtualDesktopPick(").contains("successorInheritsPick("))
+check("stopping clears the committed catalog",
+      slice(coordinator, from: "private func stopVirtualDesktop(", to: "private func releaseVirtualDesktopAcquisition(").contains(
+        "virtualDesktopCommittedCatalog = (id: 0, local: .zero, title: \"\", app: \"\", bundle: \"\")"))
+check("the owning start still detaches the predecessor callbacks under the capture lock",
+      captureSource.contains("stateLock.withLock { () -> (owned: Bool, previous: SCStream?, scoped: Bool, ticket: UInt64) in")
+      && captureSource.contains("reservation.detach(ticket, from: &self.stream, frame: &self.onFrame, attached: &self.onAttachedFrame)"))
+
+if failed == 0 {
+    print("virtual-desktop-mode: ok")
+} else {
+    print("virtual-desktop-mode: \(failed) failed")
+    exit(1)
+}

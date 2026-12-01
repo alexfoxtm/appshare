@@ -60,6 +60,7 @@ final class HostSettings {
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
         static let allowMacTerminal = "allowMacTerminal"
+        static let virtualDesktopApproval = "virtualDesktopApproval"
         static let adaptiveAppFrames = "adaptiveAppFrames"
     }
 
@@ -168,6 +169,22 @@ final class HostSettings {
         return true
     }
 
+    /// Settings › General. Off, and not part of the device-settable host config. One paired device,
+    /// the apps it may open on a dedicated display, and whether it may also type. The 5 or 30 second
+    /// value only keeps that display after the grant has ended.
+    var virtualDesktopApproval: VirtualDesktopMode.Approval {
+        didSet {
+            let stored = virtualDesktopApproval.normalized()
+            guard stored != oldValue else { return }
+            if stored != virtualDesktopApproval { virtualDesktopApproval = stored; return }
+            if let data = try? JSONEncoder().encode(stored) {
+                defaults.set(data, forKey: Key.virtualDesktopApproval)
+            }
+            onVirtualDesktopChange?()
+        }
+    }
+    @ObservationIgnored var onVirtualDesktopChange: (@MainActor () -> Void)?
+
     var adaptiveAppFrames: Bool {
         didSet {
             guard adaptiveAppFrames != oldValue else { return }
@@ -259,6 +276,12 @@ final class HostSettings {
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
         pickerDefaultInput = defaults.bool(forKey: Key.pickerDefaultInput)
         allowMacTerminal = defaults.bool(forKey: Key.allowMacTerminal)
+        if let data = defaults.data(forKey: Key.virtualDesktopApproval),
+           let stored = try? JSONDecoder().decode(VirtualDesktopMode.Approval.self, from: data) {
+            virtualDesktopApproval = stored.normalized()
+        } else {
+            virtualDesktopApproval = VirtualDesktopMode.Approval()
+        }
         adaptiveAppFrames = defaults.bool(forKey: Key.adaptiveAppFrames)
         settingsTab = defaults.string(forKey: Key.settingsTab).flatMap(SettingsTab.init(rawValue:)) ?? .general
         if let steps = defaults.stringArray(forKey: Key.dismissedPermissionSteps) {

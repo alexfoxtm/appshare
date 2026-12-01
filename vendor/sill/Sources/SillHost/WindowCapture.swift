@@ -9,10 +9,15 @@ extension SCStream: ScopedCaptureStream {}
 final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let stateLock = NSLock()
     private var stream: SCStream?
+    /// Which start owns the slot. Guarded by stateLock.
+    private var reservation = VirtualDesktopMode.CaptureReservation()
     private var completeFrameSeen = false
     private var waitsForFirstFrame = false
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
-    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    var onFrame: ((SCStream, CVPixelBuffer, CMTime) -> Void)?
+    /// Virtual Desktop only. While set, every complete frame goes here with what ScreenCaptureKit
+    /// attached to its sample buffer, and none goes to `onFrame`. Every start sets or clears it.
+    var onAttachedFrame: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?
 
     struct AdaptiveOptions {
         let scope: UUID
@@ -112,9 +117,45 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// window asked a pixel larger than it is, an odd side rounded up to even, is drawn 1:1 at the
     /// buffer's top-left with one black column or row past it (`CaptureScale.windowPixels`).
     /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
+    var currentStream: SCStream? { stateLock.withLock { stream } }
+
+    /// Stops `expected` only. A successor that already replaced it keeps running.
+    func stop(owned expected: SCStream?) async {
+        let (stream, scoped) = stateLock.withLock { () -> (SCStream?, Bool) in
+            guard let expected, self.stream === expected else { return (nil, false) }
+            let scoped = scopedUnavailable != nil
+            self.stream = nil
+            adaptiveEncoder = nil
+            scopedUnavailable = nil
+            return (expected, scoped)
+        }
+        await halt(stream, scoped: scoped)
+    }
+
+    /// Clears the callback only while `expected` is still the stream, or after that stream is already gone and no successor replaced it.
+    func clearFrameHandler(owned expected: SCStream?) {
+        stateLock.withLock {
+            guard let expected else { return }
+            guard stream == nil || stream === expected else { return }
+            onFrame = nil
+            onAttachedFrame = nil
+        }
+    }
+
+    /// Takes the slot for a start the caller is about to make, in the caller's own order. The caller
+    /// passes the ticket to `start`, which reaches this class only after a suspension.
+    func reserveStart() -> UInt64 { stateLock.withLock { reservation.reserve() } }
+
+    /// The owner of the capture is ending. A start that reserved earlier and has not installed its stream
+    /// installs nothing after this. The stream that is installed now is the caller's to stop.
+    func revokeStarts() { stateLock.withLock { reservation.revoke() } }
+
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
                scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
-               scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil) async throws {
+               scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
+               frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
+               attachedHandler: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)? = nil,
+               reserved: UInt64? = nil) async throws {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -136,18 +177,43 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
         }
 
+        // The slot is reserved before the first suspension. A start that begins while this one waits
+        // takes the reservation, and this one then installs nothing over it.
+        // Ownership is checked and the predecessor is taken out of the slot in one locked step, and its
+        // frame callbacks with it. A stop that lands while that stream is halting then snapshots no stream
+        // and must not leave those callbacks retaining the encoder. A start that was overtaken or revoked
+        // while it waited to get here finds its successor's stream in the slot, and leaves it there.
+        let taken = stateLock.withLock { () -> (owned: Bool, previous: SCStream?, scoped: Bool, ticket: UInt64) in
+            let ticket = reserved ?? reservation.reserve()
+            let scoped = self.scopedUnavailable != nil
+            let slot = reservation.detach(ticket, from: &self.stream, frame: &self.onFrame, attached: &self.onAttachedFrame)
+            if slot.previous != nil {
+                adaptiveEncoder = nil
+                self.scopedUnavailable = nil
+            }
+            return (slot.owned, slot.previous, scoped, ticket)
+        }
+        guard taken.owned else { throw CancellationError() }
+        let ticket = taken.ticket
+        if let previous = taken.previous { await halt(previous, scoped: taken.scoped) }
+        guard stateLock.withLock({ reservation.owns(ticket) }) else { throw CancellationError() }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         // Register before starting: a stop error that arrives during start must not be swallowed
         // by the identity check in didStopWithError.
-        stateLock.withLock {
+        let installed = stateLock.withLock { () -> Bool in
+            guard reservation.owns(ticket) else { return false }
             self.stream = stream
+            if let frameHandler { self.onFrame = frameHandler }
+            self.onAttachedFrame = attachedHandler
             self.scopedUnavailable = scopedUnavailable
             scopedFailure = nil
             self.waitsForFirstFrame = waitForFirstFrame
             completeFrameSeen = false
             adaptiveEncoder = adaptiveOptions.flatMap { $0.enabled ? $0.encoderID : nil }
+            return true
         }
+        guard installed else { throw CancellationError() }
         queue.sync {
             adaptive?.cancelWake()
             adaptive = adaptiveOptions.map { AdaptiveCapture(stream: stream, options: $0, fps: fps) }
@@ -164,6 +230,22 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
             throw error
+        }
+        // A later start reserved the slot while this stream was starting. It stopped this stream by
+        // identity, but a stop that lands before a start has finished can leave the stream running.
+        // The loser stops its own stream again and leaves the successor's slot and callback alone.
+        let overtaken = stateLock.withLock { () -> Bool in
+            guard !reservation.owns(ticket) else { return false }
+            if self.stream === stream {
+                self.stream = nil
+                adaptiveEncoder = nil
+                self.scopedUnavailable = nil
+            }
+            return true
+        }
+        if overtaken {
+            await halt(stream, scoped: scopedUnavailable != nil)
+            throw CancellationError()
         }
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
         print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
@@ -183,6 +265,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             return (self.stream, scopedUnavailable != nil)
         }
+        await halt(stream, scoped: scoped)
+    }
+
+    private func halt(_ stream: SCStream?, scoped: Bool) async {
         if let stream {
             if scoped {
                 await stream.stopScopedCapture(until: ContinuousClock.now + .seconds(2))
@@ -269,6 +355,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// The sample's stream and the callback are read together. A sample from the stream this callback replaced does not encode.
+    private func deliverFrame(_ pixelBuffer: CVPixelBuffer, pts: CMTime, from source: SCStream) {
+        let handler = stateLock.withLock { () -> ((SCStream, CVPixelBuffer, CMTime) -> Void)? in
+            guard stream === source else { return nil }
+            return onFrame
+        }
+        handler?(source, pixelBuffer, pts)
+    }
+
     private func discardAdaptive(for stream: SCStream) {
         guard let capture = adaptive, capture.stream === stream else { return }
         capture.cancelWake()
@@ -291,7 +386,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         case .submit(let frame):
             capture.cancelWake()
             Stats.shared.bump("cap.adaptiveDelivered")
-            onFrame?(frame.pixels, frame.pts)
+            deliverFrame(frame.pixels, pts: frame.pts, from: capture.stream)
         case .wait(let deadline):
             guard capture.deadline != deadline else { return }
             capture.cancelWake()
@@ -335,6 +430,19 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return changed > 0 ? Double(changed / area) : nil
     }
 
+    /// The rectangles and scale on one sample buffer, as they were attached. SCStream.h does not give the
+    /// type of a rectangle value, so the two CoreGraphics forms are read and anything else is absent.
+    private static func attachment(_ info: [SCStreamFrameInfo: Any]?) -> VirtualDesktopMode.FrameAttachment? {
+        guard let info else { return nil }
+        func rect(_ key: SCStreamFrameInfo) -> CGRect? {
+            if let value = info[key] as? NSValue, String(cString: value.objCType).hasPrefix("{CGRect=") { return value.rectValue }
+            if let dictionary = info[key] as? NSDictionary { return CGRect(dictionaryRepresentation: dictionary as CFDictionary) }
+            return nil
+        }
+        return VirtualDesktopMode.FrameAttachment(screenRect: rect(.screenRect), contentRect: rect(.contentRect),
+                                                  contentScale: (info[.contentScale] as? NSNumber)?.doubleValue)
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, stateLock.withLock({ stream === self.stream }) else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -356,18 +464,30 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
-        guard let first = stateLock.withLock({ () -> Bool? in
+        guard let (first, attached) = stateLock.withLock({ () -> (Bool, ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?)? in
             guard stream === self.stream else { return nil }
             let first = !completeFrameSeen
             completeFrameSeen = true
-            return first
+            return (first, onAttachedFrame)
         }) else { return }
         Stats.shared.bump("cap.complete")
         if first { print("Capture: first frame \(CVPixelBufferGetWidth(pixelBuffer))×\(CVPixelBufferGetHeight(pixelBuffer))") }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        if let attached {
+            // The attachment is read from the buffer that holds these pixels and handed over with them.
+            // Nothing holds the frame in between, so it cannot meet another frame's attachment.
+            let geometry = Self.attachment(attachments.first)
+            if first {
+                print("Capture: first frame attached screenRect \(geometry?.screenRect.map { "\($0)" } ?? "none")"
+                      + " contentRect \(geometry?.contentRect.map { "\($0)" } ?? "none")"
+                      + " contentScale \(geometry?.contentScale.map { "\($0)" } ?? "none")")
+            }
+            attached(stream, pixelBuffer, pts, geometry)
+            return
+        }
         if let capture = adaptive, capture.stream === stream {
             guard adaptiveIsCurrent(capture) else { cancelAdaptiveGate(capture); return }
-            if capture.gate == nil { onFrame?(pixelBuffer, pts); return }
+            if capture.gate == nil { deliverFrame(pixelBuffer, pts: pts, from: stream); return }
             let damage = capture.gate?.needsDamage == true
                 ? Self.damage(attachments.first?[.dirtyRects], buffer: pixelBuffer) : nil
             if let delivery = capture.gate?.offer((pixelBuffer, pts), damage: damage, now: ProcessInfo.processInfo.systemUptime) {
@@ -375,7 +495,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 deliver(delivery, for: capture)
             }
         } else {
-            onFrame?(pixelBuffer, pts)
+            deliverFrame(pixelBuffer, pts: pts, from: stream)
         }
     }
 

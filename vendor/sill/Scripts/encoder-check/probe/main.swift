@@ -35,7 +35,8 @@ struct StandInConfig {
 
 /// The parts of HEVCEncoder that EncoderProbe uses, with VideoToolbox replaced.
 final class HEVCEncoder {
-    var onEncoded: ((_ data: Data, _ isKeyframe: Bool, _ parameterSets: ParameterSets?) -> Void)?
+    /// The fourth argument is the real encoder's verified-surface sample. The probe passes none.
+    var onEncoded: ((_ data: Data, _ isKeyframe: Bool, _ parameterSets: ParameterSets?, _ sample: Any?) -> Void)?
     var onStalledFrameBack: ((TimeInterval) -> Void)?
     var testHoldEachFrame: TimeInterval = 0
     private let lock = NSLock()
@@ -95,7 +96,7 @@ final class HEVCEncoder {
         }
         let forward = !dead
         lock.unlock()
-        if forward { for _ in out { onEncoded?(Data(), false, nil) } }
+        if forward { for _ in out { onEncoded?(Data(), false, nil, nil) } }
     }
 
     func abandon() -> Bool {

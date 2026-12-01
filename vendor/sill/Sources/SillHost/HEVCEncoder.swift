@@ -60,9 +60,20 @@ final class HEVCEncoder {
     /// The session frames go into. It changes only in `submit`, on `encodeQueue`, when a new one
     /// replaces it; read there and in `deinit`.
     private var session: VTCompressionSession?
+    /// The sample that admitted each frame inside VideoToolbox, so the encoded output names the
+    /// geometry of exactly those pixels. Under `lock`.
+    private var verifiedByID: [Int: VirtualDesktopMode.Sample] = [:]
+
+    /// Pixels and the sample that was observed for them. They wait, go in and are re-encoded together,
+    /// so a newer waiting frame never borrows an older frame's sample.
+    private struct Pending {
+        let pixels: CVPixelBuffer
+        let pts: CMTime
+        let sample: VirtualDesktopMode.Sample?
+    }
 
     /// Called on VideoToolbox's callback thread with one access unit (length-prefixed NALs).
-    var onEncoded: ((_ data: Data, _ isKeyframe: Bool, _ parameterSets: ParameterSets?) -> Void)?
+    var onEncoded: ((_ data: Data, _ isKeyframe: Bool, _ parameterSets: ParameterSets?, _ sample: VirtualDesktopMode.Sample?) -> Void)?
     /// The session stopped returning frames. Called once, on the watchdog's queue. The encoder is
     /// dead afterwards: it drops every further frame.
     var onHung: (() -> Void)?
@@ -85,11 +96,11 @@ final class HEVCEncoder {
     private let lock = NSLock()
     /// The frame inside VideoToolbox, the one waiting behind it, whether the session is dead, and
     /// what the next frame to go in carries (its timestamp, a requested keyframe).
-    private var mailbox = EncoderMailbox<(CVPixelBuffer, CMTime)>()
+    private var mailbox = EncoderMailbox<Pending>()
     /// Forced keyframes VideoToolbox dropped and we asked for again (bounded, see `submit`).
     /// Most recent captured frame. ScreenCaptureKit only delivers frames when the window repaints,
     /// so a client that connects while the window is static would otherwise never get a keyframe.
-    private var lastFrame: CVPixelBuffer?
+    private var lastFrame: Pending?
     private var lastFrameAt: CFTimeInterval = 0
     private static func applyBitrate(_ bitrate: Int, to session: VTCompressionSession?) {
         guard let session else { return }
@@ -301,7 +312,9 @@ final class HEVCEncoder {
         var admission: Admission?
         var lookAgainIn: CFTimeInterval?
         if now - lastFrameAt >= Self.stillAfter {
-            if let last = lastFrame { admission = admitLocked(last, pts: reencodePTS(), fromCapture: false, now: now) }
+            if let last = lastFrame {
+                admission = admitLocked(last.pixels, pts: reencodePTS(), sample: last.sample, fromCapture: false, now: now)
+            }
         } else {
             lookAgainIn = lastFrameAt + Self.stillAfter + 0.01 - now
         }
@@ -322,39 +335,44 @@ final class HEVCEncoder {
         var admission: Admission?
         if mailbox.keyframeRequested, !mailbox.dead, !mailbox.frameOnItsWay, now - lastFrameAt >= Self.stillAfter,
            let last = lastFrame {
-            admission = admitLocked(last, pts: reencodePTS(), fromCapture: false, now: now)
+            admission = admitLocked(last.pixels, pts: reencodePTS(), sample: last.sample, fromCapture: false, now: now)
         }
         lock.unlock()
         if let admission { count(admission) }
     }
 
     /// Capture queue. Returns at once.
-    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false) {
+    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false, sample: VirtualDesktopMode.Sample? = nil) {
         lock.lock()
         let now = CACurrentMediaTime()
         if !mailbox.dead { slowState?.captured(at: now) }
-        let admission = admitLocked(pixelBuffer, pts: pts, fromCapture: true, now: now, forceKeyframe: forceKeyframe)
+        let admission = admitLocked(pixelBuffer, pts: pts, sample: sample, fromCapture: true, now: now, forceKeyframe: forceKeyframe)
         lock.unlock()
         count(admission)
     }
 
-    private typealias Admission = EncoderMailbox<(CVPixelBuffer, CMTime)>.Admission
+    private typealias Admission = EncoderMailbox<Pending>.Admission
 
     /// Under `lock`: a new frame goes in, waits in the mailbox, or is dropped. A frame let in is
     /// queued on `encodeQueue` before the lock is released, so the queue's order is the order the
     /// frames were let in, whichever thread let each in (the capture queue, the network queue, the
     /// main actor, VideoToolbox's callback thread): `async` never waits, and the capture queue
     /// still never waits on VideoToolbox.
-    private func admitLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, fromCapture: Bool, now: CFTimeInterval,
-                             forceKeyframe: Bool = false) -> Admission {
-        let admission = mailbox.admit((pixelBuffer, pts), now: now, forceKeyframe: forceKeyframe)
+    private func admitLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, sample: VirtualDesktopMode.Sample?,
+                             fromCapture: Bool, now: CFTimeInterval, forceKeyframe: Bool = false) -> Admission {
+        let frame = Pending(pixels: pixelBuffer, pts: pts, sample: sample)
+        let admission = mailbox.admit(frame, now: now, forceKeyframe: forceKeyframe)
         if admission != .dropped {
-            lastFrame = pixelBuffer
+            // The last frame keeps its own sample: a still re-encode names the pixels it encodes.
+            lastFrame = frame
             // A re-encode of the last frame is not a repaint: it must not make the window look live
             // to the next requestKeyframe, or a retry after a dropped keyframe would do nothing.
             if fromCapture { lastFrameAt = now }
         }
-        if case .goesIn(let id) = admission { encodeQueue.async { [weak self] in self?.submit(pixelBuffer, pts: pts, id: id) } }
+        if case .goesIn(let id) = admission {
+            if let sample { verifiedByID[id] = sample }
+            encodeQueue.async { [weak self] in self?.submit(pixelBuffer, pts: pts, id: id) }
+        }
         return admission
     }
 
@@ -413,7 +431,7 @@ final class HEVCEncoder {
         if handOver.ptsFixed { bump("enc.ptsFixed") }
         // Force a keyframe whenever requested, swapped, or still awaiting a usable initial IDR
         // (ForceKeyFrame is a hint, so keep retrying until a sync sample + parameter sets + payload land).
-        let forced = EncoderMailbox<(CVPixelBuffer, CMTime)>.forcesKeyframe(
+        let forced = EncoderMailbox<Pending>.forcesKeyframe(
             requested: handOver.keyframe, swappedSession: retired != nil, needsUsableKeyframe: needsUsableKeyframe)
         let props: CFDictionary? = forced ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let pts = handOver.pts
@@ -462,7 +480,7 @@ final class HEVCEncoder {
                     }
                     self.lock.unlock()
                 }
-                self.onEncoded?(output.data, output.isKeyframe, output.parameterSets)
+                self.onEncoded?(output.data, output.isKeyframe, output.parameterSets, completion.sample)
             }
             if forced, !deliveredUsableKeyframe, let recoveryGeneration {
                 self.requestKeyframe(retrying: recoveryGeneration)
@@ -484,7 +502,7 @@ final class HEVCEncoder {
     @discardableResult
     private func frameReturned(_ id: Int, bytes: Int?, returnedAt: CFTimeInterval = CACurrentMediaTime(),
                                usableKeyframeGeneration: UInt64? = nil,
-                               recoveryGeneration: UInt64? = nil) -> (forward: Bool, usableKeyframe: Bool) {
+                               recoveryGeneration: UInt64? = nil) -> (forward: Bool, usableKeyframe: Bool, sample: VirtualDesktopMode.Sample?) {
         lock.lock()
         let now = CACurrentMediaTime()
         // The slow state is judged on frames that came back encoded, timed from their hand-over.
@@ -496,13 +514,18 @@ final class HEVCEncoder {
         let outcome = mailbox.returned(id, now: now, usableKeyframeGeneration: usableKeyframeGeneration)
         let usableKeyframe = wasPending && !mailbox.needsUsableKeyframe
         if usableKeyframe, let recoveryGeneration { mailbox.noteKeyframeDelivered(recoveryGeneration: recoveryGeneration) }
+        let sample = verifiedByID.removeValue(forKey: id)
         // Queued before the lock is released, like every frame let in (`admitLocked`).
-        if case .next(let (pb, pts), let next) = outcome { encodeQueue.async { [weak self] in self?.submit(pb, pts: pts, id: next) } }
+        // The waiting frame goes in with the sample that was observed for its own pixels.
+        if case .next(let frame, let next) = outcome {
+            if let waiting = frame.sample { verifiedByID[next] = waiting }
+            encodeQueue.async { [weak self] in self?.submit(frame.pixels, pts: frame.pts, id: next) }
+        }
         lock.unlock()
         if let event { slowStateSays(event) }
         switch outcome {
-        case .late, .duplicate: return (false, false)
-        case .freed, .next: return (true, usableKeyframe)
+        case .late, .duplicate: return (false, false, nil)
+        case .freed, .next: return (true, usableKeyframe, sample)
         }
     }
 

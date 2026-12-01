@@ -76,6 +76,13 @@ object WindowPicker {
     const val INSTALLED_KIND = "installed"
     const val REOPEN_DETAIL = "Closed · Open & share"
     const val INSTALLED_DETAIL = "Open & share"
+
+    /** The negotiated marker is the integer 1. A fractional number is not that value. */
+    fun exactOne(value: Any?): Int? {
+        val number = value as? Number ?: return null
+        val exact = number.toDouble()
+        return if (exact.isFinite() && exact == 1.0) 1 else null
+    }
     const val PENDING_MS = 60_000L
     /** The installed-catalog host abandons a lookup after 15 s. Leave time for its reply to arrive. */
     const val CATALOG_PENDING_MS = 18_000L
@@ -121,6 +128,8 @@ object WindowPicker {
         val iconPNG: String? = null,
         /** Optional stable macOS bundle identifier for recent-app suggestions. */
         val bundleID: String? = null,
+        /** 1 when this row opens on the host's Virtual Desktop. It does not replace detail. */
+        val virtualDesktop: Int? = null,
     ) {
         /** The native row. The id stays off the screen; it is not a window id. */
         fun row(): String = when {
@@ -135,6 +144,13 @@ object WindowPicker {
          * literally named "No open window". An app-only row has no window title: the legacy fallback
          * labels are not documents.
          */
+        /** The row's own detail, with the Virtual Desktop marker beside it. */
+        fun actionDetail(): String? {
+            val base = detail?.takeIf { it.isNotEmpty() }
+            if (virtualDesktop != 1) return base
+            return if (base.isNullOrEmpty()) "Virtual Desktop" else "$base · Virtual Desktop"
+        }
+
         fun rowTitle(): String = when {
             kind == REOPEN_KIND || kind == INSTALLED_KIND -> app.ifEmpty { "Open App" }
             kind == APP_KIND && (title.isEmpty() || title == NO_WINDOW || title == HIDDEN_LABEL) ->
@@ -373,6 +389,7 @@ object WindowPicker {
                     supportsIcons && it.length <= MAX_ENCODED_ICON_BYTES
                 },
                 bundleID = row.str("bundleID")?.takeIf(RecentSharedApp::validBundleID),
+                virtualDesktop = exactOne(row["virtualDesktop"]),
             ))
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
@@ -425,9 +442,18 @@ object WindowPicker {
      * Subtitle of one app row. Several windows stay a count. One window uses [Choice.controlDetail].
      * The row title is the app name; this never replaces it.
      */
-    fun rowDetail(group: AppGroup): String? = when (group.windows.size) {
-        1 -> group.windows[0].controlDetail(group.name)
-        else -> "${group.windows.size} windows"
+    fun rowDetail(group: AppGroup): String? {
+        val base = when (group.windows.size) {
+            1 -> group.windows[0].controlDetail(group.name)
+            else -> "${group.windows.size} windows"
+        }
+        val mode = if (group.windows.any { it.virtualDesktop == 1 }) "Virtual Desktop" else null
+        return when {
+            mode == null -> base
+            base.isNullOrEmpty() -> mode
+            base == mode -> base
+            else -> "$base · $mode"
+        }
     }
 
     private fun intField(raw: Map<String, Any?>, key: String): Int? = when (val v = raw[key]) {

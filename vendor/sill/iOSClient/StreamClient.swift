@@ -489,6 +489,13 @@ final class StreamClient: ObservableObject {
     /// The last Viewport this session requested, so the local-cursor flag can be re-sent without
     /// re-measuring; nil once the session ends (`forgetViewport`). Main thread.
     var lastViewport: Viewport?
+    /// The panel StreamScreen measured. A custom Virtual Desktop size is not stored here.
+    var measuredPanel: Viewport?
+    /// The connection whose latest list advertised Virtual Desktop. Another connection does not inherit it.
+    weak var virtualDesktopConnection: NWConnection?
+    /// The user chose one of the bounded custom sizes for that connection. Nil keeps the panel.
+    var virtualDesktopCustomSize: (width: Double, height: Double)?
+    static let virtualDesktopCustomChoices: [(width: Double, height: Double)] = [(1280, 800), (1600, 900), (1920, 1080)]
     // Scope the extension to the connection that advertised it. Main thread.
     weak var scopedViewportConnection: NWConnection?
     var scopedViewportNeedsRetry = false
@@ -3251,6 +3258,7 @@ final class StreamClient: ObservableObject {
             hello.macTerminalResume = MacTerminal.resumeGeneration
             hello.macTerminalPersistence = MacTerminal.persistenceGeneration
             hello.fileReceive = FileTransfer.generation
+            hello.virtualDesktop = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration
@@ -6238,6 +6246,16 @@ final class StreamClient: ObservableObject {
                 if self.hostVersion != list.hostVersion { self.hostVersion = list.hostVersion }
                 if self.hostProtocol != list.protocol { self.hostProtocol = list.protocol }
                 if list.scopedWindow == true, !self.hostScopedWindow { self.hostScopedWindow = true }
+                let virtualDesktop = list.virtualDesktop == 1 && from === self.connection
+                if virtualDesktop {
+                    let first = self.virtualDesktopConnection !== from
+                    self.virtualDesktopConnection = from
+                    if first { self.virtualDesktopCustomSize = nil }
+                    if first, let latest = self.lastViewport { self.sendViewport(latest) }
+                } else if self.virtualDesktopConnection === from {
+                    self.virtualDesktopConnection = nil
+                    self.virtualDesktopCustomSize = nil
+                }
                 self.scopedScrollConnection = list.scopedWindow == true && list.scopedScroll == 1 && why == nil ? from : nil
                 self.updateScopedViewport(list, from: from, unlocked: why == nil)
                 let terminalInput = list.scopedWindow == true ? list.terminalInput : nil

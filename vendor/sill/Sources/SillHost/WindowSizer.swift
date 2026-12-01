@@ -194,6 +194,22 @@ final class WindowSizer {
         }
     }
 
+    /// The one Accessibility window whose frame is `rect`. Nil when none match or more than one does.
+    static func uniqueAXWindow(pid: pid_t, frame rect: CGRect) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let candidates = value as? [AXUIElement] else { return nil }
+        let matches = candidates.filter { c in
+            AXUIElementSetMessagingTimeout(c, 0.5)
+            guard let f = frame(of: c) else { return false }
+            return abs(f.minX - rect.minX) <= frameTolerance && abs(f.minY - rect.minY) <= frameTolerance
+                && abs(f.width - rect.width) <= frameTolerance && abs(f.height - rect.height) <= frameTolerance
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     /// Moves a window's top-left corner (CG global points).
     static func setPosition(_ element: AXUIElement, _ origin: CGPoint) -> AXError { set(element, position: origin) }
 

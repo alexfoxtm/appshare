@@ -578,6 +578,12 @@ struct LiveAppShareStatusPanel: View {
             return .init(access: .desktop, title: "Full Desktop Access",
                          detail: "Connected devices can view and control this Mac.", symbol: "display")
         }
+        if coordinator.virtualDesktopActive {
+            let name = coordinator.virtualDesktopRecipientName ?? "Paired device"
+            return .init(access: .sharing, title: "Virtual Desktop",
+                         detail: "Sharing a verified display with \(StatusText.shortName(name))",
+                         notice: coordinator.scopedWindowNote, symbol: "display")
+        }
         if let viewer = coordinator.publishedWindowRecipientName {
             return .init(access: .sharing, title: status.source?.title ?? "Shared window",
                          detail: "Sharing with \(StatusText.shortName(viewer))",

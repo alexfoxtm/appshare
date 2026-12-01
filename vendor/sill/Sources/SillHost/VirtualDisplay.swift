@@ -76,10 +76,10 @@ final class VirtualDisplay {
     }
 
     let name: String
-    let widthPt: Int
-    let heightPt: Int
-    let scale: Int
-    let refreshHz: Double
+    private(set) var widthPt: Int
+    private(set) var heightPt: Int
+    private(set) var scale: Int
+    private(set) var refreshHz: Double
     let vendorID: UInt32
     let productID: UInt32
     let serialNum: UInt32
@@ -193,6 +193,27 @@ final class VirtualDisplay {
     }
 
     deinit { destroy() }
+
+    /// Applies a new mode to this same display object. The stored size changes only after
+    /// the settings apply. The caller verifies the live bounds and refresh before capture.
+    func reconfigure(widthPt: Int, heightPt: Int, scale: Int, refreshHz: Double) -> Bool {
+        guard widthPt >= 320, heightPt >= 240, widthPt <= 8192, heightPt <= 8192, scale == 1 || scale == 2 else { return false }
+        guard let object else { return false }
+        do {
+            let mode = try Runtime.newMode(width: UInt32(widthPt), height: UInt32(heightPt), refreshRate: refreshHz)
+            let settings = try Runtime.newObject("CGVirtualDisplaySettings")
+            try Runtime.setUInt32(settings, "setHiDPI:", scale == 2 ? 1 : 0)
+            try Runtime.setObject(settings, "setModes:", [mode] as NSArray)
+            guard try VirtualDisplay.applySettings(settings, to: object) else { return false }
+        } catch {
+            return false
+        }
+        self.widthPt = widthPt
+        self.heightPt = heightPt
+        self.scale = scale
+        self.refreshHz = refreshHz
+        return true
+    }
 
     /// True when the current mode is the requested point size at the requested scale.
     var hasRequestedMode: Bool {

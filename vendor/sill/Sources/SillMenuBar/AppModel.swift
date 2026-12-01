@@ -272,6 +272,13 @@ final class AppModel {
             settings.onAdaptiveAppFramesChange = { [settings, weak c] in
                 c?.adaptiveAppFrames = settings.adaptiveAppFrames
             }
+            c.virtualDesktopApproval = settings.virtualDesktopApproval
+            settings.onVirtualDesktopChange = { [settings, weak c] in
+                c?.virtualDesktopApproval = settings.virtualDesktopApproval
+            }
+            c.onVirtualDesktopApprovalChange = { [settings] approval in
+                settings.virtualDesktopApproval = approval
+            }
             c.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             settings.onPickerPolicyChange = { [settings, weak c] in
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)

@@ -12,6 +12,8 @@ final class ScopedPublication: @unchecked Sendable {
         var control: Bool = false
         /// The approved app's sound (kind 43) to the recipient, while it advertised `Hello.scopedAudio`.
         var appAudio: Bool = false
+        /// A verified virtual surface. Ordinary window grants leave this false.
+        var verifiedSurface: Bool = false
 
         func permits(_ kind: StreamMessageKind, from client: ObjectIdentifier) -> Bool {
             guard recipient == client else { return false }

@@ -283,10 +283,19 @@ let kVTCompressionPropertyKey_DataRateLimits = "DataRateLimits" as CFString
 let kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality = "PrioritizeEncodingSpeedOverQuality" as CFString
 let kVTEncodeFrameOptionKey_ForceKeyFrame = "ForceKeyFrame" as CFString
 let kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder = "EnableHardwareAcceleratedVideoEncoder" as CFString
+let kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder = "RequireHardwareAcceleratedVideoEncoder" as CFString
 
 // MARK: - StreamProtocol's and SillHostCore's names
 
 struct ParameterSets { let nalUnitHeaderLength: Int; let sets: [Data] }
+
+/// The two values of LinkJudge.swift that HEVCEncoder.swift reads, as they are there: the safety
+/// keyframe interval and the floor a bitrate change is held to.
+enum AwayVideoQuality {
+    static let keyframeInterval: TimeInterval = 4
+    static func keyframeIntervalFrames(fps: Int) -> Int { fps * Int(keyframeInterval) }
+}
+enum CompactQuality { static let bitrate = 250_000 }
 
 /// SillHostCore's counters, as HEVCEncoder.swift and EncoderProbe.swift use them.
 final class Stats {

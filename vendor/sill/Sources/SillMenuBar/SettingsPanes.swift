@@ -201,6 +201,7 @@ private struct GeneralPane: View {
                 } footer: {
                     Footnote("Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
                 }
+                VirtualDesktopSection(settings: settings, paired: model.coordinator?.status.snapshot.remote?.paired ?? [])
             }
             if let preview = previewUpdates {
                 UpdatesSection(pane: preview, automatic: .constant(true))
@@ -785,6 +786,89 @@ private struct PermissionRow: View {
             } icon: {
                 Image(systemName: icon).accessibilityHidden(true)
             }
+        }
+    }
+}
+
+private struct VirtualDesktopBundleField: View {
+    @Bindable var settings: HostSettings
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Apps, by bundle ID", text: $draft)
+            .focused($focused)
+            .onAppear { draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ") }
+            .onChange(of: settings.virtualDesktopApproval.recipient) { _, _ in
+                guard !focused else { return }
+                draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ")
+            }
+            .onSubmit { commit() }
+            .onChange(of: focused) { _, isFocused in
+                if !isFocused { commit() }
+            }
+    }
+
+    private func commit() {
+        var next = settings.virtualDesktopApproval
+        next.bundleIDs = draft.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        settings.virtualDesktopApproval = next
+        draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ")
+    }
+}
+
+private struct VirtualDesktopSection: View {
+    @Bindable var settings: HostSettings
+    let paired: [PairedDeviceSummary]
+
+    var body: some View {
+        let approval = settings.virtualDesktopApproval
+        Section {
+            Toggle("Virtual Desktop for one paired device", isOn: Binding(
+                get: { settings.virtualDesktopApproval.enabled },
+                set: { on in
+                    var next = settings.virtualDesktopApproval
+                    next.enabled = on
+                    settings.virtualDesktopApproval = next
+                }))
+            Picker("Device", selection: Binding(
+                get: { settings.virtualDesktopApproval.recipient },
+                set: { recipient in
+                    var next = settings.virtualDesktopApproval
+                    next.recipient = recipient
+                    settings.virtualDesktopApproval = next
+                })) {
+                Text("None").tag("")
+                ForEach(paired) { device in
+                    Text(device.name).tag(device.id)
+                }
+            }
+            .disabled(paired.isEmpty && approval.recipient.isEmpty)
+            VirtualDesktopBundleField(settings: settings)
+            Toggle("Also allow pointer and keyboard", isOn: Binding(
+                get: { settings.virtualDesktopApproval.control },
+                set: { on in
+                    var next = settings.virtualDesktopApproval
+                    next.control = on
+                    settings.virtualDesktopApproval = next
+                }))
+            Picker("Keep the display after the session", selection: Binding(
+                get: { settings.virtualDesktopApproval.retention.rawValue },
+                set: { seconds in
+                    guard let retention = VirtualDesktopMode.Retention.host(seconds) else { return }
+                    var next = settings.virtualDesktopApproval
+                    next.retention = retention
+                    settings.virtualDesktopApproval = next
+                })) {
+                Text("5 seconds").tag(5)
+                Text("30 seconds").tag(30)
+            }
+        } header: {
+            Text("Virtual Desktop")
+        } footer: {
+            Footnote("Off until you turn it on here. The chosen device, when its app says it can, gets the apps you list on a display AppShare creates for that session. Your desktop is not used instead. Pointer and keyboard stay off unless you allow them. Stopping, disconnecting, locking, or removing the device ends the session immediately. The display itself can remain for the time you pick, with nothing shared, so its windows can move back. Another device keeps the usual one-window share.")
         }
     }
 }

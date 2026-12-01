@@ -145,6 +145,9 @@ class StreamView(
     private val iconForApp: (String) -> Bitmap? = { null },
 ) : FrameLayout(context) {
 
+    var onVirtualDesktopCustom: ((Double?, Double?) -> Unit)? = null
+    var virtualDesktopCustomWidth: Double? = null
+    var virtualDesktopCustomHeight: Double? = null
     val surface = SurfaceView(context)
     private val touch = TouchLayer(context)
     private val draft = Draft()
@@ -2079,6 +2082,32 @@ class StreamView(
                 }
                 "disconnect" -> row(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
             }
+        }
+        if (hostList?.virtualDesktop == 1) {
+            fun sizeRow(label: String, width: Double?, height: Double?) {
+                val button = android.widget.Button(context).apply {
+                    text = label
+                    contentDescription = label
+                    textSize = 16f
+                    isAllCaps = false
+                    setTextColor(DesignTokens.Neutral.TEXT)
+                    minHeight = dp(DesignTokens.MinTarget.ANDROID)
+                    val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                    setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                    setOnClickListener {
+                        if (!current()) { sheet.dismiss(); return@setOnClickListener }
+                        virtualDesktopCustomWidth = width
+                        virtualDesktopCustomHeight = height
+                        sheet.dismiss()
+                        onVirtualDesktopCustom?.invoke(width, height)
+                    }
+                }
+                body.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            sizeRow("Fit the panel", null, null)
+            sizeRow("1280×800", 1280.0, 800.0)
+            sizeRow("1600×900", 1600.0, 900.0)
+            sizeRow("1920×1080", 1920.0, 1080.0)
         }
         controlsMenu = sheet
         sheet.setOnDismissListener { if (controlsMenu === sheet) controlsMenu = null }

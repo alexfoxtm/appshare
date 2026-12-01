@@ -62,6 +62,111 @@ final class StreamServer {
         let encodedAt: TimeInterval
         let picture: LockPolicy.Picture?
         let generation: UUID?
+        let captureEpoch: UUID?
+        let window: UInt32
+        let display: UInt32
+        let topology: UInt64
+        let crop: CGRect
+        let stream: UInt64
+    }
+
+    /// The verified-surface capture both send paths compare with a frame.
+    private struct VerifiedCapture {
+        var epoch: UUID
+        var window: UInt32
+        var display: UInt32
+        var topology: UInt64
+        var crop: CGRect
+        var stream: UInt64
+        var displayActive: Bool
+        /// The frame proof this binding has. Never zero here: an unproven binding is not handed out.
+        var proof: UInt64
+    }
+    /// The announced capture, its published binding and its frame proof (VirtualDesktopMode.ProofLedger).
+    /// The capture queue, the network queue and the main actor all change it under `verifiedLock`.
+    private var verified = VirtualDesktopMode.ProofLedger()
+    private let verifiedLock = NSLock()
+
+    /// A Virtual Desktop start announces its capture before its stream exists, and a stop announces none.
+    /// Frames of any other capture prove nothing and close nothing from then on.
+    func beginVerifiedProducer(_ epoch: UUID?) {
+        verifiedLock.lock()
+        verified.begin(epoch)
+        verifiedLock.unlock()
+    }
+
+    /// Published from the main actor when the verified-surface gate opens or closes.
+    /// The network queue reads it while draining a frame that was encoded earlier.
+    /// Publishing does not prove anything: the binding is handed out only once a frame of it is proven.
+    @discardableResult
+    func setVerifiedCapture(epoch: UUID?, window: UInt32, display: UInt32, topology: UInt64,
+                            crop: CGRect, displayActive: Bool, stream: UInt64 = 0,
+                            publishBefore deadline: TimeInterval = .infinity) -> Bool {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        // The publication lock may be busy even after the caller checked the picker ticket.
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        if let epoch, displayActive, window != 0, display != 0, crop.width >= 40, crop.height >= 40 {
+            verified.publish(VirtualDesktopMode.Sample(epoch: epoch, window: window, display: display,
+                                                       topology: topology, crop: crop, stream: stream))
+        } else {
+            verified.publish(nil)
+        }
+        return true
+    }
+
+    func clearVerifiedCapture() {
+        setVerifiedCapture(epoch: nil, window: 0, display: 0, topology: 0, crop: .zero, displayActive: false)
+    }
+
+    /// The capture queue reports one frame whose attachment and live read agree.
+    func proveVerifiedFrame(_ sample: VirtualDesktopMode.Sample) -> VirtualDesktopMode.ProofVerdict {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        return verified.prove(sample)
+    }
+
+    /// The capture queue reports a frame that failed its proof. One step under the lock, and only for
+    /// the capture and stream that are announced and published now.
+    @discardableResult
+    func invalidateVerified(epoch: UUID, stream: UInt64) -> Bool {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        return verified.invalidate(epoch: epoch, stream: stream)
+    }
+
+    /// The proof of the binding published for `epoch`. Zero when there is none.
+    func verifiedProof(epoch: UUID?) -> UInt64 {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        return verified.currentProof(for: epoch)
+    }
+
+    /// The capture a binding is published for, proven or not.
+    func verifiedEpoch() -> UUID? {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        return verified.bound?.epoch
+    }
+
+    /// Input for a verified surface, with the grant, recipient, capture and window the network queue
+    /// admitted it under. The main actor compares them again before the event lands.
+    var onVerifiedInput: ((StreamMessage, NWConnection, LockGate.Snapshot, VirtualDesktopMode.InputAdmission) -> Void)?
+
+    /// The sample's own geometry against the published, proven binding. No such binding admits nothing.
+    func admitsVerifiedSurface(_ sample: VirtualDesktopMode.Sample) -> Bool {
+        guard let live = currentVerifiedCapture() else { return false }
+        let bound = VirtualDesktopMode.Sample(epoch: live.epoch, window: live.window, display: live.display,
+                                              topology: live.topology, crop: live.crop, stream: live.stream)
+        return VirtualDesktopMode.sampleAdmitted(sample, bound: bound)
+    }
+
+    private func currentVerifiedCapture() -> VerifiedCapture? {
+        verifiedLock.lock()
+        defer { verifiedLock.unlock() }
+        guard let live = verified.live else { return nil }
+        return VerifiedCapture(epoch: live.epoch, window: live.window, display: live.display, topology: live.topology,
+                               crop: live.crop, stream: live.stream, displayActive: true, proof: verified.proof)
     }
 
     private final class Client {
@@ -2067,7 +2172,8 @@ final class StreamServer {
                 guard !currentLock.reading.locked,
                       scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
             } else {
-                guard message.kind == .windowList, scopedPublication.grant?.recipient != id else { return }
+                guard message.kind == .windowList,
+                      VirtualDesktopMode.waitingListAdmitted(recipientIsGrant: scopedPublication.grant?.recipient == id) else { return }
             }
             guard scopedPublication.admitsWaitingList(offer: offer, to: id, sameConnection: client.connection === connection,
                                                       revoked: client.revoked, locked: currentLock.reading.locked) else {
@@ -2272,6 +2378,16 @@ final class StreamServer {
                                                     isKeyframe: header.isKeyframe, payload: payload)
                         if header.kind == .microphone {
                             self.onMicrophoneMessage?(message, c, arrived, { publication.grant == grant })
+                        } else if header.kind == .input, grant.verifiedSurface, let onVerifiedInput = self.onVerifiedInput {
+                            // The capture, window and frame proof are read here, on the queue that admitted the
+                            // event. A retarget that runs before the main actor takes it does not lend it the new
+                            // window, and a binding no frame has proven admits it under nothing.
+                            let bound = self.currentVerifiedCapture()
+                            onVerifiedInput(message, c, lockAtArrival,
+                                            VirtualDesktopMode.InputAdmission(
+                                                grant: grant.generation, recipient: UInt64(UInt(bitPattern: id)),
+                                                epoch: bound?.epoch, window: bound?.window ?? 0,
+                                                proof: bound?.proof ?? 0))
                         } else {
                             self.onMessage?(message, c, lockAtArrival)
                         }
@@ -2423,18 +2539,34 @@ final class StreamServer {
     /// (LockPolicy.Picture; nil counts as a window's), for the gate: from the moment the Mac reads locked
     /// nothing of it goes out but the placeholder (a frame withheld here is never counted against a link).
     func broadcast(_ message: StreamMessage, picture: LockPolicy.Picture? = nil, scopedGeneration: UUID? = nil,
-                   captureEpoch: UUID? = nil) {
+                   captureEpoch: UUID? = nil, sample: VirtualDesktopMode.Sample? = nil) {
         let data = message.serialized()
         queue.async { [self] in
             let restricted: ScopedPublication.Grant?
             if let scopedPublication {
-                guard !lockGate.locked, picture == .window, captureEpoch == scopedCaptureEpoch, let grant = scopedPublication.grant,
-                      scopedPublication.allows(message.kind, to: grant.recipient, generation: scopedGeneration) else { return }
+                guard !lockGate.locked, captureEpoch == scopedCaptureEpoch, let grant = scopedPublication.grant,
+                      scopedPublication.allows(message.kind, to: grant.recipient, generation: scopedGeneration),
+                      VirtualDesktopMode.delivers(picture: {
+                        switch picture {
+                        case .verifiedSurface: return VirtualDesktopMode.PictureKind.verifiedSurface
+                        case .display: return .display
+                        case .placeholder: return .placeholder
+                        case .window, nil: return .window
+                        }
+                      }(),
+                                                  surfaceGrant: grant.verifiedSurface, locked: false,
+                                                  epochMatches: true, catalogMatches: true,
+                                                  recipientMatches: true, grantAllows: true) else { return }
                 restricted = grant
             } else {
                 restricted = nil
             }
             if lockGate.withholds(message.kind, picture: picture) { withheld(message.kind, for: nil); return }
+            // Parameter sets of a verified surface waited on this queue like a frame. The binding their
+            // sample was encoded under is read again here, before they are kept or sent to anyone.
+            if message.kind == .parameterSets,
+               !VirtualDesktopMode.parameterSetsAdmitted(verifiedSurface: picture == .verifiedSurface,
+                                                         sampleAdmitted: sample.map(admitsVerifiedSurface)) { return }
             if message.kind == .parameterSets { lastParameterSets = data }
             let now = Date().timeIntervalSince1970
             if message.kind == .frame, message.isKeyframe {
@@ -2451,7 +2583,7 @@ final class StreamServer {
                 guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
                 if pace(client, message: message, data: data, now: now, picture: picture,
-                        generation: scopedGeneration) { wantKeyframe = true }
+                        generation: scopedGeneration, captureEpoch: captureEpoch, sample: sample) { wantKeyframe = true }
             }
         }
     }
@@ -2612,6 +2744,21 @@ final class StreamServer {
                 requireFreshPicture(client)
                 return
             }
+            if frame.picture == .verifiedSurface {
+                let live = currentVerifiedCapture()
+                let queued = VirtualDesktopMode.QueuedFrame(
+                    epoch: frame.captureEpoch ?? UUID(), liveEpoch: live?.epoch ?? UUID(),
+                    window: frame.window, liveWindow: live?.window ?? 0,
+                    display: frame.display, liveDisplay: live?.display ?? 0,
+                    displayActive: live?.displayActive == true,
+                    topology: frame.topology, liveTopology: live?.topology ?? 0,
+                    crop: frame.crop, liveCrop: live?.crop ?? .zero,
+                    stream: frame.stream, liveStream: live?.stream ?? 0)
+                if frame.captureEpoch != scopedCaptureEpoch || !VirtualDesktopMode.queuedFrameAdmitted(queued) {
+                    requireFreshPicture(client)
+                    return
+                }
+            }
             if now - frame.queuedAt > 0.15 {
                 // Its dependents cannot be decoded after this frame is discarded.
                 requireFreshPicture(client)
@@ -2765,7 +2912,8 @@ final class StreamServer {
     }
 
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
-                      picture: LockPolicy.Picture?, generation: UUID?) -> Bool {
+                      picture: LockPolicy.Picture?, generation: UUID?, captureEpoch: UUID?,
+                      sample: VirtualDesktopMode.Sample?) -> Bool {
         updateAwayProbe(client, now: now)
         if let credit = client.credit, client.awayVideo?.probingUpward == true {
             let step = client.awayVideo?.recordProbeFrame(bytes: data.count, keyframe: message.isKeyframe,
@@ -2791,9 +2939,18 @@ final class StreamServer {
                 }
                 if sets != nil || !client.pacing.needsKeyframe {
                     let recovery = sets != nil && client.pacing.recovering
+                    if picture == .verifiedSurface, sample == nil || sample.map(admitsVerifiedSurface) != true {
+                        if !client.pacing.awaitingFirst { client.withheldThisSecond += 1 }
+                        Stats.shared.bump("net.dropped")
+                        return false
+                    }
                     client.waitingFrames.append(CreditFrame(bytes: data, format: sets, recovery: recovery,
                                                             queuedAt: now, encodedAt: message.timestamp,
-                                                            picture: picture, generation: generation))
+                                                            picture: picture, generation: generation,
+                                                            captureEpoch: captureEpoch,
+                                                            window: sample?.window ?? 0, display: sample?.display ?? 0,
+                                                            topology: sample?.topology ?? 0, crop: sample?.crop ?? .zero,
+                                                            stream: sample?.stream ?? 0))
                     // Dependents can queue now, but an expired keyframe must not reset the retry delay.
                     if sets != nil { client.pacing.needsKeyframe = false }
                     drainCreditFrames(for: client, now: now)
@@ -2809,6 +2966,11 @@ final class StreamServer {
                                          state: &client.pacing)
         switch decision {
         case .send(let format):
+            if picture == .verifiedSurface, sample == nil || sample.map(admitsVerifiedSurface) != true {
+                if !client.pacing.awaitingFirst { client.withheldThisSecond += 1 }
+                Stats.shared.bump("net.dropped")
+                return false
+            }
             if format, let sets = lastParameterSets { send(sets, to: client) }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1

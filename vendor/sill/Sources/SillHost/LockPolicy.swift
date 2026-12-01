@@ -372,7 +372,7 @@ enum LockPolicy {
 
     /// What a frame (kinds 0 and 1) shows: the placeholder, the Desktop's display (or the test
     /// pattern), or a window.
-    enum Picture: Equatable, Sendable { case placeholder, display, window }
+    enum Picture: Equatable, Sendable { case placeholder, display, window, verifiedSurface }
 
     /// What the server drops at `r`: every picture of the Mac but the placeholder (the display too,
     /// unless it streams at a locked screen), its thumbnails, icons and installed apps, its sound, its
@@ -387,7 +387,7 @@ enum LockPolicy {
             switch picture ?? .window {
             case .placeholder: return false
             case .display: return !allowed(r).display
-            case .window: return true
+            case .window, .verifiedSurface: return true
             }
         case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .macPointer:
             return true

@@ -22,8 +22,11 @@ git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh:
 # AskLimits; the harness never builds one (its own door serves every session). Since away from home
 # (PR #39) it judges each device's link (LinkJudge). Since a revoked session's receive loop hands on
 # only what lets go of a key or a button (security scan finding 10), it reads RevokedInput (KeyStrokes).
+# Since the host-approved Virtual Desktop it compares each verified-surface frame's sample and
+# stamps each input with what admitted it (VirtualDesktopMode, which reads StreamRate and DisplayTopology).
 host_files=(StreamServer CableLink ClientLink DeviceGate Door DoorPolicy FileTransferCreditPolicy FramePacing HostIdentity HostLog InterfaceSnapshot KeyStrokes
-            LinkJudge LockPolicy OriginPolicy PairingWindow PointerControl PointerWatch RefusalSummary ScreenSignInPolicy ScreenSignInScreen ScreenSignInService ScopedPublication Stats)
+            LinkJudge LockPolicy OriginPolicy PairingWindow PointerControl PointerWatch RefusalSummary ScreenSignInPolicy ScreenSignInScreen ScreenSignInService ScopedPublication Stats
+            VirtualDesktopMode StreamRate DisplayTopology)
 # The Mac's sound (docs/audio-plan.md H6): where a side has these, they are compiled in with SILL_AUDIO
 # defined, and main.swift's --audio runs the test tone through the real pipeline and send path. A side
 # with Sources/SillAudio (the sound's code both apps share: the encoder and the packetizer among it) has

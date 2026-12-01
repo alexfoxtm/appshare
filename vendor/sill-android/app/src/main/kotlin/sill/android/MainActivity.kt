@@ -148,6 +148,13 @@ class MainActivity : Activity() {
     /** Launch id from the list that first allowed a fit. A later list with another id is stale. */
     private var fitLaunch: String? = null
     private var fitSent = false
+    private var virtualDesktopCustomWidth: Double? = null
+    private var virtualDesktopCustomHeight: Double? = null
+    private var virtualDesktopSent = false
+    private var turnSent: Int? = null
+    private var customSent = false
+    private var customWidthSent: Double? = null
+    private var customHeightSent: Double? = null
     private var fitPicture: ScopedFit.Picture? = null
     private var lastViewportWire: String? = null
     private var sessionMac: String? = null
@@ -2293,6 +2300,13 @@ class MainActivity : Activity() {
         fitLaunch = null
         fitSent = false
         fitPicture = null
+        virtualDesktopCustomWidth = null
+        virtualDesktopCustomHeight = null
+        virtualDesktopSent = false
+        turnSent = null
+        customSent = false
+        customWidthSent = null
+        customHeightSent = null
         lastViewportWire = null
         sessionMac = if (next != null) current?.mac?.macID else null
         trackpadExplicit = null
@@ -2306,10 +2320,45 @@ class MainActivity : Activity() {
         return when { rate >= 110 -> 120; rate >= 85 -> 90; else -> 60 }
     }
 
+    private fun virtualDesktopTurn(): Int = when (windowManager.defaultDisplay.rotation) {
+        android.view.Surface.ROTATION_90 -> 1
+        android.view.Surface.ROTATION_180 -> 2
+        android.view.Surface.ROTATION_270 -> 3
+        else -> 0
+    }
+
+    private fun sessionVirtualList(): WindowList? {
+        val bound = session ?: return null
+        return if (listedSession === bound) windowList else null
+    }
+
+    /** One of the bounded sizes, or the panel when both sides are omitted. Only the list for this session counts. */
+    private fun setVirtualDesktopCustom(width: Double?, height: Double?) {
+        if (sessionVirtualList()?.virtualDesktop != 1) return
+        val allowed = (width == 1280.0 && height == 800.0) || (width == 1600.0 && height == 900.0) || (width == 1920.0 && height == 1080.0)
+        if (width != null && height != null && allowed) {
+            virtualDesktopCustomWidth = width
+            virtualDesktopCustomHeight = height
+        } else {
+            virtualDesktopCustomWidth = null
+            virtualDesktopCustomHeight = null
+        }
+        streamView?.virtualDesktopCustomWidth = virtualDesktopCustomWidth
+        streamView?.virtualDesktopCustomHeight = virtualDesktopCustomHeight
+        publishViewport()
+    }
+
     /** [fit] is true only after this session's own list advertised `scopedViewport` 1. */
     private fun viewport(picture: ScopedFit.Picture?, fit: Boolean): Map<String, Any?> {
-        val (w, h) = picture?.let { it.widthDp to it.heightDp } ?: (800.0 to 450.0)
-        return Payloads.viewport(w, h, streamFps(), fitSharedWindow = if (fit) true else null)
+        val virtual = sessionVirtualList()?.virtualDesktop == 1
+        val customWidth = virtualDesktopCustomWidth
+        val customHeight = virtualDesktopCustomHeight
+        val custom = virtual && customWidth != null && customHeight != null
+        val (w, h) = if (custom) customWidth!! to customHeight!! else picture?.let { it.widthDp to it.heightDp } ?: (800.0 to 450.0)
+        val turn = if (virtual) virtualDesktopTurn() else null
+        return Payloads.viewport(w, h, streamFps(), scale = if (custom) 1.0 else null,
+            fitSharedWindow = if (fit && !virtual) true else null,
+            virtualDesktopTurn = turn, virtualDesktopCustom = if (virtual) custom else null)
     }
 
     /** The connection's first viewport. The fit flag stays off until the host advertises it. */
@@ -2342,13 +2391,22 @@ class MainActivity : Activity() {
         val paired = bound.target.pin != null && !bound.target.plain
         val fit = ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
         if (fit && fitLaunch == null) fitLaunch = list?.launchID
-        if (fitPicture == picture && fit == fitSent) return
+        val virtual = list?.virtualDesktop == 1
+        val turn = if (virtual) virtualDesktopTurn() else null
+        val custom = virtual && virtualDesktopCustomWidth != null && virtualDesktopCustomHeight != null
+        if (fitPicture == picture && fit == fitSent && virtualDesktopSent == virtual && turnSent == turn && customSent == custom
+            && customWidthSent == virtualDesktopCustomWidth && customHeightSent == virtualDesktopCustomHeight) return
         val payload = viewport(picture, fit)
         val wire = Json.write(payload)
         if (wire == lastViewportWire) return
         lastViewportWire = wire
         fitPicture = picture
         fitSent = fit
+        virtualDesktopSent = virtual
+        turnSent = turn
+        customSent = custom
+        customWidthSent = virtualDesktopCustomWidth
+        customHeightSent = virtualDesktopCustomHeight
         bound.viewport(payload)
     }
 
@@ -2828,6 +2886,7 @@ class MainActivity : Activity() {
             onVoiceChat = { grant, on -> if (on) startVoiceChat(grant) else stopVoiceChat() },
             iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
         )
+        sv.onVirtualDesktopCustom = ::setVirtualDesktopCustom
         sv.onUpdateFromMac = galaxyUpdate::check
         sv.onCloseWindow = { list, stamp -> requestWindowAction(list, stamp, quit = false) }
         sv.onQuitApp = { list, stamp -> requestWindowAction(list, stamp, quit = true) }

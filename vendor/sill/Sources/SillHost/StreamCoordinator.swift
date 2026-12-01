@@ -99,6 +99,64 @@ package final class StreamCoordinator {
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
+    /// Host-approved Virtual Desktop. Off until Settings names one paired device. Not part of
+    /// HostConfig, so a device cannot turn it on. `scopedWindowMode` stays on.
+    package var virtualDesktopApproval = VirtualDesktopMode.Approval() {
+        didSet {
+            guard oldValue != virtualDesktopApproval else { return }
+            stopVirtualDesktop(reason: .approval)
+            republishPickers()
+        }
+    }
+    private let virtualDesktopHost = VirtualDesktopHost()
+    private var virtualDesktopHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var virtualDesktopOwners: [ObjectIdentifier: UInt64] = [:]
+    private var virtualDesktopNextOwner: UInt64 = 1
+    private var virtualDesktopGrant: UUID?
+    private var virtualDesktopEpoch: UUID?
+    private var virtualDesktopPlacements: [(placement: WindowSizer.Placement, display: UInt32, placed: CGRect, landed: Bool)] = []
+    private var virtualDesktopHold: Task<Void, Never>?
+    private var virtualDesktopAttempt: VirtualDesktopMode.AttemptFence?
+    private var virtualDesktopAttemptConnection: (id: ObjectIdentifier, connection: NWConnection, ticket: WindowPickerBroker.Ticket?, windowID: UInt32)?
+    private var virtualDesktopStop: UInt64 = 0
+    private var virtualDesktopCaptureToken: UUID?
+    /// Every pipeline, virtual or scoped, replaces this before it installs a frame callback.
+    private var streamCallbackEpoch = UUID()
+    private var virtualDesktopElement: AXUIElement?
+    private var virtualDesktopBoundCrop = CGRect.zero
+    private let virtualDesktopFrames = VirtualDesktopFrameGate()
+    private var virtualDesktopWindow = (id: UInt32(0), local: CGRect.zero, focused: UInt32(0))
+    private var virtualDesktopPID: Int32 = 0
+    private var virtualDesktopAttemptSerial: UInt64 = 1
+    private var virtualDesktopTicketByRevision: [UInt64: WindowPickerBroker.Ticket] = [:]
+    /// Revisions whose picked window is the one placed on the display. Only such a pick can be inherited.
+    private var virtualDesktopPickReady: Set<UInt64> = []
+    /// A pick whose outcome a later revision of the same owner and connection decides, by that revision.
+    private var virtualDesktopPickOwed: [UInt64: WindowPickerBroker.Ticket] = [:]
+    /// Tickets a successor took over. The start that brought one reports nothing for it.
+    private var virtualDesktopPickHandedOff: Set<UUID> = []
+    /// The launch of the process whose window is placed. A reused PID is a different launch.
+    private var virtualDesktopLaunch: WindowOwnerLaunch?
+    private var virtualDesktopViewports: [ObjectIdentifier: (connection: NWConnection, viewport: Viewport)] = [:]
+    private var virtualDesktopPresented = (title: "", app: "", bundle: "")
+    /// Window metadata a completed binding has published. Placement stages the next window in
+    /// `virtualDesktopWindow` and `virtualDesktopPresented`. Catalog producers, including the picker
+    /// expiry tick, read only this committed copy.
+    private var virtualDesktopCommittedCatalog = (id: UInt32(0), local: CGRect.zero, title: "", app: "", bundle: "")
+    private var virtualDesktopGeometryWatch: Task<Void, Never>?
+    /// When the armed binding began to wait for a proven frame, or was last seen proven (system uptime).
+    private var virtualDesktopProofSince: TimeInterval?
+    /// The binding the last completed virtual start left for its pipeline. A retarget disarms it before its
+    /// first change. The watcher, a contents notice and input act only on an armed binding.
+    private var virtualDesktopCapture: VirtualDesktopMode.CaptureArm?
+    private var virtualDesktopLastKeyframe: TimeInterval = 0
+    package var onVirtualDesktopApprovalChange: ((VirtualDesktopMode.Approval) -> Void)?
+    /// True while a verified surface is starting or published, so Mac Stop is visible.
+    package var virtualDesktopActive: Bool { virtualDesktopGrant != nil || virtualDesktopAttempt != nil }
+    package var virtualDesktopRecipientName: String? {
+        guard let recipient = virtualDesktopHost.session?.recipient else { return nil }
+        return routes.first(where: { $0.value.fingerprint.map(Base64URL.encode) == recipient })?.value.pairedName
+    }
     private var viewerUpdateChecks: [ObjectIdentifier: TimeInterval] = [:]
     private var appleUpdateOffers: [ObjectIdentifier: PendingAppleUpdate] = [:]
 
@@ -210,7 +268,9 @@ package final class StreamCoordinator {
             if windowPickerPolicy != oldValue { republishPickers() }
         }
     }
-    package var sharingOneWindow: Bool { scopedShare != nil || scopedStarting != nil || scopedCleanup }
+    package var sharingOneWindow: Bool {
+        scopedShare != nil || scopedStarting != nil || scopedCleanup || virtualDesktopGrant != nil || virtualDesktopAttempt != nil
+    }
     /// The route a held handoff was made over, so a cut-off of that route voids it with no session left.
     private var pickerHandoffRoute: (key: Data, route: ClientRoute, controls: WindowPickerControls?)?
     /// Each key's pick grant under way (WindowPickerBroker.Ticket), cancelled by Stop, lock and revocation.
@@ -1023,6 +1083,12 @@ package final class StreamCoordinator {
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
+                if self.virtualDesktopOwned(by: id) {
+                    self.stopVirtualDesktop(reason: .stopped, owner: self.virtualDesktopOwners[id])
+                }
+                self.virtualDesktopHellos[id] = nil
+                self.virtualDesktopOwners[id] = nil
+                self.virtualDesktopViewports[id] = nil
                 self.viewerUpdateChecks[id] = nil
                 self.appleUpdateOffers[id] = nil
                 self.fileTransfer.peerDisconnected(id)
@@ -1169,6 +1235,14 @@ package final class StreamCoordinator {
                 await self.handle(message, from: connection, arrived: arrived.reading)
             }
         }
+        // Verified-surface input keeps the grant, recipient, capture and window the network queue admitted
+        // it under. A retarget that runs before this task does not hand the event the new window.
+        server.onVerifiedInput = { [weak self] message, connection, arrived, admission in
+            Task { @MainActor in
+                guard let self, !self.scopedWindowMode || self.lockGate.snapshot == arrived else { return }
+                await self.handle(message, from: connection, arrived: arrived.reading, admitted: admission)
+            }
+        }
         catalog.onWindowsChanged = { [weak self] infos in
             Task { @MainActor in await self?.windowsChanged(infos) }
         }
@@ -1277,6 +1351,14 @@ package final class StreamCoordinator {
                           self.sessionPaired(id), self.routes[id]?.encrypted == true else { return }
                     self.fileReceiveHellos[id] = connection
                     if self.scopedWindowMode { self.publishPicker(id) }
+                }
+            }
+            if hello.virtualDesktop == VirtualDesktopMode.helloGeneration {
+                Task { @MainActor in
+                    guard let self, self.scopedWindowMode, self.connections[id] === connection, !self.revoked.contains(id),
+                          self.sessionPaired(id), self.routes[id]?.encrypted == true else { return }
+                    self.virtualDesktopHellos[id] = connection
+                    self.publishPicker(id)
                 }
             }
             if hello.scopedDivider == ScopedDivider.generation {
@@ -2025,9 +2107,12 @@ package final class StreamCoordinator {
     // MARK: Client messages
 
     /// `arrived`: the lock's reading as the network queue read the message (StreamServer.onMessage).
-    private func handle(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading) async {
-        if scopedWindowMode && message.kind != .pairingWanted {
-            handleScoped(message, from: connection, arrived: arrived)
+    private func handle(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
+                        admitted: VirtualDesktopMode.InputAdmission? = nil) async {
+        // Input the network queue stamped for a verified surface takes the scoped path whatever the mode
+        // is by now. Its own grant's check is the only thing that can land it.
+        if (scopedWindowMode || admitted != nil) && message.kind != .pairingWanted {
+            handleScoped(message, from: connection, arrived: arrived, admitted: admitted)
             return
         }
         // Input decoded once, for the display's rule and for its case below.
@@ -2116,6 +2201,16 @@ package final class StreamCoordinator {
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID)
                     ?? catalog.installedAppURL(for: req.bundleID) else { return }
             gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
+            let launched = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: .launchServices(.distantPast),
+                                                     app: req.bundleID, title: "", bundleID: req.bundleID, kind: .app(hidden: false))
+            switch await consumeVirtualDesktop(launched, connection: connection, ticket: nil, open: url) {
+            case .denied, .inherited:
+                return
+            case .granted:
+                return
+            case .scoped:
+                break
+            }
             pendingLaunch = req.bundleID
             let config = NSWorkspace.OpenConfiguration()
             // The launch itself takes no focus on the Mac. Its first window is then picked for the
@@ -2396,6 +2491,7 @@ package final class StreamCoordinator {
             // A screen lock ends every grant and picker offer. A paired connection can wait for the
             // same user to unlock. If the console went away, its previous recipient is cut off.
             if now.locked || change?.to.locked == true {
+                stopVirtualDesktop(reason: now == .offConsole || change?.to == .offConsole ? .offConsole : .lock)
                 fileTransfer.macLocked()
                 detachMacTerminals(reason: .locked)
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
@@ -2620,6 +2716,10 @@ package final class StreamCoordinator {
             if synthetic, pointer.hasTestPointer, catalog.testDisplays == nil { return Self.testPatternRect }
             return desktopFrame
         case .window(let id):
+            if virtualDesktopGrant != nil, virtualDesktopHost.grantLive, virtualDesktopWindow.id == id {
+                if synthetic { return virtualDesktopHost.captureRect }
+                return Self.liveBounds(of: id)
+            }
             // On the virtual display the video is the captured crop, not the whole window: an app
             // that took a larger size than asked overhangs the display and the overhang is not shown.
             if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return onScreen }
@@ -2644,6 +2744,15 @@ package final class StreamCoordinator {
         guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
               let bounds = list.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
+    private static func displayID(containing frame: CGRect) -> CGDirectDisplayID {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return CGMainDisplayID() }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return CGMainDisplayID() }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        return ids.prefix(Int(count)).first { CGDisplayBounds($0).contains(point) } ?? CGMainDisplayID()
     }
 
     // MARK: The Mac cursor
@@ -2871,7 +2980,7 @@ package final class StreamCoordinator {
         await syntheticCapture.stop()
         await stillCapture.stop()
         // Every queue drained: let the old encoder go.
-        capture.onFrame = nil; syntheticCapture.onFrame = nil; stillCapture.onFrame = nil
+        capture.onFrame = nil; capture.onAttachedFrame = nil; syntheticCapture.onFrame = nil; stillCapture.onFrame = nil
         placeholderStreams = false
         rectCache = nil
         // Input held for the old source must not replay into the new one, but what acts on the whole
@@ -2886,7 +2995,7 @@ package final class StreamCoordinator {
         heldInput = []; holdUntil = 0
         for item in dropped {
             switch item {
-            case .input(let event, _, let device):
+            case .input(let event, _, let device, _, _, _, _):
                 if (gone(device) || lockedOut(device)) ? injector.releasesWhatItHolds(event, from: device) : injector.isUpOfSomethingDown(event) {
                     injector.apply(event, in: .null, from: device)
                 }
@@ -2896,6 +3005,8 @@ package final class StreamCoordinator {
                 injector.chord(keyCode: keyCode, flags: flags)
             case .departure(let departure):
                 finishDepartedInput(departure)
+            case .release(let event, let device):
+                if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
             }
         }
         leftWhileHeld.removeAll()
@@ -3361,7 +3472,8 @@ package final class StreamCoordinator {
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
-                               restartEpoch: UUID? = nil, scopedStillWanted: (() -> Bool)? = nil) async throws {
+                               restartEpoch: UUID? = nil, negotiatedFPS: Int? = nil,
+                               scopedStillWanted: (() -> Bool)? = nil) async throws {
         // A hardware encoder that makes no session of this size (VideoToolbox would quietly hand back a
         // software one): encoder and capture held to EncoderLimit (Saffsanity/sill#295).
         let asked = (width: width, height: height)
@@ -3375,21 +3487,33 @@ package final class StreamCoordinator {
         }
         // What the encoder can keep up with at this size (StreamRate, Saffsanity/sill#122): `fps` stays
         // the devices' rate, which every restart rule compares against, and only this pipeline runs slower.
-        let rate = StreamRate.capped(fps, pixels: width * height, software: useSoftwareEncoder)
+        let askedFPS = negotiatedFPS ?? fps
+        let rate = StreamRate.capped(askedFPS, pixels: width * height, software: useSoftwareEncoder)
         // The bitrate knob is per 60 fps, at the rate that runs. An away target keeps its own bitrate.
         let rateBitrate = bitrate * rate / 60
         let startingBitrate = scopedTarget?.bitrate ?? (scopedGeneration != nil && fps == CompactQuality.fps
             ? min(rateBitrate, CompactQuality.bitrate) : rateBitrate)
         let scopedScale = scopedTarget.map { CGFloat($0.scale) } ?? captureScale
         let captureEpoch = scopedGeneration.map { _ in restartEpoch ?? UUID() }
+        let virtualCapture = scopedGeneration != nil && scopedGeneration == virtualDesktopGrant
+        let callbackEpoch = virtualCapture ? UUID() : captureEpoch ?? UUID()
         if let captureEpoch {
-            guard scopedShare?.publication.generation == scopedGeneration else { throw CancellationError() }
+            guard virtualCapture || (virtualDesktopGrant == nil && virtualDesktopAttempt == nil
+                && scopedShare?.publication.generation == scopedGeneration) else { throw CancellationError() }
             guard let scopedGeneration, publication.bindCapture(captureEpoch, generation: scopedGeneration) else {
                 throw CancellationError()
             }
-            scopedShare?.captureEpoch = captureEpoch
+            if virtualCapture {
+                virtualDesktopEpoch = captureEpoch
+                // Announced before the stream exists. Frames of the capture this replaces prove nothing now.
+                server.beginVerifiedProducer(captureEpoch)
+            } else {
+                scopedShare?.captureEpoch = captureEpoch
+            }
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
         }
+        streamCallbackEpoch = callbackEpoch
+        if virtualCapture { virtualDesktopCaptureToken = callbackEpoch }
         let enc = try HEVCEncoder(width: width, height: height, fps: rate, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
@@ -3399,20 +3523,24 @@ package final class StreamCoordinator {
             }
         }
         let server = self.server
-        enc.onEncoded = { [weak self] data, isKey, parameterSets in
+        enc.onEncoded = { [weak self] data, isKey, parameterSets, sample in
             let now = Date().timeIntervalSince1970
+            if picture == .verifiedSurface {
+                guard let sample, server.admitsVerifiedSurface(sample) else { return }
+            }
             if let ps = parameterSets {
                 let sets = ps.encoded()
-                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch)
+                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch, sample: sample)
                 // Every keyframe repeats them; a new frame size goes out with the first that differ.
                 let sentAt = CFAbsoluteTimeGetCurrent()
                 Task { @MainActor in
+                    let virtualCurrent = self?.virtualDesktopGrant == scopedGeneration && self?.virtualDesktopEpoch == captureEpoch
                     guard scopedGeneration == nil || (self?.publication.grant?.generation == scopedGeneration
-                        && self?.scopedShare?.captureEpoch == captureEpoch) else { return }
+                        && (self?.scopedShare?.captureEpoch == captureEpoch || virtualCurrent)) else { return }
                     self?.parameterSetsSent(sets, at: sentAt)
                 }
             }
-            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch)
+            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, scopedGeneration: scopedGeneration, captureEpoch: captureEpoch, sample: sample)
         }
         if source == .desktop, picture != .placeholder, desktopStartsToFail > 0 {
             // TEST ONLY (SILL_TEST_DESKTOP_FAIL, a --synthetic host): this start fails where the capture
@@ -3426,7 +3554,53 @@ package final class StreamCoordinator {
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             stillCapture.start(width: width, height: height)
         } else if let filter {
-            capture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            // `onScreen` is the bound crop on the display rectangle the session recorded when it took the
+            // display. Neither is read again for a frame: the frame's own attachment is compared with it.
+            let verifiedBinding: (window: UInt32, crop: CGRect, displayID: UInt32, topology: UInt64, epoch: UUID, onScreen: CGRect)? = {
+                guard picture == .verifiedSurface, virtualCapture, let captureEpoch else { return nil }
+                return (virtualDesktopWindow.id, virtualDesktopBoundCrop,
+                        virtualDesktopHost.session?.displayID ?? 0, virtualDesktopHost.session?.binding.topology ?? 0, captureEpoch,
+                        VirtualDesktopMode.boundFrame(virtualDesktopBoundCrop, on: virtualDesktopHost.captureRect))
+            }()
+            // A verified surface encodes only what the attached handler below has proven.
+            let frameHandler: (SCStream, CVPixelBuffer, CMTime) -> Void = { _, pixelBuffer, pts in
+                guard verifiedBinding == nil else { return }
+                enc.encode(pixelBuffer, pts: pts)
+            }
+            let attachedHandler: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)? = verifiedBinding.map { binding in { stream, pixelBuffer, pts, attached in
+                let streamID = UInt64(UInt(bitPattern: ObjectIdentifier(stream)))
+                // The filter is the selected window alone, so these pixels are that window's. What
+                // ScreenCaptureKit attached to this sample says where they were when it composed them.
+                // A frame with no attachment, one in other units, or one somewhere else is not encoded.
+                // The binding and its proof go with it in one step under the server's lock, and only when
+                // they are this capture's and this stream's: a callback that outlived its stream closes
+                // nothing of its successor.
+                let proof = VirtualDesktopMode.frameProof(attached, expected: binding.onScreen)
+                guard proof == .proven else {
+                    Stats.shared.bump("vd.frame.\(proof)")
+                    server.invalidateVerified(epoch: binding.epoch, stream: streamID)
+                    return
+                }
+                // The display that holds the window, the other active displays and the window's place are also
+                // read now. That later read is a second gate. It is not what ties the pixels to a place.
+                let live = VirtualDesktopMode.liveSurface(window: binding.window, owned: binding.displayID)
+                let observed = VirtualDesktopMode.Sample(epoch: binding.epoch, window: binding.window, display: live.display,
+                                                         topology: live.topology, crop: live.crop, stream: streamID)
+                let started = VirtualDesktopMode.Sample(epoch: binding.epoch, window: binding.window,
+                                                        display: binding.displayID, topology: binding.topology,
+                                                        crop: binding.crop, stream: streamID)
+                guard VirtualDesktopMode.sampleAdmitted(observed, bound: started) else {
+                    Stats.shared.bump("vd.frame.moved")
+                    server.invalidateVerified(epoch: binding.epoch, stream: streamID)
+                    return
+                }
+                // The server records the proven frame against what is published for this capture and stream.
+                // Before publication it waits for the binding that names it. Only this gives a binding its proof.
+                switch server.proveVerifiedFrame(observed) {
+                case .admitted, .pending: enc.encode(pixelBuffer, pts: pts, sample: observed)
+                case .refused, .stale: return
+                }
+            } }
             let publication = self.publication
             let waitsForFirstFrame = scopedGeneration.map { scopedStarting == $0 } ?? false
             let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(2) }
@@ -3435,6 +3609,11 @@ package final class StreamCoordinator {
                     guard let captureEpoch,
                           publication.endCapture(captureEpoch, generation: generation, recoverable: loss.canRestart) else { return }
                     Task { @MainActor in
+                        if self?.virtualDesktopGrant == generation {
+                            guard self?.virtualDesktopEpoch == captureEpoch else { return }
+                            self?.stopVirtualDesktop(reason: .provenance, owner: self?.virtualDesktopHost.session?.owner)
+                            return
+                        }
                         // Initial capture failure is handled by the grant's abort path.
                         guard let self, let share = self.scopedShare,
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
@@ -3466,11 +3645,15 @@ package final class StreamCoordinator {
                                  !lock.reading.locked && gate.snapshot == lock && publication.contains(generation)
                              })
             }
+            // The slot is taken here, in the order the capture epochs were assigned. `start` runs off this
+            // actor, so a later start could otherwise reserve first and lose to the one it replaced.
+            let slot = capture.reserveStart()
             try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: false, sourceRect: sourceRect,
                                     scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                     waitForFirstFrame: waitsForFirstFrame,
                                     scopedDeadline: scopedDeadline,
-                                    scopedUnavailable: onUnavailable, adaptiveOptions: adaptive)
+                                    scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
+                                    frameHandler: frameHandler, attachedHandler: attachedHandler, reserved: slot)
             if let scopedGeneration {
                 if waitsForFirstFrame, let deadline = scopedDeadline {
                     while !capture.hasCompleteFrame {
@@ -3481,16 +3664,38 @@ package final class StreamCoordinator {
                     }
                     guard ContinuousClock.now < deadline else { throw CancellationError() }
                 }
-                guard !lockReading.locked, let share = scopedShare,
-                      share.publication.generation == scopedGeneration, share.captureEpoch == captureEpoch,
+                let virtualLive = virtualCapture && virtualDesktopGrant == scopedGeneration
+                    && virtualDesktopEpoch == captureEpoch && virtualDesktopHost.framesAllowed()
+                guard !lockReading.locked,
+                      virtualLive || (scopedShare?.publication.generation == scopedGeneration && scopedShare?.captureEpoch == captureEpoch),
                       scopedStillWanted?() ?? true, publication.contains(scopedGeneration) else { throw CancellationError() }
                 // A cadence change can arrive while the replacement stream is starting.
-                updateAdaptiveFrames(for: share)
+                if let share = scopedShare, share.publication.generation == scopedGeneration {
+                    updateAdaptiveFrames(for: share)
+                }
             }
         } else {
-            syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            let syntheticSample: VirtualDesktopMode.Sample? = {
+                guard picture == .verifiedSurface, virtualCapture, let captureEpoch else { return nil }
+                return VirtualDesktopMode.Sample(epoch: captureEpoch, window: virtualDesktopWindow.id,
+                                                 display: virtualDesktopHost.session?.displayID ?? 0,
+                                                 topology: virtualDesktopHost.session?.binding.topology ?? 0,
+                                                 crop: virtualDesktopBoundCrop, stream: 0)
+            }()
+            syntheticCapture.onFrame = { pixelBuffer, pts in
+                // The fixture's frames carry the binding they were started for. They go through the same
+                // ledger, so a fixture session is proven by a frame too and by nothing else.
+                if let syntheticSample {
+                    switch server.proveVerifiedFrame(syntheticSample) {
+                    case .admitted, .pending: break
+                    case .refused, .stale: return
+                    }
+                }
+                enc.encode(pixelBuffer, pts: pts, sample: syntheticSample)
+            }
             syntheticCapture.start(width: width, height: height, fps: rate)
         }
+        guard streamCallbackEpoch == callbackEpoch else { throw CancellationError() }
         encoder = enc
         encoderAsked = asked
         pipelineFPS = rate
@@ -3503,10 +3708,11 @@ package final class StreamCoordinator {
         active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
-        print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < fps ? " (of \(fps): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
+        print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < askedFPS ? " (of \(askedFPS): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: rate,
-                                                  mbps: bitrate / 1_000_000, onVirtualDisplay: sourceRect != nil,
+                                                  mbps: bitrate / 1_000_000,
+                                                  onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
                                                   softwareEncoder: useSoftwareEncoder)
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
@@ -3544,8 +3750,10 @@ package final class StreamCoordinator {
     /// one that left while it waited (`gone`), gets only the up of what it holds down (RevokedInput)
     /// and none of its chords.
     private enum Held {
-        case input(InputEvent, CGRect, KeyStrokes.Device)
+        case input(InputEvent, CGRect, KeyStrokes.Device, grant: UUID?, window: UInt32, epoch: UUID?, proof: UInt64)
         case chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device)
+        /// A refused verified-surface event. Only the up of what its sender holds goes, in its place in the order.
+        case release(InputEvent, KeyStrokes.Device)
         case departure(DepartedInput)
     }
     private var heldInput: [Held] = []
@@ -3557,11 +3765,32 @@ package final class StreamCoordinator {
     /// How long held input waits for the app to become frontmost before it is replayed anyway.
     private static let activationTimeout: TimeInterval = 0.6
 
-    private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+    private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
+                         admitted: VirtualDesktopMode.InputAdmission? = nil) {
         // Queue while holding, and while anything is still queued, so order is never inverted.
-        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
+        // A verified-surface event keeps what the network queue admitted it under, not what is live now.
+        let grant = admitted?.grant ?? virtualDesktopGrant
+        let window = admitted?.window ?? (grant == nil ? UInt32(0) : virtualDesktopWindow.id)
+        let epoch = admitted != nil ? admitted?.epoch : (grant == nil ? nil : virtualDesktopEpoch)
+        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+            heldInput.append(.input(event, rect, device, grant: grant, window: window, epoch: epoch,
+                                    proof: admitted?.proof ?? 0))
+            return
+        }
         logClick(event, in: rect)
         injector.apply(event, in: rect, from: device)
+    }
+
+    /// A verified-surface event that was refused lands nowhere. The up of a key or a button its own sender
+    /// holds still goes, behind whatever already waits, so a down that waits is not left without its up.
+    /// Another device's button stays down (RevokedInput).
+    private func releaseOnly(_ event: InputEvent, from device: KeyStrokes.Device) {
+        guard RevokedInput.mayLetGo(event) else { return }
+        if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+            heldInput.append(.release(event, device))
+            return
+        }
+        if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
     }
 
     private func releaseHeldInput() {
@@ -3570,7 +3799,7 @@ package final class StreamCoordinator {
         heldInput = []
         for item in held {
             switch item {
-            case .input(let event, let rect, let device):
+            case .input(let event, let rect, let device, let grant, let window, let epoch, let proof):
                 // Held for the streamed window's app, which a locked Mac no longer streams (LockPolicy):
                 // whoever sent it, only the up of what it holds down still goes, where the pointer is.
                 if gone(device) || lockReading.locked {
@@ -3581,6 +3810,26 @@ package final class StreamCoordinator {
                 // A departure earlier in this batch may already have released the button.
                 if case .pointer(let action, _, _) = event, action == .leftUp || action == .rightUp,
                    !injector.isUpOfSomethingDown(event) { continue }
+                if let grant {
+                    let token = UInt64(UInt(bitPattern: device))
+                    let liveSender = publication.grant.map { UInt64(UInt(bitPattern: $0.recipient)) } ?? 0
+                    let owns = VirtualDesktopMode.replayOwns(sender: token, eventSender: liveSender,
+                                                            grant: grant, liveGrant: virtualDesktopGrant,
+                                                            window: window, liveWindow: virtualDesktopWindow.id,
+                                                            epoch: epoch ?? UUID(), liveEpoch: virtualDesktopEpoch)
+                    // The frame proof the event was admitted under is read again. An event that waited
+                    // here does not outlive it: a refused frame, or a binding proven again since, lets go only.
+                    guard owns, let epoch,
+                          VirtualDesktopMode.bindingPublishable(virtualDesktopCapture, epoch: epoch, window: window),
+                          VirtualDesktopMode.proofHolds(proof, live: server.verifiedProof(epoch: epoch)),
+                          let fresh = virtualDesktopReplayRect(event) else {
+                        if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
+                        continue
+                    }
+                    logClick(event, in: fresh)
+                    injector.apply(event, in: fresh, from: device)
+                    continue
+                }
                 logClick(event, in: rect); injector.apply(event, in: rect, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
@@ -3588,6 +3837,8 @@ package final class StreamCoordinator {
                 injector.chord(keyCode: keyCode, flags: flags)
             case .departure(let departure):
                 finishDepartedInput(departure)
+            case .release(let event, let device):
+                if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
             }
         }
         leftWhileHeld.removeAll()
@@ -3635,6 +3886,11 @@ package final class StreamCoordinator {
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
         fileReceiveHellos[id] = nil
+        if virtualDesktopOwned(by: id) {
+            stopVirtualDesktop(reason: .revoke, owner: virtualDesktopOwners[id])
+        }
+        virtualDesktopHellos[id] = nil
+        virtualDesktopOwners[id] = nil
         viewerUpdateChecks[id] = nil
         appleUpdateOffers[id] = nil
         fileTransfer.peerRevoked(id)
@@ -3694,6 +3950,7 @@ package final class StreamCoordinator {
     /// rectangle cannot be read: the repeat stops), held while input waits for an app's activation (a
     /// repeat must not go out ahead of it), else on the source.
     private func keyRepeatLanding() -> KeyRepeat.Landing {
+        if virtualDesktopGrant != nil, !virtualDesktopKeyboardLive() { return .nowhere }
         guard currentSourceRect() != nil else { return .nowhere }
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { return .held }
         return .lands
@@ -3846,6 +4103,20 @@ package final class StreamCoordinator {
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t else { continue }
             if let point, !rect.contains(point) { continue }
             return (id, pid)
+        }
+        return nil
+    }
+
+    /// The frontmost on-screen window under `point`, including a menu or panel on a higher layer.
+    private static func frontWindow(at point: CGPoint) -> (id: CGWindowID, layer: Int)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for info in list {
+            guard (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let b = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
+                  rect.contains(point),
+                  let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
+            return (id, info[kCGWindowLayer as String] as? Int ?? 0)
         }
         return nil
     }
@@ -4300,6 +4571,7 @@ package final class StreamCoordinator {
         fileTransfer.shutdown()
         macTerminalEpoch.withLock { $0 &+= 1 }
         macTerminal.quit()
+        stopVirtualDesktop(reason: .quit)
         stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
         endMicrophoneRoute()
         microphoneRouteSystem?.stopWatching()
@@ -4417,8 +4689,8 @@ package final class StreamCoordinator {
         if !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
             enterSoftwareFallback(afterHang: true)
         }
-        guard enc === encoder, active != .none else { return }
-        if switching {
+        guard enc === encoder, active != .none || virtualDesktopGrant != nil else { return }
+        if switching, virtualDesktopGrant == nil {
             // Reported in the tail of a switch: `select` would drop it. Try again once it has settled.
             guard attempt < 50 else { print("Encoder hang report could not be applied: a switch never finished."); return }
             try? await Task.sleep(for: .milliseconds(100))
@@ -4427,14 +4699,19 @@ package final class StreamCoordinator {
         }
         if enc.software {
             let now = CFAbsoluteTimeGetCurrent()
-            if now - lastSoftwareHangAt > 60 { softwareRestarts = 0 }   // three hangs within a minute stop the stream
+            if now - lastSoftwareHangAt > 60 { softwareRestarts = 0 }
             lastSoftwareHangAt = now
             softwareRestarts += 1
-            guard softwareRestarts <= 3 else {
+            guard VirtualDesktopMode.recoveryMayRestart(softwareHangs: softwareRestarts) else {
                 print("Software encoder hung too; stopping the stream.")
+                if virtualDesktopGrant != nil { stopVirtualDesktop(reason: .provenance) }
                 await select(.none)
                 return
             }
+        }
+        if scopedWindowMode, virtualDesktopGrant != nil {
+            await restartVirtualDesktopCapture()
+            return
         }
         await select(active)
     }
@@ -4654,6 +4931,7 @@ package final class StreamCoordinator {
             if encoder.software {
                 let generation = share.publication.generation
                 guard scopedStarting == nil, scopedCaptureRecovery == nil,
+                      virtualDesktopGrant == nil, virtualDesktopAttempt == nil,
                       !share.refitting, !share.switchingSibling,
                       lockReading == .unlocked, captureAllowed(),
                       let fingerprint = routes[share.publication.recipient]?.fingerprint,
@@ -4710,7 +4988,10 @@ package final class StreamCoordinator {
     }
 
     private func windowsChanged(_ infos: [WindowInfo]) async {
-        if scopedWindowMode { return }
+        if scopedWindowMode {
+            if virtualDesktopGrant != nil { noteVirtualDesktopContents() }
+            return
+        }
         // The pointer's rectangle follows the catalog: the Desktop's display, a window's bounds.
         defer { pointer.setGeometry(pointerGeometry(), fps: fps) }
         // Locked, with no window streaming: the devices' list has no windows whatever changed, and no
@@ -5935,6 +6216,8 @@ extension StreamCoordinator {
             share.refitting = true
             scopedStarting = generation
             scopedStartingEpoch = nil
+            let retiringEpoch = streamCallbackEpoch
+            let retiringStream = capture.currentStream
             var installed: UUID?
             func retireReservation() {
                 let reserved = scopedStarting == generation
@@ -5946,7 +6229,11 @@ extension StreamCoordinator {
                     if scopedStartingEpoch == installed { scopedStartingEpoch = nil }
                 }
                 if HeadlessWindowPolicy.retiresLocalCapture(reservationHeld: reserved && matches, shareEnded: ended, epochMatches: matches) {
-                    finishScopedCapture()
+                    if let installed, streamCallbackEpoch == installed {
+                        finishScopedCapture(epoch: installed, stream: capture.currentStream)
+                    } else {
+                        finishScopedCapture(epoch: retiringEpoch, stream: retiringStream)
+                    }
                 }
             }
             let restarted = await restartScopedCapture(for: share, bounds: share.frame, recovering: true, current: {
@@ -6532,7 +6819,7 @@ extension StreamCoordinator {
         }
 
         if previous != nil || restoring != nil {
-            await capture.stop()
+            await capture.stop(owned: capture.currentStream)
             if let failure = controlFailure() { return abort(failure) }
         }
         var path = server.compactPath(for: share.connection)
@@ -6599,7 +6886,7 @@ extension StreamCoordinator {
                     return abort()
                 }
                 if fitCurrent(), HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) {
-                    await capture.stop()
+                    await capture.stop(owned: capture.currentStream)
                     guard fitCurrent() else { return abort() }
                     lastParameterSets = nil
                     server.resetForNewStream()
@@ -6616,7 +6903,7 @@ extension StreamCoordinator {
             }
             guard fitCurrent() else { return abort() }
             guard HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) else { break }
-            await capture.stop()
+            await capture.stop(owned: capture.currentStream)
             guard fitCurrent() else { return abort() }
             lastParameterSets = nil
             server.resetForNewStream()
@@ -6836,6 +7123,7 @@ extension StreamCoordinator {
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac(processExiting: Bool = false) {
+        stopVirtualDesktop(reason: processExiting ? .quit : .stopped)
         detachMacTerminals(reason: .paused)
         cancelBackgroundHold(restore: true)
         screenSignInStopAll()
@@ -6925,9 +7213,10 @@ extension StreamCoordinator {
         startBackgroundHold(for: share, fingerprint: fp, route: route, viewport: scopedViewports[id]?.viewport)
         // A voluntary restart retires its own capture. Foreground waits for that retirement.
         if hardwareReturn != nil { return }
+        let retiring = capture.currentStream
         Task { @MainActor [weak self, weak share] in
             guard let self, let share, self.scopedShare === share, share.backgroundPaused else { return }
-            await self.capture.stop()
+            await self.capture.stop(owned: retiring)
         }
     }
 
@@ -7325,6 +7614,7 @@ extension StreamCoordinator {
         }
         // Revoke before any restore, so a create still waiting on the display cannot publish.
         publication.revoke(share.publication.generation)
+        if virtualDesktopGrant == nil, virtualDesktopAttempt == nil { capture.revokeStarts() }
         switch HeadlessWindowPolicy.scopedStopStage(
             ownsDisplay: headlessOwnedStage || headlessDisplayIsOurs(),
             siblingReplacement: sibling != nil, processExiting: processExiting) {
@@ -7411,16 +7701,36 @@ extension StreamCoordinator {
         noteDarkenShareEnded(reason: reason, windowSwitch: windowSwitch)
     }
 
-    private func finishScopedCapture() {
+    private func finishScopedCapture(epoch retiring: UUID? = nil, stream retiringStream: SCStream? = nil) {
+        let token = retiring ?? streamCallbackEpoch
+        func ownsCleanup() -> Bool {
+            VirtualDesktopMode.cleanupOwns(virtualGrant: virtualDesktopGrant != nil || virtualDesktopAttempt != nil,
+                                            epoch: token, liveEpoch: streamCallbackEpoch)
+        }
+        guard ownsCleanup() else { return }
         guard scopedShare == nil, scopedStarting == nil, !scopedCleanup else { return }
+        let stream = retiringStream ?? capture.currentStream
+        if let retiringStream, let current = capture.currentStream, current !== retiringStream { return }
         scopedCleanup = true
+        guard ownsCleanup() else {
+            scopedCleanup = false
+            return
+        }
         active = .none
         encoder = nil
         lastParameterSets = nil
         server.resetForNewStream()
         Task { @MainActor in
-            await capture.stop()
-            capture.onFrame = nil
+            guard ownsCleanup() else {
+                scopedCleanup = false
+                return
+            }
+            await capture.stop(owned: stream)
+            guard ownsCleanup() else {
+                scopedCleanup = false
+                return
+            }
+            capture.clearFrameHandler(owned: stream)
             scopedCleanup = false
         }
     }
@@ -8340,6 +8650,15 @@ extension StreamCoordinator {
             refuseViewport("it does not decode as a viewport", from: connection)
             return
         }
+        let idForViewport = ObjectIdentifier(connection)
+        if virtualDesktopHellos[idForViewport] === connection {
+            virtualDesktopViewports[idForViewport] = (connection, v)
+        }
+        if virtualDesktopGrant != nil || virtualDesktopAttempt != nil {
+            if let why = ViewportBounds.refusal(v) { refuseViewport(why, from: connection); return }
+            noteVirtualDesktopViewport(v, from: connection)
+            return
+        }
         if let why = ViewportBounds.refusal(v) {
             refuseViewport(why, from: connection)
             return
@@ -8766,6 +9085,7 @@ extension StreamCoordinator {
                   self.scopedCaptureRecovery == share.publication.generation else { return }
             let current = {
                 !Task.isCancelled && self.scopedShare === share && self.grantEpoch == epoch
+                    && self.virtualDesktopGrant == nil && self.virtualDesktopAttempt == nil
                     && self.scopedCaptureRecovery == share.publication.generation
                     && self.publication.contains(share.publication.generation)
                     && self.lockGate.snapshot == lock && lock.reading == .unlocked && !self.shuttingDown
@@ -8776,7 +9096,11 @@ extension StreamCoordinator {
             var retries = hardwareReturn == nil
                 ? self.scopedCaptureRetryPolicy[share.publication.generation] ?? ScopedCaptureRecovery()
                 : ScopedCaptureRecovery()
-            await self.capture.stop()
+            guard self.virtualDesktopGrant == nil, self.virtualDesktopAttempt == nil else { return }
+            let retiring = self.capture.currentStream
+            var recoveryEpoch = self.streamCallbackEpoch
+            var recoveryStream = retiring
+            await self.capture.stop(owned: retiring)
             while let delay = retries.nextDelay(current: current()) {
                 if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                 try? await Task.sleep(for: .seconds(delay))
@@ -8793,7 +9117,7 @@ extension StreamCoordinator {
                 }) else { continue }
                 // Drain the stopped capture before preparing the same authorization again. No
                 // callback from that stream can withdraw the replacement's publication.
-                await self.capture.stop()
+                await self.capture.stop(owned: retiring)
                 guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
                 guard current() else { break }
                 let live = share.liveBounds()
@@ -8821,6 +9145,10 @@ extension StreamCoordinator {
                     installed = $0
                     if self.scopedStarting == share.publication.generation { self.scopedStartingEpoch = $0 }
                 })
+                if let installed, self.streamCallbackEpoch == installed {
+                    recoveryEpoch = installed
+                    recoveryStream = self.capture.currentStream
+                }
                 if HeadlessWindowPolicy.retiresOwnedReservation(
                     held: self.scopedStarting == share.publication.generation,
                     installed: installed, liveReservation: self.scopedStartingEpoch, currentEpoch: share.captureEpoch) {
@@ -8857,13 +9185,13 @@ extension StreamCoordinator {
                 if let end = cleanup.endEpoch {
                     _ = self.publication.endCapture(end, generation: share.publication.generation, recoverable: true)
                 }
-                if cleanup.stopCapture { await self.capture.stop() }
+                if cleanup.stopCapture { await self.capture.stop(owned: recoveryStream) }
                 if let failure = self.capture.lastScopedFailure, !failure.canRestart { break }
             }
             share.refitting = false
             if let hardwareReturn, Task.isCancelled, self.scopedShare === share,
                self.scopedHardwareReturn?.attempt == hardwareReturn {
-                await self.capture.stop()
+                await self.capture.stop(owned: recoveryStream)
                 return
             }
             if self.scopedShare === share, self.publication.grant == nil {
@@ -8881,7 +9209,7 @@ extension StreamCoordinator {
                                      preserveOnScreenLock: recovery.preserveOnScreenLock)
                 if recovery.keepConnection { self.publishPicker(id) }
             } else if self.scopedShare == nil, !self.switching {
-                self.finishScopedCapture()
+                self.finishScopedCapture(epoch: recoveryEpoch, stream: recoveryStream)
             }
         }
     }
@@ -8890,7 +9218,10 @@ extension StreamCoordinator {
                                       recovering: Bool = false, captureWindow: SCWindow? = nil,
                                       provedAt: Int? = nil,
                                       current: @escaping () -> Bool, epochInstalled: ((UUID) -> Void)? = nil) async -> Bool {
-        guard current(), !share.backgroundPaused else { return false }
+        guard current(), !share.backgroundPaused,
+              virtualDesktopGrant == nil, virtualDesktopAttempt == nil else { return false }
+        let ownedEpoch = streamCallbackEpoch
+        let ownedStream = capture.currentStream
         // `provedAt`: the withdrawal count #453 read before the lookup that proved its window. One
         // decided and not finished at this point, in its waits or parked for this restart's own
         // placement, has crossed that proof too.
@@ -8902,17 +9233,20 @@ extension StreamCoordinator {
         share.captureEpoch = epoch
         epochInstalled?(epoch)
         server.resetForNewStream()
-        await capture.stop()
+        await capture.stop(owned: ownedStream)
         // #453 is the caller that passes the window it looked up. A withdrawal of its generation that
         // began during that drain is waited for, so the placement below finds the stage already gone
         // and does not spend this attempt on a restore that another one owns.
         let recoversCapture = recovering && captureWindow != nil
-        let attemptCurrent = { current() && share.captureEpoch == epoch && !share.backgroundPaused }
+        let attemptCurrent = {
+            current() && share.captureEpoch == epoch && !share.backgroundPaused
+                && self.virtualDesktopGrant == nil && self.virtualDesktopAttempt == nil
+        }
         if recoversCapture {
             _ = await awaitHeadlessWithdrawal(generation: share.publication.generation, current: attemptCurrent)
         }
         guard attemptCurrent() else {
-            if scopedShare == nil, !switching { finishScopedCapture() }
+            if scopedShare == nil, !switching { finishScopedCapture(epoch: ownedEpoch, stream: ownedStream) }
             return false
         }
         lastParameterSets = nil
@@ -8956,7 +9290,11 @@ extension StreamCoordinator {
                 if scopedStartingEpoch == epoch { scopedStartingEpoch = nil }
             }
             if HeadlessWindowPolicy.retiresLocalCapture(reservationHeld: held && matches, shareEnded: ended, epochMatches: matches) {
-                finishScopedCapture()
+                if streamCallbackEpoch == epoch {
+                    finishScopedCapture(epoch: epoch, stream: capture.currentStream)
+                } else {
+                    finishScopedCapture(epoch: ownedEpoch, stream: ownedStream)
+                }
             }
         }
         let recipient = share.publication.recipient
@@ -9039,9 +9377,14 @@ extension StreamCoordinator {
                                     preserveOnScreenLock: recovery.preserveOnScreenLock)
                 }
             } else if scopedShare === share, share.backgroundPaused, share.captureEpoch == nil {
-                await capture.stop()
-            } else if scopedShare == nil, !switching {
-                finishScopedCapture()
+                let pausedStream = streamCallbackEpoch == epoch ? capture.currentStream : ownedStream
+                await capture.stop(owned: pausedStream)
+            } else if scopedShare == nil, !switching, virtualDesktopGrant == nil, virtualDesktopAttempt == nil {
+                if streamCallbackEpoch == epoch {
+                    finishScopedCapture(epoch: epoch, stream: capture.currentStream)
+                } else {
+                    finishScopedCapture(epoch: ownedEpoch, stream: ownedStream)
+                }
             }
             return false
         }
@@ -9061,7 +9404,8 @@ extension StreamCoordinator {
         return true
     }
 
-    private func handleScoped(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading) {
+    private func handleScoped(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
+                              admitted: VirtualDesktopMode.InputAdmission? = nil) {
         let id = ObjectIdentifier(connection)
         guard !arrived.locked, !lockReading.locked, !revoked.contains(id), sessionPaired(id),
               connections[id] === connection else { return }
@@ -9080,6 +9424,9 @@ extension StreamCoordinator {
                     fileTransfer.peerDisconnected(id)
                     if let key = routes[id]?.fingerprint, backgroundHold?.fingerprint == key {
                         cancelBackgroundHold(restore: true)
+                    }
+                    if virtualDesktopOwned(by: id) {
+                        stopVirtualDesktop(reason: .revoke, owner: virtualDesktopOwners[id])
                     }
                     if scopedShare?.publication.recipient == id {
                         stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
@@ -9110,6 +9457,21 @@ extension StreamCoordinator {
         if message.kind == .viewport {
             scopedViewportArrived(message, from: connection)
             return
+        }
+        // A stamped event was admitted under a Virtual Desktop grant. It is checked against that grant
+        // even after the grant ended and an ordinary share took the connection. It never falls through
+        // to that share's input below.
+        if message.kind == .input,
+           VirtualDesktopMode.inputRoute(stamped: admitted != nil,
+                                         virtualPending: virtualDesktopGrant != nil || virtualDesktopAttempt != nil) == .verifiedSurface {
+            handleVirtualDesktopInput(message, from: connection, admitted: admitted)
+            return
+        }
+        if virtualDesktopGrant != nil || virtualDesktopAttempt != nil {
+            if message.kind == .keyframeRequest {
+                recoverVirtualDesktopKeyframe(from: connection)
+                return
+            }
         }
         if message.kind == .selectSource {
             guard let share = publishedScopedShare, share.connection === connection else { return }
@@ -9338,7 +9700,9 @@ extension StreamCoordinator {
         guard WindowPickerGate.offers(scopedMode: scopedWindowMode, policy: windowPickerPolicy != nil,
                                       unlocked: lockReading == .unlocked, shuttingDown: shuttingDown,
                                       revoked: revoked.contains(id), key: key, paired: sessionPaired(id),
-                                      otherRecipientLive: scopedShare.map { $0.publication.recipient != id } ?? false,
+                                      otherRecipientLive: (scopedShare.map { $0.publication.recipient != id } ?? false)
+                                          || VirtualDesktopMode.pickerReserved(liveOwner: virtualDesktopHost.grantLive ? virtualDesktopHost.session?.owner : nil,
+                                                                               connectionOwner: virtualDesktopOwners[id]),
                                       manualGrant: manualGrantsInFlight > 0,
                                       reservedByOther: key.map { pickerBroker.reserved(against: $0) } ?? true),
               let key else { return nil }
@@ -9346,6 +9710,7 @@ extension StreamCoordinator {
         state.icons = WindowPickerIcon.version
         state.reopenLast = WindowPickerState.reopenLastVersion
         if !synthetic { state.allApps = WindowPickerState.allAppsVersion }
+        state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
         return state
     }
 
@@ -9375,6 +9740,13 @@ extension StreamCoordinator {
         }
         if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
         revokePickerKeys([key])
+        let fingerprint = Base64URL.encode(key)
+        if virtualDesktopApproval.recipient == fingerprint {
+            let cleared = VirtualDesktopMode.Approval(retention: virtualDesktopApproval.retention)
+            virtualDesktopApproval = cleared
+            onVirtualDesktopApprovalChange?(cleared)
+            stopVirtualDesktop(reason: .revoke)
+        }
     }
 
     private func noteConfirmedScopedShare(_ share: ScopedWindowShare) {
@@ -9425,6 +9797,12 @@ extension StreamCoordinator {
 
     private func publishPicker(_ id: ObjectIdentifier) {
         guard let connection = connections[id], !revoked.contains(id) else { return }
+        if let generation = virtualDesktopGrant, virtualDesktopOwned(by: id),
+           publication.grant?.verifiedSurface == true, publication.grant?.recipient == id,
+           connections[id] === connection {
+            sendVirtualDesktopCatalog(to: connection, generation: generation)
+            return
+        }
         if publishedScopedShare?.publication.recipient == id { sendScopedCatalog() }
         else { sendScopedList(to: connection) }
     }
@@ -9617,6 +9995,27 @@ extension StreamCoordinator {
             }
             print("Choose App: selection accepted.")
             pickerChanged()       // the offer is spent: its titles go nowhere from here on
+            if virtualDesktopHost.decide(virtualDesktopRequest(bundleID: source.bundleID, connection: connection)) != .scoped {
+                startPick(ticket) { [weak self] in
+                    guard let self else { return }
+                    switch await self.consumeVirtualDesktop(source, connection: connection, ticket: ticket) {
+                    case .granted:
+                        self.pickerBroker.finish(ticket)
+                    case .inherited:
+                        return
+                    case .denied(let note):
+                        if self.pickerBroker.fail(ticket, note: note, now: self.pickerNow) {
+                            print("Choose App: Virtual Desktop refused the selection. \(note)")
+                        }
+                    case .scoped:
+                        if self.pickerBroker.fail(ticket, note: "That app stays a one-window share. Choose it again.", now: self.pickerNow) {
+                            print("Choose App: Virtual Desktop was no longer required.")
+                        }
+                    }
+                    self.pickerChanged()
+                }
+                return
+            }
             if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
                 // A change of window: shown and checked eligible first, then the old socket is retired and the
                 // exact window waits for this same pinned device's next session over the same route, once.
@@ -10355,6 +10754,23 @@ extension StreamCoordinator {
     private func grantPicked(_ source: WindowPickerBroker.Source, ticket: WindowPickerBroker.Ticket,
                              to connection: NWConnection, limit: WindowPickerControls? = nil,
                              revealedWindow: WindowInfo? = nil) async -> Bool {
+        switch await consumeVirtualDesktop(source, connection: connection, ticket: ticket, revealed: revealedWindow) {
+        case .scoped:
+            break
+        case .granted:
+            pickerBroker.finish(ticket)
+            pickerChanged()
+            return true
+        case .inherited:
+            // Not granted by this call, and not refused: the successor's stream settles the ticket.
+            return false
+        case .denied(let note):
+            if pickerBroker.fail(ticket, note: note, now: pickerNow) {
+                print("Choose App: Virtual Desktop refused the selection. \(note)")
+            }
+            pickerChanged()
+            return false
+        }
         let id = ObjectIdentifier(connection)
         let epoch = grantEpoch
         let wanted: () -> Bool = { [weak self] in
@@ -10510,6 +10926,1193 @@ extension StreamCoordinator {
         if microphoneRouteHold?.key == key { microphoneRouteHold?.claim = ticket }
         startPick(ticket) { [weak self] in
             _ = await self?.grantPicked(source, ticket: ticket, to: connection, limit: limit, revealedWindow: revealedWindow)
+        }
+    }
+}
+
+// MARK: Host-approved Virtual Desktop
+
+extension StreamCoordinator {
+    /// `inherited`: a later revision of the same owner and connection took the pick over. Its stream
+    /// finishes or fails the ticket, so this caller reports nothing.
+    private enum VirtualDesktopVerdict { case scoped, granted, denied(String), inherited }
+
+    private func virtualDesktopRequest(bundleID: String, connection: NWConnection, owner pinned: UInt64? = nil) -> VirtualDesktopMode.Request {
+        let id = ObjectIdentifier(connection)
+        let who = routes[id]?.fingerprint.map(Base64URL.encode) ?? ""
+        return VirtualDesktopMode.Request(
+            approval: virtualDesktopApproval,
+            paired: sessionPaired(id),
+            recipient: who,
+            peerGeneration: virtualDesktopHellos[id] === connection ? VirtualDesktopMode.helloGeneration : nil,
+            bundleID: bundleID,
+            locked: lockReading.locked,
+            offConsole: lockReading == .offConsole,
+            revoked: revoked.contains(id),
+            connected: connections[id] === connection && connection.state == .ready,
+            owner: pinned ?? virtualDesktopOwners[id] ?? 0)
+    }
+
+    /// A new owner for each explicit start. The previous owner stays retired.
+    private func pinVirtualDesktopOwner(_ id: ObjectIdentifier) -> UInt64 {
+        let next = virtualDesktopNextOwner
+        virtualDesktopNextOwner &+= 1
+        if virtualDesktopNextOwner == 0 { virtualDesktopNextOwner = 1 }
+        virtualDesktopOwners[id] = next
+        return next
+    }
+
+    private func virtualDesktopOwned(by id: ObjectIdentifier) -> Bool {
+        guard let owner = virtualDesktopOwners[id], owner != 0 else { return false }
+        if virtualDesktopHost.session?.owner == owner { return true }
+        return virtualDesktopAttempt?.owner == owner && virtualDesktopAttemptConnection?.id == id
+    }
+
+    private static func connectionToken(_ connection: NWConnection) -> UInt64 {
+        UInt64(UInt(bitPattern: ObjectIdentifier(connection)))
+    }
+
+    private func virtualDesktopStill(_ fence: VirtualDesktopMode.AttemptFence, connection: NWConnection) -> Bool {
+        let id = ObjectIdentifier(connection)
+        let epoch = fence.epoch == nil ? nil : virtualDesktopEpoch
+        let ownTicket = virtualDesktopTicketByRevision[fence.revision]
+        // A pick this revision took over from the start it replaced keeps its original ticket, and that
+        // ticket's own deadline and identity bind this revision until it publishes.
+        let owedTicket = virtualDesktopPickOwed[fence.revision]
+        return VirtualDesktopMode.attemptCurrent(
+            fence, stop: virtualDesktopStop, approval: virtualDesktopApproval,
+            lockRevision: lockGate.snapshot.revision, paired: sessionPaired(id),
+            connected: connections[id] === connection && connection.state == .ready,
+            revoked: revoked.contains(id), locked: lockReading.locked, offConsole: lockReading == .offConsole,
+            epoch: epoch)
+            && VirtualDesktopMode.attemptOwns(fence, connection: Self.connectionToken(connection),
+                                              liveRevision: virtualDesktopAttempt?.revision)
+            && virtualDesktopHellos[id] === connection
+            && VirtualDesktopMode.pickHolds(own: ownTicket.map { pickerBroker.canPublish($0, now: pickerNow) },
+                                            owed: owedTicket.map { pickerBroker.canPublish($0, now: pickerNow) })
+    }
+
+    private func makeVirtualDesktopFence(owner: UInt64, connection: NWConnection,
+                                         ticket: WindowPickerBroker.Ticket?) -> VirtualDesktopMode.AttemptFence {
+        let revision = virtualDesktopAttemptSerial
+        virtualDesktopAttemptSerial &+= 1
+        if virtualDesktopAttemptSerial == 0 { virtualDesktopAttemptSerial = 1 }
+        if let ticket { virtualDesktopTicketByRevision[revision] = ticket }
+        return VirtualDesktopMode.AttemptFence(owner: owner, stop: virtualDesktopStop,
+                                               approval: virtualDesktopApproval,
+                                               lockRevision: lockGate.snapshot.revision, epoch: nil,
+                                               ticket: ticket?.id.uuidString ?? "",
+                                               connection: Self.connectionToken(connection), revision: revision)
+    }
+
+    /// A viewport or a capture restart replaces the live attempt. When that attempt still owes a picker
+    /// its outcome and its picked window is already the placed one, the debt moves to this revision:
+    /// the pick is granted or refused with the stream that replaced the start.
+    private func adoptVirtualDesktopAttempt(_ fence: VirtualDesktopMode.AttemptFence) {
+        let replaced = virtualDesktopAttempt
+        virtualDesktopAttempt = fence
+        guard let replaced else { return }
+        let started = virtualDesktopPickReady.contains(replaced.revision) ? virtualDesktopTicketByRevision[replaced.revision] : nil
+        let carried = virtualDesktopPickOwed[replaced.revision]
+        guard let owed = carried ?? started,
+              VirtualDesktopMode.successorInheritsPick(replaced: replaced, owner: fence.owner, connection: fence.connection,
+                                                       successorHasTicket: !fence.ticket.isEmpty, replacedOwesPick: true) else { return }
+        virtualDesktopPickOwed[replaced.revision] = nil
+        virtualDesktopPickOwed[fence.revision] = owed
+        if carried == nil { virtualDesktopPickHandedOff.insert(owed.id) }
+    }
+
+    /// The outcome of a pick this revision took over. Nothing when a newer revision took it on, or it is settled.
+    private func settleVirtualDesktopPick(_ revision: UInt64, granted: Bool) {
+        guard let ticket = virtualDesktopPickOwed.removeValue(forKey: revision) else { return }
+        if granted {
+            pickerBroker.finish(ticket)
+        } else {
+            let note = String(describing: VirtualDesktopMode.Reason.provenance)
+            if pickerBroker.fail(ticket, note: note, now: pickerNow) {
+                print("Choose App: Virtual Desktop refused the selection. \(note)")
+            }
+        }
+        pickerChanged()
+    }
+
+    /// The session ended with picks still owed. Each is refused once, by its ticket.
+    private func failOwedVirtualDesktopPicks(note: String) {
+        let owed = virtualDesktopPickOwed
+        virtualDesktopPickOwed.removeAll()
+        virtualDesktopPickReady.removeAll()
+        guard !owed.isEmpty else { return }
+        for ticket in owed.values where pickerBroker.fail(ticket, note: note, now: pickerNow) {
+            print("Choose App: Virtual Desktop refused the selection. \(note)")
+        }
+        // The lists go out after the stop that called this has finished, not from the middle of it.
+        Task { @MainActor [weak self] in self?.pickerChanged() }
+    }
+
+    private func virtualDesktopChoices(_ choices: [WindowPickerState.Choice]?, for id: ObjectIdentifier,
+                                      connection: NWConnection?) -> [WindowPickerState.Choice]? {
+        guard var choices, let connection else { return choices }
+        let approval = virtualDesktopApproval.normalized()
+        let who = routes[id]?.fingerprint.map(Base64URL.encode)
+        guard approval.enabled, who == approval.recipient, virtualDesktopHellos[id] === connection else { return choices }
+        for index in choices.indices {
+            guard let bundle = choices[index].bundleID, approval.bundleIDs.contains(bundle) else { continue }
+            choices[index].virtualDesktop = VirtualDesktopMode.helloGeneration
+        }
+        return choices
+    }
+
+    /// Starts or refuses a dedicated display for this exact connection. `.scoped` means the existing
+    /// one-window path. A refusal does not open that path and does not capture a physical display.
+    private func consumeVirtualDesktop(_ source: WindowPickerBroker.Source, connection: NWConnection,
+                                       ticket: WindowPickerBroker.Ticket?, open override: URL? = nil,
+                                       revealed: WindowInfo? = nil) async -> VirtualDesktopVerdict {
+        let verdict = await startVirtualDesktop(source, connection: connection, ticket: ticket, open: override, revealed: revealed)
+        // A viewport or a capture restart of the same owner replaced this start after its window was placed.
+        // What this start returns is that it was replaced, which is not the pick's outcome.
+        if let ticket, virtualDesktopPickHandedOff.remove(ticket.id) != nil { return .inherited }
+        return verdict
+    }
+
+    private func startVirtualDesktop(_ source: WindowPickerBroker.Source, connection: NWConnection,
+                                     ticket: WindowPickerBroker.Ticket?, open override: URL?,
+                                     revealed: WindowInfo?) async -> VirtualDesktopVerdict {
+        guard scopedWindowMode else { return .scoped }
+        let revealedBundle = revealed?.bundleID ?? ""
+        let bundleID = revealedBundle.isEmpty ? source.bundleID : revealedBundle
+        let exactWindow = revealed?.id ?? source.windowID
+        var url = override ?? Self.virtualDesktopLaunchURL(source)
+        if revealed != nil { url = nil }
+        let id = ObjectIdentifier(connection)
+        let fingerprint = routes[id]?.fingerprint.map(Base64URL.encode) ?? ""
+        let sameGrant = virtualDesktopHost.session?.recipient == fingerprint
+            && publication.grant?.recipient == id
+            && virtualDesktopOwners[id] == virtualDesktopHost.session?.owner
+        let owner = sameGrant ? virtualDesktopHost.session!.owner : pinVirtualDesktopOwner(id)
+        let first = virtualDesktopHost.decide(virtualDesktopRequest(bundleID: bundleID, connection: connection, owner: owner))
+        guard first != .scoped else {
+            retireVirtualDesktopAttempt(owner)
+            return .scoped
+        }
+        if case .deny(let reason) = first {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: reason))
+        }
+        let fence = makeVirtualDesktopFence(owner: owner, connection: connection, ticket: ticket)
+        virtualDesktopAttempt = fence
+        virtualDesktopAttemptConnection = (id, connection, ticket, exactWindow)
+        defer {
+            // This revision's own entries go when it ends, whoever the live attempt is by then.
+            virtualDesktopTicketByRevision[fence.revision] = nil
+            virtualDesktopPickReady.remove(fence.revision)
+            let live = virtualDesktopAttempt
+            if live?.revision == fence.revision, live?.connection == fence.connection,
+               live?.ticket == fence.ticket, live?.epoch == fence.epoch {
+                virtualDesktopAttempt = nil
+                virtualDesktopAttemptConnection = nil
+            }
+        }
+        // Declared after the cleanup above, so it runs first, while this revision is still the live one.
+        var disarmed = false
+        defer { if disarmed { resumeVerifiedCapture(after: fence) } }
+        guard virtualDesktopStill(fence, connection: connection) else {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+        }
+        let request = virtualDesktopRequest(bundleID: bundleID, connection: connection, owner: owner)
+        switch virtualDesktopHost.decide(request) {
+        case .scoped:
+            retireVirtualDesktopAttempt(owner)
+            return .scoped
+        case .deny(let reason):
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: reason))
+        case .virtualDesktop: break
+        }
+        if let share = scopedShare {
+            guard share.publication.recipient == id, share.connection === connection else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+            }
+            let outgoing = capture.currentStream
+            stopScopedShare(reason: "virtualDesktop", windowSwitch: false, keepConnection: true)
+            let deadline = Date().addingTimeInterval(2)
+            while scopedCleanup, Date() < deadline {
+                guard virtualDesktopStill(fence, connection: connection) else { break }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if capture.currentStream === outgoing {
+                await capture.stop(owned: outgoing)
+                capture.clearFrameHandler(owned: outgoing)
+            }
+            guard virtualDesktopStill(fence, connection: connection), scopedShare == nil, !scopedCleanup else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied("A share is still ending.")
+            }
+        }
+        guard let surface = virtualDesktopSurface(for: connection) else {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
+        }
+        if url != nil, exactWindow != 0 {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+        }
+        let minimized = if case .minimized = source.kind { true } else { false }
+        if revealed == nil, exactWindow != 0, !synthetic, !minimized {
+            let (choice, _) = await pickedChoice(source, wanted: { [weak self] in
+                self?.virtualDesktopStill(fence, connection: connection) == true
+            })
+            guard let choice, choice.id == exactWindow, virtualDesktopStill(fence, connection: connection) else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+        }
+        if let path = source.launchPath, revealed == nil, exactWindow == 0 {
+            if case .closedApp = source.kind {
+                guard let key = ticket?.key, let record = verifiedLastSharedApp(for: key),
+                      record.bundleID == source.bundleID, record.bundlePath == path else {
+                    retireVirtualDesktopAttempt(owner)
+                    return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+                }
+            }
+            guard let verified = Self.verifyClosedAppBundle(bundleID: source.bundleID, bundlePath: path),
+                  verified.url.path == path else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+            url = verified.url
+        }
+        // A running row names one process. Its own bundle is opened, and Workspace must hand that process back.
+        var rowPID: Int32 = 0
+        if override == nil, revealed == nil, exactWindow == 0, case .app = source.kind, source.pid > 0 {
+            guard let named = NSRunningApplication(processIdentifier: source.pid), !named.isTerminated,
+                  source.launched.matches(named), (named.bundleIdentifier ?? "") == source.bundleID,
+                  let own = named.bundleURL else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+            url = own
+            rowPID = source.pid
+        }
+        let replacingLive = virtualDesktopHost.session?.owner == owner
+        if replacingLive {
+            invalidateVerifiedCapture()
+            disarmed = true
+        }
+        var placedPID = revealed == nil ? source.pid : Int32(0)
+        // The launch the pick named goes with the PID to the placement, which reads it again before it
+        // moves anything. A row with no process has none.
+        var placedLaunch: WindowOwnerLaunch? = revealed == nil && source.pid > 0 ? source.launched : nil
+        if let url, exactWindow == 0 {
+            guard let app = await openApprovedApp(url),
+                  VirtualDesktopMode.launchedProcess(bundleURL: url, returnedURL: app.bundleURL,
+                                                    pid: app.processIdentifier, terminated: app.isTerminated,
+                                                    identityMatches: WindowOwnerLaunch(app: app)?.matches(app) == true,
+                                                    bundleID: source.bundleID, returnedBundleID: app.bundleIdentifier ?? ""),
+                  rowPID == 0 || VirtualDesktopMode.rowProcess(rowPID: rowPID, returnedPID: app.processIdentifier,
+                                                               rowIdentityMatches: source.launched.matches(app)) else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+            placedPID = app.processIdentifier
+            placedLaunch = WindowOwnerLaunch(app: app)
+            guard placedLaunch != nil else {
+                retireVirtualDesktopAttempt(owner)
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+            guard virtualDesktopStill(fence, connection: connection) else {
+                return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+            }
+        }
+        if revealed == nil, case .minimized = source.kind {
+            guard virtualDesktopStill(fence, connection: connection),
+                  let ownerApp = NSRunningApplication(processIdentifier: source.pid),
+                  source.launched.matches(ownerApp),
+                  (ownerApp.bundleIdentifier ?? "") == source.bundleID,
+                  ScopedReveal.unminimize(pid: source.pid, title: source.title) else {
+                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+            }
+        }
+        if let live = virtualDesktopHost.session, live.owner == owner {
+            guard await retargetVirtualDesktop(request, bundleID: bundleID, exact: exactWindow, surface: surface, fence: fence, connection: connection, pid: placedPID, launch: placedLaunch, fallbackTitle: revealed?.title ?? source.title) else {
+                return .denied(String(describing: VirtualDesktopMode.Reason.provenance))
+            }
+            disarmed = false
+            return .granted
+        }
+        guard virtualDesktopHost.session == nil else {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+        }
+        guard let started = await virtualDesktopHost.open(request, homes: [:], synthetic: synthetic, surface: surface, still: { [weak self] in
+            guard let self else { return false }
+            return self.virtualDesktopStill(fence, connection: connection)
+        }) else {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
+        }
+        guard virtualDesktopStill(fence, connection: connection) else {
+            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+            return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+        }
+        let placed = url == nil
+            ? placeOneVirtualDesktopWindow(bundleID, exact: exactWindow, pid: placedPID, launch: placedLaunch, on: virtualDesktopHost.captureRect, fallbackTitle: revealed?.title ?? source.title)
+            : await waitForOneVirtualDesktopWindow(bundleID, on: virtualDesktopHost.captureRect, fence: fence, connection: connection, pid: placedPID, launch: placedLaunch, fallbackTitle: revealed?.title ?? source.title)
+        guard let placed, virtualDesktopContentsAllowed(bundleID) else {
+            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+            return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+        }
+        guard virtualDesktopStill(fence, connection: connection) else {
+            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+            return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+        }
+        let grant = ScopedPublication.Grant(generation: started.grant, recipient: id, clipboard: false,
+                                            microphone: false, control: started.control, appAudio: false,
+                                            verifiedSurface: true)
+        publication.prepare(grant)
+        guard publication.activate(started.grant), virtualDesktopStill(fence, connection: connection) else {
+            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+            return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
+        }
+        virtualDesktopGrant = started.grant
+        if ticket != nil { virtualDesktopPickReady.insert(fence.revision) }
+        do {
+            let scale = CGFloat(surface.scale)
+            let crop = placed.local
+            let width = max(16, Int((crop.width * scale).rounded()))
+            let height = max(16, Int((crop.height * scale).rounded()))
+            let filter = try await virtualDesktopFilter(displayID: started.displayID, window: placed.windowID,
+                                                        local: crop, scale: surface.scale)
+            guard virtualDesktopStill(fence, connection: connection), virtualDesktopGrant == started.grant else { throw CancellationError() }
+            // No source rectangle: the filter is the window, not a crop of the display it is laid out on.
+            try await startPipeline(source: .window(placed.windowID), filter: filter, sourceRect: nil, displayScale: scale,
+                                    width: width, height: height, describe: "Virtual Desktop",
+                                    title: bundleID, kind: .window, picture: .verifiedSurface,
+                                    scopedGeneration: started.grant, negotiatedFPS: surface.fps, scopedStillWanted: { [weak self] in
+                                        guard let self else { return false }
+                                        return self.virtualDesktopStill(fence, connection: connection)
+                                            && self.virtualDesktopHost.framesAllowed()
+                                    })
+            // Catalog materialization and the live reads finish before the original ticket is checked
+            // again. That check is the last step before the binding opens. A throw below never reports
+            // the start granted; a successor that already took the ticket settles it.
+            let stagedCatalog = stagedVirtualDesktopCatalog()
+            let catalogDelivery = virtualDesktopCatalogDelivery(to: connection, window: stagedCatalog)
+            let contentsAllowed = virtualDesktopContentsAllowed(bundleID)
+            let placedCrop = readVirtualDesktopCrop()
+            let framesAllowed = virtualDesktopHost.framesAllowed()
+            let epoch = virtualDesktopEpoch
+            guard let epoch, framesAllowed else {
+                releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+                return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
+            }
+            guard contentsAllowed, let placedCrop else {
+                releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+                return .denied(String(describing: VirtualDesktopMode.Reason.provenance))
+            }
+            guard virtualDesktopGrant == started.grant,
+                  virtualDesktopStill(fence, connection: connection) else { throw CancellationError() }
+            guard publishCommittedVirtualDesktop(epoch: epoch, crop: placedCrop, window: placed.windowID,
+                                                 fence: fence, staged: stagedCatalog, delivery: catalogDelivery,
+                                                 generation: started.grant, connection: connection) else {
+                releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+                return .denied(String(describing: VirtualDesktopMode.Reason.provenance))
+            }
+        } catch {
+            releaseVirtualDesktopAcquisition(started.grant, owner: owner, revision: fence.revision)
+            return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
+        }
+        return .granted
+    }
+
+    private func openApprovedApp(_ url: URL) async -> NSRunningApplication? {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        return await withCheckedContinuation { (done: CheckedContinuation<NSRunningApplication?, Never>) in
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+                done.resume(returning: error == nil ? app : nil)
+            }
+        }
+    }
+
+    /// The capture source is the selected window itself (`desktopIndependentWindow`), the filter the
+    /// ordinary one-window share uses. The dedicated display stays the surface the window is laid out
+    /// on; it is not what is captured. A display filter with a crop shows whatever is inside the crop
+    /// when a frame is composed, and that could not be tied to the window. This filter can show nothing else.
+    /// The window ScreenCaptureKit lists has to be the placed one, where it was placed, on the listed
+    /// dedicated display, drawn at the surface's own scale. Anything else is no capture at all.
+    private func virtualDesktopFilter(displayID: UInt32, window id: UInt32, local: CGRect, scale: Int) async throws -> SCContentFilter? {
+        if synthetic { return nil }
+        guard id != 0, displayID != 0 else { throw CancellationError() }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard content.displays.contains(where: { $0.displayID == displayID }) else { throw CancellationError() }
+        let listed = content.windows.filter { $0.windowID == id }
+        guard listed.count == 1, let window = listed.first else { throw CancellationError() }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        guard VirtualDesktopMode.filterTarget(window: window.windowID, placed: virtualDesktopWindow.id,
+                                              frame: window.frame,
+                                              expected: VirtualDesktopMode.boundFrame(local, on: virtualDesktopHost.captureRect),
+                                              filterScale: Double(filter.pointPixelScale), surfaceScale: scale) else {
+            throw CancellationError()
+        }
+        return filter
+    }
+
+    private struct PlacedVirtualWindow {
+        var windowID: UInt32
+        var local: CGRect
+    }
+
+    /// Moves one approved window and reads its frame back. Several windows, a failed move,
+    /// or a frame that is not the one asked for is a refusal. The original display and frame
+    /// are recorded before the first Accessibility write.
+    private func placeOneVirtualDesktopWindow(_ bundle: String, exact: UInt32, pid: Int32, launch: WindowOwnerLaunch?, on display: CGRect, fallbackTitle: String) -> PlacedVirtualWindow? {
+        guard display.width > 1, display.height > 1 else { return nil }
+        if synthetic {
+            let frame = CGRect(x: display.minX + 8, y: display.minY + 8, width: min(80, display.width - 16), height: min(60, display.height - 16))
+            guard let local = VirtualDesktopMode.localCrop(frame, display: display) else { return nil }
+            virtualDesktopElement = nil
+            virtualDesktopBoundCrop = local
+            virtualDesktopWindow = (exact == 0 ? 1 : exact, local, exact == 0 ? 1 : exact)
+            let title = fallbackTitle.isEmpty ? bundle : fallbackTitle
+            virtualDesktopPresented = (title: title, app: bundle, bundle: bundle)
+            return PlacedVirtualWindow(windowID: virtualDesktopWindow.id, local: local)
+        }
+        guard let snaps = virtualDesktopHost.inventory(),
+              let window = VirtualDesktopMode.sourceWindow(snaps, approved: bundle, exact: exact == 0 ? nil : exact, pid: pid == 0 ? nil : pid),
+              let element = WindowSizer.uniqueAXWindow(pid: window.pid, frame: window.frame) else { return nil }
+        // The launch the pick verified came here with the PID, through any wait. It is read again now, and
+        // nothing below suspends before the Accessibility move. The same PID from another launch is refused,
+        // on a first placement as on a later one. With no launch carried, the process whose window is
+        // already placed still has to be the launch that was recorded for it.
+        let carried = launch ?? (window.pid == virtualDesktopPID ? virtualDesktopLaunch : nil)
+        let owner = NSRunningApplication(processIdentifier: window.pid)
+        guard VirtualDesktopMode.placementOwner(expectedPID: pid, windowPID: window.pid, launchCarried: carried != nil,
+                                                launchMatches: carried.map { known in owner.map { known.matches($0) } ?? false } ?? false) else { return nil }
+        let holding = Self.displayID(containing: window.frame)
+        let destination = VirtualDesktopMode.placed(window.frame, from: CGDisplayBounds(holding), to: display)
+        // One record per window. A window that already has a home keeps it, and the display it was on.
+        let known = virtualDesktopPlacements.firstIndex { $0.placement.windowID == window.id && $0.placement.pid == window.pid }
+        let before = known.map { virtualDesktopPlacements[$0] }
+        let home = VirtualDesktopMode.firstHome(recorded: before?.placement.originalFrame, current: window.frame)
+        let placement = WindowSizer.Placement(windowID: window.id, pid: window.pid, element: element, originalFrame: home,
+                                             appName: bundle, title: "")
+        let index: Int
+        if let known {
+            index = known
+            virtualDesktopPlacements[index].placement = placement
+        } else {
+            virtualDesktopPlacements.append((placement, holding, destination, false))
+            index = virtualDesktopPlacements.count - 1
+        }
+        let wrote = sizer.move(placement, to: destination) == .success
+        let readBack = Self.liveBounds(of: window.id)
+        let verified = VirtualDesktopMode.placementVerified(asked: destination, readBack: readBack)
+        guard VirtualDesktopMode.placementKept(homeRecorded: true, writesSucceeded: wrote, readBackMatches: verified),
+              let readBack, let local = VirtualDesktopMode.localCrop(readBack, display: display) else {
+            if let before {
+                // A later placement failed. The window goes back to the frame that was last read back, and
+                // the record says so. If that cannot be read back either, the first home is restored at the end.
+                var rolledBack = false
+                if before.landed {
+                    let restored = sizer.move(placement, to: before.placed) == .success
+                    rolledBack = restored && VirtualDesktopMode.placementVerified(asked: before.placed, readBack: Self.liveBounds(of: window.id))
+                }
+                let now = VirtualDesktopMode.replaced(previous: before.placed, asked: destination, verified: false,
+                                                      rollbackConfirmed: rolledBack)
+                virtualDesktopPlacements[index].placed = now.placed
+                virtualDesktopPlacements[index].landed = now.landed
+                return nil
+            }
+            let current = Self.liveBounds(of: window.id) ?? destination
+            let target = VirtualDesktopMode.restoreTarget(original: window.frame, originalDisplayAlive: CGDisplayIsActive(holding) != 0,
+                                                         placed: destination, current: current, fallback: CGDisplayBounds(CGMainDisplayID()))
+            var confirmed = false
+            if let target {
+                let restored = sizer.move(placement, to: target) == .success
+                confirmed = restored && VirtualDesktopMode.placementVerified(asked: target, readBack: Self.liveBounds(of: window.id))
+            }
+            let keepHome = VirtualDesktopMode.failedPlacementKeepsHome(readBackMatches: verified)
+                && VirtualDesktopMode.homeRecordKept(confirmed: confirmed, userMoved: false)
+            if !keepHome { virtualDesktopPlacements.remove(at: index) }
+            return nil
+        }
+        let now = VirtualDesktopMode.replaced(previous: before?.placed ?? destination, asked: destination, verified: true,
+                                              rollbackConfirmed: false)
+        virtualDesktopPlacements[index].placed = now.placed
+        virtualDesktopPlacements[index].landed = now.landed
+        virtualDesktopLaunch = carried ?? NSRunningApplication(processIdentifier: window.pid).flatMap { WindowOwnerLaunch(app: $0) }
+        virtualDesktopPID = window.pid
+        virtualDesktopElement = element
+        virtualDesktopBoundCrop = local
+        virtualDesktopWindow = (window.id, local, 0)
+        let axTitle = Self.axTitle(element)
+        let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? bundle
+        let title = axTitle.isEmpty ? (fallbackTitle.isEmpty ? app : fallbackTitle) : axTitle
+        virtualDesktopPresented = (title: title, app: app, bundle: window.bundleID)
+        return PlacedVirtualWindow(windowID: window.id, local: local)
+    }
+
+    private static func axTitle(_ element: AXUIElement) -> String {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value) == .success,
+              let text = value as? String else { return "" }
+        return text
+    }
+
+    private static func virtualDesktopLaunchURL(_ source: WindowPickerBroker.Source) -> URL? {
+        switch source.kind {
+        case .window, .minimized: return nil
+        case .app: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleID)
+        case .closedApp(let path), .installedApp(let path): return URL(fileURLWithPath: path)
+        }
+    }
+
+    private func retireVirtualDesktopAttempt(_ owner: UInt64) {
+        if virtualDesktopHost.session?.owner == owner { return }
+        virtualDesktopHost.bookRetire(owner)
+    }
+
+    /// An Apps action waits for the one standard window the launch reveals. Several windows is a refusal.
+    private func waitForOneVirtualDesktopWindow(_ bundle: String, on display: CGRect,
+                                                fence: VirtualDesktopMode.AttemptFence,
+                                                connection: NWConnection, pid: Int32, launch: WindowOwnerLaunch?,
+                                                fallbackTitle: String) async -> PlacedVirtualWindow? {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            guard virtualDesktopStill(fence, connection: connection) else { return nil }
+            if let placed = placeOneVirtualDesktopWindow(bundle, exact: 0, pid: pid, launch: launch, on: display, fallbackTitle: fallbackTitle) { return placed }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
+    private func virtualDesktopContentsAllowed(_ bundle: String) -> Bool {
+        if synthetic, virtualDesktopWindow.id != 0 { return true }
+        guard let snaps = virtualDesktopHost.windows(on: virtualDesktopHost.captureRect) else { return false }
+        return VirtualDesktopMode.contentsAllowed(snaps, approved: bundle, ownBundle: Bundle.main.bundleIdentifier ?? "",
+                                                  on: virtualDesktopHost.captureRect, exact: virtualDesktopWindow.id)
+    }
+
+    private func virtualDesktopSurface(for connection: NWConnection) -> VirtualDesktopMode.Surface? {
+        let id = ObjectIdentifier(connection)
+        guard let viewport = virtualDesktopViewports[id].flatMap({ $0.connection === connection ? $0.viewport : nil })
+                ?? scopedViewports[id].flatMap({ $0.connection === connection ? $0.viewport : nil }) else { return nil }
+        return VirtualDesktopMode.surface(width: viewport.width, height: viewport.height,
+                                           turn: viewport.virtualDesktopTurn ?? 0,
+                                           custom: viewport.virtualDesktopCustom == true,
+                                           scale: viewport.scale, fps: min(120, max(24, viewport.fps ?? 60)))
+    }
+
+    private func stagedVirtualDesktopCatalog() -> (id: UInt32, local: CGRect, title: String, app: String, bundle: String) {
+        (id: virtualDesktopWindow.id, local: virtualDesktopWindow.local, title: virtualDesktopPresented.title,
+         app: virtualDesktopPresented.app, bundle: virtualDesktopPresented.bundle)
+    }
+
+    private struct VirtualDesktopCatalogDelivery {
+        var message: StreamMessage
+        var offer: UUID?
+        var listLock: LockGate.Snapshot
+    }
+
+    /// Builds one catalog from the window it is given. Callers that have not opened a binding pass the
+    /// staged window and keep the message until the binding is open. The generic sender passes the
+    /// committed window, so a picker expiry cannot publish a candidate.
+    private func virtualDesktopCatalogDelivery(to connection: NWConnection,
+                                               window: (id: UInt32, local: CGRect, title: String, app: String, bundle: String)) -> VirtualDesktopCatalogDelivery {
+        let id = ObjectIdentifier(connection)
+        let snapshot = lockGate.snapshot
+        var list = scopedList(share: nil, for: id, reading: snapshot.reading)
+        if window.id != 0 {
+            let info = WindowInfo(id: window.id, title: window.title, appName: window.app, bundleID: window.bundle,
+                                  width: Int(window.local.width.rounded()), height: Int(window.local.height.rounded()))
+            list.windows = [info]
+            list.active = .window(window.id)
+        }
+        list.scopedWindow = true
+        list.virtualDesktop = VirtualDesktopMode.helloGeneration
+        list.clipboard = nil
+        list.microphone = nil
+        list.scopedMic = nil
+        list.scopedAudio = nil
+        list.windowPicker = pickerState(for: id)
+        let offer = list.windowPicker?.offer.flatMap(UUID.init(uuidString:))
+        let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                                    payload: Wire.encode(list))
+        return VirtualDesktopCatalogDelivery(message: message, offer: offer, listLock: snapshot)
+    }
+
+    private func sendVirtualDesktopCatalog(to connection: NWConnection, generation: UUID) {
+        let delivery = virtualDesktopCatalogDelivery(to: connection, window: virtualDesktopCommittedCatalog)
+        server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
+                          listLock: delivery.listLock)
+    }
+
+    private func noteVirtualDesktopContents() {
+        guard let bundle = virtualDesktopHost.session?.bundleID else { return }
+        // A retarget has the binding. It checks the contents itself before it arms the next one.
+        guard let arm = virtualDesktopCapture, arm.armed else { return }
+        closeVerifiedCapture()
+        guard virtualDesktopHost.framesAllowed(), virtualDesktopContentsAllowed(bundle),
+              let epoch = virtualDesktopEpoch, publishVerifiedCapture(epoch) else {
+            stopVirtualDesktop(reason: .provenance, owner: virtualDesktopHost.session?.owner)
+            return
+        }
+    }
+
+    private func noteVirtualDesktopViewport(_ viewport: Viewport, from connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard publication.grant?.verifiedSurface == true, publication.grant?.recipient == id,
+              connections[id] === connection, let owner = virtualDesktopHost.session?.owner,
+              virtualDesktopOwners[id] == owner else { return }
+        scopedViewports[id] = (connection, viewport)
+        guard let surface = virtualDesktopSurface(for: connection),
+              let bundle = virtualDesktopHost.session?.bundleID else { return }
+        // Disarmed here, before the task that resizes the display and the window can run.
+        invalidateVerifiedCapture()
+        let resizing = makeVirtualDesktopFence(owner: owner, connection: connection, ticket: nil)
+        adoptVirtualDesktopAttempt(resizing)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard self.virtualDesktopStill(resizing, connection: connection) else {
+                self.resumeVerifiedCapture(after: resizing)
+                self.settleVirtualDesktopPick(resizing.revision, granted: false)
+                return
+            }
+            let request = self.virtualDesktopRequest(bundleID: bundle, connection: connection, owner: owner)
+            let granted = await self.retargetVirtualDesktop(request, bundleID: bundle, exact: self.virtualDesktopWindow.id,
+                                                            surface: surface, fence: resizing, connection: connection, pid: self.virtualDesktopPID, launch: self.virtualDesktopLaunch, fallbackTitle: self.virtualDesktopPresented.title)
+            if !granted {
+                if self.virtualDesktopStill(resizing, connection: connection) {
+                    self.stopVirtualDesktop(reason: .provenance, owner: owner)
+                } else {
+                    self.resumeVerifiedCapture(after: resizing)
+                }
+            }
+            // A pick this revision took over ends with this revision's stream. Nothing if a newer one took it on.
+            self.settleVirtualDesktopPick(resizing.revision, granted: granted)
+        }
+    }
+
+    private func handleVirtualDesktopInput(_ message: StreamMessage, from connection: NWConnection,
+                                           admitted: VirtualDesktopMode.InputAdmission?) {
+        let id = ObjectIdentifier(connection)
+        // The grant that admitted the event has ended, or another share has the connection now. The stop
+        // already let go of what this sender held. The event lands nowhere, and this is where it ends:
+        // the caller never hands it to another share's input.
+        guard let grant = publication.grant, grant.verifiedSurface, grant.recipient == id,
+              connections[id] === connection, virtualDesktopGrant == grant.generation,
+              let session = virtualDesktopHost.session, session.owner == virtualDesktopOwners[id] else {
+            if admitted != nil { Stats.shared.bump("vd.input.stale") }
+            return
+        }
+        guard let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+        // The grant, recipient, capture and window the network queue admitted the event under are still
+        // the live ones, that binding is still armed, and the frame proof it was admitted under is still
+        // the binding's. A retarget in between owns none of it, and neither does a binding that lost its
+        // proof or was never proven.
+        guard VirtualDesktopMode.inputOwns(admitted, sender: UInt64(UInt(bitPattern: id)),
+                                           liveGrant: virtualDesktopGrant,
+                                           liveRecipient: UInt64(UInt(bitPattern: grant.recipient)),
+                                           liveEpoch: virtualDesktopEpoch, liveWindow: virtualDesktopWindow.id,
+                                           armed: virtualDesktopCapture?.armed == true,
+                                           liveProof: server.verifiedProof(epoch: virtualDesktopEpoch)) else {
+            injector.stopRepeating()
+            releaseOnly(event, from: id)
+            return
+        }
+        let global = synthetic ? currentSourceRect() : virtualDesktopBoundGlobal()
+        guard session.control, virtualDesktopHost.framesAllowed(), let global else {
+            injector.stopRepeating()
+            releaseOnly(event, from: id)
+            return
+        }
+        let normalized: (Double, Double)?
+        switch event {
+        case .pointer(_, let x, let y): normalized = (x, y)
+        case .scroll(let x, let y, _, _): normalized = (x, y)
+        case .scrollGesture(_, let x, let y): normalized = (x, y)
+        case .key, .text: normalized = nil
+        default: return
+        }
+        if let normalized {
+            guard let point = VirtualDesktopMode.globalTarget(x: normalized.0, y: normalized.1, window: global),
+                  virtualDesktopPointerLive(point: point) else {
+                injector.stopRepeating()
+                releaseOnly(event, from: id)
+                return
+            }
+        } else {
+            guard virtualDesktopKeyboardLive() else {
+                injector.stopRepeating()
+                releaseOnly(event, from: id)
+                return
+            }
+        }
+        deliver(event, in: global, from: id, admitted: admitted)
+    }
+
+    private func virtualDesktopKeyboardLive() -> Bool {
+        guard virtualDesktopWindow.id != 0, virtualDesktopHost.framesAllowed() else { return false }
+        if synthetic { return true }
+        guard let element = virtualDesktopElement,
+              VirtualDesktopMode.focusAdmitted(sameElement: WindowSizer.isFocused(element, pid: virtualDesktopPID)),
+              let ax = WindowSizer.frame(of: element),
+              let local = VirtualDesktopMode.localCrop(ax, display: virtualDesktopHost.captureRect),
+              VirtualDesktopMode.cropMatches(local, virtualDesktopBoundCrop) else { return false }
+        return true
+    }
+
+    private func virtualDesktopBoundGlobal() -> CGRect? {
+        let display = virtualDesktopHost.captureRect
+        let local = virtualDesktopBoundCrop
+        guard local.width >= 40, local.height >= 40, display.width > 1 else { return nil }
+        return VirtualDesktopMode.boundFrame(local, on: display)
+    }
+
+    private func virtualDesktopPointerLive(point: CGPoint) -> Bool {
+        if synthetic {
+            return virtualDesktopWindow.id != 0 && virtualDesktopHost.captureRect.contains(point)
+        }
+        guard let bound = virtualDesktopBoundGlobal(),
+              let front = Self.frontWindow(at: point),
+              VirtualDesktopMode.hitTarget(front: front.id, approved: virtualDesktopWindow.id),
+              VirtualDesktopMode.hitAdmitted(point: point, under: front.id, approved: virtualDesktopWindow.id,
+                                             frame: bound, display: virtualDesktopHost.captureRect),
+              let element = virtualDesktopElement, let ax = WindowSizer.frame(of: element),
+              let local = VirtualDesktopMode.localCrop(ax, display: virtualDesktopHost.captureRect) else { return false }
+        return VirtualDesktopMode.cropMatches(local, virtualDesktopBoundCrop)
+    }
+
+    private func virtualDesktopReplayRect(_ event: InputEvent) -> CGRect? {
+        guard virtualDesktopHost.framesAllowed() else { return nil }
+        let global = synthetic ? currentSourceRect() : virtualDesktopBoundGlobal()
+        guard let global else { return nil }
+        switch event {
+        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y):
+            guard let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: global),
+                  virtualDesktopPointerLive(point: point) else { return nil }
+            return global
+        case .key, .text:
+            return virtualDesktopKeyboardLive() ? global : nil
+        default:
+            return nil
+        }
+    }
+
+    private func recoverVirtualDesktopKeyframe(from connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard publication.grant?.verifiedSurface == true, publication.grant?.recipient == id,
+              connections[id] === connection, virtualDesktopGrant != nil, let encoder else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - virtualDesktopLastKeyframe >= Self.keyframeRequestSpacing else { return }
+        virtualDesktopLastKeyframe = now
+        capture.recoverKeyframe(using: encoder)
+    }
+
+    /// The crop a binding may publish, read now. A synthetic capture has no window-server read.
+    /// The live one is the read `publishVerifiedCapture` used to make after the ticket check.
+    private func readVirtualDesktopCrop() -> CGRect? {
+        guard virtualDesktopWindow.id != 0 else { return nil }
+        if synthetic {
+            return virtualDesktopBoundCrop.width >= 40 ? virtualDesktopBoundCrop : virtualDesktopWindow.local
+        }
+        guard let global = Self.liveBounds(of: virtualDesktopWindow.id),
+              let local = VirtualDesktopMode.localCrop(global, display: virtualDesktopHost.captureRect),
+              VirtualDesktopMode.cropMatches(local, virtualDesktopBoundCrop) else { return nil }
+        return local
+    }
+
+    /// Finish the live topology and stream reads before checking permission to publish.
+    private func openVerifiedCapture(epoch: UUID, crop: CGRect, arm: VirtualDesktopMode.CaptureArm?,
+                                     publicationDeadline: () -> TimeInterval = { .infinity }) -> Bool {
+        let window = virtualDesktopWindow.id
+        guard virtualDesktopEpoch == epoch, window != 0,
+              VirtualDesktopMode.bindingPublishable(arm, epoch: epoch, window: window),
+              virtualDesktopHost.framesAllowed(),
+              let displayID = virtualDesktopHost.session?.displayID, displayID != 0 else { return false }
+        let streamID = capture.currentStream.map { UInt64(UInt(bitPattern: ObjectIdentifier($0))) } ?? 0
+        let topology = virtualDesktopHost.session?.binding.topology ?? 0
+        let deadline = publicationDeadline()
+        guard pickerNow < deadline,
+              server.setVerifiedCapture(epoch: epoch, window: window, display: displayID, topology: topology,
+                                        crop: crop, displayActive: true, stream: streamID,
+                                        publishBefore: deadline) else { return false }
+        virtualDesktopFrames.open(epoch)
+        return true
+    }
+
+    @discardableResult
+    private func publishVerifiedCapture(_ epoch: UUID) -> Bool {
+        guard let crop = readVirtualDesktopCrop(),
+              openVerifiedCapture(epoch: epoch, crop: crop, arm: virtualDesktopCapture) else {
+            closeVerifiedCapture()
+            return false
+        }
+        return true
+    }
+
+    private func closeVerifiedCapture() {
+        virtualDesktopFrames.close()
+        server.setVerifiedCapture(epoch: nil, window: 0, display: 0, topology: 0, crop: .zero, displayActive: false)
+    }
+
+    /// Disarms the binding and ends its watcher before anything that can move the window, change the
+    /// display or replace the capture. Nothing publishes that epoch again until a completed start arms one.
+    private func invalidateVerifiedCapture() {
+        virtualDesktopCapture?.armed = false
+        virtualDesktopGeometryWatch?.cancel()
+        virtualDesktopGeometryWatch = nil
+        closeVerifiedCapture()
+    }
+
+    /// A retarget that ended without a replacement pipeline. While it is still the live revision and the
+    /// capture and window are the ones the disarmed binding named, that binding is armed again and
+    /// checked. A newer revision arms its own. Anything else ends the session.
+    private func resumeVerifiedCapture(after fence: VirtualDesktopMode.AttemptFence) {
+        guard let session = virtualDesktopHost.session, session.owner == fence.owner,
+              virtualDesktopStop == fence.stop, virtualDesktopAttempt?.revision == fence.revision else { return }
+        // The live revision ended with no pipeline and there is no binding to arm again: the start it
+        // replaced never armed one. Nothing else would publish this session, so it ends.
+        guard let arm = virtualDesktopCapture else {
+            stopVirtualDesktop(reason: .provenance, owner: session.owner)
+            return
+        }
+        guard !arm.armed else { return }
+        guard VirtualDesktopMode.bindingResumable(arm, revision: fence.revision,
+                                                  liveRevision: virtualDesktopAttempt?.revision,
+                                                  liveEpoch: virtualDesktopEpoch, window: virtualDesktopWindow.id) else {
+            stopVirtualDesktop(reason: .provenance, owner: session.owner)
+            return
+        }
+        virtualDesktopCapture?.armed = true
+        guard virtualDesktopHost.framesAllowed(), virtualDesktopContentsAllowed(session.bundleID),
+              publishVerifiedCapture(arm.epoch) else {
+            stopVirtualDesktop(reason: .provenance, owner: session.owner)
+            return
+        }
+        watchVirtualDesktopGeometry()
+    }
+
+    private func restartVirtualDesktopCapture() async {
+        guard let connection = connections.first(where: { virtualDesktopOwned(by: $0.key) })?.value,
+              let bundle = virtualDesktopHost.session?.bundleID,
+              let owner = virtualDesktopHost.session?.owner,
+              let surface = virtualDesktopSurface(for: connection) else {
+            stopVirtualDesktop(reason: .provenance)
+            return
+        }
+        invalidateVerifiedCapture()
+        let fence = makeVirtualDesktopFence(owner: owner, connection: connection, ticket: nil)
+        adoptVirtualDesktopAttempt(fence)
+        let request = virtualDesktopRequest(bundleID: bundle, connection: connection, owner: owner)
+        guard await retargetVirtualDesktop(request, bundleID: bundle, exact: virtualDesktopWindow.id,
+                                           surface: surface, fence: fence, connection: connection, pid: virtualDesktopPID, launch: virtualDesktopLaunch, fallbackTitle: virtualDesktopPresented.title) else {
+            if virtualDesktopStill(fence, connection: connection) {
+                stopVirtualDesktop(reason: .provenance, owner: owner)
+            } else {
+                resumeVerifiedCapture(after: fence)
+            }
+            settleVirtualDesktopPick(fence.revision, granted: false)
+            return
+        }
+        settleVirtualDesktopPick(fence.revision, granted: true)
+        if let encoder { capture.recoverKeyframe(using: encoder) }
+    }
+
+    /// Same grant and owner, a new negotiated surface or a different approved window.
+    /// Stop during the await does not publish the replacement.
+    private func retargetVirtualDesktop(_ request: VirtualDesktopMode.Request, bundleID: String, exact: UInt32,
+                                        surface: VirtualDesktopMode.Surface, fence: VirtualDesktopMode.AttemptFence,
+                                        connection: NWConnection, pid: Int32, launch: WindowOwnerLaunch?,
+                                        fallbackTitle: String) async -> Bool {
+        invalidateVerifiedCapture()
+        guard virtualDesktopStill(fence, connection: connection) else { return false }
+        guard await virtualDesktopHost.applySurface(surface, still: { [weak self] in
+            self?.virtualDesktopStill(fence, connection: connection) == true
+        }), virtualDesktopStill(fence, connection: connection) else { return false }
+        let previousID = virtualDesktopWindow.id
+        if previousID != 0, exact == 0 || exact != previousID {
+            settleVirtualDesktopHomes()
+            guard virtualDesktopStill(fence, connection: connection) else { return false }
+            guard let snaps = virtualDesktopHost.windows(on: virtualDesktopHost.captureRect) else { return false }
+            let stillThere = snaps.contains { $0.id == previousID }
+            guard VirtualDesktopMode.previousLeft(inventoryRead: true, stillThere: stillThere),
+                  VirtualDesktopMode.retargetMayPlace(previousStillOnDisplay: stillThere) else { return false }
+        }
+        let placed: PlacedVirtualWindow?
+        if exact == 0 {
+            placed = await waitForOneVirtualDesktopWindow(bundleID, on: virtualDesktopHost.captureRect, fence: fence, connection: connection, pid: pid, launch: launch, fallbackTitle: fallbackTitle)
+        } else {
+            placed = placeOneVirtualDesktopWindow(bundleID, exact: exact, pid: pid, launch: launch, on: virtualDesktopHost.captureRect, fallbackTitle: fallbackTitle)
+        }
+        guard let placed, virtualDesktopContentsAllowed(bundleID),
+              virtualDesktopHost.retarget(request, homes: [:]) != nil else { return false }
+        if virtualDesktopTicketByRevision[fence.revision] != nil { virtualDesktopPickReady.insert(fence.revision) }
+        let previous = virtualDesktopGrant
+        invalidateVerifiedCapture()
+        do {
+            let scale = CGFloat(surface.scale)
+            let width = max(16, Int((placed.local.width * scale).rounded()))
+            let height = max(16, Int((placed.local.height * scale).rounded()))
+            let filter = try await virtualDesktopFilter(displayID: virtualDesktopHost.session?.displayID ?? 0,
+                                                        window: placed.windowID, local: placed.local, scale: surface.scale)
+            guard virtualDesktopStill(fence, connection: connection), virtualDesktopGrant == previous else { return false }
+            try await startPipeline(source: .window(placed.windowID), filter: filter, sourceRect: nil,
+                                    displayScale: scale, width: width, height: height, describe: "Virtual Desktop",
+                                    title: bundleID, kind: .window, picture: .verifiedSurface,
+                                    scopedGeneration: previous, negotiatedFPS: surface.fps, scopedStillWanted: { [weak self] in
+                                        guard let self else { return false }
+                                        return self.virtualDesktopStill(fence, connection: connection)
+                                            && self.virtualDesktopHost.framesAllowed()
+                                    })
+            // The pipeline is already the new one. The candidate catalog is built and the live contents
+            // and geometry are read before the original ticket is checked. That check is the last step
+            // before the binding opens. Only then is the candidate committed, sent, armed and watched.
+            // Either failure, while this revision owns the attempt, ends that revision. Returning here
+            // with the new capture armed lets recovery see the arm and leave it, and returning without
+            // that teardown lets recovery resume the binding this capture replaced. A successor is left
+            // alone. Any other miss resumes, as before. A throw never reports this retarget granted.
+            let epoch = virtualDesktopEpoch
+            let ownsRevision = virtualDesktopHost.session?.owner == fence.owner
+                && virtualDesktopAttempt?.revision == fence.revision
+            let stagedCatalog = stagedVirtualDesktopCatalog()
+            let catalogDelivery = virtualDesktopCatalogDelivery(to: connection, window: stagedCatalog)
+            let contentsAllowed = virtualDesktopContentsAllowed(bundleID)
+            let placedCrop = readVirtualDesktopCrop()
+            let framesAllowed = virtualDesktopHost.framesAllowed()
+            let grantMatches = virtualDesktopGrant == previous
+            let epochReady = epoch != nil
+            let geometryMatches = synthetic || placedCrop != nil
+            let attemptCurrent = virtualDesktopStill(fence, connection: connection)
+            let ticketHolds = VirtualDesktopMode.pickHolds(
+                own: virtualDesktopTicketByRevision[fence.revision].map { pickerBroker.canPublish($0, now: pickerNow) },
+                owed: virtualDesktopPickOwed[fence.revision].map { pickerBroker.canPublish($0, now: pickerNow) })
+            switch VirtualDesktopMode.retargetCommit(
+                ticketHolds: ticketHolds,
+                contentsAllowed: contentsAllowed,
+                geometryMatches: geometryMatches,
+                grantMatches: grantMatches,
+                framesAllowed: framesAllowed,
+                epochReady: epochReady,
+                attemptCurrent: attemptCurrent,
+                ownsRevision: ownsRevision) {
+            case .resume:
+                return false
+            case .tearDown:
+                if let grant = previous ?? virtualDesktopHost.session?.grant {
+                    releaseVirtualDesktopAcquisition(grant, owner: fence.owner, revision: fence.revision)
+                }
+                return false
+            case .commit:
+                break
+            }
+            guard let epoch, let placedCrop,
+                  publishCommittedVirtualDesktop(epoch: epoch, crop: placedCrop, window: placed.windowID,
+                                                 fence: fence, staged: stagedCatalog, delivery: catalogDelivery,
+                                                 generation: previous, connection: connection) else {
+                if let grant = previous ?? virtualDesktopHost.session?.grant {
+                    releaseVirtualDesktopAcquisition(grant, owner: fence.owner, revision: fence.revision)
+                }
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Opens the binding only after the final topology reads and ticket check, then commits the catalog and watcher.
+    private func publishCommittedVirtualDesktop(epoch: UUID, crop: CGRect, window: UInt32,
+                                                fence: VirtualDesktopMode.AttemptFence,
+                                                staged: (id: UInt32, local: CGRect, title: String, app: String, bundle: String),
+                                                delivery: VirtualDesktopCatalogDelivery, generation: UUID?,
+                                                connection: NWConnection) -> Bool {
+        guard window == virtualDesktopWindow.id else { return false }
+        let arm = VirtualDesktopMode.CaptureArm(epoch: epoch, window: window, armed: true)
+        guard openVerifiedCapture(epoch: epoch, crop: crop, arm: arm, publicationDeadline: {
+            guard virtualDesktopGrant == generation, virtualDesktopStill(fence, connection: connection) else {
+                return -.infinity
+            }
+            let own = virtualDesktopTicketByRevision[fence.revision]
+                .map { pickerBroker.deadline(for: $0) ?? -.infinity } ?? .infinity
+            let owed = virtualDesktopPickOwed[fence.revision]
+                .map { pickerBroker.deadline(for: $0) ?? -.infinity } ?? .infinity
+            return min(own, owed)
+        }) else { return false }
+        var next = fence
+        next.epoch = epoch
+        virtualDesktopAttempt = next
+        virtualDesktopCapture = arm
+        virtualDesktopCommittedCatalog = staged
+        if let generation {
+            server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
+                              listLock: delivery.listLock)
+        }
+        watchVirtualDesktopGeometry()
+        return true
+    }
+
+    private func stopVirtualDesktop(reason: VirtualDesktopMode.EndReason, owner explicit: UInt64? = nil) {
+        if let explicit {
+            let liveOwner = virtualDesktopHost.session?.owner
+            let pending = virtualDesktopAttempt?.owner
+            guard explicit == liveOwner || explicit == pending else { return }
+        }
+        let ownedCapture = virtualDesktopGrant != nil || virtualDesktopEpoch != nil || virtualDesktopHost.session != nil
+        let holding = virtualDesktopHost.resources.displays > 0 || virtualDesktopAttempt != nil
+        guard ownedCapture || holding else { return }
+        virtualDesktopStop &+= 1
+        closeVerifiedCapture()
+        injector.stopRepeating()
+        for id in routes.keys where virtualDesktopOwned(by: id) { injector.releaseKeys(of: id, revoked: true) }
+        heldInput.removeAll()
+        virtualDesktopPID = 0
+        virtualDesktopLaunch = nil
+        virtualDesktopElement = nil
+        virtualDesktopBoundCrop = .zero
+        virtualDesktopPresented = ("", "", "")
+        virtualDesktopCommittedCatalog = (id: 0, local: .zero, title: "", app: "", bundle: "")
+        virtualDesktopGeometryWatch?.cancel()
+        virtualDesktopGeometryWatch = nil
+        virtualDesktopCapture = nil
+        failOwedVirtualDesktopPicks(note: String(describing: reason == .provenance
+            ? VirtualDesktopMode.Reason.provenance : VirtualDesktopMode.Reason.staleOwner))
+        virtualDesktopTicketByRevision.removeAll()
+        let endingOwner = explicit ?? virtualDesktopHost.session?.owner
+        for (connectionID, owner) in virtualDesktopOwners where owner == endingOwner {
+            virtualDesktopViewports[connectionID] = nil
+        }
+        virtualDesktopAttempt = nil
+        virtualDesktopAttemptConnection = nil
+        let token = UUID()
+        streamCallbackEpoch = token
+        virtualDesktopCaptureToken = token
+        // A start of this session that reserved the slot and has not installed its stream installs nothing
+        // after this. Only when the capture is this session's to end: an ordinary share's start is not.
+        // No capture is announced any more: its frames prove nothing and close nothing.
+        if ownedCapture, scopedShare == nil { capture.revokeStarts() }
+        server.beginVerifiedProducer(nil)
+        virtualDesktopProofSince = nil
+        let retiringCapture = capture.currentStream
+        let live = virtualDesktopHost.session
+        if let grant = virtualDesktopGrant ?? live?.grant {
+            publication.revoke(grant)
+        }
+        virtualDesktopGrant = nil
+        virtualDesktopEpoch = nil
+        virtualDesktopWindow = (0, .zero, 0)
+        if live != nil {
+            virtualDesktopHold?.cancel()
+            virtualDesktopHold = nil
+            let ended = virtualDesktopHost.end(live?.owner, at: ProcessInfo.processInfo.systemUptime, reason: reason)
+            settleVirtualDesktopHomes()
+            if ended.grantRevoked && !ended.releaseDisplay {
+                let seconds = live?.retention.seconds ?? virtualDesktopApproval.retention.seconds
+                let claim = live?.binding
+                virtualDesktopHold = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    guard let self, !Task.isCancelled else { return }
+                    if let claim, !self.virtualDesktopHost.allowsLease(claim) { return }
+                    _ = self.virtualDesktopHost.tick(at: ProcessInfo.processInfo.systemUptime + 1)
+                }
+            }
+        } else if reason != .stopped {
+            virtualDesktopHold?.cancel()
+            virtualDesktopHold = nil
+            _ = virtualDesktopHost.cancelHold()
+        }
+        guard ownedCapture, scopedShare == nil else { return }
+        active = .none
+        encoder = nil
+        lastParameterSets = nil
+        server.resetForNewStream()
+        Task { @MainActor [weak self] in
+            guard let self, self.streamCallbackEpoch == token, self.virtualDesktopGrant == nil else { return }
+            await self.capture.stop(owned: retiringCapture)
+            guard self.streamCallbackEpoch == token, self.virtualDesktopGrant == nil else { return }
+            await self.syntheticCapture.stop()
+            guard self.streamCallbackEpoch == token, self.virtualDesktopGrant == nil else { return }
+            self.capture.clearFrameHandler(owned: retiringCapture)
+            self.syntheticCapture.onFrame = nil
+        }
+    }
+
+    /// Ends the display this attempt acquired. A later owner is left alone, including after the picker ticket expired.
+    private func releaseVirtualDesktopAcquisition(_ grant: UUID, owner: UInt64, revision: UInt64) {
+        guard let session = virtualDesktopHost.session,
+              VirtualDesktopMode.releaseAcquired(sessionOwner: session.owner, acquiredOwner: owner,
+                                                acquiredRevision: revision, liveRevision: virtualDesktopAttempt?.revision),
+              session.grant == grant else { return }
+        stopVirtualDesktop(reason: .provenance, owner: owner)
+    }
+
+    /// Scoped catalog polling is off. Live bounds are read on their own, so a move that does not resize is still a loss.
+    private func watchVirtualDesktopGeometry() {
+        virtualDesktopGeometryWatch?.cancel()
+        let epoch = virtualDesktopEpoch
+        // Every watcher follows a binding that was just armed. Its wait for a proven frame starts here.
+        virtualDesktopProofSince = ProcessInfo.processInfo.systemUptime
+        virtualDesktopGeometryWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                // A cancelled sleep returns at once. The cancelled watcher publishes nothing.
+                guard !Task.isCancelled, let self, let epoch else { return }
+                guard self.virtualDesktopGrant != nil, self.virtualDesktopEpoch == epoch else {
+                    if self.server.verifiedEpoch() == epoch { self.closeVerifiedCapture() }
+                    return
+                }
+                // Disarmed while this watcher slept: the retarget that did it owns the binding now.
+                guard let arm = self.virtualDesktopCapture, arm.armed, arm.epoch == epoch else { return }
+                guard let bundle = self.virtualDesktopHost.session?.bundleID,
+                      self.virtualDesktopHost.framesAllowed(), self.virtualDesktopContentsAllowed(bundle),
+                      self.publishVerifiedCapture(epoch) else {
+                    self.stopVirtualDesktop(reason: .provenance, owner: self.virtualDesktopHost.session?.owner)
+                    return
+                }
+                // Publishing proves nothing. A binding no frame has proven sends no picture and takes no
+                // input, and it does not wait for one without end: the session ends, and says why.
+                let now = ProcessInfo.processInfo.systemUptime
+                switch VirtualDesktopMode.proofOutcome(proof: self.server.verifiedProof(epoch: epoch),
+                                                       since: self.virtualDesktopProofSince, now: now) {
+                case .proven:
+                    self.virtualDesktopProofSince = now
+                case .waiting:
+                    break
+                case .overdue:
+                    Stats.shared.bump("vd.proof.overdue")
+                    print("Virtual Desktop: no frame of the selected window was proven within \(Int(VirtualDesktopMode.proofWait)) s. The session ends.")
+                    self.stopVirtualDesktop(reason: .provenance, owner: self.virtualDesktopHost.session?.owner)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Moves recorded windows home. A record stays when the read-back does not match and the user has not moved it.
+    private func settleVirtualDesktopHomes() {
+        let fallback = CGDisplayBounds(CGMainDisplayID())
+        virtualDesktopPlacements.removeAll { item in
+            if !item.landed {
+                var confirmed = false
+                if CGDisplayIsActive(item.display) != 0 {
+                    let restored = sizer.move(item.placement, to: item.placement.originalFrame) == .success
+                    confirmed = restored && VirtualDesktopMode.placementVerified(asked: item.placement.originalFrame, readBack: Self.liveBounds(of: item.placement.windowID))
+                }
+                return !VirtualDesktopMode.partialHomeKept(landed: false, confirmed: confirmed)
+            }
+            let current = Self.liveBounds(of: item.placement.windowID) ?? item.placed
+            let alive = CGDisplayIsActive(item.display) != 0
+            let target = VirtualDesktopMode.restoreTarget(original: item.placement.originalFrame,
+                                                          originalDisplayAlive: alive, placed: item.placed,
+                                                          current: current, fallback: fallback)
+            var confirmed = false
+            if let target {
+                let restored = sizer.move(item.placement, to: target) == .success
+                confirmed = restored && VirtualDesktopMode.placementVerified(asked: target, readBack: Self.liveBounds(of: item.placement.windowID))
+            }
+            return !VirtualDesktopMode.homeRecordKept(confirmed: confirmed, userMoved: target == nil)
         }
     }
 }

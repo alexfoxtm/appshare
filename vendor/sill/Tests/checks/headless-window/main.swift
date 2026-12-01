@@ -1555,7 +1555,7 @@ check(ordered(start, ["while true {", "placeApprovedWindowIfHeadless(window, sha
                       "if fitCurrent(), HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) {",
                       "guard fitCurrent() else { return abort() }",
                       "guard HeadlessWindowPolicy.startRepeatsInPlace(hold: headlessWithdrawalHold(generation: startup)) else { break }",
-                      "await capture.stop()", "guard fitCurrent() else { return abort() }"]),
+                      "await capture.stop(owned: capture.currentStream)", "guard fitCurrent() else { return abort() }"]),
       "a start whose capture came up during a withdrawal of its stage goes round again in place")
 let startTail = body(of: start ?? "", from: "server.resetForNewStream()\n        }\n        // The hello may have landed", to: "controlFailure()")
 check(startTail != nil && startTail?.contains("await ") == false,
@@ -1631,8 +1631,11 @@ check(!HeadlessWindowPolicy.mayActivateInstalled(
                             "let turn = HeadlessWindowPolicy.restoreTurn(", "case .stop:", "stopScopedShare(",
                             "retireReservation()"]),
       "nested withdrawal rejects a moved or unavailable window before activation and retires its capture")
-check(ordered(restart, ["guard current(), !share.backgroundPaused else { return false }", "let epoch = UUID()",
-                        "await capture.stop()", "let attemptCurrent = { current() && share.captureEpoch == epoch && !share.backgroundPaused }",
+check(ordered(restart, ["guard current(), !share.backgroundPaused,",
+                        "virtualDesktopGrant == nil, virtualDesktopAttempt == nil else { return false }",
+                        "let epoch = UUID()",
+                        "await capture.stop(owned: ownedStream)", "let attemptCurrent = {",
+                        "current() && share.captureEpoch == epoch && !share.backgroundPaused",
                         "awaitHeadlessWithdrawal(generation: share.publication.generation, current: attemptCurrent)",
                         "placeApprovedWindowIfHeadless(window, share: share, current: attemptCurrent)",
                         "guard attemptCurrent() else { return false }", "withdrawOwnedStage(share)",

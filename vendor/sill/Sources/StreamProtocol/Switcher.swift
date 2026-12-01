@@ -136,6 +136,8 @@ public struct WindowList: Codable {
     public var active: StreamSource
     /// The host selects exactly one window locally; the viewer cannot choose sources.
     public var scopedWindow: Bool?
+    /// 1 when this list is the catalog for a verified Virtual Desktop surface.
+    public var virtualDesktop: Int? = nil
     /// The permission to switch within this share and the scope of its window input.
     public var scopedWindowSwitch: String?
     /// Available for the recipient of a live scoped grant when the Mac has enabled adaptive cadence.
@@ -481,10 +483,18 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         /// Optional stable macOS bundle identifier for recent-app suggestions; never replaces the
         /// ephemeral per-offer `id` or `appID`.
         public var bundleID: String?
+        /// 1 when this choice opens on the Mac's approved Virtual Desktop. Omitted otherwise, so an
+        /// older device keeps the choice it already understood.
+        public var virtualDesktop: Int?
         public init(id: String, app: String, title: String, kind: String? = nil, appID: String? = nil,
-                    detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil) {
+                    detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil, virtualDesktop: Int? = nil) {
             self.id = id; self.app = app; self.title = title; self.kind = kind; self.appID = appID
             self.detail = detail; self.iconPNG = iconPNG; self.bundleID = bundleID.flatMap(Self.validBundleID)
+            self.virtualDesktop = virtualDesktop
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, app, title, kind, appID, detail, iconPNG, bundleID, virtualDesktop
         }
 
         public init(from decoder: Decoder) throws {
@@ -500,6 +510,21 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
             iconPNG = encoded.flatMap { $0.utf8.count <= WindowPickerIcon.maxEncodedBytes ? $0 : nil }
             let rawBundleID = try? values.decode(String.self, forKey: .bundleID)
             bundleID = rawBundleID.flatMap(Self.validBundleID)
+            let marked = try? values.decode(Int.self, forKey: .virtualDesktop)
+            virtualDesktop = marked == 1 ? 1 : nil
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(id, forKey: .id)
+            try values.encode(app, forKey: .app)
+            try values.encode(title, forKey: .title)
+            try values.encodeIfPresent(kind, forKey: .kind)
+            try values.encodeIfPresent(appID, forKey: .appID)
+            try values.encodeIfPresent(detail, forKey: .detail)
+            try values.encodeIfPresent(iconPNG, forKey: .iconPNG)
+            try values.encodeIfPresent(bundleID, forKey: .bundleID)
+            try values.encodeIfPresent(virtualDesktop, forKey: .virtualDesktop)
         }
 
         public static func validBundleID(_ value: String) -> String? {

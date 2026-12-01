@@ -24,6 +24,11 @@ public struct Viewport: Codable, Hashable {
     /// device's usable content area, `scale` ignored), refitting on every new viewport and restoring it on stop or
     /// switch. Sent only to a host whose scoped list said `scopedViewport` 1; nil or false leaves the window alone.
     public var fitSharedWindow: Bool?
+    /// Quarter turns of the opt-in Virtual Desktop, 0 through 3. Nil leaves the panel unrotated.
+    /// Older hosts ignore it. It does not resize a one-window share.
+    public var virtualDesktopTurn: Int?
+    /// True asks for this viewport's exact size and scale on the Virtual Desktop. Nil is fit.
+    public var virtualDesktopCustom: Bool?
     /// A cadence-only command. When present, the host does not apply geometry or FPS from this message.
     public var scopedFrameRate: ScopedFrameRate?
 

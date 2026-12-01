@@ -669,7 +669,7 @@ internal class WindowChoiceDialog(
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
             val id = window.id
-            row(window.rowTitle(), null, iconView(icon), accessory = false) {
+            row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false) {
                 val token = capturedOffer ?: return@row
                 choose(id, token)
             }

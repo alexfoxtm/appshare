@@ -3137,6 +3137,14 @@ struct ScopedWindowHeader: View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
         let groups = Dictionary(grouping: slots, by: \.group)
         return Menu {
+            if client.virtualDesktopConnection === client.connection {
+                Button("Fit the panel", systemImage: "rectangle.arrowtriangle.2.inward") {
+                    client.setVirtualDesktopCustom(width: nil, height: nil)
+                }
+                Button("1280×800") { client.setVirtualDesktopCustom(width: 1280, height: 800) }
+                Button("1600×900") { client.setVirtualDesktopCustom(width: 1600, height: 900) }
+                Button("1920×1080") { client.setVirtualDesktopCustom(width: 1920, height: 1080) }
+            }
             ForEach(groups.keys.sorted(), id: \.self) { group in
                 Section {
                     ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
@@ -3579,16 +3587,24 @@ private struct ScopedWindowPicker: View {
     }
 
     private func choiceDetail(_ choice: WindowPickerState.Choice) -> String? {
-        guard let detail = choice.detail else { return nil }
-        let label = SafeText.label(detail, limit: WindowPickerState.maxDetail)
-        return label.isEmpty ? nil : label
+        let base: String?
+        if let detail = choice.detail {
+            let label = SafeText.label(detail, limit: WindowPickerState.maxDetail)
+            base = label.isEmpty ? nil : label
+        } else {
+            base = nil
+        }
+        guard choice.virtualDesktop == 1 else { return base }
+        guard let base, !base.isEmpty else { return "Virtual Desktop" }
+        return base == "Virtual Desktop" ? base : "\(base) · Virtual Desktop"
     }
 
     private func appDetail(_ app: AppGroup, showWindowTitle: Bool) -> String? {
         guard let first = app.windows.first else { return nil }
         if app.windows.count > 1 {
             let count = "\(app.windows.count) windows"
-            return showWindowTitle ? "\(windowTitle(first)) · \(count)" : count
+            let text = showWindowTitle ? "\(windowTitle(first)) · \(count)" : count
+            return app.windows.contains(where: { $0.virtualDesktop == 1 }) ? "\(text) · Virtual Desktop" : text
         }
         if first.kind == WindowPickerState.Choice.reopenKind {
             return choiceDetail(first) ?? WindowPickerState.Choice.reopenDetail
