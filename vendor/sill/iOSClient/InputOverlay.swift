@@ -295,23 +295,44 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// A composition on show keeps to the top middle of the picture when this view changes size.
     override func layoutSubviews() {
         super.layoutSubviews()
-        if composition.isComposing { layoutCompositionLabel() }
+        pictureGeometryChanged()
+    }
+
+    func pictureGeometryChanged() {
+        if !compositionLabel.isHidden { layoutCompositionLabel() }
     }
 
     // MARK: - Coordinates
 
-    /// Where the layer actually draws the video inside this view.
-    var readVideoRect: (() -> CGRect)? = nil
+    /// Where the layer actually draws the video inside this view (zoom already applied once when
+    /// `readPresentedVideoRect` is supplied; otherwise computed at 1× and zoomed once here).
+    var readPresentedVideoRect: ((UIView) -> CGRect?)? = nil
     var acceptsNewPointer: () -> Bool = { true }
-    private var videoRect: CGRect { readVideoRect?() ?? HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize) }
+    private var unzoomedVideoRect: CGRect { HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize) }
+    private var presentedVideoRect: CGRect {
+        if let readPresentedVideoRect {
+            return readPresentedVideoRect(self) ?? .zero
+        }
+        let rect = unzoomedVideoRect
+        guard !rect.isEmpty else { return .zero }
+        let origin = zoom.zoomedPoint(rect.origin, in: bounds.size)
+        let s = max(StreamZoom.minScale, zoom.scale)
+        return CGRect(origin: origin, size: CGSize(width: rect.width * s, height: rect.height * s))
+    }
 
     /// A point in this view as a fraction of the video frame. Points in the letterbox are clamped to
     /// the video's edge when `clamped` (moves and drags should keep working past the edge) and
     /// rejected otherwise (a tap on the black bars is not a click on the Mac).
     /// The zoom comes off first (StreamZoom), then StreamFit maps it, as HEVCDisplayView draws it.
     private func normalized(_ point: CGPoint, clamped: Bool) -> (x: Double, y: Double)? {
-        let u = zoom.unzoomedPoint(point, in: bounds.size)
-        guard let f = StreamFit.fraction(of: u, inVideoRect: videoRect, clamped: clamped) else { return nil }
+        let f: CGPoint?
+        if readPresentedVideoRect != nil {
+            f = StreamFit.fraction(of: point, inVideoRect: presentedVideoRect, clamped: clamped)
+        } else {
+            let u = zoom.unzoomedPoint(point, in: bounds.size)
+            f = StreamFit.fraction(of: u, inVideoRect: unzoomedVideoRect, clamped: clamped)
+        }
+        guard let f else { return nil }
         return (Double(f.x), Double(f.y))
     }
 
@@ -327,15 +348,15 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     // MARK: - Finger gestures
 
     private func dividerLanding(at point: CGPoint) -> ScopedDividerPan.Landing? {
-        let rect = videoRect
-        let scale = zoom.scale
-        guard scopedWindow, acceptsNewPointer(), let divider = scopedDivider, !strokes.silent,
+        let rect = presentedVideoRect
+        guard rect.width > 0, rect.height > 0,
+              scopedWindow, acceptsNewPointer(), let divider = scopedDivider, !strokes.silent,
               let p = normalized(point, clamped: false), let send = makeScopedDividerInput(divider) else { return nil }
 
         // A thin divider needs a little tolerance on glass. Clamp an accepted landing to the
         // advertised rectangle so the Mac can still verify the original anchor.
-        let width = rect.width * scale
-        let height = rect.height * scale
+        let width = rect.width
+        let height = rect.height
         let slop: CGFloat = 8
         let x = min(max(p.x, divider.x), (divider.x + divider.width).nextDown)
         let y = min(max(p.y, divider.y), (divider.y + divider.height).nextDown)
@@ -496,7 +517,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             }
             zoomStroke.down(id, at: point, zoom: z, panZoomedPicture: !scopedWindow)
         case .moved(let moves):
-            if videoRect.isEmpty {
+            if presentedVideoRect.isEmpty {
                 var scratch = z
                 zoomStroke.moved(moves, zoom: &scratch, in: bounds.size)
             } else {
@@ -644,12 +665,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The scroll from the last translation sent to `translation`, as fractions of the picture, at
     /// `location`: nothing when it has not moved, or before there is a picture.
     private func scrolled(to translation: CGPoint, at location: CGPoint, scopedTouch: Bool) {
-        let rect = videoRect
+        let rect = presentedVideoRect
         guard rect.width > 0, rect.height > 0 else { return }
         let rawDelta = CGPoint(x: translation.x - lastPanTranslation.x, y: translation.y - lastPanTranslation.y)
-        let scaled = zoom.unzoomedDelta(rawDelta)
-        let dx = scaled.x / rect.width
-        let dy = scaled.y / rect.height
+        let dx = rawDelta.x / rect.width
+        let dy = rawDelta.y / rect.height
         lastPanTranslation = translation
         guard !scopedTouch || scrollGestureOpen else { return }
         guard dx != 0 || dy != 0,
@@ -724,11 +744,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             onBegin: { _ = send(.scrollGesture(.momentumBegan, x: p.x, y: p.y)) },
             onStep: { [weak self] step in
                 guard let self else { return }
-                let rect = self.videoRect
+                let rect = self.presentedVideoRect
                 guard rect.width > 0, rect.height > 0 else { return }
-                let scaled = self.zoom.unzoomedDelta(step)
                 if !send(.scroll(x: p.x, y: p.y,
-                                 dx: Double(scaled.x / rect.width), dy: Double(scaled.y / rect.height))) {
+                                 dx: Double(step.x / rect.width), dy: Double(step.y / rect.height))) {
                     self.momentum.stop()
                 }
             },
@@ -758,9 +777,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The frame's point is where the picture's zoom shows it, so the tap lands on it whatever the zoom
     /// (a frame point zoomed off the pane is tapped where it would be, which is outside the view).
     func scriptTap(x: Double, y: Double) {
-        let rect = videoRect
+        let rect = presentedVideoRect
         guard rect.width > 0, rect.height > 0 else { return }
-        tap(at: zoom.zoomedPoint(CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height), in: bounds.size))
+        tap(at: CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height))
     }
 
     /// `touch X,Y`: a finger's tap at that fraction of the picture's pane on screen, through the tap's
@@ -820,9 +839,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// trackpad (a gesture of five steps to DX, DY points at the picture's middle, lifted at 600 pt/s
     /// along it, so it coasts) or a wheel (plain deltas), through the scroll path the recognizers take.
     func scriptScroll(dx: Double, dy: Double, from source: ScrollSource) {
-        let rect = videoRect
+        let rect = presentedVideoRect
         guard rect.width > 0, rect.height > 0 else { return }
-        let at = CGPoint(x: rect.midX, y: rect.midY)
+        let visible = rect.intersection(bounds)
+        let area = visible.isEmpty ? rect : visible
+        let at = CGPoint(x: area.midX, y: area.midY)
         scroll(.began, at: at, translation: .zero, velocity: .zero, from: source)
         for step in 1...5 {
             scroll(.changed, at: at, translation: CGPoint(x: dx * Double(step) / 5, y: dy * Double(step) / 5),
@@ -1756,8 +1777,8 @@ extension InputOverlayView {
 
     /// The top middle of the picture, where the composition shows.
     private var compositionAnchor: CGRect {
-        let rect = videoRect
-        let area = rect.width > 0 ? rect : bounds
+        let rect = presentedVideoRect.intersection(bounds)
+        let area = rect.isEmpty ? bounds : rect
         return CGRect(x: area.midX, y: area.minY + 16, width: 0, height: 0)
     }
 
@@ -1798,8 +1819,10 @@ extension InputOverlayView {
         let size = compositionLabel.sizeThatFits(CGSize(width: bounds.width - 32, height: .greatestFiniteMagnitude))
         let anchor = compositionAnchor
         let width = min(size.width, bounds.width - 32)
-        compositionLabel.frame = CGRect(x: min(max(anchor.minX - width / 2, 16), bounds.width - 16 - width),
-                                        y: anchor.minY, width: width, height: size.height)
+        let frame = CGRect(x: min(max(anchor.minX - width / 2, 16), bounds.width - 16 - width),
+                           y: min(anchor.minY, max(bounds.minY, bounds.maxY - size.height)),
+                           width: width, height: size.height)
+        if compositionLabel.frame != frame { compositionLabel.frame = frame }
     }
 }
 
@@ -2014,9 +2037,17 @@ final class KeyboardFrameMonitor: ObservableObject {
     struct Motion {
         var duration: TimeInterval = 0.25
         var options: UIView.AnimationOptions = .curveEaseInOut
+        var startedAt: CFTimeInterval?
+
+        func remaining(at now: CFTimeInterval) -> TimeInterval {
+            startedAt.map { max(0, duration - (now - $0)) } ?? duration
+        }
     }
 
     private(set) var motion = Motion()
+    /// Screen bounds size when `frame` was reported, published alongside `frame` so screen-size-only
+    /// corrections also re-evaluate stale rotation detection.
+    @Published private(set) var frameScreenSize: CGSize? = nil
     @Published private(set) var frame: CGRect? = nil
     /// The keyboard as Sill last read it (a look or a reload's report), until the keyboard goes.
     @Published private(set) var read: CGRect? = nil
@@ -2338,6 +2369,20 @@ final class KeyboardFrameMonitor: ObservableObject {
         return DuoPosture.keyboardReadDelays(after: change)
     }
 
+    private func notificationScreenSize(_ note: Notification) -> CGSize? {
+        if let screen = note.object as? UIScreen {
+            return screen.coordinateSpace.bounds.size
+        }
+        if let scene = holder?.window?.windowScene {
+            return scene.screen.coordinateSpace.bounds.size
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.windows.contains(where: \.isKeyWindow) })
+            ?? scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first
+        return scene?.screen.coordinateSpace.bounds.size
+    }
+
     private func changed(_ note: Notification) {
         let info = note.userInfo ?? [:]
         // Another app's keyboard (beside Sill on an iPad) covers none of Sill's screen.
@@ -2392,12 +2437,16 @@ final class KeyboardFrameMonitor: ObservableObject {
             }
         }
         let wasUp = frame != nil
-        if now != frame, duration > 0 {
+        if now != frame {
             let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 0
-            motion = Motion(duration: duration, options: UIView.AnimationOptions(rawValue: curve << 16))
+            motion = Motion(duration: duration, options: UIView.AnimationOptions(rawValue: curve << 16), startedAt: at)
         }
+        let nextScreenSize: CGSize? = now != nil ? notificationScreenSize(note) : nil
         let update = {
-            if now != self.frame { self.frame = now }
+            if now != self.frame || nextScreenSize != self.frameScreenSize {
+                self.frame = now
+                self.frameScreenSize = nextScreenSize
+            }
             if !hiding {
                 let did = note.name == UIResponder.keyboardDidShowNotification || note.name == UIResponder.keyboardDidChangeFrameNotification
                 let kind: DuoPosture.KeyboardChange = duration > 0 ? (did ? .animated : .animating(duration)) : .other
@@ -2456,7 +2505,7 @@ struct InputOverlay: UIViewRepresentable {
     /// view.
     var readZoom: (() -> StreamZoom)? = nil
     var writeZoom: ((StreamZoom) -> Void)? = nil
-    var readVideoRect: (() -> CGRect)? = nil
+    var readPresentedVideoRect: ((UIView) -> CGRect?)? = nil
     var acceptsNewPointer: () -> Bool = { true }
     var inputGrantToken: () -> String? = { "default" }
 
@@ -2482,7 +2531,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.sendTerminalHardwareText = sendTerminalHardwareText
         uiView.readZoom = readZoom
         uiView.writeZoom = writeZoom
-        uiView.readVideoRect = readVideoRect
+        uiView.readPresentedVideoRect = readPresentedVideoRect
         uiView.acceptsNewPointer = acceptsNewPointer
         uiView.inputGrantToken = inputGrantToken
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,

@@ -137,6 +137,75 @@ enum WindowRestore {
     static func same(_ a: CGSize, _ b: CGSize) -> Bool { abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance }
     static func same(_ a: CGRect, _ b: CGRect) -> Bool { same(a.origin, b.origin) && same(a.size, b.size) }
 
+    /// Polling cadence for settling async window resizers after an AX fit (vsync-paced instead of 40 ms).
+    static let settlePollMs: Int = 15
+    /// Maximum polls (~600 ms) for general scoped window refits (matching iTerm2 headroom).
+    static let settleMaxPolls: Int = 40
+    /// Maximum polls (~600 ms) for iTerm2's double-verified refit settle.
+    static let iTermSettleMaxPolls: Int = 40
+
+    /// True when the window server's live bounds already match the AX read-back and the requested
+    /// target size immediately after `sizer.fit`, so no settle sleep is needed.
+    static func alreadySettled(live: CGRect, fitAfter: CGRect, target: CGSize) -> Bool {
+        live == fitAfter && same(live.size, target)
+    }
+
+    /// Pure state machine for settling a scoped window after an AX fit: skips waiting when already
+    /// at the target size, otherwise polls at 15 ms and requires `minUnchangedPolls` consecutive
+    /// identical observations before accepting any off-target bounds (original or intermediate).
+    struct SettleStepper: Equatable {
+        let before: CGRect?
+        let target: CGSize?
+        let minUnchangedPolls: Int
+        let settledImmediately: Bool
+        private(set) var settled: Bool
+        private(set) var polls = 0
+        private(set) var stablePolls = 0
+        private(set) var last: CGRect?
+
+        /// Settled bounds if and only if the stepper reached a settled state; `nil` while still resizing.
+        var settledBounds: CGRect? { settled ? last : nil }
+
+        init(initial: CGRect?, before: CGRect?, fitAfter: CGRect?, target: CGSize?,
+             minUnchangedPolls: Int = 3) {
+            self.last = initial
+            self.before = before
+            self.target = target
+            self.minUnchangedPolls = minUnchangedPolls
+            if let initial, let fitAfter, let target,
+               WindowRestore.alreadySettled(live: initial, fitAfter: fitAfter, target: target) {
+                self.settledImmediately = true
+                self.settled = true
+            } else {
+                self.settledImmediately = false
+                self.settled = false
+            }
+        }
+
+        /// Advance one poll with the current live bounds. Returns `true` when settled.
+        mutating func step(_ now: CGRect?) -> Bool {
+            polls += 1
+            guard let now else {
+                last = nil
+                stablePolls = 0
+                return false
+            }
+            if now == last {
+                stablePolls += 1
+            } else {
+                last = now
+                stablePolls = 0
+                return false
+            }
+            if let target, !WindowRestore.same(now.size, target),
+               stablePolls < minUnchangedPolls {
+                return false
+            }
+            settled = true
+            return true
+        }
+    }
+
     // MARK: Reading and moving a window
 
     /// What a write to a window's position or size came to.

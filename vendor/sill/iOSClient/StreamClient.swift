@@ -622,7 +622,8 @@ final class StreamClient: ObservableObject {
                 self.keyframeAskWork?.cancel(); self.keyframeAskWork = nil
             }
         }
-        onParameterSets = { ps in view.apply(ps) }
+        let canPreserveScopedImage = UIDevice.current.userInterfaceIdiom == .pad
+        onParameterSets = { ps, sameGrant in view.apply(ps, preservingImage: canPreserveScopedImage && sameGrant) }
         onFrame = { data, isKey in view.enqueue(data, isKeyframe: isKey) }
         onBlank = { view.blank() }
         onScopedPictureChange = { view.beginScopedPictureChange() }
@@ -633,7 +634,7 @@ final class StreamClient: ObservableObject {
     var onBlank: (() -> Void)?
     private var onScopedPictureChange: (() -> Void)?
 
-    var onParameterSets: ((ParameterSets) -> Void)? {
+    var onParameterSets: ((ParameterSets, _ sameGrant: Bool) -> Void)? {
         didSet {
             // The display view is only created once the UI switches to the stream screen, which
             // can land after the host's parameter sets have already arrived. Replay the last ones
@@ -641,7 +642,7 @@ final class StreamClient: ObservableObject {
             let callback = onParameterSets
             queue.async { [weak self] in
                 guard let self, let callback else { return }
-                if let ps = self.lastParameterSets { callback(ps) }
+                if let ps = self.lastParameterSets { callback(ps, false) }
                 if self.incomingPictureScope != nil { self.send(.keyframeRequest, Data()) }
             }
         }
@@ -5060,8 +5061,7 @@ final class StreamClient: ObservableObject {
         apps = []
         videoSize = .zero
         hostScopedWindow = false
-        // Never frozen for the next session (its end stopped Picture in Picture, paused or not): on the
-        // render queue, after a pause's freeze still queued there (#291).
+        // Clear decoder state and any PiP pause in order with already queued render work.
         let view = displayView
         queue.async {
             view.clear()
@@ -6056,7 +6056,9 @@ final class StreamClient: ObservableObject {
             guard scopedFrameAdmission != false else { return }
             if let ps = ParameterSets(encoded: data) {
                 lastParameterSets = ps
-                onParameterSets?(ps)
+                let sameGrant = pairedConnection && scopedFrameAdmission == true && listedPictureScope != nil
+                    && incomingPictureScope == nil && !lockListed && !offConsoleListed
+                onParameterSets?(ps, sameGrant)
             }
         case .frame:
             guard scopedFrameAdmission != false else { return }

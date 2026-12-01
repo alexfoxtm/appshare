@@ -1068,6 +1068,76 @@ do {
     check(ledger.isEmpty, "#366 in sequence: no record left")
 }
 
+// TB-23 #2a: fast-path settle skips the unconditional sleep when live bounds already match AX
+// read-back and target size, while polling async resizers at 15 ms with minUnchangedPolls grace.
+do {
+    check(WindowRestore.settlePollMs == 15, "TB-23 #2a: async settle poll cadence is 15 ms")
+    check(WindowRestore.settleMaxPolls >= 15 && WindowRestore.iTermSettleMaxPolls >= 30,
+          "TB-23 #2a: total settle budget remains >= 225 ms general / >= 450 ms iTerm2")
+    let before = R(100, 100, 1000, 900)
+    let target = S(1000, 600)
+    let after = R(100, 100, 1000, 600)
+    let nudgedAfter = R(120, 100, 1000, 600)
+    let clamped = R(100, 100, 1000, 700)
+    check(WindowRestore.alreadySettled(live: after, fitAfter: after, target: target),
+          "TB-23 #2a: matching live, AX after, and target settles immediately")
+    check(!WindowRestore.alreadySettled(live: before, fitAfter: after, target: target),
+          "TB-23 #2a: stale live bounds do not skip settle wait")
+    check(!WindowRestore.alreadySettled(live: after, fitAfter: nudgedAfter, target: target),
+          "TB-23 #2a: origin mismatch between live bounds and AX after does not skip settle wait")
+    check(!WindowRestore.alreadySettled(live: clamped, fitAfter: clamped, target: target),
+          "TB-23 #2a: size away from target does not skip settle wait")
+
+    let fast = WindowRestore.SettleStepper(initial: after, before: before, fitAfter: after, target: target)
+    check(fast.settledImmediately && fast.last == after && fast.polls == 0,
+          "TB-23 #2a: already-settled window skips all settle sleeps")
+
+    // Async app (Electron): still at `before` after fit, begins moving on poll 2, settles on poll 3.
+    var asyncApp = WindowRestore.SettleStepper(initial: before, before: before, fitAfter: before, target: target)
+    check(!asyncApp.settledImmediately, "TB-23 #2a: unmoved async app enters poll loop")
+    check(!asyncApp.step(before), "TB-23 #2a: poll 1 at unchanged before does not bail prematurely")
+    check(!asyncApp.step(after), "TB-23 #2a: poll 2 seeing new bounds waits one confirmation sample")
+    check(asyncApp.step(after) && asyncApp.last == after && asyncApp.polls == 3,
+          "TB-23 #2a: poll 3 confirming new bounds settles immediately")
+
+    // Fixed-size app that refuses to move: exits after minUnchangedPolls (3) polls.
+    var refused = WindowRestore.SettleStepper(initial: before, before: before, fitAfter: before, target: target)
+    check(!refused.step(before) && !refused.step(before) && refused.step(before),
+          "TB-23 #2a: fixed-size window settles after 3 unchanged 15 ms polls")
+
+    // Intermediate off-target bounds repeating twice 15 ms apart must NOT finish early;
+    // consecutive stable polls reset on each bounds change (even after prior unchanged polls).
+    let intermediate = R(100, 100, 1000, 750)
+    var twoStage = WindowRestore.SettleStepper(initial: before, before: before, fitAfter: before, target: target)
+    check(!twoStage.step(before), "TB-23 #2a: 1st unchanged poll at before keeps waiting")
+    check(!twoStage.step(before), "TB-23 #2a: 2nd unchanged poll at before keeps waiting")
+    check(!twoStage.step(intermediate), "TB-23 #2a: first observation of intermediate size resets stability")
+    check(!twoStage.step(intermediate), "TB-23 #2a: 1st stable poll at intermediate off-target size keeps waiting")
+    check(!twoStage.step(intermediate), "TB-23 #2a: 2nd stable poll at intermediate off-target size keeps waiting")
+    check(!twoStage.step(after), "TB-23 #2a: reaching target size awaits one confirmation sample")
+    check(twoStage.step(after) && twoStage.last == after,
+          "TB-23 #2a: confirming target size settles immediately without waiting 3 polls")
+
+    // Clamped off-target window that moves once and stays clamped settles after 3 consecutive stable polls.
+    var clampedApp = WindowRestore.SettleStepper(initial: before, before: before, fitAfter: before, target: target)
+    check(!clampedApp.step(clamped) && !clampedApp.step(clamped) && !clampedApp.step(clamped)
+          && clampedApp.step(clamped) && clampedApp.settled && clampedApp.settledBounds == clamped,
+          "TB-23 #2a: clamped off-target window settles after 3 consecutive stable polls from the change")
+
+    // Unsettled window whose bounds are still changing when polling expires must expose nil settledBounds.
+    var stillMoving = WindowRestore.SettleStepper(initial: before, before: before, fitAfter: before, target: target)
+    check(!stillMoving.settled && stillMoving.settledBounds == nil,
+          "TB-23 #2a: unsettled stepper starts with nil settledBounds")
+    for idx in 1...5 {
+        let stepRect = R(100, 100, 1000, CGFloat(890 - idx * 20))
+        check(!stillMoving.step(stepRect) && !stillMoving.settled && stillMoving.settledBounds == nil,
+              "TB-23 #2a: changing bounds at poll \(idx) never settles or exposes settledBounds")
+    }
+    var vanished = WindowRestore.SettleStepper(initial: nil, before: before, fitAfter: before, target: target)
+    check(!vanished.step(nil) && !vanished.step(nil) && !vanished.settled && vanished.settledBounds == nil,
+          "TB-23 #2a: repeated nil live bounds never report settled")
+}
+
 if failures == 0 {
     print("window-restore: all \(passes) checks passed")
     exit(0)

@@ -61,19 +61,13 @@ private struct Timeline {
         let animation = transition.update(pane: pane, frame: frame, now: time)
         let baseline = StreamFit.videoRect(in: pane.visibleBounds, videoSize: frame)
         let target = transition.rect(frame: frame)
-        let start: CGRect
-        if animation, let previous, !previous.isEmpty, !target.isEmpty {
-            start = StreamFit.animationStart(from: previous, to: target)
-        } else {
-            start = target
-        }
+        let start = StreamFit.animationStart(from: previous ?? .zero, to: target, animate: animation)
         check(transition.acceptsNewPointer == !awaiting, "\(self.name) \(name) click gate")
         check(!same(start, target) == animated, "\(self.name) \(name) rect animation")
         if awaiting {
-            let scale = min(pane.size.width / frame.width, pane.size.height / frame.height)
-            let width = frame.width * scale
-            let expected = CGRect(x: (pane.size.width - width) / 2, y: 0, width: width, height: frame.height * scale)
-            check(same(target, expected), "\(self.name) \(name) top-anchored full-pane fit")
+            let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
+            check(near(target.minX, full.minX) && near(target.width, full.width) && near(target.height, full.height),
+                  "\(self.name) \(name) full-pane scale fit while awaiting")
         } else {
             check(same(target, baseline), "\(self.name) \(name) settled TB-21 rule")
             if !target.isEmpty {
@@ -82,10 +76,7 @@ private struct Timeline {
             }
         }
         if animated, let previous {
-            check(near(start.width, previous.width) && near(start.minY, previous.minY) && near(start.minX, previous.minX),
-                  "\(self.name) \(name) starts at the prior width and position")
-            check(near(start.width / start.height, target.width / target.height),
-                  "\(self.name) \(name) preserves the incoming frame's aspect ratio")
+            check(same(start, previous), "\(self.name) \(name) starts with all four presented edges")
         }
         print("| \(formatted(time)) | \(name) | \(describe(baseline)) | \(describe(start)) | \(describe(target)) | \(awaiting ? "drop" : "allow") |")
 
@@ -168,7 +159,7 @@ private func showAndHide(_ size: CGSize, height: CGFloat, label: String) {
     let nearKeyboard = CGPoint(x: size.width / 2, y: shown.visibleBounds.height - 10)
     check(show.tap(nearKeyboard, zoom: StreamZoom(), pane: shown, rect: oldRect) == nil, "\(show.name) input suppressed")
     show.event("Same-size frame after debounce", shown, fullFrame, at: 0.36, awaiting: true, animated: false)
-    let newRect = show.event("Short frame", shown, shortFrame, at: 0.49, awaiting: false, animated: false)
+    let newRect = show.event("Short frame", shown, shortFrame, at: 0.49, awaiting: false, animated: true)
     checkTaps(show, pane: shown, rect: newRect, host: shown.requestedFit)
     check(near(show.new.width, 0) && near(show.new.top, 0), "\(show.name) zero width and top steps")
     show.metrics()
@@ -178,7 +169,7 @@ private func showAndHide(_ size: CGSize, height: CGFloat, label: String) {
     let hideRect = hide.event("Keyboard leaves", full, shortFrame, at: 0.1, awaiting: true, animated: false)
     check(hide.tap(nearKeyboard, zoom: StreamZoom(), pane: full, rect: hideRect) == nil, "\(hide.name) input suppressed")
     hide.event("Same-size frame after debounce", full, shortFrame, at: 0.36, awaiting: true, animated: false)
-    let fullRect = hide.event("Full frame", full, fullFrame, at: 0.49, awaiting: false, animated: false)
+    let fullRect = hide.event("Full frame", full, fullFrame, at: 0.49, awaiting: false, animated: true)
     checkTaps(hide, pane: full, rect: fullRect, host: full.requestedFit)
     check(near(hide.new.width, 0) && near(hide.new.top, 0), "\(hide.name) zero width and top steps")
     hide.metrics()
@@ -241,7 +232,7 @@ toggles.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
 toggles.event("Hide", open, full, at: 0.4, awaiting: false, animated: false)
 toggles.event("Show again", docked, full, at: 0.8, awaiting: true, animated: false)
 toggles.event("First deadline passes", docked, full, at: 1.1, awaiting: true, animated: false)
-toggles.event("Short frame", docked, short, at: 1.3, awaiting: false, animated: false)
+toggles.event("Short frame", docked, short, at: 1.3, awaiting: false, animated: true)
 toggles.metrics()
 
 let portrait = dims(1032, 1288)
@@ -250,7 +241,7 @@ let upright = pixelSize(portraitDocked.requestedFit)
 private var rotation = Timeline("Rotate with keyboard up")
 rotation.event("Landscape frame", docked, short, at: 0, awaiting: false, animated: false)
 rotation.event("Portrait pane", portraitDocked, short, at: 0.1, awaiting: true, animated: true)
-rotation.event("Portrait frame", portraitDocked, upright, at: 0.5, awaiting: false, animated: false)
+rotation.event("Portrait frame", portraitDocked, upright, at: 0.5, awaiting: false, animated: true)
 rotation.metrics()
 
 private var nonDocked = Timeline("Floating and split")
@@ -265,17 +256,27 @@ nonDocked.metrics()
 private var delayed = Timeline("Delayed show")
 delayed.event("Full", open, full, at: 0, awaiting: false, animated: false)
 delayed.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
-delayed.event("Old frame", docked, full, at: 1.09, awaiting: true, animated: false)
-delayed.event("Deadline, same frame", docked, full, at: 1.1, awaiting: false, animated: true)
-delayed.event("Late short frame", docked, short, at: 1.4, awaiting: false, animated: true)
+delayed.event("Old frame at 1.2 s (no narrow-then-widen)", docked, full, at: 1.3, awaiting: true, animated: false)
+delayed.event("Old frame just before deadline", docked, full, at: 2.09, awaiting: true, animated: false)
+delayed.event("Deadline, same frame", docked, full, at: 2.1, awaiting: false, animated: true)
+delayed.event("Late short frame", docked, short, at: 2.4, awaiting: false, animated: true)
 delayed.metrics()
 
 private var delayedHide = Timeline("Delayed hide")
 delayedHide.event("Short", docked, short, at: 0, awaiting: false, animated: false)
 delayedHide.event("Hide", open, short, at: 0.1, awaiting: true, animated: false)
-delayedHide.event("Deadline, same frame", open, short, at: 1.1, awaiting: false, animated: true)
-delayedHide.event("Late full frame", open, full, at: 1.4, awaiting: false, animated: true)
+delayedHide.event("Old frame at 1.2 s", open, short, at: 1.3, awaiting: true, animated: false)
+delayedHide.event("Deadline, same frame", open, short, at: 2.1, awaiting: false, animated: true)
+delayedHide.event("Late full frame", open, full, at: 2.4, awaiting: false, animated: true)
 delayedHide.metrics()
+
+private var slowResponder = Timeline("1.2 s responder settles without narrow-then-widen")
+slowResponder.event("Full", open, full, at: 0, awaiting: false, animated: false)
+slowResponder.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
+slowResponder.event("Still waiting at 1.2 s", docked, full, at: 1.2, awaiting: true, animated: false)
+slowResponder.event("Short frame at 1.3 s", docked, short, at: 1.3, awaiting: false, animated: true)
+check(slowResponder.new.narrower == 0, "1.2 s responder never narrows before widening")
+slowResponder.metrics()
 
 private var minimum = Timeline("Mac minimum height")
 let refused = pixelSize(dims(1376, 650))
@@ -287,13 +288,13 @@ minimum.metrics()
 
 private var fixedWindow = Timeline("Unanswered refit and later toggles")
 fixedWindow.event("Fixed window", open, refused, at: 0, awaiting: false, animated: false, settledFrame: refused)
-fixedWindow.event("First show", docked, refused, at: 0.1, awaiting: true, animated: true, settledFrame: refused)
-fixedWindow.event("Deadline, same frame", docked, refused, at: 1.1, awaiting: false, animated: true, settledFrame: refused)
-fixedWindow.event("Hide without another wait", open, refused, at: 1.4, awaiting: false, animated: true, settledFrame: refused)
-fixedWindow.event("Show without another wait", docked, refused, at: 1.8, awaiting: false, animated: true, settledFrame: refused)
-fixedWindow.event("Changed frame", docked, short, at: 2.1, awaiting: false, animated: false)
-fixedWindow.event("Hide waits again", open, short, at: 2.5, awaiting: true, animated: false)
-fixedWindow.event("Full frame", open, full, at: 2.9, awaiting: false, animated: false)
+fixedWindow.event("First show", docked, refused, at: 0.1, awaiting: true, animated: false, settledFrame: refused)
+fixedWindow.event("Deadline, same frame", docked, refused, at: 2.1, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Hide without another wait", open, refused, at: 2.4, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Show without another wait", docked, refused, at: 2.8, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("Changed frame", docked, short, at: 3.1, awaiting: false, animated: false)
+fixedWindow.event("Hide waits again", open, short, at: 3.5, awaiting: true, animated: false)
+fixedWindow.event("Full frame", open, full, at: 3.9, awaiting: false, animated: true)
 fixedWindow.metrics()
 
 var narrow = StreamFit.Transition()
@@ -308,12 +309,97 @@ var transition = StreamFit.Transition()
 transition.update(pane: open, frame: full, now: 0)
 transition.update(pane: docked, frame: full, now: 0.1)
 transition.update(pane: docked, frame: .zero, now: 0.4)
-check(!transition.acceptsNewPointer && transition.deadline == 1.1, "zero size is not a new frame")
+check(!transition.acceptsNewPointer && transition.deadline == 2.1, "zero size is not a new frame")
 transition.update(pane: open, frame: dims(full.width, full.height + 1), now: 0.5)
 check(transition.acceptsNewPointer, "pixel rounding on a rapid reversal")
 transition.update(pane: docked, frame: full, now: 0.6)
 transition.update(pane: docked, frame: dims(full.width - 2, full.height), now: 0.7)
 check(transition.acceptsNewPointer, "a changed capture size acknowledges the refit")
+
+// No gratuitous Phase-1 upward nudge: a letterboxed portrait frame preserves its pre-change top
+// edge while waiting on both show and hide.
+do {
+    let portraitOpen = withKeyboard(portrait, nil)
+    let portraitShort = withKeyboard(portrait, keyboard(portrait, height: 454))
+    let tallFrame = dims(640, 742)
+    let shortFrame = dims(640, 500)
+    var showNoNudge = StreamFit.Transition()
+    showNoNudge.update(pane: portraitOpen, frame: tallFrame, now: 0)
+    let beforeShow = showNoNudge.rect(frame: tallFrame)
+    showNoNudge.update(pane: portraitShort, frame: tallFrame, now: 0.1)
+    let duringShow = showNoNudge.rect(frame: tallFrame)
+    check(same(beforeShow, duringShow) && beforeShow.minY > 40,
+          "1x show keeps its pre-change top edge during wait with zero Phase-1 nudge")
+
+    var hideNoNudge = StreamFit.Transition()
+    hideNoNudge.update(pane: portraitShort, frame: shortFrame, now: 0)
+    let beforeHide = hideNoNudge.rect(frame: shortFrame)
+    hideNoNudge.update(pane: portraitOpen, frame: shortFrame, now: 0.1)
+    let duringHide = hideNoNudge.rect(frame: shortFrame)
+    check(same(beforeHide, duringHide) && beforeHide.minY > 10,
+          "1x hide keeps its pre-change top edge during wait with zero upward nudge")
+}
+
+// Reversing back to an already-settled pane clears the wait immediately, even when the frame is
+// grid-snapped (e.g. iTerm2 character rows) and fails the strict 2 px aspect tolerance.
+do {
+    let portraitOpen = withKeyboard(portrait, nil)
+    let portraitShort = withKeyboard(portrait, keyboard(portrait, height: 454))
+    let gridSnapped = dims(640, 486)
+    var grid = StreamFit.Transition()
+    grid.update(pane: portraitOpen, frame: dims(640, 742), now: 0)
+    grid.update(pane: portraitShort, frame: dims(640, 742), now: 0.1)
+    grid.update(pane: portraitShort, frame: gridSnapped, now: 0.25)
+    check(grid.acceptsNewPointer && grid.deadline == nil, "grid-snapped frame settles docked pane")
+    grid.update(pane: portraitOpen, frame: gridSnapped, now: 1.0)
+    check(!grid.acceptsNewPointer && grid.deadline != nil, "hiding waits for taller grid-snapped frame")
+    grid.update(pane: portraitShort, frame: gridSnapped, now: 1.12)
+    check(grid.acceptsNewPointer && grid.deadline == nil,
+          "rapid reversal back to already-settled grid-snapped pane clears wait immediately")
+}
+
+// An unanswered timeout on a small hardware bar (54 pt) does not prevent waiting when the full
+// docked keyboard (454 pt) asks for a much shorter window.
+do {
+    let portraitOpen = withKeyboard(portrait, nil)
+    let portraitBar = withKeyboard(portrait, keyboard(portrait, height: 54))
+    let portraitDockedFull = withKeyboard(portrait, keyboard(portrait, height: 454))
+    let tallFrame = dims(640, 742)
+    var bar = StreamFit.Transition()
+    bar.update(pane: portraitOpen, frame: tallFrame, now: 0)
+    bar.update(pane: portraitBar, frame: tallFrame, now: 0.1)
+    bar.update(pane: portraitBar, frame: tallFrame, now: 2.2)
+    check(bar.acceptsNewPointer, "hardware bar times out and settles")
+    bar.update(pane: portraitOpen, frame: tallFrame, now: 2.5)
+    check(bar.acceptsNewPointer, "hiding bar does not wait again")
+    bar.update(pane: portraitDockedFull, frame: tallFrame, now: 3.0)
+    check(!bar.acceptsNewPointer && bar.deadline != nil,
+          "full docked keyboard asks for a shorter fit than the timed-out bar, so it still waits")
+}
+
+// Stale pre-rotation docked keyboard detection prevents spurious inset-0 viewports on rotation.
+do {
+    let portraitScreen = dims(1032, 1376)
+    let landscapeScreen = dims(1376, 1032)
+    let portraitKb = CGRect(x: 0, y: 922, width: 1032, height: 454)
+    let landscapeKb = CGRect(x: 0, y: 691, width: 1376, height: 341)
+    let floatingKb = CGRect(x: 310, y: 900, width: 412, height: 300)
+    check(StreamFit.isStaleRotatedDockedKeyboard(portraitKb, keyboardScreen: portraitScreen,
+                                                 currentScreen: landscapeScreen, streamKeyboard: true),
+          "docked portrait keyboard is stale immediately after rotating to landscape")
+    check(!StreamFit.isStaleRotatedDockedKeyboard(landscapeKb, keyboardScreen: landscapeScreen,
+                                                  currentScreen: landscapeScreen, streamKeyboard: true),
+          "fresh landscape keyboard is not stale")
+    check(!StreamFit.isStaleRotatedDockedKeyboard(floatingKb, keyboardScreen: portraitScreen,
+                                                  currentScreen: landscapeScreen, streamKeyboard: true),
+          "floating keyboard is not a stale docked keyboard")
+    check(!StreamFit.isStaleRotatedDockedKeyboard(nil, keyboardScreen: nil,
+                                                  currentScreen: landscapeScreen, streamKeyboard: true),
+          "hidden keyboard is not stale")
+    check(!StreamFit.isStaleRotatedDockedKeyboard(portraitKb, keyboardScreen: portraitScreen,
+                                                  currentScreen: landscapeScreen, streamKeyboard: false),
+          "foreign keyboard is not stale")
+}
 
 // The host's downsampled path rounds 1024 × 422 pt at 0.25× down to even 256 × 104 px.
 let compactSize = dims(1024, 768)
@@ -325,6 +411,160 @@ compact.update(pane: compactDocked, frame: compactFrame, now: 0)
 compact.update(pane: compactOpen, frame: compactFrame, now: 0.1)
 compact.update(pane: compactDocked, frame: compactFrame, now: 0.2)
 check(compact.acceptsNewPointer, "a downsampled even-size frame settles immediately when the docked keyboard returns")
+var compactFresh = StreamFit.Transition()
+compactFresh.update(pane: compactOpen, frame: compactFrame, now: 0)
+compactFresh.update(pane: compactDocked, frame: compactFrame, now: 0.1)
+check(compactFresh.acceptsNewPointer, "a downsampled even-size frame matching the docked aspect settles immediately even without prior settled state")
+
+var panned = StreamZoom()
+let center = CGPoint(x: docked.zoomSize.width / 2, y: docked.zoomSize.height / 2)
+panned.pinch(factor: 5, from: center, to: CGPoint(x: center.x, y: -2 * docked.zoomSize.height), in: docked.zoomSize)
+var waitingToGrow = StreamFit.Transition()
+waitingToGrow.update(pane: docked, frame: short, now: 0)
+waitingToGrow.update(pane: open, frame: short, now: 0.1)
+let stillVisible = waitingToGrow.rect(frame: short, zoom: panned)
+panned.resized(to: open.zoomSize)
+check(near(panned.zoomedPoint(CGPoint(x: 0, y: stillVisible.maxY), in: open.zoomSize).y, open.zoomSize.height),
+      "the short picture covers the viewport when hiding the keyboard at the bottom pan limit")
+
+// At the bottom pan limit, the transformed top approaches zero continuously
+// as a short frame crosses from too short to covering the enlarged pane.
+let threshold = open.zoomSize.height / short.height * 2
+func waitingBottom(at scale: CGFloat) -> CGFloat {
+    var zoom = StreamZoom()
+    zoom.pinch(factor: scale, from: .zero, to: CGPoint(x: 0, y: -10_000), in: open.zoomSize)
+    let rect = waitingToGrow.rect(frame: short, zoom: zoom)
+    return zoom.zoomedPoint(CGPoint(x: 0, y: rect.maxY), in: open.zoomSize).y
+}
+let shorterBottom = waitingBottom(at: threshold - 0.0005)
+let tallerBottom = waitingBottom(at: threshold + 0.0005)
+check(abs(shorterBottom - tallerBottom) < 2 && near(tallerBottom, open.zoomSize.height),
+      "pinching across viewport coverage keeps the displayed bottom continuous")
+
+// A valid replacement description can arrive while its first usable keyframe is stalled.
+var stalled = StreamFit.Transition()
+stalled.update(pane: open, frame: full, now: 0)
+stalled.update(pane: docked, frame: full, now: 0.1)
+stalled.replacementPending = true
+stalled.update(pane: docked, frame: full, now: 2.2)
+check(!stalled.acceptsNewPointer && stalled.deadline == 2.1,
+      "known replacement keeps its image and gate after the fixed-window timeout")
+stalled.update(pane: open, frame: full, now: 2.3)
+check(!stalled.acceptsNewPointer, "a reversal to the retained size still waits for the known keyframe")
+stalled.replacementPending = false
+stalled.update(pane: open, frame: short, now: 2.5)
+check(stalled.acceptsNewPointer, "a usable replacement ends the decoder wait")
+
+let instant = StreamFit.animationStart(from: CGRect(x: 0, y: 0, width: 1032, height: 1288),
+                                      to: portraitDocked.visibleBounds, animate: false)
+check(same(instant, portraitDocked.visibleBounds), "Reduce Motion applies the refit immediately")
+
+// Pinching during an in-flight format replacement interpolates BOTH origin and size ratio
+// monotonically instead of snapping width/height immediately to the destination.
+do {
+    let targetAt1x = CGRect(x: 0, y: 0, width: 1000, height: 500)
+    let startAt1x = CGRect(x: 0, y: 120, width: 1000, height: 750) // ratio (1.0, 1.5), originDelta (0, 120)
+    let originDelta = CGPoint(x: startAt1x.minX - targetAt1x.minX, y: startAt1x.minY - targetAt1x.minY)
+    let sizeRatio = CGSize(width: startAt1x.width / targetAt1x.width, height: startAt1x.height / targetAt1x.height)
+    let targetAt2x = CGRect(x: -200, y: -50, width: 2000, height: 1000)
+
+    let atStart = StreamFit.continuedAnimationRect(target: targetAt2x, animationTargetSize: targetAt1x.size,
+                                                   originDelta: originDelta, startSizeRatio: sizeRatio, progress: 0)
+    check(near(atStart.minY, -50 + 240) && near(atStart.height, 1500) && near(atStart.width, 2000),
+          "continuedAnimationRect at u=0 preserves full origin offset and in-flight height ratio")
+
+    let atMid = StreamFit.continuedAnimationRect(target: targetAt2x, animationTargetSize: targetAt1x.size,
+                                                 originDelta: originDelta, startSizeRatio: sizeRatio, progress: 0.5)
+    check(near(atMid.minY, -50 + 60) && near(atMid.height, 1125) && near(atMid.width, 2000),
+          "continuedAnimationRect at u=0.5 interpolates both origin and height smoothly")
+
+    let atEnd = StreamFit.continuedAnimationRect(target: targetAt2x, animationTargetSize: targetAt1x.size,
+                                                 originDelta: originDelta, startSizeRatio: sizeRatio, progress: 1)
+    check(same(atEnd, targetAt2x), "continuedAnimationRect at u=1 converges exactly to destination")
+
+    // Width ratio also interpolates when a narrow window widens during replacement.
+    let wideRatio = CGSize(width: 0.6, height: 1.0)
+    let wideMid = StreamFit.continuedAnimationRect(target: targetAt2x, animationTargetSize: targetAt1x.size,
+                                                   originDelta: .zero, startSizeRatio: wideRatio, progress: 0.5)
+    check(near(wideMid.width, 1800) && near(wideMid.height, 1000),
+          "continuedAnimationRect interpolates width ratio as well as height ratio")
+}
+
+// SampleGate serializes replacement batches, prevents cross-grant / stale-format enqueues,
+// preserves FIFO delta order, and triggers overflow recovery when main stalls.
+do {
+    var gate = StreamFit.SampleGate<String>()
+    check(gate.accept("live-0", bytes: 100) == .enqueueNow, "accept without pending batch enqueues immediately")
+
+    // 1) Replacement keyframe followed immediately by P-frame deltas drains in strict FIFO order.
+    let g1 = gate.beginNewFormat()
+    let deferredRes = gate.deferReplacement("K1", bytes: 4000)
+    check(deferredRes == .buffered(g1) && gate.hasPendingBatch && gate.pendingCount == 1,
+          "deferReplacement holds keyframe for current format generation")
+    check(gate.accept("D1", bytes: 1000) == .buffered, "delta 1 buffers behind replacement keyframe")
+    check(gate.accept("D2", bytes: 1000) == .buffered, "delta 2 buffers behind delta 1")
+    check(gate.pendingCount == 3 && gate.pendingBytes == 6000, "pending counts and bytes accumulate")
+    let drained = gate.drain(for: g1)
+    check(drained == ["K1", "D1", "D2"] && !gate.hasPendingBatch,
+          "matching layout ack drains keyframe and deltas in strict FIFO order")
+    check(gate.accept("D3", bytes: 1000) == .enqueueNow, "subsequent deltas enqueue immediately after drain")
+
+    // 2) Grant clear during a pending drain invalidates old grant batch and rejects stale ack.
+    let g2 = gate.beginNewFormat()
+    check(gate.deferReplacement("OLD_K", bytes: 2000) == .buffered(g2), "deferReplacement buffers grant batch")
+    _ = gate.accept("OLD_D1", bytes: 500)
+    let newGrant = gate.beginNewGrant()
+    check(newGrant.grant == g2.grant + 1 && !gate.hasPendingBatch,
+          "beginNewGrant advances grant generation and drops old pending samples")
+    check(gate.drain(for: g2) == nil, "stale grant layout ack drains nothing after clear")
+
+    // 3) Newer format superseding an older replacement rejects the earlier format's ack.
+    let f1 = gate.beginNewFormat()
+    check(gate.deferReplacement("F1_K", bytes: 2000) == .buffered(f1), "f1 buffers")
+    let f2 = gate.beginNewFormat()
+    check(gate.deferReplacement("F2_K", bytes: 2000) == .buffered(f2), "f2 buffers")
+    check(gate.drain(for: f1) == nil && gate.hasPendingBatch,
+          "earlier format ack cannot consume a newer format's replacement batch")
+    check(gate.drain(for: f2) == ["F2_K"], "newer format ack drains its own batch")
+
+    // 4) Frame count overflow triggers recovery and invalidates stalled ack.
+    let fCount = gate.beginNewFormat()
+    check(gate.deferReplacement("K", bytes: 100) == .buffered(fCount), "fCount buffers")
+    for i in 1..<StreamFit.SampleGate<String>.maxPendingSamples {
+        check(gate.accept("D\(i)", bytes: 100) == .buffered, "sample \(i) fits within frame cap")
+    }
+    check(gate.accept("OVERFLOW", bytes: 100) == .overflow && !gate.hasPendingBatch,
+          "exceeding maxPendingSamples triggers overflow and drops batch")
+    check(gate.drain(for: fCount) == nil && gate.generation != fCount,
+          "overflow invalidates the stalled generation")
+
+    // 5) Byte budget overflow triggers recovery even below frame count limit.
+    let fBytes = gate.beginNewFormat()
+    check(gate.deferReplacement("BIG_K", bytes: StreamFit.SampleGate<String>.maxPendingBytes - 1024) == .buffered(fBytes),
+          "near-cap IDR buffers")
+    check(gate.accept("BIG_D", bytes: 2048) == .overflow && !gate.hasPendingBatch,
+          "exceeding maxPendingBytes triggers overflow recovery")
+    check(gate.drain(for: fBytes) == nil && gate.generation != fBytes,
+          "byte overflow invalidates the stalled generation")
+
+    // 6) Oversized first IDR itself enforces maxPendingBytes (wire accepts up to 32 MiB).
+    let fExact = gate.beginNewFormat()
+    check(gate.deferReplacement("EXACT_CAP", bytes: StreamFit.SampleGate<String>.maxPendingBytes) == .buffered(fExact),
+          "first IDR at exact maxPendingBytes is accepted")
+    check(gate.drain(for: fExact) == ["EXACT_CAP"], "exact-cap IDR drains")
+    let fHuge = gate.beginNewFormat()
+    let hugeRes = gate.deferReplacement("HUGE_IDR", bytes: StreamFit.SampleGate<String>.maxPendingBytes + 1)
+    if case .overflow(let overflowGen) = hugeRes {
+        check(overflowGen != fHuge && gate.generation == overflowGen,
+              "oversized first IDR advances generation on overflow")
+    } else {
+        check(false, "oversized first IDR must trigger overflow instead of buffering")
+    }
+    check(!gate.hasPendingBatch && gate.pendingCount == 0 && gate.pendingBytes == 0,
+          "oversized first IDR retains zero samples and zero bytes")
+    check(gate.drain(for: fHuge) == nil && gate.drain(for: gate.generation) == nil,
+          "oversized first IDR cannot be drained")
+}
 
 print("\nkeyboard-transition: \(checks - failures)/\(checks) checks passed")
 if failures != 0 { exit(1) }

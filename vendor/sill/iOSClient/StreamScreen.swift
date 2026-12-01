@@ -257,6 +257,7 @@ struct StreamScreen: View {
     @State private var panelSize: CGSize = .zero
     /// The area the Mac window is fitted to: the scoped pane above a docked keyboard (StreamFit.fitSize).
     @State private var scopedFitSize: CGSize = .zero
+    @State private var scopedFitKeyboardEvent: CFTimeInterval?
     /// A hardware keyboard is attached: its docked shortcut bar takes height from the scoped picture.
     @State private var hardwareKeyboardAttached = false
     /// The picture's pinch zoom (StreamZoom, issue #65): one per stream screen, so a turn keeps it and
@@ -267,6 +268,8 @@ struct StreamScreen: View {
     @State private var resetZoomOnScopedPicture = false
     /// The viewport send waiting out its debounce, if any.
     @State private var pendingViewport: Task<Void, Never>? = nil
+    @State private var lastScopedViewport: Viewport?
+    @State private var lastScopedViewportSession: Date?
     /// The line over the stream while the link cannot carry the quality (docs/remote-bundle-plan.md
     /// §6.7; AwayCopy's LinkLine), and its next look (the linger's end).
     @State private var linkLine = LinkLine()
@@ -817,6 +820,7 @@ struct StreamScreen: View {
             // dictation and an input method may revise (#138).
             let proxy = overlay
             client.onCaretMayMove = { [weak proxy] in proxy?.caretMayHaveMoved() }
+            client.displayView.onPresentedGeometryChange = { [weak proxy] in proxy?.view?.pictureGeometryChanged() }
             // A fresh connection starts on the Desktop (the client asks for it as soon as the host
             // reports nothing streaming), so the drawer stays closed until the user opens it.
             sendViewport()
@@ -906,7 +910,6 @@ struct StreamScreen: View {
         }
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in if !usesScopedViewer { sendViewport(after: 0.25) } }
-        .onChange(of: scopedFitSize) { old, _ in sendViewport(after: old == .zero ? 0 : 0.25) }
         // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
         .onChange(of: textScale) { _, _ in sendViewport(after: 0.25) }
         // Full screen: the interface comes back by itself whenever something needs it (FullScreenPolicy.mustShow).
@@ -1059,7 +1062,7 @@ struct StreamScreen: View {
     /// Tells the host the panel size and text scale, now or after `delay` seconds. A newer call
     /// replaces a pending one, so a burst of changes sends only the last. Nothing goes out until the
     /// panel has been measured, or while disconnected.
-    private func sendViewport(after delay: Double = 0) {
+    private func sendViewport(after delay: Double = 0, coalescingKeyboard: Bool = false) {
         pendingViewport?.cancel()
         let connection = client.connection
         pendingViewport = Task { @MainActor in
@@ -1069,13 +1072,20 @@ struct StreamScreen: View {
                   size.width > 0, size.height > 0 else { return }
             if usesScopedViewer, scenePhase != .active { return }
             let fps = StreamClient.wantedFPS(remote: client.awayCapsFrameRate)
+            let request = Viewport(width: Double(size.width), height: Double(size.height),
+                                   scale: usesScopedViewer ? nil : textScale, fps: fps,
+                                   fitSharedWindow: usesScopedViewer ? true : nil)
+            if usesScopedViewer, UIDevice.current.userInterfaceIdiom == .pad {
+                let sameSession = lastScopedViewportSession == client.connectedAt
+                if coalescingKeyboard, sameSession, lastScopedViewport == request { return }
+                lastScopedViewport = request
+                lastScopedViewportSession = client.connectedAt
+            }
             #if DEBUG
             print("viewport: \(Self.points(size.width))×\(Self.points(size.height)) pt, scale "
                   + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps")
             #endif
-            client.sendViewport(Viewport(width: Double(size.width), height: Double(size.height),
-                                         scale: usesScopedViewer ? nil : textScale, fps: fps,
-                                         fitSharedWindow: usesScopedViewer ? true : nil))
+            client.sendViewport(request)
         }
     }
 
@@ -2438,7 +2448,9 @@ struct StreamScreen: View {
                              sendTerminalHardwareText: { client.sendTerminalHardwareText($0) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
-                             readVideoRect: scopedPane.map { _ in { client.displayView.displayedVideoRect } },
+                             readPresentedVideoRect: scopedPane.map { _ in
+                                 { client.displayView.displayedVideoRect(in: $0) }
+                             },
                              acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer },
                              inputGrantToken: { client.liveInputGrantToken })
                     .padding(.bottom, scopedPane?.inset ?? 0)
@@ -2474,6 +2486,18 @@ struct StreamScreen: View {
                                        terminalBar: terminalKeyBarShown)
     }
 
+    /// True while the window has rotated to a new screen size and UIKit has not yet delivered
+    /// the updated keyboard frame for the previously docked keyboard.
+    private var hasStaleRotatedDockedKeyboard: Bool {
+        guard let scene = MacMenuHub.shared.window(for: client)?.windowScene else { return false }
+        return StreamFit.isStaleRotatedDockedKeyboard(
+            inlineKeyboardFrame.frame,
+            keyboardScreen: inlineKeyboardFrame.frameScreenSize,
+            currentScreen: scene.screen.coordinateSpace.bounds.size,
+            streamKeyboard: streamHoldsKeyboard
+        )
+    }
+
     private func revealScopedEditor(in size: CGSize, inset: CGFloat, scopedPane: StreamFit.Pane?) {
         guard scopedFieldKeyboard, inset > 0, let frame = client.scopedFieldFocus?.frame,
               zoom.zoom.isZoomed else { return }
@@ -2499,8 +2523,24 @@ struct StreamScreen: View {
         }
     }
 
-    private func measureScopedFit(_ size: CGSize) {
-        scopedFitSize = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
+    private func measureScopedFit(_ size: CGSize, keyboardEndpoint: Bool = false, flushWithheld: Bool = false) {
+        let next = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
+        if flushWithheld {
+            let lastSent = lastScopedViewportSession == client.connectedAt
+                ? lastScopedViewport.map { CGSize(width: $0.width, height: $0.height) } : nil
+            guard next != lastSent else { return }
+        } else {
+            guard next != scopedFitSize else { return }
+        }
+        let initial = scopedFitSize == .zero
+        scopedFitSize = next
+        if keyboardEndpoint {
+            // UIKit already reported the destination. Coalesce same-turn updates on the next
+            // MainActor tick and let the host start its refit immediately during the animation.
+            sendViewport(after: 0, coalescingKeyboard: true)
+        } else {
+            sendViewport(after: initial ? 0 : 0.25)
+        }
     }
 
     private func fitScopedWindow() {
@@ -2644,9 +2684,30 @@ struct StreamScreen: View {
                         revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
                     }
                 }
-                .onChange(of: pane.requestedFit, initial: true) { _, next in
+                .onChange(of: pane, initial: true) { previous, current in
+                    let next = current.requestedFit
                     guard next.width > 0, next.height > 0 else { return }
-                    measureScopedFit(next)
+                    if iPadPane != nil, hasStaleRotatedDockedKeyboard {
+                        // Rotation changed the pane before UIKit posted the rotated keyboard frame;
+                        // hold off rather than sending a spurious inset-0 viewport.
+                        pendingViewport?.cancel()
+                        pendingViewport = nil
+                        return
+                    }
+                    let motion = inlineKeyboardFrame.motion
+                    let freshKeyboardEvent = motion.startedAt.map {
+                        $0 != scopedFitKeyboardEvent && CACurrentMediaTime() - $0 < max(0.05, motion.duration)
+                    } ?? false
+                    if iPadPane != nil { scopedFitKeyboardEvent = motion.startedAt }
+                    let keyboardEndpoint = iPadPane != nil && freshKeyboardEvent
+                        && previous.size == current.size && previous.inset != current.inset
+                    measureScopedFit(next, keyboardEndpoint: keyboardEndpoint)
+                }
+                .onChange(of: hasStaleRotatedDockedKeyboard) { wasStale, isStale in
+                    guard wasStale, !isStale, iPadPane != nil else { return }
+                    let next = pane.requestedFit
+                    guard next.width > 0, next.height > 0 else { return }
+                    measureScopedFit(next, keyboardEndpoint: true, flushWithheld: true)
                 }
                 .overlay(alignment: .bottom) {
                     if terminalKeyBarShown {

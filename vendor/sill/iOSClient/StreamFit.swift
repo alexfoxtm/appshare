@@ -26,6 +26,21 @@ enum StreamFit {
             && keyboard.maxY >= pane.maxY - edgeSlop
     }
 
+    /// True when a previously docked keyboard frame was recorded at a different screen size (for
+    /// example during an iPad orientation change before UIKit posts the rotated keyboard report).
+    /// Suppressing viewport sends while stale avoids a spurious inset-0 resize burst on rotation.
+    static func isStaleRotatedDockedKeyboard(_ keyboard: CGRect?, keyboardScreen: CGSize?,
+                                             currentScreen: CGSize, streamKeyboard: Bool) -> Bool {
+        guard let keyboard, let keyboardScreen, streamKeyboard,
+              !keyboard.isNull, keyboard.height > 0,
+              keyboardScreen.width > 0, keyboardScreen.height > 0,
+              currentScreen.width > 0, currentScreen.height > 0,
+              abs(keyboardScreen.width - currentScreen.width) > edgeSlop
+                  || abs(keyboardScreen.height - currentScreen.height) > edgeSlop
+        else { return false }
+        return isDocked(keyboard, under: CGRect(origin: .zero, size: keyboardScreen))
+    }
+
     /// How much of the pane's bottom the keyboard covers, in the pane's points: 0 with no keyboard, one
     /// that belongs to something else (`streamKeyboard` false: Settings, a sheet, the window picker), or
     /// one not docked; else the overlap, plus the terminal key bar when it shows, never the whole pane.
@@ -64,47 +79,92 @@ enum StreamFit {
     /// The old capture spans the full pane while the Mac fits its window to a docked keyboard change.
     /// The deadline belongs to the geometry change, so repeated old frames cannot extend it.
     struct Transition {
-        static let timeout: Double = 1
+        /// Slow or WAN resizers can take >1 s; waiting 2.0 s avoids a narrow-then-widen bounce on
+        /// slow resizable windows while still falling back and remembering genuinely fixed windows.
+        static let timeout: Double = 2.0
         private(set) var pane: Pane?
         private(set) var deadline: Double?
         private var frameAtChange: CGSize?
-        private var unanswered: CGSize?
+        /// A window that timed out without changing size for a requested fit height; later toggles
+        /// asking for at least that height settle immediately instead of waiting again.
+        private var unanswered: (frame: CGSize, fitHeight: CGFloat)?
+        /// The last settled (pane, frame) pair, so rapidly reversing back to an already-settled
+        /// pane clears the wait immediately even for grid-snapped or slightly off-aspect windows.
+        private var settled: (pane: Pane, frame: CGSize)?
+        /// The pre-change settled top edge, preserved while awaiting a same-pane keyboard refit so
+        /// Phase 1 never nudges the picture in an opposing direction before the new format arrives.
+        private var waitRestTop: CGFloat = 0
 
-        var acceptsNewPointer: Bool { deadline == nil }
+        var replacementPending = false
+
+        var acceptsNewPointer: Bool { deadline == nil && !replacementPending }
 
         /// True when a rect change should follow the keyboard timing, including the first late frame
         /// after a timeout. A zero size (no picture) never acknowledges a resize.
         @discardableResult
         mutating func update(pane: Pane, frame: CGSize, now: Double) -> Bool {
-            if frame != unanswered { unanswered = nil }
+            if let unanswered, frame != unanswered.frame { self.unanswered = nil }
             if self.pane != pane {
                 let previous = self.pane
                 self.pane = pane
                 deadline = nil
                 frameAtChange = nil
-                guard let previous, previous.inset > 0 || pane.inset > 0 else { return false }
-                if frame.width > 0, frame.height > 0, !Self.matchesFit(frame, pane.requestedFit) && frame != unanswered {
+                waitRestTop = 0
+                guard let previous, previous.inset > 0 || pane.inset > 0 else {
+                    recordSettledIfReady(pane: pane, frame: frame)
+                    return false
+                }
+                let alreadySettled = settled.map { $0.pane == pane && $0.frame == frame } ?? false
+                let isUnanswered = unanswered.map {
+                    $0.frame == frame && pane.requestedFit.height >= $0.fitHeight
+                } ?? false
+                if frame.width > 0, frame.height > 0,
+                   !alreadySettled, !Self.matchesFit(frame, pane.requestedFit), !isUnanswered {
                     frameAtChange = frame
                     deadline = now + Self.timeout
+                    waitRestTop = previous.size == pane.size
+                        ? StreamFit.videoRect(in: previous.visibleBounds, videoSize: frame).minY : 0
+                } else {
+                    recordSettledIfReady(pane: pane, frame: frame)
                 }
                 return true
             }
             let wasAwaiting = deadline != nil
             let newFrame = frameAtChange.map { frame.width > 0 && frame.height > 0 && frame != $0 } ?? false
             if newFrame { frameAtChange = nil }
-            if newFrame || deadline.map({ now >= $0 }) == true {
+            if newFrame || (!replacementPending && deadline.map({ now >= $0 }) == true) {
                 // A window that keeps the same size should keep accepting clicks on later toggles.
-                if !newFrame { unanswered = frameAtChange }
+                if !newFrame, let unchanged = frameAtChange {
+                    let minHeight = min(unanswered?.fitHeight ?? .infinity, pane.requestedFit.height)
+                    unanswered = (unchanged, minHeight)
+                }
                 self.deadline = nil
+                self.waitRestTop = 0
             }
+            recordSettledIfReady(pane: pane, frame: frame)
             return wasAwaiting || newFrame
         }
 
-        func rect(frame: CGSize) -> CGRect {
+        private mutating func recordSettledIfReady(pane: Pane, frame: CGSize) {
+            if deadline == nil, !replacementPending, frame.width > 0, frame.height > 0 {
+                settled = (pane, frame)
+            }
+        }
+
+        func rect(frame: CGSize, zoom: StreamZoom = StreamZoom()) -> CGRect {
             guard let pane else { return .zero }
             if deadline != nil {
                 let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
-                return CGRect(x: full.minX, y: 0, width: full.width, height: full.height)
+                // Clamp in screen points first. At the coverage threshold both limits meet cleanly,
+                // so pinching across it stays continuous while 1x keeps its pre-change top edge.
+                var current = zoom
+                current.resized(to: pane.zoomSize)
+                let offset = current.zoomedPoint(.zero, in: pane.zoomSize).y
+                let minimum = min(0, pane.zoomSize.height - full.height * current.scale)
+                let restTop = min(waitRestTop, max(0, pane.size.height - full.height))
+                let shownTop = min(restTop, max(minimum, offset + restTop))
+                let top = (shownTop - offset) / current.scale
+                return CGRect(x: full.minX, y: top, width: full.width, height: full.height)
             }
             return StreamFit.videoRect(in: pane.visibleBounds, videoSize: frame)
         }
@@ -118,11 +178,130 @@ enum StreamFit {
         }
     }
 
-    /// When the frame changes shape, animate its new aspect ratio from the old displayed width and
-    /// top centre. Height can change with the new frame without stretching or moving its top edge.
-    static func animationStart(from previous: CGRect, to next: CGRect) -> CGRect {
-        CGRect(x: previous.minX, y: previous.minY, width: previous.width,
-               height: previous.width * next.height / next.width)
+    /// The first pose of a refit is the current presentation, including its height. The format
+    /// may change under it. Both axes then animate to the new aspect without a step at hand-off.
+    static func animationStart(from previous: CGRect, to next: CGRect, animate: Bool) -> CGRect {
+        guard animate, !previous.isEmpty, !next.isEmpty else { return next }
+        return previous
+    }
+
+    /// Computes the starting rectangle for a pinch-zoom continuation while a refit animation is in
+    /// flight, preserving both origin offset and in-flight aspect/size interpolation monotonically
+    /// so pinching during a format replacement never snaps width or height.
+    static func continuedAnimationRect(target rect: CGRect,
+                                       animationTargetSize: CGSize,
+                                       originDelta: CGPoint,
+                                       startSizeRatio: CGSize,
+                                       progress u: CGFloat) -> CGRect {
+        guard animationTargetSize.width > 0, animationTargetSize.height > 0, !rect.isEmpty else { return rect }
+        let clamped = min(1, max(0, u))
+        let remaining = (1 - clamped) * (1 - clamped)
+        let sx = rect.width / animationTargetSize.width
+        let sy = rect.height / animationTargetSize.height
+        let widthScale = 1 + (startSizeRatio.width - 1) * remaining
+        let heightScale = 1 + (startSizeRatio.height - 1) * remaining
+        return CGRect(
+            x: rect.minX + originDelta.x * sx * remaining,
+            y: rect.minY + originDelta.y * sy * remaining,
+            width: rect.width * widthScale,
+            height: rect.height * heightScale
+        )
+    }
+
+    /// Serializes replacement-format sample buffering with main-thread layout acknowledgments,
+    /// tying every pending batch and main callback to an exact `(grant, format)` generation and
+    /// bounding retained samples so a stalled main thread triggers keyframe recovery instead of
+    /// unbounded memory growth. Used exclusively on the display view's single render queue.
+    struct SampleGate<Sample> {
+        struct Generation: Equatable {
+            var grant: UInt64 = 0
+            var format: UInt64 = 0
+        }
+
+        private struct Entry {
+            let sample: Sample
+            let bytes: Int
+        }
+
+        enum DeferResult: Equatable {
+            /// Replacement keyframe accepted into the pending batch for `Generation`.
+            case buffered(Generation)
+            /// Replacement keyframe itself exceeded `maxPendingBytes`; batch dropped and format advanced.
+            case overflow(Generation)
+        }
+
+        enum EnqueueAction: Equatable {
+            /// Enqueue directly on the layer right now (no replacement batch pending).
+            case enqueueNow
+            /// Buffered behind the pending replacement keyframe; wait for layout ack.
+            case buffered
+            /// Pending buffer exceeded frame or byte budget; drop batch, flush, request keyframe.
+            case overflow
+        }
+
+        static var maxPendingSamples: Int { 16 }
+        static var maxPendingBytes: Int { 8 * 1024 * 1024 }
+
+        private(set) var generation = Generation()
+        private var pending: (generation: Generation, entries: [Entry], totalBytes: Int)?
+
+        var hasPendingBatch: Bool { pending != nil }
+        var pendingCount: Int { pending?.entries.count ?? 0 }
+        var pendingBytes: Int { pending?.totalBytes ?? 0 }
+
+        /// New grant or session clear: invalidates all earlier grants, formats, and pending samples.
+        @discardableResult
+        mutating func beginNewGrant() -> Generation {
+            generation.grant &+= 1
+            generation.format &+= 1
+            pending = nil
+            return generation
+        }
+
+        /// New format description, blank, or interruption flush: invalidates earlier format batches.
+        @discardableResult
+        mutating func beginNewFormat() -> Generation {
+            generation.format &+= 1
+            pending = nil
+            return generation
+        }
+
+        /// Hold the replacement keyframe until main commits the matching layout for `generation`.
+        /// Enforces `maxPendingBytes` on the first sample too so oversized wire frames cannot bypass the cap.
+        mutating func deferReplacement(_ sample: Sample, bytes: Int) -> DeferResult {
+            let clamped = max(0, bytes)
+            if clamped > Self.maxPendingBytes {
+                pending = nil
+                generation.format &+= 1
+                return .overflow(generation)
+            }
+            pending = (generation, [Entry(sample: sample, bytes: clamped)], clamped)
+            return .buffered(generation)
+        }
+
+        /// Route a subsequent sample (e.g. delta) while preserving strict FIFO order.
+        mutating func accept(_ sample: Sample, bytes: Int) -> EnqueueAction {
+            guard var batch = pending else { return .enqueueNow }
+            let size = max(0, bytes)
+            if batch.entries.count >= Self.maxPendingSamples || batch.totalBytes + size > Self.maxPendingBytes {
+                pending = nil
+                generation.format &+= 1
+                return .overflow
+            }
+            batch.entries.append(Entry(sample: sample, bytes: size))
+            batch.totalBytes += size
+            pending = batch
+            return .buffered
+        }
+
+        /// Main acknowledged layout for `acknowledged`; drain only if it matches the live generation.
+        mutating func drain(for acknowledged: Generation) -> [Sample]? {
+            guard let batch = pending, batch.generation == acknowledged, generation == acknowledged else {
+                return nil
+            }
+            pending = nil
+            return batch.entries.map(\.sample)
+        }
     }
 
     /// Where `resizeAspect` draws a `videoSize` frame inside `bounds`: the whole frame, as large as fits,

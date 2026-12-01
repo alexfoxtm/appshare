@@ -9,7 +9,10 @@ import StreamProtocol
 /// No VTDecompressionSession needed for the spike.
 final class HEVCDisplayView: UIView {
     private let displayLayer = AVSampleBufferDisplayLayer()
-    /// Moves video and the cursor hotspot together, inside the unzoomed pane.
+    /// Applies the user's affine pinch/pan zoom above `picture` without cancelling or changing
+    /// `picture`'s running refit animation curve.
+    private let zoomView = UIView()
+    /// The video moves and scales within the pane. The cursor lives above it at device size.
     private let picture = UIView()
     private var pictureLayer: CALayer { picture.layer }
     /// The video layer itself, for Picture in Picture's content source (PictureInPicture): the PiP window
@@ -22,6 +25,19 @@ final class HEVCDisplayView: UIView {
     private var scopedFormatChanged = false
     private var lastParameterSets: Data?
     private var pendingFormatSize: CGSize?
+    private var lastEnqueuedSize: CGSize?
+    private var replacementRecovery: DispatchWorkItem?
+    private var preservesImageAtFormatChange = false
+    /// Owned exclusively by `activeRenderQueue`: gates replacement batches and generation tokens
+    /// so every `displayLayer` enqueue and flush is strictly serialized on one queue.
+    private var sampleGate = StreamFit.SampleGate<CMSampleBuffer>()
+    /// Guards the current generation and the generation whose size main has accepted.
+    private let generationLock = NSLock()
+    private var latestGeneration = StreamFit.SampleGate<CMSampleBuffer>.Generation()
+    private var reportedGeneration: StreamFit.SampleGate<CMSampleBuffer>.Generation?
+    private let fallbackRenderQueue = DispatchQueue(label: "sill.display.render", qos: .userInteractive)
+    private var activeRenderQueue: DispatchQueue { renderQueue ?? fallbackRenderQueue }
+    private static let replacementRecoveryDelay: Double = 1.0
     /// Picture in Picture paused (PictureInPicturePolicy.frozen): no frame goes onto the layer, which keeps
     /// the last one it showed, until it plays again (`setFrozen`). On `renderQueue`.
     private var frozen = false
@@ -62,6 +78,7 @@ final class HEVCDisplayView: UIView {
     // trackpad (and the Pencil, with Q2's flip), placed at touch rate rather than a network round
     // trip behind, which is where the Mac's cursor in the video would be. All of it main thread.
 
+    private let cursorView = UIView()
     private let cursorLayer = HEVCDisplayView.makeCursorLayer()
     /// Where the sprite's tip is, a fraction of the video frame, or nil when hidden: what
     /// `StreamClient.renderPointer` last handed over.
@@ -72,21 +89,38 @@ final class HEVCDisplayView: UIView {
     private var fitTransition = StreamFit.Transition()
     private var fitTimeout: DispatchWorkItem?
     private var keyboardMotion = KeyboardFrameMonitor.Motion()
+    private var pictureTarget = CGRect.zero
+    private var pictureUnzoomedTarget = CGRect.zero
     private var reduceMotion = false
-    var acceptsNewPointer: Bool { fitTransition.acceptsNewPointer }
+    private var presentationLink: CADisplayLink?
+    private var animationStart: CFTimeInterval = 0
+    private var animationEnd: CFTimeInterval = 0
+    private var activeAnimBeganAt: CFTimeInterval = 0
+    private var animationStartRect = CGRect.zero
+    private var animationStartUnzoomed = CGRect.zero
+    private var animationOriginDelta = CGPoint.zero
+    private var animationTargetSize = CGSize.zero
+    private var animationStartSizeRatio = CGSize(width: 1, height: 1)
+    private var animationCurve: UIView.AnimationOptions = .curveEaseInOut
+    var onPresentedGeometryChange: (() -> Void)?
+    var acceptsNewPointer: Bool { pointerVideoSize != .zero && fitTransition.acceptsNewPointer }
     var displayedVideoRect: CGRect {
         if pictureLayer.animationKeys()?.isEmpty == false, let presented = pictureLayer.presentation() {
-            return presented.frame
+            return presented.convert(presented.bounds, to: layer.presentation() ?? layer)
         }
-        return picture.frame
+        return pictureTarget
     }
-    /// The picture's zoom (StreamZoom; ZoomedStreamView scales this whole view by it): the sprite is
-    /// drawn at the zoomed place by that, and at its own size by the inverse scale about its hotspot,
-    /// as iPadOS's pointer and the Mac's own stay their size over a zoomed picture.
+
+    /// Read both layers at presentation time so input follows the picture during a refit.
+    func displayedVideoRect(in overlay: UIView) -> CGRect? {
+        guard let window, window === overlay.window else { return nil }
+        if let picture = pictureLayer.presentation(), let input = overlay.layer.presentation() {
+            return picture.convert(picture.bounds, to: input)
+        }
+        return pictureLayer.convert(pictureLayer.bounds, to: overlay.layer)
+    }
+
     private var zoom = StreamZoom()
-    /// Stacking inside the picture layer: sibling sublayers draw in
-    /// zPosition order, so the sprite sits above the picture whatever the display layer adds
-    /// underneath, and the DEBUG readout sits above the sprite.
     private static let cursorZ: CGFloat = 100
     private static let hudZ: CGFloat = 200
 
@@ -111,10 +145,22 @@ final class HEVCDisplayView: UIView {
         // before the picture, UIKit's hit test on the bar's buttons found this view at 5× (-SillHitTest).
         isUserInteractionEnabled = false
         displayLayer.videoGravity = .resizeAspect
+        zoomView.isUserInteractionEnabled = false
+        zoomView.backgroundColor = .clear
+        zoomView.layer.anchorPoint = .zero
+        zoomView.center = .zero
+        addSubview(zoomView)
+        picture.isUserInteractionEnabled = false
         pictureLayer.anchorPoint = .zero
-        addSubview(picture)
+        zoomView.addSubview(picture)
         pictureLayer.addSublayer(displayLayer)
-        pictureLayer.addSublayer(cursorLayer)
+        cursorView.isUserInteractionEnabled = false
+        cursorView.backgroundColor = .clear
+        cursorView.bounds = .zero
+        cursorView.layer.zPosition = Self.cursorZ
+        cursorLayer.position = .zero
+        cursorView.layer.addSublayer(cursorLayer)
+        addSubview(cursorView)
         observeLayer()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -146,6 +192,12 @@ final class HEVCDisplayView: UIView {
         super.didMoveToWindow()
         // A standalone layer renders at 1× unless told otherwise; the arrow should be crisp.
         if let scale = window?.screen.scale { cursorLayer.contentsScale = scale }
+        if window == nil {
+            presentationLink?.invalidate()
+            presentationLink = nil
+        } else if pictureLayer.animationKeys()?.isEmpty == false {
+            followPresentation()
+        }
     }
 
     override func layoutSubviews() {
@@ -156,84 +208,241 @@ final class HEVCDisplayView: UIView {
             // Rotation reparents this view into a new SwiftUI host; keep the readout above anything
             // added since and pinned to the new bounds (the part of them the zoom shows).
             bringSubviewToFront(hud)
-            hud.place(in: zoom.visibleRect(in: bounds.size), scale: zoom.scale)
+            if let scopedPane {
+                hud.place(in: scopedPane.visibleBounds, scale: 1)
+            } else {
+                hud.place(in: zoom.visibleRect(in: bounds.size), scale: zoom.scale)
+            }
         }
         #endif
     }
 
-    func setScopedPane(_ pane: StreamFit.Pane?, motion: KeyboardFrameMonitor.Motion, reduceMotion: Bool) {
+    func setScopedPane(_ pane: StreamFit.Pane?, motion: KeyboardFrameMonitor.Motion, reduceMotion: Bool, zoom: StreamZoom) {
+        let zoomOnly = pane != nil && pane == scopedPane && zoom != self.zoom
+        let insetChanged = pane?.inset != scopedPane?.inset && pane?.size == scopedPane?.size
+        // The picture already fits the sample's aspect. Fill that rect even if the compositor
+        // presents the retained image for a refresh while the replacement format decodes.
+        if (pane == nil) != (scopedPane == nil) {
+            displayLayer.videoGravity = pane == nil ? .resizeAspect : .resize
+        }
         scopedPane = pane
         keyboardMotion = motion
         self.reduceMotion = reduceMotion
         if pane == nil { fitTransition = StreamFit.Transition() }
-        layoutPicture()
+        setZoom(zoom)
+        layoutPicture(zoomOnly: zoomOnly, insetChanged: insetChanged)
     }
 
     /// Editor reveal can run before SwiftUI hands the changed pane to the display view.
     func targetVideoRect(in pane: StreamFit.Pane) -> CGRect {
         var next = fitTransition
         next.update(pane: pane, frame: pointerVideoSize, now: CACurrentMediaTime())
-        return next.rect(frame: pointerVideoSize)
+        return next.rect(frame: pointerVideoSize, zoom: zoom)
     }
 
-    private func layoutPicture() {
-        var animate = false
+    private func zoomTransform(for pane: StreamFit.Pane?) -> CGAffineTransform {
+        guard let pane else { return .identity }
+        let s = max(StreamZoom.minScale, zoom.scale)
+        let origin = zoom.zoomedPoint(.zero, in: pane.zoomSize)
+        return CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: origin.x, ty: origin.y)
+    }
+
+    private func layoutPicture(replacingFormat: Bool = false, zoomOnly: Bool = false, insetChanged: Bool = false) {
+        let now = CACurrentMediaTime()
         let oldDeadline = fitTransition.deadline
-        let rect: CGRect
+        var animate = false
+        let unzoomed: CGRect
+        let nextZoomTransform: CGAffineTransform
         if let scopedPane {
-            animate = fitTransition.update(pane: scopedPane, frame: pointerVideoSize, now: CACurrentMediaTime())
-            rect = fitTransition.rect(frame: pointerVideoSize)
+            animate = fitTransition.update(pane: scopedPane, frame: pointerVideoSize, now: now)
+            unzoomed = fitTransition.rect(frame: pointerVideoSize, zoom: zoom)
+            nextZoomTransform = zoomTransform(for: scopedPane)
         } else {
-            rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
+            unzoomed = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
+            nextZoomTransform = .identity
         }
-        if oldDeadline != fitTransition.deadline || fitTimeout == nil || scopedPane == nil {
+        let contentSize = unzoomed.size
+        let rect = unzoomed.isEmpty ? .zero : unzoomed.applying(nextZoomTransform)
+        if oldDeadline != fitTransition.deadline {
             fitTimeout?.cancel()
             fitTimeout = nil
-            if let deadline = fitTransition.deadline {
+        }
+        if let deadline = fitTransition.deadline, !fitTransition.replacementPending {
+            if fitTimeout == nil {
                 let timer = DispatchWorkItem { [weak self] in
-                    guard let self, self.fitTransition.deadline == deadline else { return }
+                    guard let self else { return }
                     self.fitTimeout = nil
                     self.layoutPicture()
                 }
                 fitTimeout = timer
-                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - CACurrentMediaTime()), execute: timer)
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now), execute: timer)
             }
+        } else {
+            fitTimeout?.cancel()
+            fitTimeout = nil
         }
 
-        guard rect != picture.frame else { return }
+        guard rect != pictureTarget || unzoomed != pictureUnzoomedTarget || nextZoomTransform != zoomView.transform
+                || contentSize != picture.bounds.size
+                || (reduceMotion && pictureLayer.animationKeys()?.isEmpty == false) else { return }
+
+        // Pinch/pan zoom updates `zoomView` above `picture` without cancelling or changing `picture`'s
+        // running refit animation curve whenever the unzoomed layout target itself did not change.
+        if zoomOnly, unzoomed == pictureUnzoomedTarget, contentSize == picture.bounds.size, !reduceMotion {
+            pictureTarget = rect
+            animationStartRect = animationStartUnzoomed.isEmpty ? .zero : animationStartUnzoomed.applying(nextZoomTransform)
+            UIView.performWithoutAnimation {
+                zoomView.bounds = bounds
+                zoomView.center = .zero
+                zoomView.transform = nextZoomTransform
+            }
+            placeCursor()
+            onPresentedGeometryChange?()
+            return
+        }
+
         let previous = displayedVideoRect
-        let start = animate && !reduceMotion && !previous.isEmpty && !rect.isEmpty
-            ? StreamFit.animationStart(from: previous, to: rect) : rect
+        var previousUnzoomed = previous.isEmpty ? .zero : previous.applying(nextZoomTransform.inverted())
+        var duration = keyboardMotion.duration
+        var curve: UIView.AnimationOptions = .curveEaseInOut
+        let keyboardRemaining = keyboardMotion.remaining(at: now)
+        // Start with the keyboard's timing, and let a quick reply finish in its interval while
+        // flooring a late replacement so it never snaps across the whole height in 1–2 refreshes.
+        if !zoomOnly, (insetChanged || animate || replacingFormat), keyboardRemaining > 0 {
+            duration = replacingFormat ? max(0.16, keyboardRemaining) : keyboardRemaining
+            curve = keyboardMotion.options
+        }
+
+        if zoomOnly {
+            if animationEnd > now, animationEnd > animationStart,
+               animationTargetSize.width > 0, animationTargetSize.height > 0, !unzoomed.isEmpty {
+                let u = CGFloat((now - animationStart) / (animationEnd - animationStart))
+                previousUnzoomed = StreamFit.continuedAnimationRect(
+                    target: unzoomed,
+                    animationTargetSize: animationTargetSize,
+                    originDelta: animationOriginDelta,
+                    startSizeRatio: animationStartSizeRatio,
+                    progress: u
+                )
+                duration = animationEnd - now
+                curve = animationCurve
+                animate = duration > 0.001
+            } else {
+                animate = false
+            }
+        }
+        let startUnzoomed = StreamFit.animationStart(from: previousUnzoomed, to: unzoomed,
+                                                     animate: (animate || replacingFormat) && !reduceMotion && duration > 0)
+        let start = startUnzoomed.isEmpty ? .zero : startUnzoomed.applying(nextZoomTransform)
+        pictureTarget = rect
+        pictureUnzoomedTarget = unzoomed
+        if !zoomOnly || !animate {
+            animationStart = 0
+            animationEnd = 0
+            activeAnimBeganAt = 0
+            animationStartRect = .zero
+            animationStartUnzoomed = .zero
+            animationOriginDelta = .zero
+            animationTargetSize = .zero
+            animationStartSizeRatio = CGSize(width: 1, height: 1)
+        }
+        let cursorStart = cursorPoint(in: startUnzoomed != unzoomed ? start : rect)
+        let cursorTarget = cursorPoint(in: rect)
         UIView.performWithoutAnimation {
             pictureLayer.removeAllAnimations()
+            cursorView.layer.removeAllAnimations()
+            zoomView.bounds = bounds
+            zoomView.center = .zero
+            zoomView.transform = nextZoomTransform
             picture.transform = .identity
-            picture.frame = rect
+            // Keep the video layer at its fitted size as the picture zooms. The zero anchor
+            // makes the UIView's center the picture's top-left corner.
+            picture.bounds = CGRect(origin: .zero, size: contentSize)
+            picture.center = unzoomed.origin
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             displayLayer.frame = picture.bounds
             #if DEBUG
             debugFrame?.frame = picture.bounds
             #endif
-            placeCursor()
+            let unscale = scopedPane == nil ? 1 / zoom.scale : 1
+            cursorLayer.setAffineTransform(CGAffineTransform(scaleX: unscale, y: unscale))
+            if let cursorStart {
+                cursorView.center = cursorStart
+                cursorLayer.isHidden = false
+            } else {
+                cursorLayer.isHidden = true
+            }
             CATransaction.commit()
-            if start != rect {
-                let scale = start.width / rect.width
-                picture.transform = CGAffineTransform(scaleX: scale, y: scale)
-                picture.center = start.origin
+            if startUnzoomed != unzoomed {
+                // Start with all four presented edges. A uniform scale would snap the height
+                // at a format change; interpolate both axes until the new frame is at native aspect.
+                picture.transform = CGAffineTransform(scaleX: startUnzoomed.width / contentSize.width,
+                                                       y: startUnzoomed.height / contentSize.height)
+                picture.center = startUnzoomed.origin
             }
         }
-        if start != rect {
-            UIView.animate(withDuration: keyboardMotion.duration, delay: 0,
-                           options: [keyboardMotion.options, .allowUserInteraction]) {
+        if startUnzoomed != unzoomed {
+            animationStartUnzoomed = startUnzoomed
+            animationStartRect = start
+            if !zoomOnly {
+                animationStart = now
+                animationEnd = now + duration
+                animationOriginDelta = CGPoint(x: startUnzoomed.minX - unzoomed.minX,
+                                               y: startUnzoomed.minY - unzoomed.minY)
+                animationTargetSize = unzoomed.size
+                animationStartSizeRatio = CGSize(width: startUnzoomed.width / unzoomed.width,
+                                                 height: startUnzoomed.height / unzoomed.height)
+                animationCurve = curve
+            }
+            UIView.animate(withDuration: duration, delay: 0, options: [curve, .allowUserInteraction]) {
                 self.picture.transform = .identity
-                self.picture.center = rect.origin
+                self.picture.center = unzoomed.origin
+                if let cursorTarget {
+                    self.cursorView.center = cursorTarget
+                }
+            }
+            // Pin both layers' CAAnimations to the exact same explicit beginTime and .both fillMode
+            // so a mid-animation pointer update (`placeCursor`) mirrors pictureLayer with zero phase skew.
+            let explicitBeginTime = pictureLayer.convertTime(now, from: nil)
+            activeAnimBeganAt = explicitBeginTime
+            for layer in [pictureLayer, cursorView.layer] {
+                for key in layer.animationKeys() ?? [] {
+                    if let copy = layer.animation(forKey: key)?.copy() as? CAAnimation {
+                        copy.beginTime = explicitBeginTime
+                        copy.fillMode = .both
+                        layer.add(copy, forKey: key)
+                    }
+                }
             }
         }
+        if scopedPane != nil { followPresentation() }
+        onPresentedGeometryChange?()
     }
 
-    /// The picture's zoom changed (ZoomedStreamView, as it scales this view): the sprite keeps its size,
-    /// and the DEBUG readout its corner. Main thread.
-    func setZoom(_ new: StreamZoom) {
+    private func followPresentation() {
+        guard window != nil, presentationLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(presentationTick))
+        link.add(to: .main, forMode: .common)
+        presentationLink = link
+    }
+
+    @objc private func presentationTick() {
+        if pictureLayer.animationKeys()?.isEmpty != false {
+            presentationLink?.invalidate()
+            presentationLink = nil
+        }
+        onPresentedGeometryChange?()
+    }
+
+    private func cursorPoint(in rect: CGRect) -> CGPoint? {
+        guard let p = pointer, !rect.isEmpty else { return nil }
+        return CGPoint(x: rect.minX + min(max(p.x, 0), 1) * rect.width,
+                       y: rect.minY + min(max(p.y, 0), 1) * rect.height)
+    }
+
+    /// Unscoped streams still apply zoom in SwiftUI. Scoped streams apply it to the picture alone.
+    private func setZoom(_ new: StreamZoom) {
         guard new != zoom else { return }
         zoom = new
         placeCursor()
@@ -315,6 +524,17 @@ final class HEVCDisplayView: UIView {
         placeCursor()
     }
 
+    private func activePictureAnimation() -> CABasicAnimation? {
+        guard let keys = pictureLayer.animationKeys(), !keys.isEmpty else { return nil }
+        for prefix in ["position", "transform"] {
+            if let key = keys.first(where: { $0 == prefix || $0.hasPrefix(prefix + "-") }),
+               let anim = pictureLayer.animation(forKey: key) as? CABasicAnimation {
+                return anim
+            }
+        }
+        return nil
+    }
+
     /// Puts the sprite's tip on the pointer inside the letterboxed video rect, or hides it when
     /// there is no pointer or no video yet. Never animated: an implicit 0.25 s action on a
     /// standalone layer is exactly the lag the sprite exists to remove. Main thread.
@@ -322,15 +542,37 @@ final class HEVCDisplayView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard let p = pointer, let at = StreamFit.point(at: p, in: pictureLayer.bounds, videoSize: pointerVideoSize) else {
+        let unscale = scopedPane == nil ? 1 / zoom.scale : 1
+        cursorLayer.setAffineTransform(CGAffineTransform(scaleX: unscale, y: unscale))
+        guard let targetTip = cursorPoint(in: pictureTarget) else {
+            cursorView.layer.removeAllAnimations()
             cursorLayer.isHidden = true
             return
         }
-        cursorLayer.position = at
-        // About the anchor, which is the hotspot: the tip stays on the point.
-        let unscale = 1 / max(StreamZoom.minScale, zoom.scale)
-        cursorLayer.setAffineTransform(zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity)
         cursorLayer.isHidden = false
+        cursorView.layer.removeAllAnimations()
+        if !reduceMotion, let pictureAnim = activePictureAnimation(),
+           let startTip = cursorPoint(in: animationStartRect),
+           let anim = pictureAnim.copy() as? CABasicAnimation {
+            // Mirror the picture's exact running CAAnimation (same beginTime, duration, curve/spring)
+            // so even a 120 Hz moving pointer stays locked to the picture's presentation curve.
+            anim.keyPath = "position"
+            if activeAnimBeganAt > 0 {
+                anim.beginTime = activeAnimBeganAt
+            }
+            anim.fillMode = .both
+            if anim.isAdditive {
+                anim.fromValue = NSValue(cgPoint: CGPoint(x: startTip.x - targetTip.x, y: startTip.y - targetTip.y))
+                anim.toValue = NSValue(cgPoint: .zero)
+            } else {
+                anim.fromValue = NSValue(cgPoint: startTip)
+                anim.toValue = NSValue(cgPoint: targetTip)
+            }
+            cursorView.layer.position = targetTip
+            cursorView.layer.add(anim, forKey: "position")
+        } else {
+            cursorView.center = targetTip
+        }
     }
 
     /// A macOS-style arrow, about 20 pt tall: white, 1 pt black outline, a soft shadow. Its tip is
@@ -370,10 +612,38 @@ final class HEVCDisplayView: UIView {
         return shape
     }
 
-    /// Thread-safe: AVSampleBufferDisplayLayer's enqueue/flush are documented as safe off main.
-    func apply(_ ps: ParameterSets) {
-        // The host repeats the parameter sets with every keyframe. Equal-format sibling windows
-        // can switch on the same decoder without removing the picture.
+    private func publishGeneration(_ gen: StreamFit.SampleGate<CMSampleBuffer>.Generation) {
+        generationLock.lock()
+        latestGeneration = gen
+        generationLock.unlock()
+    }
+
+    private func isCurrentGeneration(_ gen: StreamFit.SampleGate<CMSampleBuffer>.Generation) -> Bool {
+        generationLock.lock()
+        let current = latestGeneration
+        generationLock.unlock()
+        return current == gen
+    }
+
+    private func acceptSizeReport(for gen: StreamFit.SampleGate<CMSampleBuffer>.Generation) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        guard latestGeneration == gen else { return false }
+        reportedGeneration = gen
+        return true
+    }
+
+    private func isCurrentGrant(_ grant: UInt64) -> Bool {
+        generationLock.lock()
+        let current = latestGeneration.grant
+        generationLock.unlock()
+        return current == grant
+    }
+
+    /// Runs exclusively on `renderQueue`, serializing all `displayLayer` enqueue/flush calls.
+    func apply(_ ps: ParameterSets, preservingImage: Bool = false) {
+        // The host repeats the parameter sets with every keyframe. Only a real change (a new source,
+        // a resize) needs a new format description and a decoder flush. Repeats leave it playing.
         let encoded = ps.encoded()
         if encoded == lastParameterSets, formatDescription != nil { return }
         let buffers = ps.sets.map { set -> UnsafeMutablePointer<UInt8> in
@@ -392,19 +662,55 @@ final class HEVCDisplayView: UIView {
             extensions: nil, formatDescriptionOut: &desc)
         guard status == noErr, let desc else {
             formatDescription = nil
+            pendingFormatSize = nil
+            waitingForKeyframe = true
+            replacementRecovery?.cancel()
+            replacementRecovery = nil
+            preservesImageAtFormatChange = false
+            publishGeneration(sampleGate.beginNewFormat())
             print("format description failed: \(status)")
             return
         }
+        let gen = sampleGate.beginNewFormat()
+        publishGeneration(gen)
         lastParameterSets = encoded
         formatDescription = desc
         waitingForKeyframe = true
-        let dimensions = CMVideoFormatDescriptionGetDimensions(desc)
-        pendingFormatSize = CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
+        pendingFormatSize = Self.size(of: desc)
+        replacementRecovery?.cancel()
+        replacementRecovery = nil
         if replacingScopedPicture {
+            // Keep the departing picture during the sibling handoff only until its new IDR.
+            preservesImageAtFormatChange = false
             scopedFormatChanged = true
+            return
+        }
+        if preservingImage, let lastEnqueuedSize {
+            preservesImageAtFormatChange = pendingFormatSize != lastEnqueuedSize
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrentGeneration(gen) else { return }
+                self.fitTransition.replacementPending = true
+                self.layoutPicture()
+            }
+            let recovery = DispatchWorkItem { [weak self] in
+                guard let self, self.waitingForKeyframe, self.sampleGate.generation == gen else { return }
+                self.onNeedsKeyframe?()
+            }
+            replacementRecovery = recovery
+            activeRenderQueue.asyncAfter(deadline: .now() + Self.replacementRecoveryDelay, execute: recovery)
+        } else {
+            preservesImageAtFormatChange = false
+        }
+        if preservesImageAtFormatChange {
+            displayLayer.flush()
         } else {
             displayLayer.flushAndRemoveImage()
         }
+    }
+
+    private static func size(of format: CMVideoFormatDescription) -> CGSize {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        return CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
     }
 
     /// Picture in Picture's pause (`on`) and play: paused, frames are dropped before they are decoded and the
@@ -417,6 +723,10 @@ final class HEVCDisplayView: UIView {
         #if DEBUG
         print("display: \(on ? "frozen: Picture in Picture is paused" : "frozen no more: waiting for a keyframe")")
         #endif
+        if on, sampleGate.hasPendingBatch {
+            let gen = sampleGate.beginNewFormat()
+            discardPendingReplacementToRetained(gen: gen, formatDescription: formatDescription)
+        }
         guard !on, formatDescription != nil else { return }
         waitingForKeyframe = true
         onNeedsKeyframe?()
@@ -425,35 +735,66 @@ final class HEVCDisplayView: UIView {
     /// An unlocked, in-session scoped replacement. Keep the current decoder and picture while
     /// waiting for the new window's parameters and first keyframe.
     func beginScopedPictureChange() {
+        // An outstanding layout acknowledgement from the departing grant must not drain
+        // its queued samples, even if the new scope sends the same parameter sets.
+        let gen = sampleGate.beginNewGrant()
+        publishGeneration(gen)
+        replacementRecovery?.cancel()
+        replacementRecovery = nil
+        pendingFormatSize = formatDescription.map { Self.size(of: $0) }
+        preservesImageAtFormatChange = false
         waitingForKeyframe = true
         replacingScopedPicture = true
+        scopedFormatChanged = false
     }
 
     /// A locked Mac (docs/locked-mac-plan.md): the picture removed at once, nothing shown until the next
     /// keyframe, the format kept. On `renderQueue` (the client's network queue), as `apply` and `enqueue`.
     func blank() {
-        replacingScopedPicture = false
-        scopedFormatChanged = false
-        waitingForKeyframe = true
-        displayLayer.flushAndRemoveImage()
+        let gen = discardImage(newGrant: false)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCurrentGeneration(gen), self.fitTransition.replacementPending else { return }
+            self.fitTransition.replacementPending = false
+            self.layoutPicture()
+        }
     }
 
-    /// Session over: drop the picture and forget the format so the next Mac starts clean. (A frozen picture
-    /// is let go by the client on `renderQueue`, after any freeze still queued: `setFrozen(false)`.)
-    func clear() {
+    @discardableResult
+    private func discardImage(newGrant: Bool) -> StreamFit.SampleGate<CMSampleBuffer>.Generation {
         replacingScopedPicture = false
         scopedFormatChanged = false
+        preservesImageAtFormatChange = false
+        lastEnqueuedSize = nil
+        replacementRecovery?.cancel()
+        replacementRecovery = nil
+        waitingForKeyframe = true
+        let gen = newGrant ? sampleGate.beginNewGrant() : sampleGate.beginNewFormat()
+        generationLock.lock()
+        if !newGrant, reportedGeneration != latestGeneration, let desc = formatDescription {
+            pendingFormatSize = Self.size(of: desc)
+        }
+        if !newGrant, reportedGeneration == latestGeneration {
+            reportedGeneration = gen  // the lock screen preserves the reported size of this format
+        }
+        latestGeneration = gen
+        generationLock.unlock()
+        displayLayer.flushAndRemoveImage()
+        return gen
+    }
+
+    /// A new grant or session: drop the image and forget the format so the source starts clean.
+    /// A frozen session is let go by the client on the render queue after any queued freeze.
+    func clear() {
         formatDescription = nil
         lastParameterSets = nil
         pendingFormatSize = nil
-        waitingForKeyframe = true
         #if DEBUG
         interruptedAt = nil
         #endif
-        displayLayer.flushAndRemoveImage()
-        // The pointer's copy of the size is main-thread state; the client zeroes its own alongside.
+        let gen = discardImage(newGrant: true)
+        // Clear the renderer's size before another grant publishes its first usable frame.
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentGrant(gen.grant) else { return }
             self.pointerVideoSize = .zero
             self.fitTransition = StreamFit.Transition()
             self.fitTimeout?.cancel()
@@ -502,35 +843,135 @@ final class HEVCDisplayView: UIView {
         }
         #endif
         if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming) { return false }
-        // The next scope may accept input after enqueue. Remove the outgoing image now so a
-        // delayed or failed decode cannot leave the old window visible under that new grant.
+        // A scope's input cannot become live while an outgoing image using a different
+        // decoder format remains visible. This does not apply to same-grant resize samples.
         if scopedFormatChanged { displayLayer.flushAndRemoveImage() }
-        if resuming { resumedAt = CACurrentMediaTime() }
-        displayLayer.enqueue(sample)
-        waitingForKeyframe = false
+        if resuming { waitingForKeyframe = false }
         replacingScopedPicture = false
         scopedFormatChanged = false
         if let size = pendingFormatSize {
+            let replacing = preservesImageAtFormatChange
+            replacementRecovery?.cancel()
+            replacementRecovery = nil
             pendingFormatSize = nil
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.pointerVideoSize = size
-                self.layoutPicture()
-                self.onVideoSize?(size)
-                self.onVideoSizeForPointer?(size)
+            preservesImageAtFormatChange = false
+            if replacing {
+                // Hold the replacement keyframe (and any immediate deltas) on the single render queue
+                // until main commits the matching layout for this exact `(grant, format)` generation.
+                // Input remains gated (`replacementPending == true`) and `lastEnqueuedSize` stays at
+                // the retained picture's size until `drainPendingReplacement` actually enqueues the IDR.
+                switch sampleGate.deferReplacement(sample, bytes: count) {
+                case .buffered(let gen):
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.isCurrentGeneration(gen) else { return }
+                        self.fitTransition.replacementPending = true
+                        self.pointerVideoSize = size
+                        self.layoutPicture(replacingFormat: true)
+                        self.activeRenderQueue.async { [weak self] in
+                            self?.drainPendingReplacement(for: gen, size: size)
+                        }
+                    }
+                case .overflow(let overflowGen):
+                    handleSampleGateOverflow(overflowGen, formatDescription: desc)
+                }
+                return false
+            } else {
+                let gen = sampleGate.generation
+                guard enqueueSerialized(sample, bytes: count, formatDescription: desc) else { return false }
+                lastEnqueuedSize = size
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.acceptSizeReport(for: gen) else { return }
+                    self.pointerVideoSize = size
+                    self.fitTransition.replacementPending = false
+                    self.layoutPicture(replacingFormat: false)
+                    self.onVideoSize?(size)
+                    self.onVideoSizeForPointer?(size)
+                }
+            }
+        } else {
+            guard enqueueSerialized(sample, bytes: count, formatDescription: desc) else { return false }
+            if resuming, lastEnqueuedSize == nil {
+                lastEnqueuedSize = Self.size(of: desc)
             }
         }
-        if resuming {
-            #if DEBUG
-            if let at = interruptedAt {
-                print("display: the picture is back, \(Int(((CACurrentMediaTime() - at) * 1000).rounded())) ms after it was interrupted")
-                interruptedAt = nil
-            }
-            armLayerFailure()
-            #endif
-            onPictureBack?()
-        }
+        if resuming { pictureDidResume() }
         return true
+    }
+
+    private func pictureDidResume() {
+        resumedAt = CACurrentMediaTime()
+        #if DEBUG
+        if let at = interruptedAt {
+            print("display: the picture is back, \(Int(((resumedAt - at) * 1000).rounded())) ms after it was interrupted")
+            interruptedAt = nil
+        }
+        armLayerFailure()
+        #endif
+        onPictureBack?()
+    }
+
+    /// Runs exclusively on `activeRenderQueue`, strictly serialized with all flushes and enqueues.
+    /// Publishes the replacement size and opens input ONLY after the IDR actually enters `displayLayer`.
+    private func drainPendingReplacement(for acknowledged: StreamFit.SampleGate<CMSampleBuffer>.Generation, size: CGSize) {
+        guard let samples = sampleGate.drain(for: acknowledged) else { return }
+        lastEnqueuedSize = size
+        for sample in samples {
+            displayLayer.enqueue(sample)
+        }
+        pictureDidResume()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.acceptSizeReport(for: acknowledged) else { return }
+            self.fitTransition.replacementPending = false
+            self.layoutPicture()
+            self.onVideoSize?(size)
+            self.onVideoSizeForPointer?(size)
+        }
+    }
+
+    /// Runs exclusively on `activeRenderQueue`: when a pending replacement batch is discarded before
+    /// drain (overflow, freeze, or layer interruption), re-arms pending format tracking and restores
+    /// main-thread input gating against the still-retained picture until a recovery keyframe lands.
+    private func discardPendingReplacementToRetained(gen: StreamFit.SampleGate<CMSampleBuffer>.Generation,
+                                                     formatDescription desc: CMVideoFormatDescription?) {
+        let retainedSize = lastEnqueuedSize
+        publishGeneration(gen)
+        if let desc {
+            pendingFormatSize = Self.size(of: desc)
+            preservesImageAtFormatChange = retainedSize != nil
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCurrentGeneration(gen) else { return }
+            if let retainedSize {
+                self.pointerVideoSize = retainedSize
+            }
+            self.fitTransition.replacementPending = true
+            self.layoutPicture()
+        }
+    }
+
+    /// Runs exclusively on `activeRenderQueue`: recovers from a SampleGate overflow (oversized IDR
+    /// or stalled main drain) without leaving input enabled against the retained pre-replacement image.
+    private func handleSampleGateOverflow(_ overflowGen: StreamFit.SampleGate<CMSampleBuffer>.Generation,
+                                          formatDescription desc: CMVideoFormatDescription) {
+        discardPendingReplacementToRetained(gen: overflowGen, formatDescription: desc)
+        waitingForKeyframe = true
+        displayLayer.flush()
+        onNeedsKeyframe?()
+    }
+
+    /// Runs exclusively on `activeRenderQueue`: preserves FIFO order behind any pending replacement
+    /// batch and bounds retained samples with keyframe recovery if main stalls.
+    private func enqueueSerialized(_ sample: CMSampleBuffer, bytes: Int, formatDescription desc: CMVideoFormatDescription) -> Bool {
+        switch sampleGate.accept(sample, bytes: bytes) {
+        case .enqueueNow:
+            displayLayer.enqueue(sample)
+            return true
+        case .buffered:
+            return false
+        case .overflow:
+            handleSampleGateOverflow(sampleGate.generation, formatDescription: desc)
+            return false
+        }
     }
 
     /// Whether the picture was interrupted: the layer failed (its `status`, with its `error`), could
@@ -547,7 +988,7 @@ final class HEVCDisplayView: UIView {
     /// when it flushed.
     @discardableResult
     func checkLayer(_ why: String, failedToDecode: Error? = nil, droppingKeyframe: Bool = false) -> Bool {
-        guard formatDescription != nil else { return false }    // no picture yet: nothing to lose
+        guard let desc = formatDescription else { return false }    // no picture yet: nothing to lose
         let failed = displayLayer.status == .failed || displayLayer.error != nil
         let needsFlush = displayLayer.requiresFlushToResumeDecoding
         guard failed || needsFlush || failedToDecode != nil else { return false }
@@ -559,6 +1000,19 @@ final class HEVCDisplayView: UIView {
               + (droppingKeyframe ? " with the keyframe it waited for" : "") + ", waiting for a keyframe")
         if interruptedAt == nil { interruptedAt = CACurrentMediaTime() }
         #endif
+        if sampleGate.hasPendingBatch || preservesImageAtFormatChange {
+            let gen = sampleGate.beginNewFormat()
+            discardPendingReplacementToRetained(gen: gen, formatDescription: desc)
+        } else {
+            // Keep a completed size report through same-format recovery. If the flush wins
+            // against main, the next keyframe must publish the size again for the live generation.
+            generationLock.lock()
+            if reportedGeneration != latestGeneration {
+                latestGeneration = sampleGate.beginNewFormat()
+                pendingFormatSize = Self.size(of: desc)
+            }
+            generationLock.unlock()
+        }
         displayLayer.flush()
         waitingForKeyframe = true
         if droppingKeyframe { onPictureBack?() }    // first: both reach the client in this order
@@ -660,8 +1114,7 @@ struct StreamView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: HEVCDisplayView, context: Context) {
-        uiView.setScopedPane(scopedPane, motion: keyboardMotion, reduceMotion: reduceMotion)
-        uiView.setZoom(zoom)
+        uiView.setScopedPane(scopedPane, motion: keyboardMotion, reduceMotion: reduceMotion, zoom: zoom)
     }
 }
 
@@ -703,21 +1156,24 @@ struct ZoomedStreamView: View {
     var scopedPane: StreamFit.Pane? = nil
     var keyboardMotion = KeyboardFrameMonitor.Motion()
 
-    private var zoomAnchor: UnitPoint {
-        guard let scopedPane, scopedPane.size.height > 0 else { return .center }
-        return UnitPoint(x: 0.5, y: scopedPane.zoomSize.height / (2 * scopedPane.size.height))
+    private var displayedZoom: StreamZoom {
+        guard let scopedPane else { return zoom.zoom }
+        var current = zoom.zoom
+        current.resized(to: scopedPane.zoomSize)
+        return current
     }
 
     var body: some View {
-        StreamView(client: client, zoom: zoom.zoom, scopedPane: scopedPane, keyboardMotion: keyboardMotion)
+        let current = displayedZoom
+        StreamView(client: client, zoom: current, scopedPane: scopedPane, keyboardMotion: keyboardMotion)
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                 zoom.paneResized(to: scopedPane?.zoomSize ?? size)
             }
             .onChange(of: scopedPane) { _, pane in
                 if let pane { zoom.paneResized(to: pane.zoomSize) }
             }
-            .scaleEffect(zoom.zoom.scale, anchor: zoomAnchor)
-            .offset(zoom.zoom.offset)
+            .scaleEffect(scopedPane == nil ? current.scale : 1)
+            .offset(scopedPane == nil ? current.offset : .zero)
             // Drawn past the pane when zoomed, and a clip does not clip hit testing: never a touch's target
             // (sideways the bar comes before the picture, and its buttons' touches must stay theirs).
             .allowsHitTesting(false)

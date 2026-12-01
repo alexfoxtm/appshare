@@ -6307,6 +6307,8 @@ extension StreamCoordinator {
                 frameReady: capture.hasCompleteFrame, boundsMatch: boundsMatch),
                publication.activateCapture(installed, generation: generation) {
                 headlessResumeSettled(share)
+                sendScopedCatalog()
+                if let encoder { capture.recoverKeyframe(using: encoder) }
                 retireReservation()
                 return
             }
@@ -8780,6 +8782,7 @@ extension StreamCoordinator {
             $0.connection === share.connection ? $0.viewport : nil
         }
         var reportedFit: (before: CGRect, target: CGSize, viewport: CGSize, desktopLayout: Bool)?
+        var fittedTarget: (after: CGRect, target: CGSize)?
         guard let current = share.liveBounds(), current == share.frame, allowed() else { return nil }
         // Read once: the iTerm style wait below suspends, and the log must name the switch this size used.
         let desktopLayout = config.desktopLayout
@@ -8820,6 +8823,7 @@ extension StreamCoordinator {
             let fit = sizer.fit(element, of: share.window, to: target)
             if let fit {
                 reportedFit = (current, target, CGSize(width: v.width, height: v.height), desktopLayout)
+                fittedTarget = (fit.after, target)
                 if share.iTermFitFrame != nil {
                     share.iTermFitFrame = fit.after
                 } else {
@@ -8852,18 +8856,18 @@ extension StreamCoordinator {
             if share.iTermFitFrame == nil { fits.updateSettled(windowID, to: current) }
             return current
         }
-        var last = share.liveBounds()
-        for _ in 0..<8 {
-            try? await Task.sleep(for: .milliseconds(40))
-            guard allowed() else { return nil }
-            let now = share.liveBounds()
-            if now == last { break }
-            last = now
+        var settle = WindowRestore.SettleStepper(initial: share.liveBounds(), before: current,
+                                                 fitAfter: fittedTarget?.after, target: fittedTarget?.target)
+        if !settle.settledImmediately {
+            for _ in 0..<WindowRestore.settleMaxPolls {
+                try? await Task.sleep(for: .milliseconds(WindowRestore.settlePollMs))
+                guard allowed() else { return nil }
+                if settle.step(share.liveBounds()) { break }
+            }
         }
-        if let last {
-            fits.updateSettled(windowID, to: last)
-            logScopedFit(last, reported: reportedFit)
-        }
+        guard let last = settle.settledBounds else { return nil }
+        fits.updateSettled(windowID, to: last)
+        logScopedFit(last, reported: reportedFit)
         return last
     }
 
@@ -8877,7 +8881,7 @@ extension StreamCoordinator {
     private func settledITermFit(_ share: ScopedWindowShare, element: AXUIElement, before: CGRect,
                                  target: CGSize, allowed: () -> Bool) async -> CGRect? {
         var last: CGRect?
-        for _ in 0..<16 {
+        for _ in 0..<WindowRestore.iTermSettleMaxPolls {
             guard allowed() else { return nil }
             if let bounds = share.liveBounds(), WindowSizer.frame(of: element) == bounds,
                bounds == share.iTermFitFrame || (bounds.origin == before.origin && WindowRestore.same(bounds.size, target)),
@@ -8887,7 +8891,7 @@ extension StreamCoordinator {
             } else {
                 last = nil
             }
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(WindowRestore.settlePollMs))
         }
         return nil
     }
@@ -9461,7 +9465,9 @@ extension StreamCoordinator {
         share.appliedAwayVideoTarget = target
         if recovering { return true }
         sendScopedCatalog()
-        if let encoder { capture.recoverKeyframe(using: encoder) }
+        // A live refit can take the fresh encoder's first IDR. A capture reactivated
+        // after stage withdrawal can have withheld that IDR while delivery was suspended.
+        if activateDirectRefit, let encoder { capture.recoverKeyframe(using: encoder) }
         return true
     }
 
