@@ -885,7 +885,10 @@ do {
     check(initial.devices.count == 1 && initial.device == udid && initial.deviceName == "MJ iPad" && initial.on && !initial.auto,
           "legacy settings migrate with the original name, identity and switches")
     let sharedData = profileData(uuid: "shared", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
-    let shared = put(sharedData, w.xcodeProfiles, "shared")
+    let shared = put(sharedData, w.xcodeProfiles, "new")
+    let hash = try! IPAInventory.sha256(of: shared)
+    let occupied = put(profileData(uuid: "unrelated", app: "CHECKTEAM1.com.other", expires: week), w.xcodeProfiles, "AppShare-preserved-" + hash)
+    let occupiedBytes = try! Data(contentsOf: occupied)
     try! e.configure(device: duo, name: "Fixture Duo", type: "iPhone", on: nil, auto: nil)
     try! e.configure(device: duo.lowercased(), name: nil, type: nil, on: nil, auto: nil)
     let settings = store.settings(), phone = settings.member(duo)!
@@ -919,7 +922,28 @@ do {
     let batch = e.refreshAll { member, _ in started.append(member.udid) }
     check(started == [udid, duo] && batch.results.map(\.ok) == [false, true] && !batch.ok, "batch continues after offline iPad and installs on Duo")
     check(w.fake.count("xcodebuild") == 1 && w.fake.count("install") == 1, "offline target was never provisioned or installed")
-    check((try? Data(contentsOf: shared)) == sharedData, "phone-only replacement preserves iPad's original shared profile")
+    let active = e.profiles()
+    let restored = ProfileSelection.choose(active, udid: udid, pins: pins, now: clock)
+    check(restored?.raw == sharedData && restored?.path != shared.path && (try? Data(contentsOf: occupied)) == occupiedBytes,
+          "old verified iPad bytes remain active under a collision-safe name; occupied destination is intact")
+    check(ProfileSelection.choose(active, udid: duo, pins: pins, now: clock)?.path == shared.path &&
+          active.first { $0.path == shared.path }?.uuid == "phone-only" && w.backups().isEmpty,
+          "Xcode replacement stays at its original path and the renewal backup is drained")
+    let restoredPath = URL(fileURLWithPath: restored?.path ?? shared.path)
+    let failedReplacement = profileData(uuid: "failed-foreign", app: "CHECKTEAM1.com.other", devices: [duo], created: clock, expires: clock.addingTimeInterval(8 * day))
+    w.fake.xcodebuild = { _ in
+        try! failedReplacement.write(to: restoredPath)
+        return .init(status: 1, stdout: Data("error: fixture build stopped".utf8))
+    }
+    let fallback = e.refreshNow(device: duo)
+    let afterFailure = ProfileSelection.choose(e.profiles(), udid: udid, pins: pins, now: clock)
+    check(fallback.renewal == "failed" && afterFailure?.raw == sharedData && (try? Data(contentsOf: restoredPath)) == failedReplacement &&
+          (try? Data(contentsOf: occupied)) == occupiedBytes && w.backups().isEmpty,
+          "failed renewal restores sibling coverage without overwriting the new or occupied files")
+    e.recoverInterruptedRenewal()
+    let activeAfterRetry = e.profiles()
+    check(activeAfterRetry.filter { $0.raw == sharedData }.count == 1 && w.backups().isEmpty,
+          "recovery retry neither duplicates nor removes restored sibling bytes")
     let survivor = store.schedule().devices[udid], phoneReceipt = store.receipt(duo)
     check(survivor?.retryNotBefore == clock.addingTimeInterval(6 * 3600) && store.schedule().devices[duo]?.retryNotBefore == nil &&
           phoneReceipt?.udid == duo && phoneReceipt?.profileUUID == "phone-only", "retry, outcome and signed profile receipt are target specific")
@@ -927,7 +951,8 @@ do {
     do { try e.remove(phone) { throw SimulatedKeychainFailure() }; check(false, "revocation failure must keep membership") } catch {}
     check(store.settings().member(duo) == phone && store.receipt(duo) == phoneReceipt, "failed exact-peer revocation preserves refresh state")
     let ipa = w.state.appendingPathComponent("AppShare.ipa"), stamp = w.state.appendingPathComponent("AppShare.ipa.stamp")
-    let before = [ipa: try! Data(contentsOf: ipa), stamp: try! Data(contentsOf: stamp), shared: sharedData]
+    var before = [ipa: try! Data(contentsOf: ipa), stamp: try! Data(contentsOf: stamp), occupied: occupiedBytes]
+    if let afterFailure { before[URL(fileURLWithPath: afterFailure.path)] = sharedData }
     try! e.remove(phone)
     check(store.settings().devices.map(\.udid) == [udid] && store.schedule().devices[duo] == nil && store.receipt(duo) == nil, "remove only Duo membership, receipt and schedule")
     check(store.schedule().devices[udid] == survivor && store.receipt(udid) == receipt && intact(before) && w.fake.count("unpair") == 0,

@@ -108,14 +108,16 @@ public final class ProfileRenewer {
     let now: () -> Date
     let log: (String) -> Void
     let cancellation: Cancellation?
+    let managedUDIDs: () -> [String]
 
     public init(runner: CommandRunner, pins: IPadRefreshPins, paths: Paths, now: @escaping () -> Date = Date.init,
-                cancellation: Cancellation? = nil, log: @escaping (String) -> Void) {
+                cancellation: Cancellation? = nil, managedUDIDs: @escaping () -> [String] = { [] }, log: @escaping (String) -> Void) {
         self.runner = runner
         self.pins = pins
         self.paths = paths
         self.now = now
         self.cancellation = cancellation
+        self.managedUDIDs = managedUDIDs
         self.log = log
     }
 
@@ -153,7 +155,7 @@ public final class ProfileRenewer {
     /// Moves each parked profile back to where it was, never replacing a file. A parked file whose
     /// name is taken again by identical bytes is dropped; by other bytes, kept in the backup. The
     /// backup goes once it is empty.
-    func restore(_ backup: URL) -> Bool {
+    func restore(_ backup: URL, keeping required: [String: Data]? = nil) -> Bool {
         let fm = FileManager.default
         let manifest = backup.appendingPathComponent(Self.manifestName)
         guard let text = try? String(contentsOf: manifest, encoding: .utf8) else {
@@ -173,6 +175,8 @@ public final class ProfileRenewer {
                 ok = false
                 continue
             }
+            // On success keep only the profiles another managed device still needs.
+            if let required, required[original.path] == nil { continue }
             guard fm.fileExists(atPath: parked.path) else { continue }  // already back
             do {
                 try fm.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -181,6 +185,9 @@ public final class ProfileRenewer {
             } catch let error as POSIXError where error.code == .EEXIST {
                 if let a = try? Data(contentsOf: parked), let b = try? Data(contentsOf: original), a == b {
                     try? fm.removeItem(at: parked)
+                } else if let verified = required?[original.path] ?? siblingProfileAtRisk(parked),
+                          restoreAlongside(parked, original: original, verified: verified) {
+                    log("[ipad-refresh] restored a shared profile alongside \(original.lastPathComponent)")
                 } else {
                     log("[ipad-refresh] \(original.lastPathComponent) exists again with other contents; the parked copy stays in \(backup.path)")
                     ok = false
@@ -192,6 +199,48 @@ public final class ProfileRenewer {
         }
         if ok { try? fm.removeItem(at: backup) }
         return ok
+    }
+
+    /// During failure recovery, a filename collision may hide the only valid profile for another
+    /// device. Check the parked bytes and the coverage in the active directories before moving it.
+    private func siblingProfileAtRisk(_ parked: URL) -> Data? {
+        guard let target = parked.lastPathComponent.components(separatedBy: "--").first, DeviceList.isUDID(target) else { return nil }
+        let others = managedUDIDs().filter { $0 != target }
+        guard !others.isEmpty, let dir = try? Files.makeTempDirectory(in: paths.scratch, prefix: "restore-profile-") else { return nil }
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Recovery after cancellation can still decode CMS facts. No other commands use this runner.
+        let reader = ProfileReader(runner: runner is ProcessRunner ? ProcessRunner() : runner, dirs: paths.profileDirs)
+        guard let old = reader.read(parked, scratch: dir) else { return nil }
+        let active = reader.all(scratch: dir)
+        let needed = others.contains { other in
+            guard ProfileSelection.judge(old, udid: other, pins: pins, now: now()) == nil else { return false }
+            let replacement = ProfileSelection.choose(active, udid: other, pins: pins, now: now())
+            return old.expiration > (replacement?.expiration ?? .distantPast)
+        }
+        return needed ? old.raw : nil
+    }
+
+    private func restoreAlongside(_ parked: URL, original: URL, verified: Data) -> Bool {
+        let directory = original.deletingLastPathComponent().standardizedFileURL
+        guard paths.profileDirs.contains(where: { $0.standardizedFileURL.path == directory.path }),
+              (try? Data(contentsOf: parked)) == verified,
+              let hash = try? IPAInventory.sha256(of: parked) else { return false }
+        let base = "AppShare-preserved-" + hash
+        var filename = base
+        while true {
+            let destination = directory.appendingPathComponent(filename + ".mobileprovision")
+            do {
+                try Files.renameExclusive(parked, destination)
+                return true
+            } catch let error as POSIXError where error.code == .EEXIST {
+                var info = stat()
+                if lstat(destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                   (try? Data(contentsOf: destination)) == verified {
+                    return (try? FileManager.default.removeItem(at: parked)) != nil
+                }
+                filename = base + "-" + UUID().uuidString
+            } catch { return false }
+        }
     }
 
     public func renew(udid: String,
@@ -242,7 +291,7 @@ public final class ProfileRenewer {
             for (i, p) in current.enumerated() {
                 try cancellation?.check()
                 let original = URL(fileURLWithPath: p.path)
-                let parked = parkedDir.appendingPathComponent(String(format: "%03d-", i) + original.lastPathComponent)
+                let parked = parkedDir.appendingPathComponent(udid + "--" + String(format: "%03d-", i) + original.lastPathComponent)
                 // The manifest first: a kill between the two leaves a line whose parked file is
                 // missing, which restore skips.
                 lines += "\(original.path)\t\(parked.path)\n"
@@ -292,16 +341,16 @@ public final class ProfileRenewer {
             }
             try commitWhileManaged { managedUDIDs in
                 try cancellation?.check()
-                let preserve = managedUDIDs.contains { other in
-                    guard other != udid,
-                          let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { return false }
-                    guard let replacement = ProfileSelection.choose(fresh, udid: other, pins: pins, now: now()) else { return true }
-                    return replacement.expiration < old.expiration
+                var needed: [String: Data] = [:]
+                for other in managedUDIDs where other != udid {
+                    guard let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { continue }
+                    let replacement = ProfileSelection.choose(fresh, udid: other, pins: pins, now: now())
+                    if old.expiration > (replacement?.expiration ?? .distantPast) { needed[old.path] = old.raw }
                 }
-                if preserve {
-                    guard restore(parkedDir) else { throw CommandError.launch("restore shared provisioning profile") }
-                } else {
+                if needed.isEmpty {
                     try fm.removeItem(at: parkedDir)
+                } else {
+                    guard restore(parkedDir, keeping: needed) else { throw CommandError.launch("restore shared provisioning profile") }
                 }
                 restoreNeeded = false
             }

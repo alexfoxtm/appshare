@@ -47,7 +47,8 @@ public final class RefreshEngine: @unchecked Sendable {
     var pins: IPadRefreshPins { env.pins }
     var store: StateStore { env.store }
     func renewer() -> ProfileRenewer {
-        ProfileRenewer(runner: env.runner, pins: pins, paths: env.renewal, now: env.now, cancellation: env.cancellation, log: env.log)
+        ProfileRenewer(runner: env.runner, pins: pins, paths: env.renewal, now: env.now, cancellation: env.cancellation,
+                       managedUDIDs: { [store] in store.settings().devices.map(\.udid) }, log: env.log)
     }
     func devices() -> DeviceControl { DeviceControl(runner: env.runner, scratch: env.scratch, log: env.log) }
 

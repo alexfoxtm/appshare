@@ -177,7 +177,7 @@ struct IPadRefreshPane: View {
                 Text(device.udid).font(.caption.monospaced()).textSelection(.enabled)
                 Text(connection(device)).font(.callout)
                 if let row { metadata(row, page: page) }
-            }.foregroundStyle(AppShareAppearance.secondary).accessibilityElement(children: .combine)
+            }.foregroundStyle(AppShareAppearance.secondary).accessibilityElement(children: .contain)
             Spacer(minLength: AppShareDesign.Space.xs)
             VStack(alignment: .trailing, spacing: AppShareDesign.Space.xs) {
                 if let row {
