@@ -38,7 +38,7 @@ extension StreamClient {
                 outgoing.virtualDesktopCustom = true
             }
             lastViewport = panel
-            if backgroundGraceActive || shownOnlyInPictureInPicture {
+            if !sceneInFront {
                 viewportHeld = panel
                 return
             }
@@ -53,7 +53,7 @@ extension StreamClient {
         v.virtualDesktopCustom = nil
         // Geometry from an offscreen layout waits until AppShare's window is back in front
         // (`pictureBackInSill`).
-        if backgroundGraceActive || shownOnlyInPictureInPicture {
+        if !sceneInFront {
             viewportHeld = v
             return
         }

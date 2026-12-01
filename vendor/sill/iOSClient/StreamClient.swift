@@ -1495,8 +1495,8 @@ final class StreamClient: ObservableObject {
               let macID = selection.macID, old.macID == macID,
               let saved = savedMac(macID), let pin = selection.pin, saved.fingerprintData == pin,
               saved.revoked != true, saved.newKey != true else { return false }
-        selection.dialPairing = old.dialPairing
-        guard selection.dialPairing?.matches(saved) != false else { return false }
+        guard let pairing = old.dialPairing ?? SavedMacPairing(saved), pairing.matches(saved), pairing.pin == pin else { return false }
+        selection.dialPairing = pairing
         if let target = old.connectionLink {
             guard target.matches(saved) else { return false }
             selection.handoffRoute = .link(target)
@@ -1542,7 +1542,7 @@ final class StreamClient: ObservableObject {
         guard !appInBackground, .now() < selection.deadline, let route = selection.handoffRoute,
               let macID = selection.macID, let pin = selection.pin, let saved = savedMac(macID),
               saved.fingerprintData == pin, saved.revoked != true, saved.newKey != true,
-              selection.dialPairing?.matches(saved) != false else {
+              let pairing = selection.dialPairing, pairing.matches(saved) else {
             failWindowSelection()
             return
         }
@@ -1558,7 +1558,8 @@ final class StreamClient: ObservableObject {
             guard target.matches(saved) else { failWindowSelection(); return }
             dialSaved(macID, why: .connectionLink, linkTarget: target)
         case .home(let endpoint, let name, let peerToPeer):
-            connect(to: endpoint, name: name, peerToPeer: peerToPeer, macID: macID, trust: .saved(pin: pin))
+            connect(to: endpoint, name: name, peerToPeer: peerToPeer, macID: macID, trust: .saved(pin: pin),
+                    dialPairing: pairing)
         }
         if connection == nil, remoteDial == nil { scheduleWindowSelectionRetry(selection) }
     }
@@ -2409,9 +2410,8 @@ final class StreamClient: ObservableObject {
         #endif
     }
 
-    /// The device's own input waits: the tour shows, or the picture shows only in Picture in Picture
-    /// (`shownOnlyInPictureInPicture`). Main thread.
-    private var deviceInputHeld: Bool { inputPaused || appInBackground || shownOnlyInPictureInPicture }
+    /// Device-generated input waits while the tour is up or this window is away. Main thread.
+    private var deviceInputHeld: Bool { inputPaused || appInBackground || !sceneInFront }
 
     var backgroundGraceActive: Bool {
         guard appInBackground, let grace = backgroundGrace else { return false }
@@ -3111,10 +3111,15 @@ final class StreamClient: ObservableObject {
     @discardableResult
     func connect(to endpoint: NWEndpoint, name: String, peerToPeer: Bool = false, macID: String? = nil, fallback: NWEndpoint? = nil,
                  trust: DiscoveryPolicy.HomeTrust = .plain, row: HomeRow? = nil,
-                 dialPairing: SavedMacPairing? = nil) -> Bool {
-        if let dialPairing {
-            guard macID == dialPairing.macID, dialPairing.matches(savedMac(dialPairing.macID)),
-                  trust == .saved(pin: dialPairing.pin) else { return false }
+                 dialPairing expectedPairing: SavedMacPairing? = nil) -> Bool {
+        let dialPairing: SavedMacPairing?
+        if case .saved(let pin) = trust {
+            guard let macID, let mac = savedMac(macID), let current = SavedMacPairing(mac),
+                  current.pin == pin, expectedPairing == nil || expectedPairing == current else { return false }
+            dialPairing = current
+        } else {
+            guard expectedPairing == nil else { return false }
+            dialPairing = nil
         }
         // A TLS dial's parameters need this device's key, made now at its first one. A pin refused
         // (-9808) ends the dial as its `.waiting` would have: a Bonjour row's connection never says
@@ -4205,7 +4210,11 @@ final class StreamClient: ObservableObject {
         // home, the home viewport it already sent at `.ready` (the away one's 60 fps would take the
         // new connection's rate down, and StreamScreen's re-send on `remoteRoute` up again: two more
         // restarts); through `sendViewport` it becomes `lastViewport`, and the Mac finds it unchanged.
-        if let v = kind == .fromRemote ? (homeMoveViewport ?? lastViewport) : lastViewport { sendViewport(v) }
+        if viewportHeld != nil {
+            pictureBackInSill()
+        } else if let v = kind == .fromRemote ? (homeMoveViewport ?? lastViewport) : lastViewport {
+            sendViewport(v)
+        }
         if kind == .fromRemote { homeMoveViewport = nil }
         // The Mac sends its menus only to a connection that asked, and answers a request on the
         // connection it came on, which the session no longer reads: the menus waiting settle, and
@@ -5869,7 +5878,7 @@ final class StreamClient: ObservableObject {
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
         guard !inputPaused, fileReceiver.export == nil else { return }
-        if appInBackground {
+        if appInBackground || !sceneInFront {
             // A view leaving the foreground may still owe a release for an already-held input.
             switch event {
             case .pointer(.leftUp, _, _), .pointer(.rightUp, _, _), .key(_, false, _),
@@ -5970,7 +5979,7 @@ final class StreamClient: ObservableObject {
     /// pointer, no scroll, and a latched modifier stays latched. Main thread. True when it went.
     @discardableResult
     func sendGesture(_ gesture: TrackpadGestures.Gesture, fingers: Int) -> Bool {
-        guard !hostScopedWindow, !appInBackground else { return false }
+        guard !hostScopedWindow, !appInBackground, sceneInFront else { return false }
         var windowStreams = false
         if case .window = active { windowStreams = true }
         let plan = TrackpadGestures.sending(switchOn: Self.gesturesOn, connected: connected, hostGestures: hostGestures,
@@ -6542,7 +6551,7 @@ final class StreamClient: ObservableObject {
                 if let selection = self.windowSelection, selection.reconnecting {
                     guard .now() < selection.deadline, let macID = selection.macID, self.session?.macID == macID,
                           let saved = self.savedMac(macID), saved.fingerprintData == selection.pin,
-                          saved.revoked != true, saved.newKey != true,
+                          let pairing = selection.dialPairing, self.session?.dialPairing == pairing, pairing.matches(saved),
                           list.scopedWindow == true, list.launchID == selection.launchID, why == nil,
                           list.active != .desktop else {
                         self.failWindowSelection()
@@ -6897,10 +6906,10 @@ final class StreamClient: ObservableObject {
             }
         case .clipboard:
             // Text copied on the Mac (StreamClient+Clipboard): written to this device's clipboard while
-            // its switch is on. Only from the current connection.
-            let from = connection
+            // its switch is on. Check the originating socket and current pairing before touching the pasteboard.
             DispatchQueue.main.async {
-                guard self.connection === from else { return }
+                guard self.connected, self.connection === receivedOn,
+                      !pairedConnection || self.pairedMacIsCurrent else { return }
                 self.receiveClipboard(data)
             }
         case .macMenu:

@@ -655,7 +655,8 @@ extension StreamClient {
                 guard let self, let connector, self.remoteDial === connector else { winner.connection.cancel(); return }
                 self.remoteDial = nil
                 self.savedDialTarget = nil
-                guard origin.matches(self.savedMac(macID)), winner.connection.state == .ready else {
+                guard let currentSource = self.savedMac(macID), origin.matches(currentSource),
+                      winner.connection.state == .ready else {
                     winner.connection.cancel()
                     self.status = ConnectionLink.Failure.needsPairing.message
                     return
@@ -674,7 +675,7 @@ extension StreamClient {
                 if winner.fingerprint != pin,
                    let successor = successors[winner.candidate.key]?.first(where: { $0.pin == winner.fingerprint }),
                    let newer = self.savedMac(successor.macID), successor.matches(newer),
-                   RemoteDialPolicy.successors(of: mac, at: winner.candidate, in: self.savedMacs,
+                   RemoteDialPolicy.successors(of: currentSource, at: winner.candidate, in: self.savedMacs,
                                                allowLoopback: Self.keepsLoopback).contains(where: { $0.macID == newer.macID }) {
                     #if DEBUG
                     print("remote: \(winner.candidate.key) answered with the key of \(newer.macID), saved after \(macID): \(macID) superseded")
