@@ -300,6 +300,7 @@ final class StreamClient: ObservableObject {
     /// when a list within the spacing still says nothing streams after this device's own request.
     /// Cancelled by the next automatic request (its spacing is over) and at a session's end or move.
     private var desktopRecheck: DispatchWorkItem?
+    private var deferredAutomaticDesktop = false
     /// DEBUG `-SillNoAutoDesktop 1`: the device never picks the Desktop by itself, so a live gate's
     /// session streams nothing and no host encodes (a test host's software encoder included) while
     /// it runs. Always false in a Release build.
@@ -905,7 +906,11 @@ final class StreamClient: ObservableObject {
     /// device for a moment (the old connection closed before the new one came), and at zero devices
     /// it stops the stream (a staged window goes home). The new connection's first window list picks
     /// it again if nothing streams, the Desktop for a window that has gone. Nil otherwise.
-    private var resumeSource: StreamSource?
+    private enum MovedSource {
+        case desktop
+        case window(WindowInfo)
+    }
+    private var resumeSource: MovedSource?
     private var backgroundWindowToResume: ReconnectSource?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
@@ -2261,11 +2266,10 @@ final class StreamClient: ObservableObject {
     /// back. From init.
     private func observePictureActivation() {
         let center = NotificationCenter.default
-        // A scene's notification counts only for this session's window (any, before it has one).
+        // A scene's notification counts only for this session's window.
         let ours: (Notification) -> Bool = { [weak self] note in
-            guard let scene = note.object as? UIScene,
-                  let own = self?.macSignIn?.webView?.window?.windowScene ?? self?.displayView.window?.windowScene else { return true }
-            return scene === own
+            guard let scene = note.object as? UIScene else { return true }
+            return scene === self?.owningViewerScene
         }
         for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -2293,20 +2297,32 @@ final class StreamClient: ObservableObject {
         }
     }
 
-    /// Whether the picture can be shown now: its window's scene is in the foreground and active (or,
-    /// while it is in no window, Sill is active), or Picture in Picture shows it playing
+    /// Whether the picture can be shown now: its own scene is active, or Picture in Picture shows it playing
     /// (PictureInPicturePolicy.pictureWatched, #291). Main thread.
     private var pictureActive: Bool {
         PictureInPicturePolicy.pictureWatched(sceneForegroundActive: sceneInFront, pip: pictureInPictureState)
     }
 
-    /// This window's scene is in the foreground and active, or, while the picture is in no window, Sill is
-    /// active. Main thread.
+    private var owningViewerScene: UIWindowScene? {
+        MacMenuHub.shared.window(for: self)?.windowScene
+            ?? macSignIn?.webView?.window?.windowScene ?? displayView.window?.windowScene
+    }
+
+    /// The owning scene is known before the first frame mounts the display view. Main thread.
+    private var recordedViewerSceneActive = false
+    func viewerSceneChanged(isActive: Bool) {
+        recordedViewerSceneActive = isActive
+        if isActive { pictureBackInSill() }
+    }
+
     var sceneInFront: Bool {
-        if let scene = macSignIn?.webView?.window?.windowScene ?? displayView.window?.windowScene {
+        if let scene = owningViewerScene {
             return scene.activationState == .foregroundActive
         }
-        return UIApplication.shared.applicationState == .active
+        #if DEBUG
+        if mockDiscovery { return UIApplication.shared.applicationState == .active }
+        #endif
+        return recordedViewerSceneActive
     }
 
     // MARK: - Picture in Picture (#291)
@@ -2387,12 +2403,13 @@ final class StreamClient: ObservableObject {
     /// Sill's window is in front: the device's own pointer move (`releaseOwedPointerMove`) and the last
     /// viewport the stream screen asked for (`viewportHeld`). Main thread.
     private func pictureBackInSill() {
-        guard !shownOnlyInPictureInPicture, sceneInFront else { return }
+        guard !appInBackground, sceneInFront else { return }
         releaseOwedPointerMove()
         if let v = viewportHeld {
             viewportHeld = nil
             sendViewport(v)
         }
+        _ = resumeDeferredSource()
     }
 
     /// The picture shows only in Picture in Picture: it is there and its window is not in front
@@ -4180,7 +4197,12 @@ final class StreamClient: ObservableObject {
             }
             old.forceCancel()
             closeSoon(released?.close ?? [])
-            resumeSource = active == .none ? nil : active
+            switch active {
+            case .none: resumeSource = nil
+            case .desktop: resumeSource = .desktop
+            case .window(let id):
+                resumeSource = windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop
+            }
             #if DEBUG
             let waiting = (released?.waiting ?? 0) > 0 ? " (\(released!.waiting) wait for an earlier hand-over's fence)" : ""
             print("path: no fence (the old connection\(reconnected ? " is gone" : "'s path is gone")): \(released?.held ?? 0) held messages went out on the new connection\(waiting)")
@@ -4700,6 +4722,7 @@ final class StreamClient: ObservableObject {
         failedUps = nil
         resumeSource = nil
         backgroundWindowToResume = nil
+        deferredAutomaticDesktop = false
         #if DEBUG
         lastKept = nil
         #endif
@@ -5565,7 +5588,8 @@ final class StreamClient: ObservableObject {
     /// request (the Desktop on a connection's first list, a pick made again after a move), which
     /// is not the person's doing.
     private func request(_ source: StreamSource) {
-        guard !hostScopedWindow, !backgroundGraceActive else { return }
+        guard !hostScopedWindow, !appInBackground, sceneInFront else { return }
+        deferredAutomaticDesktop = false
         choicesSent += 1
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
         sendAfterInput(.selectSource, Wire.encode(source))
@@ -5579,11 +5603,52 @@ final class StreamClient: ObservableObject {
     /// list, a Desktop the Mac stopped, a closed window, a re-check. Its spacing starts here, and a
     /// re-check of the spacing before is over.
     private func askForDesktopByItself() {
+        guard !hostScopedWindow else { return }
+        guard !appInBackground, sceneInFront else {
+            deferredAutomaticDesktop = true
+            return
+        }
         desktopRecheck?.cancel()
         desktopRecheck = nil
         lastAutoDesktop = Date()
         request(.desktop)
         choicesAtLastAuto = choicesSent
+    }
+
+    /// Revalidate the current list and pairing when this viewer can choose a source again.
+    @discardableResult
+    private func resumeDeferredSource() -> Bool {
+        guard connected, sessionListed else { return false }
+        if active != .none || hostScopedWindow || lockWhy != nil || goodbye != nil {
+            backgroundWindowToResume = nil
+            resumeSource = nil
+            deferredAutomaticDesktop = false
+            return false
+        }
+        guard !appInBackground, sceneInFront,
+              session?.dialPairing.map({ $0.matches(savedMac($0.macID)) }) != false else { return false }
+        let previous = backgroundWindowToResume
+        backgroundWindowToResume = nil
+        let source = resumeSource
+        resumeSource = nil
+        func listed(_ window: WindowInfo) -> Bool {
+            windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
+        }
+        if let previous, currentMacTerminalPairing == previous.pairing, listed(previous.window) {
+            request(.window(previous.window.id))
+            return true
+        }
+        if let source {
+            if case .window(let window) = source, listed(window) {
+                request(.window(window.id))
+            } else {
+                request(.desktop)
+            }
+            return true
+        }
+        guard deferredAutomaticDesktop else { return false }
+        askForDesktopByItself()
+        return true
     }
 
     /// One re-check when the spacing ends (DiscoveryPolicy's `askIn`): a list within it still said
@@ -6817,31 +6882,7 @@ final class StreamClient: ObservableObject {
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
-                if let previous = self.backgroundWindowToResume {
-                    self.backgroundWindowToResume = nil
-                    if list.active == .none, !self.hostScopedWindow, why == nil,
-                       self.currentMacTerminalPairing == previous.pairing,
-                       list.windows.contains(where: {
-                           $0.id == previous.window.id && $0.bundleID == previous.window.bundleID && $0.title == previous.window.title
-                       }) {
-                        self.request(.window(previous.window.id))
-                        return
-                    }
-                }
-                // The first list after a move without a fence: if the Mac stopped the stream meanwhile,
-                // what this device was watching is picked again (`resumeSource`).
-                if let resume = self.resumeSource {
-                    self.resumeSource = nil
-                    if list.active == .none, !self.hostScopedWindow {
-                        var pick = resume
-                        if case .window(let id) = resume, !list.windows.contains(where: { $0.id == id }) { pick = .desktop }
-                        #if DEBUG
-                        print("path: nothing streams on the new connection: picking \(pick) again")
-                        #endif
-                        self.request(pick)
-                        return
-                    }
-                }
+                if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
                 // (its capture stopped: issue #69), and when the window being watched has closed. Not

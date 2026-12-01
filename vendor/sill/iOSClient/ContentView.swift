@@ -21,6 +21,7 @@ struct ContentView: View {
             // This window's sound: a scene in the background is not heard, though another keeps the app
             // active (inactive is still on screen: Control Center over it, a headless simulator).
             .onChange(of: scenePhase, initial: true) { _, phase in
+                client.viewerSceneChanged(isActive: phase == .active)
                 client.sound.setSceneForeground(phase != .background, active: phase == .active)
                 if phase != .active { client.suspendMacSignIn() }
                 if phase == .background {
