@@ -875,6 +875,22 @@ do {
     }
     let good = try? IPAInventory.check(app("good"), pins: pins)
     check(good?.version == "0.0.1" && good?.build == "18", "a valid unsigned app")
+    let nested = w.root.appendingPathComponent("inv-nested")
+    let nestedApp = makeApp(in: nested, includesShare: true)
+    check((try? IPAInventory.check(nested, pins: pins))?.shareExtension != nil, "a valid unsigned app and Share extension")
+    for path in ["AppShare", IPadRefreshRules.shareExtension + "/" + IPadRefreshRules.shareExecutable] {
+        let executable = nestedApp.appendingPathComponent(path)
+        let data = try! Data(contentsOf: executable)
+        defer { fm.createFile(atPath: executable.path, contents: data, attributes: [.posixPermissions: 0o755]) }
+        fm.createFile(atPath: executable.path, contents: Data(), attributes: [.posixPermissions: 0o755])
+        check((try? IPAInventory.check(nested, pins: pins)) == nil, "zero-byte executable refused: \(path)")
+        try! fm.removeItem(at: executable)
+        try! fm.createDirectory(at: executable, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        check((try? IPAInventory.check(nested, pins: pins)) == nil, "directory as an executable refused: \(path)")
+        try! fm.removeItem(at: executable)
+        fm.createFile(atPath: executable.path, contents: data, attributes: [.posixPermissions: 0o644])
+        check((try? IPAInventory.check(nested, pins: pins)) == nil, "non-executable file refused: \(path)")
+    }
     func refused(_ name: String, _ change: (URL) -> Void) -> Bool { (try? IPAInventory.check(app(name, change), pins: pins)) == nil }
     check(refused("signed") { try! fm.createDirectory(at: $0.appendingPathComponent("_CodeSignature"), withIntermediateDirectories: true) }, "signed refused")
     check(refused("profile") { try! Data().write(to: $0.appendingPathComponent("embedded.mobileprovision")) }, "an embedded profile refused")
@@ -929,10 +945,18 @@ do { // Complete package: readiness, renewal, signing order, receipt, and indepe
     let app = nestedProfile("old-app", days: 6)
     let ext = nestedProfile("old-ext", component: .shareExtension, days: 2)
     put(app, w.xcodeProfiles, "old-app")
-    try! e.configure(device: duo, on: true, auto: true)
+    try! e.configure(device: duo, on: true, auto: false)
     check(e.page().managedDevices.allSatisfy { $0.stagedProfileExpiry == nil && $0.profile == nil },
           "an app profile alone qualifies neither device for the extension package")
     let sibling = put(ext, w.deviceProfiles, "old-ext")
+    let snapshot = e.page()
+    let expiry = clock.addingTimeInterval(2 * day)
+    check(snapshot.on && !snapshot.auto && snapshot.managedDevices.count == 2 && snapshot.managedDevices.allSatisfy {
+        $0.canOfferStagedUpdate(at: expiry.addingTimeInterval(-1))
+    }, "a cached Settings snapshot with auto refresh off can offer before the first profile expires")
+    check(snapshot.managedDevices.allSatisfy {
+        !$0.canOfferStagedUpdate(at: expiry) && !$0.canOfferStagedUpdate(at: expiry.addingTimeInterval(1))
+    }, "the same Settings snapshot cannot offer at or after the first profile expiry")
     try! e.configure(device: nil, on: true, auto: true)
     check(e.page().managedDevices.allSatisfy {
         $0.profile?.uuid == "old-ext" && $0.stagedProfileExpiry?.iso == IPadRefreshTime.iso(clock.addingTimeInterval(2 * day), timeZone: ny)

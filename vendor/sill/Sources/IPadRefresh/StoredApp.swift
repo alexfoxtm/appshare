@@ -124,6 +124,11 @@ public enum IPAInventory {
     public static func check(_ root: URL, pins: IPadRefreshPins) throws -> Contents {
         let fm = FileManager.default
         func entries(_ url: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0 != ".DS_Store" }.sorted() }
+        func isNonemptyExecutable(_ url: URL) -> Bool {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize, size > 0 else { return false }
+            return fm.isExecutableFile(atPath: url.path)
+        }
         guard entries(root) == ["Payload"] else { throw StoredAppError.invalid("it holds more than Payload") }
         let payload = root.appendingPathComponent("Payload")
         guard (try? fm.destinationOfSymbolicLink(atPath: payload.path)) == nil, entries(payload) == [IPadRefreshRules.appName] else { throw StoredAppError.invalid("Payload holds more than \(IPadRefreshRules.appName)") }
@@ -140,7 +145,7 @@ public enum IPAInventory {
         guard let buildNumber = Int(build), (1...999_999_999).contains(buildNumber), String(buildNumber) == build else {
             throw StoredAppError.invalid("no valid build number")
         }
-        guard let exe = info["CFBundleExecutable"] as? String, exe == "AppShare", fm.isExecutableFile(atPath: app.appendingPathComponent(exe).path) else {
+        guard let exe = info["CFBundleExecutable"] as? String, exe == "AppShare", isNonemptyExecutable(app.appendingPathComponent(exe)) else {
             throw StoredAppError.invalid("no executable")
         }
         let extensionPath = IPadRefreshRules.shareExtension
@@ -156,7 +161,7 @@ public enum IPAInventory {
                   checkKeychainInfo(e, pins: pins, component: .shareExtension),
                   e["CFBundlePackageType"] as? String == "XPC!", e["CFBundleDisplayName"] as? String == "AppShare",
                   e["CFBundleExecutable"] as? String == IPadRefreshRules.shareExecutable,
-                  fm.isExecutableFile(atPath: ext.appendingPathComponent(IPadRefreshRules.shareExecutable).path),
+                  isNonemptyExecutable(ext.appendingPathComponent(IPadRefreshRules.shareExecutable)),
                   e["CFBundleShortVersionString"] as? String == version, e["CFBundleVersion"] as? String == build,
                   let point = e["NSExtension"] as? [String: Any],
                   point["NSExtensionPointIdentifier"] as? String == "com.apple.share-services" else {

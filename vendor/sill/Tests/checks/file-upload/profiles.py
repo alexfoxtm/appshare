@@ -49,7 +49,7 @@ verify_pair = checker['check_ios_extension']
 team = checker['IOS_TEAM']
 base = team + '.' + host
 with tempfile.TemporaryDirectory() as temp:
-    app = Path(temp) / 'AppShare.app'
+    app = Path(temp).resolve() / 'AppShare.app'
     ext = app / 'PlugIns/AppShareShareExtension.appex'
     ext.mkdir(parents=True)
     version = {'CFBundleVersion': '118', 'CFBundleShortVersionString': '0.6.2'}

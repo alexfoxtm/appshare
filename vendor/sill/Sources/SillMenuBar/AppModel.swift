@@ -262,7 +262,8 @@ final class AppModel {
                     guard let ipadRefresh, let page = ipadRefresh.page, page.on, page.identity.valid,
                           let staged = page.stored, let build = Int(staged.build),
                           (1...999_999_999).contains(build) else { return [] }
-                    return page.managedDevices.filter { $0.stagedProfileExpiry != nil }.map { row in
+                    let now = Date()
+                    return page.managedDevices.filter { $0.canOfferStagedUpdate(at: now) }.map { row in
                         .init(udid: row.device.udid, version: staged.version, build: build) { [weak ipadRefresh] allowed, done in
                             ipadRefresh?.installUpdate(udid: row.device.udid, enrollment: row.enrollment, build: build,
                                                        sha256: staged.sha256, canInstall: allowed, completion: done) ?? false

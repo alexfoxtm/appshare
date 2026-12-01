@@ -143,6 +143,12 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var nextAutomatic: Moment?
         public var last: Last?
         public init(device: Device, enrollment: UUID? = nil) { self.device = device; self.enrollment = enrollment }
+
+        /// A Settings snapshot may outlive its cached signing profiles.
+        public func canOfferStagedUpdate(at now: Date) -> Bool {
+            guard let stagedProfileExpiry, let expiry = IPadRefreshTime.parse(stagedProfileExpiry.iso) else { return false }
+            return expiry > now
+        }
     }
     public var managedDevices: [ManagedRow] = []
     public var on = false
