@@ -963,27 +963,89 @@ do {
 }
 
 do {
+    let (w, e, _) = attemptWorld("target-needed-collision")
+    let cached = profile("target-fallback", days: 2)
+    let original = put(cached, w.xcodeProfiles, "new")
+    let foreign = profileData(uuid: "foreign", app: "CHECKTEAM1.com.other", expires: week)
+    w.fake.xcodebuild = issues(w, foreign, output: "error: fixture build stopped", status: 1)
+    let result = e.refreshNow(device: udid)
+    let active = e.profiles()
+    check(result.ok && result.renewal == "failed" && e.env.store.receipt(udid)?.profileUUID == "target-fallback",
+          "the sole target can install from its verified cached profile after a failed renewal")
+    check(active.filter { $0.raw == cached }.count == 1 && (try? Data(contentsOf: original)) == foreign && w.backups().isEmpty,
+          "the target's parked bytes return alongside the foreign occupant without overwriting it")
+}
+
+do {
+    let (w, e, _) = attemptWorld("interrupted-collision")
+    try! e.configure(device: duo, type: "iPhone", on: nil, auto: nil)
+    let backup = try! Files.makeTempDirectory(in: w.userData, prefix: ProfileRenewer.backupPrefix)
+    let shared = profileData(uuid: "current", devices: [udid, duo], expires: week)
+    let original = put(shared, w.xcodeProfiles, "new")
+    let parked = backup.appendingPathComponent(udid + "--000-" + original.lastPathComponent)
+    try! Data("\(original.path)\t\(parked.path)\n".utf8).write(to: backup.appendingPathComponent(ProfileRenewer.manifestName))
+
+    let foreign = profileData(uuid: "foreign", app: "CHECKTEAM1.com.other", expires: week)
+    try! foreign.write(to: parked)
+    e.recoverInterruptedRenewal()
+    check((try? Data(contentsOf: parked)) == foreign && (try? Data(contentsOf: original)) == shared && e.page().backupPending,
+          "an enrollment-prefixed filename cannot authorize deleting a parked foreign profile")
+
+    let old = profileData(uuid: "previous", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
+    try! old.write(to: parked)
+    let alternative = put(shared, w.deviceProfiles, "alternative")
+    try! foreign.write(to: original)
+    check(!e.renewer().recoverIfIdle() && (try? Data(contentsOf: original)) == foreign && (try? Data(contentsOf: parked)) == old,
+          "coverage elsewhere cannot retire a parked profile against a foreign occupant")
+    try! shared.write(to: original)
+    try! fm.removeItem(at: alternative)
+    e.recoverInterruptedRenewal()
+    check((try? Data(contentsOf: original)) == shared && e.profiles().map(\.raw) == [shared] && !e.page().backupPending,
+          "interrupted recovery retires a superseded shared profile and preserves the same-name replacement")
+    let leftover = try! Files.makeTempDirectory(in: w.userData, prefix: ProfileRenewer.backupPrefix)
+    let unlisted = leftover.appendingPathComponent("unlisted-data")
+    try! foreign.write(to: unlisted)
+    try! Data().write(to: leftover.appendingPathComponent(ProfileRenewer.manifestName))
+    check(!e.renewer().recoverIfIdle() && (try? Data(contentsOf: unlisted)) == foreign,
+          "cleanup reports an undrained backup and preserves unlisted bytes")
+    try? fm.removeItem(at: unlisted)
+    w.fake.xcodebuild = issues(w, profileData(uuid: "after-crash", devices: [udid, duo], created: clock,
+                                              expires: clock.addingTimeInterval(8 * day)))
+    let next = e.refreshNow(device: udid)
+    check(next.ok && next.renewal == "renewed" && w.fake.count("xcodebuild") == 1 && w.backups().isEmpty,
+          "the next renewal after interrupted same-filename replacement reaches Xcode and installs")
+}
+
+do {
     let (w, e, d) = attemptWorld("membership-races")
     let store = e.env.store
     try! e.configure(device: duo, type: "iPhone", on: nil, auto: nil)
     let pad = store.settings().member(udid)!, phone = store.settings().member(duo)!
     let shared = profileData(uuid: "original", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
     let old = put(shared, w.xcodeProfiles, "original")
+    let superseded = profileData(uuid: "previous-shared", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
+    let reused = put(superseded, w.xcodeProfiles, "new")
+    let replacement = profileData(uuid: "fresh-1", devices: [udid, duo], created: clock, expires: clock.addingTimeInterval(7 * day))
     d.listing = managementListing()
-    // The first install is removed and re-added while xcodebuild is running. The second target
-    // must start with the first target's parked profile restored and no stale receipt or schedule.
+    // Xcode reused one filename before removal. The other parked profile can return to its original path.
     var commands = 0, restored = false
     w.fake.xcodebuild = { args in
         commands += 1
         if commands == 1 {
+            let result = issues(w, replacement)(args)
             try! e.remove(pad)
             try! e.configure(device: udid, type: "iPad", on: nil, auto: nil)
+            return result
         }
         return issues(w, profileData(uuid: "fresh-\(commands)", devices: [duo, udid], created: clock,
                                      expires: clock.addingTimeInterval(7 * day)))(args)
     }
     let batch = e.refreshAll { member, _ in
-        if member.udid == duo { restored = (try? Data(contentsOf: old)) == shared }
+        if member.udid == duo {
+            restored = (try? Data(contentsOf: old)) == shared
+            check((try? Data(contentsOf: reused)) == replacement && !e.profiles().contains { $0.raw == superseded } && w.backups().isEmpty,
+                  "active remove and re-add drain the superseded backup before the sibling starts")
+        }
     }
     check(restored && batch.results.map(\.ok) == [false, true] && w.fake.count("install") == 1, "active removal restores parked profile; next target installs")
     check(store.settings().member(udid)?.enrollment != pad.enrollment && store.receipt(udid) == nil && store.schedule().devices[udid]?.last == nil,
