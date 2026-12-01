@@ -256,6 +256,7 @@ final class StreamServer {
         var pendingBytes = 0
         var keyframesInFlight: [(seq: Int, bytes: Int)] = []
         var keyframeBytesInFlight = 0
+        var homeKeyframe = FramePacing.HomeKeyframe()
         var keyframeSeq = 0
         /// Its link (docs/remote-bundle-plan.md §6): this second's frames sent and withheld (not
         /// those before its first keyframe) and the bytes its connection took, closed by the sweep
@@ -1635,6 +1636,7 @@ final class StreamServer {
             client.stampsCreditPongs = true
             client.credit = ViewerCredit(now: now, away: client.route.isAway)
             // A late hello can arrive after the first keyframe already went out.
+            client.pacing.clearEarlyRecovery()
             client.pacing.wantsKeyframe = client.pacing.needsKeyframe
         }
         let name = SafeText.label(hello.device ?? "")
@@ -2757,7 +2759,11 @@ final class StreamServer {
         FramePacing.Backlog(bytes: client.pendingBytes, messages: client.inflight,
                             frames: client.frameTimes.count,
                             oldestWait: client.frameTimes.oldest.map { max(0, now - $0) } ?? 0,
-                            keyframeBytes: client.keyframeBytesInFlight)
+                            keyframeBytes: client.keyframeBytesInFlight,
+                            homeKeyframeBytes: client.homeKeyframe.outstandingBytes,
+                            framesBeforeHomeKeyframe: client.homeKeyframe.hasOlderFrames,
+                            sinceKeyframe: client.homeKeyframe.takenAt.map { max(0, now - $0) },
+                            takenKeyframeBytes: client.homeKeyframe.takenBytes, keyframeTook: client.homeKeyframe.took)
     }
 
     private func requireFreshPicture(_ client: Client) {
@@ -2904,8 +2910,10 @@ final class StreamServer {
 
     private func requestRecovery(for client: Client, backlog: FramePacing.Backlog, now: TimeInterval) -> Bool {
         let uptime = ProcessInfo.processInfo.systemUptime
+        let remote = client.route.isRemote
+        let early = client.pacing.canRepeatEarly(legacyHome: !remote && client.credit == nil, backlog: backlog)
         guard streaming, !client.evicted, !client.revoked, !client.backgroundPaused,
-              client.pacing.recoveryRequestDue(uptime: uptime) else { return false }
+              client.pacing.recoveryRequestDue(uptime: uptime, early: early) else { return false }
         let id = ObjectIdentifier(client.connection)
         if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
@@ -2925,14 +2933,13 @@ final class StreamServer {
             return true
         }
         guard FramePacing.readyToAsk(client.pacing, backlog: backlog) else { return false }
-        let remote = client.route.isRemote
         let beside = scopedPublication == nil && clients.values.contains {
             $0 !== client && !$0.evicted && !$0.backgroundPaused && !$0.route.isRemote
                 && $0.connection.state == .ready && (remote || FramePacing.calm($0.pacing, now: now))
         }
         let last = remote ? lastRemoteKeyframeRequest : lastHomeKeyframeRequest
         guard FramePacing.requestDue(now: uptime, lastRequest: last, lastKeyframe: lastKeyframeUptime,
-                                     besideHealthyHome: beside) else { return false }
+                                     besideHealthyHome: beside, early: early) else { return false }
         noteRecoveryRequest(for: client, uptime: uptime)
         return true
     }
@@ -2993,8 +3000,8 @@ final class StreamServer {
             return requestRecovery(for: client, backlog: queue, now: now)
         }
         let decision = FramePacing.frame(away: client.route.isRemote, keyframe: message.isKeyframe,
-                                         hasFormat: lastParameterSets != nil, backlog: queue, now: now,
-                                         state: &client.pacing)
+                                         hasFormat: lastParameterSets != nil, frameBytes: data.count,
+                                         backlog: queue, now: now, state: &client.pacing)
         switch decision {
         case .send(let format):
             if picture == .verifiedSurface, sample == nil || sample.map(admitsVerifiedSurface) != true {
@@ -3195,17 +3202,18 @@ final class StreamServer {
         client.lastSentAt = now
         client.pendingBytes += data.count
         var keyframeSeq: Int?
-        if remote {
-            if isKeyframe {
-                client.keyframeSeq += 1
-                keyframeSeq = client.keyframeSeq
-                client.keyframesInFlight.append((client.keyframeSeq, data.count))
-                client.keyframeBytesInFlight += data.count
-            }
+        if remote, isKeyframe {
+            client.keyframeSeq += 1
+            keyframeSeq = client.keyframeSeq
+            client.keyframesInFlight.append((client.keyframeSeq, data.count))
+            client.keyframeBytesInFlight += data.count
         }
         let firstPicture = isFrame && isKeyframe && !client.firstPictureQueued
         if firstPicture { client.firstPictureQueued = true }
         if isFrame {
+            if !remote, client.credit == nil, isKeyframe {
+                client.homeKeyframe.sent(bytes: data.count, framesAhead: client.frameTimes.count, at: now)
+            }
             if client.frameTimes.oldest == nil { client.lastFrameDrainAt = now }
             client.frameTimes.append(now)
         }
@@ -3214,16 +3222,15 @@ final class StreamServer {
             client.inflight -= 1
             client.pendingBytes -= data.count
             client.takenThisSecond += data.count
-            if remote {
-                if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {
-                    client.keyframeBytesInFlight -= client.keyframesInFlight.remove(at: i).bytes
-                    // The last of them taken: what they left behind them.
-                    if client.keyframesInFlight.isEmpty { client.pacing.backlogFloor = client.pendingBytes }
-                }
+            if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {
+                client.keyframeBytesInFlight -= client.keyframesInFlight.remove(at: i).bytes
+                if client.keyframesInFlight.isEmpty { client.pacing.backlogFloor = client.pendingBytes }
             }
             if isFrame {
+                let takenAt = Date().timeIntervalSince1970
+                if !remote { client.homeKeyframe.frameTaken(at: takenAt) }
                 client.frameTimes.removeOldest()
-                client.lastFrameDrainAt = client.frameTimes.oldest == nil ? nil : Date().timeIntervalSince1970
+                client.lastFrameDrainAt = client.frameTimes.oldest == nil ? nil : takenAt
             }
             if isKeyframe, client.deferredCatalog != nil, error == nil { self?.releaseCatalog(for: client) }
         })
