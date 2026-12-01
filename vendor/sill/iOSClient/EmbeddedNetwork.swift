@@ -382,8 +382,9 @@ final class EmbeddedNetwork: ObservableObject {
 
     // MARK: Native queue
 
-    static func dial(peerID: String, replyOn callbackQueue: DispatchQueue, done: @escaping (Bridge?) -> Void) {
+    static func dial(peerID: String, replyOn callbackQueue: DispatchQueue, canStart: @escaping () -> Bool, done: @escaping (Bridge?) -> Void) {
         queue.async {
+            guard canStart() else { callbackQueue.async { done(nil) }; return }
             let reply = call(["op": "dial", "peer": peerID])
             let bridge = acceptBridge(reply)
             callbackQueue.async { done(bridge) }

@@ -442,15 +442,36 @@ func countMode(_ c0: NWConnection) -> Never {
     link.connection = c10
     inputs(1)
     expect("a new session's connection, one input on it", 1)
+    var paired = true
+    link.setConnection(c10, authorize: { action in
+        guard paired else { return false }
+        action()
+        return true
+    })
+    _ = link.hold(c10)
+    inputs(1)
+    if link.unhold(c10)?.held != 1 { bad += 1 }
+    _ = link.hold(c10)
+    inputs(1)
+    paired = false
+    if link.unhold(c10)?.held != 0 { bad += 1 }
+    expect("authority permits real cable recovery and drops replay after revocation", 1)
+    paired = true
+    let c11 = connect()
+    let n11 = fence(c10, c11)
+    inputs(1)
+    paired = false
+    if link.fenceReturned(n11, on: c10)?.held != 0 { bad += 1 }
+    expect("a fence pong after revocation drops its held writes", 0)
     // Every connection closed after what it carries, and read by the stand-in to its end, as the modes do.
-    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]
+    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11]
     clientQueue.sync {
         for c in script { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in }) }
     }
     require("the stand-in reading every connection to its end") { stub.queue.sync { stub.finished.count >= connections.count } }
-    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 1]
+    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 2, 0]
     let got = script.map { c in stubIndex(of: c).map { i in stub.queue.sync { stub.inputsOn[i] ?? 0 } } ?? -1 }
-    print("count: the stand-in read \(got) inputs on the eleven connections, want \(want)")
+    print("count: the stand-in read \(got) inputs, want \(want)")
     if got != want { bad += 1 }
     print(bad == 0 ? "PASS" : "FAIL")
     exit(bad == 0 ? 0 : 1)

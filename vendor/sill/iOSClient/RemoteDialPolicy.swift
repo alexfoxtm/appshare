@@ -166,6 +166,42 @@ enum RemoteDialPolicy {
             && withUnsafeBytes(of: &address) { $0[0] == 0xfe && ($0[1] & 0xc0) == 0x80 }
     }
 
+    /// Resolve all eligible routes against one deadline. Snapshot in input order so a fast
+    /// fallback does not replace the preferred route, and a silent route cannot hide another.
+    private final class ResolutionResults<T>: @unchecked Sendable {
+        let lock = NSLock()
+        var values: [[T]]
+        init(count: Int) { values = Array(repeating: [], count: count) }
+    }
+
+    static func resolveLinkRoutes<T>(timeout: Double = 3, jobs: [(Double) -> [T]]) -> [T] {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        let waitUntil = DispatchTime.now() + timeout + 0.05
+        let group = DispatchGroup()
+        let results = ResolutionResults<T>(count: jobs.count)
+        for (index, job) in jobs.enumerated() {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                let values = job(deadline)
+                results.lock.withLock { results.values[index] = values }
+            }
+        }
+        _ = group.wait(timeout: waitUntil)
+        return results.lock.withLock { results.values.flatMap { $0 } }
+    }
+
+    struct LinkAddressBatch {
+        private(set) var hosts: [String] = []
+
+        /// A completed batch matters only once it contains a usable literal.
+        mutating func answer(_ host: String?, port: Int, moreComing: Bool) -> Bool {
+            if let host, RemoteDialPolicy.validLinkLiteral(host, port: port, allowLoopback: false),
+               !hosts.contains(host) {
+                hosts.append(host)
+            }
+            return !moreComing && !hosts.isEmpty
+        }
+    }
+
     static func checkedLinkLiterals(_ hosts: [String], port: Int, allowLoopback: Bool) -> [Candidate] {
         var seen = Set<String>()
         return hosts.compactMap { host in

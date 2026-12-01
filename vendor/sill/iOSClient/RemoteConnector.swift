@@ -29,6 +29,16 @@ final class RemoteConnector {
         let interface: NWInterface
         let direct: Bool
 
+        var key: String { "\(name)|\(type)|\(domain)|\(interface.name)" }
+
+        static func advertised(_ endpoint: NWEndpoint, interfaces: [NWInterface], direct: Bool) -> [Self] {
+            guard case .service(let name, let type, let domain, let bound) = endpoint else { return [] }
+            return (bound.map { [$0] } ?? interfaces).compactMap { interface in
+                Self(endpoint: .service(name: name, type: type, domain: domain, interface: interface),
+                     interface: interface, direct: direct)
+            }
+        }
+
         init?(endpoint: NWEndpoint, interface preferred: NWInterface?, direct: Bool) {
             guard case .service(let name, let type, let domain, let bound) = endpoint,
                   domain.lowercased() == "local." || domain.lowercased() == "local",
@@ -55,32 +65,33 @@ final class RemoteConnector {
         init(index: UInt32) { self.index = index }
         var host: String?
         var port: UInt16 = 0
-        var addresses: [String] = []
+        var batch = RemoteDialPolicy.LinkAddressBatch()
         var complete = false
     }
 
     /// Both lookups use the interface that advertised the row. Only checked numeric addresses leave here.
-    static func resolve(_ route: BonjourRoute) -> [RemoteDialPolicy.Candidate] {
+    static func resolve(_ route: BonjourRoute, deadline: Double) -> [RemoteDialPolicy.Candidate] {
         let index = if_nametoindex(route.interface.name)
         guard index != 0 else { return [] }
         let result = Resolution(index: index)
         let context = Unmanaged.passUnretained(result).toOpaque()
         let flags = DNSServiceFlags(kDNSServiceFlagsForceMulticast | (route.direct ? kDNSServiceFlagsIncludeP2P : 0))
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
         var service: DNSServiceRef?
         let status = DNSServiceResolve(&service, flags, index, route.name, route.type, route.domain, {
             _, _, interface, error, _, host, port, _, _, raw in
             guard let raw else { return }
             let reply = Unmanaged<Resolution>.fromOpaque(raw).takeUnretainedValue()
-            reply.complete = true
-            guard error == kDNSServiceErr_NoError, interface == reply.index, let host else { return }
-            reply.host = String(cString: host)
+            guard error == kDNSServiceErr_NoError, interface == reply.index, let host, port != 0 else { return }
+            let target = String(cString: host)
+            guard RemoteDialPolicy.isLocalName(target, allowLoopback: false) else { return }
+            reply.host = target
             reply.port = UInt16(bigEndian: port)
+            reply.complete = true
         }, context)
         receive(service, status: status, result: result, deadline: deadline)
         guard let host = result.host, result.port > 0,
               RemoteDialPolicy.isLocalName(host, allowLoopback: false) else { return [] }
-        return RemoteDialPolicy.checkedLinkLiterals(resolveHost(host, index: index, flags: flags, deadline: deadline),
+        return RemoteDialPolicy.checkedLinkLiterals(resolveHost(host, port: Int(result.port), index: index, flags: flags, deadline: deadline),
                                                   port: Int(result.port), allowLoopback: false)
     }
 
@@ -96,8 +107,9 @@ final class RemoteConnector {
         }
     }
 
-    private static func resolveHost(_ host: String, index: UInt32, flags: DNSServiceFlags, deadline: Double) -> [String] {
+    private static func resolveHost(_ host: String, port: Int, index: UInt32, flags: DNSServiceFlags, deadline: Double) -> [String] {
         let result = Resolution(index: index)
+        result.port = UInt16(port)
         let context = Unmanaged.passUnretained(result).toOpaque()
         var lookup: DNSServiceRef?
         let status = DNSServiceGetAddrInfo(&lookup, flags, index,
@@ -105,17 +117,27 @@ final class RemoteConnector {
             _, flags, interface, error, _, address, _, raw in
             guard let raw else { return }
             let reply = Unmanaged<Resolution>.fromOpaque(raw).takeUnretainedValue()
-            reply.complete = error != kDNSServiceErr_NoError || (flags & DNSServiceFlags(kDNSServiceFlagsMoreComing)) == 0
-            guard error == kDNSServiceErr_NoError, interface == reply.index, let address,
-                  (flags & DNSServiceFlags(kDNSServiceFlagsAdd)) != 0 else { return }
-            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count),
-                           nil, 0, NI_NUMERICHOST) == 0 {
-                reply.addresses.append(String(cString: name))
+            guard interface == reply.index else { return }
+            var literal: String?
+            if error == kDNSServiceErr_NoError, let address,
+               (flags & DNSServiceFlags(kDNSServiceFlagsAdd)) != 0 {
+                var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    literal = String(cString: name)
+                }
             }
+            reply.complete = reply.batch.answer(literal, port: Int(reply.port),
+                                                moreComing: (flags & DNSServiceFlags(kDNSServiceFlagsMoreComing)) != 0)
         }, context)
         receive(lookup, status: status, result: result, deadline: deadline)
-        return result.addresses
+        return result.batch.hosts
+    }
+
+    private struct Destination {
+        let candidate: RemoteDialPolicy.Candidate
+        var interface: NWInterface? = nil
+        var bonjour: BonjourRoute? = nil
     }
 
     enum Mode {
@@ -145,24 +167,26 @@ final class RemoteConnector {
         let candidate: RemoteDialPolicy.Candidate
         let connection: NWConnection
         var bridge: EmbeddedNetwork.Bridge?
+        let bonjour: BonjourRoute?
         var ended = false
-        init(_ candidate: RemoteDialPolicy.Candidate, _ connection: NWConnection, bridge: EmbeddedNetwork.Bridge?) {
+        init(_ candidate: RemoteDialPolicy.Candidate, _ connection: NWConnection, bridge: EmbeddedNetwork.Bridge?, bonjour: BonjourRoute?) {
+            self.bonjour = bonjour
             self.candidate = candidate; self.connection = connection
             self.bridge = bridge
         }
     }
 
     private let queue: DispatchQueue
-    private var candidates: [RemoteDialPolicy.Candidate]
+    private let candidates: [RemoteDialPolicy.Candidate]
+    private var destinations: [Destination] = []
     private let mode: Mode
     private let identity: RemoteIdentity
-    private let bonjour: BonjourRoute?
+    private let bonjour: [BonjourRoute]
     private let interfaces: [NWInterface]
-    private var resolvedInterfaces: [String: NWInterface] = [:]
     private let cancelLock = NSLock()
     private var cancelled = false
     private let authorize: Authorization?
-    private var resolvedHomeKeys: Set<String> = []
+    private let strictLAN: Bool
     let embeddedPeer: EmbeddedNetwork.Peer?
     /// A session dial's other keys by candidate (`Candidate.key`): saved Macs whose key may answer
     /// at that address in the pin's place (RemoteDialPolicy.successors). The winner's `fingerprint`
@@ -185,8 +209,9 @@ final class RemoteConnector {
 
     init(candidates: [RemoteDialPolicy.Candidate], mode: Mode, identity: RemoteIdentity, queue: DispatchQueue,
          successors: [String: [Data]] = [:], embeddedPeer: EmbeddedNetwork.Peer? = nil,
-         bonjour: BonjourRoute? = nil, authorize: Authorization? = nil, interfaces: [NWInterface] = []) {
+         bonjour: [BonjourRoute] = [], authorize: Authorization? = nil, strictLAN: Bool = false, interfaces: [NWInterface] = []) {
         self.interfaces = interfaces
+        self.strictLAN = strictLAN
         self.bonjour = bonjour
         self.authorize = authorize
         self.candidates = candidates
@@ -201,15 +226,15 @@ final class RemoteConnector {
 
     func start() {
         queue.async { [self] in
-            guard !finished else { return }
-            if candidates.isEmpty, embeddedPeer == nil, bonjour == nil { finish(); return }
+            guard !finished, canStart() else { finish(); return }
+            if candidates.isEmpty, embeddedPeer == nil, bonjour.isEmpty { finish(); return }
             if !sequential || embeddedPeer != nil || candidates.contains(where: { $0.isName }) {
                 let item = DispatchWorkItem { [weak self] in self?.outOfTime() }
                 wholeItem = item
                 queue.asyncAfter(deadline: .now() + RemoteDialPolicy.wholeDial, execute: item)
             }
             if let peer = embeddedPeer {
-                EmbeddedNetwork.dial(peerID: peer.id, replyOn: queue) { [weak self] bridge in
+                EmbeddedNetwork.dial(peerID: peer.id, replyOn: queue, canStart: { [weak self] in self?.canStart() == true }) { [weak self] bridge in
                     guard let self, !self.finished else { return }
                     guard let bridge else { self.finish(); return }
                     // The candidate is for failure messages only. The actual TLS endpoint is the
@@ -219,44 +244,54 @@ final class RemoteConnector {
                 }
             } else {
                 let input = candidates
-                let route = bonjour
+                let routes = bonjour
                 let interfaces = interfaces.filter { $0.type == .wifi || $0.type == .wiredEthernet }
-                let strict = authorize != nil
+                let strict = strictLAN
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let home = route.map(Self.resolve) ?? []
-                    var bindings: [String: NWInterface] = [:]
-                    let deadline = ProcessInfo.processInfo.systemUptime + 3
-                    let endpoints = input.flatMap { candidate -> [RemoteDialPolicy.Candidate] in
-                        guard strict, candidate.isName, candidate.host.lowercased().hasSuffix(".local")
-                            || candidate.host.lowercased().hasSuffix(".local.") else {
-                            return Self.literalLANEndpoints(candidate)
-                        }
-                        return interfaces.flatMap { interface in
-                            let index = if_nametoindex(interface.name)
-                            guard index != 0 else { return [RemoteDialPolicy.Candidate]() }
-                            let hosts = Self.resolveHost(candidate.host, index: index,
-                                flags: DNSServiceFlags(kDNSServiceFlagsForceMulticast), deadline: deadline)
-                            return hosts.compactMap { host -> RemoteDialPolicy.Candidate? in
-                                guard RemoteDialPolicy.validLinkLiteral(host, port: candidate.port,
-                                                                        allowLoopback: false) else { return nil }
-                                var literal = candidate
-                                literal.host = host
-                                guard bindings[literal.key] == nil else { return nil }
-                                bindings[literal.key] = interface
-                                return literal
-                            }
-                        }
-                    }
-                    let checkedInterfaces = bindings
+                    let endpoints = strict
+                        ? Self.resolveLinkDestinations(routes, candidates: input, interfaces: interfaces)
+                        : input.flatMap(Self.literalLANEndpoints).map { Destination(candidate: $0) }
                     self?.queue.async { [weak self] in
                         guard let self, !self.finished else { return }
-                        self.resolvedInterfaces = checkedInterfaces
-                        self.resolvedHomeKeys = Set(home.map(\.key))
-                        self.candidates = home + endpoints.filter { !self.resolvedHomeKeys.contains($0.key) }
+                        self.destinations = endpoints
                         self.startNext()
                     }
                 }
             }
+        }
+    }
+
+    private func canStart() -> Bool {
+        cancelLock.withLock { !cancelled && (authorize?({}) ?? true) }
+    }
+
+    private static func resolveLinkDestinations(_ routes: [BonjourRoute],
+                                                 candidates: [RemoteDialPolicy.Candidate],
+                                                 interfaces: [NWInterface]) -> [Destination] {
+        var jobs: [(Double) -> [Destination]] = routes.map { route in
+            { deadline in resolve(route, deadline: deadline).map { Destination(candidate: $0, interface: route.interface, bonjour: route) } }
+        }
+        for candidate in candidates {
+            if candidate.isName, RemoteDialPolicy.isLocalName(candidate.host, allowLoopback: false) {
+                for interface in interfaces {
+                    jobs.append { deadline in
+                        let index = if_nametoindex(interface.name)
+                        guard index != 0, (1...65535).contains(candidate.port) else { return [] }
+                        return resolveHost(candidate.host, port: candidate.port, index: index,
+                                           flags: DNSServiceFlags(kDNSServiceFlagsForceMulticast), deadline: deadline).map { host in
+                            var literal = candidate
+                            literal.host = host
+                            return Destination(candidate: literal, interface: interface)
+                        }
+                    }
+                }
+            } else {
+                jobs.append { _ in literalLANEndpoints(candidate).map { Destination(candidate: $0) } }
+            }
+        }
+        var seen = Set<String>()
+        return RemoteDialPolicy.resolveLinkRoutes(jobs: jobs).filter {
+            seen.insert($0.candidate.key + "|" + ($0.interface?.name ?? "")).inserted
         }
     }
 
@@ -280,11 +315,12 @@ final class RemoteConnector {
     private func startNext() {
         guard !finished else { return }
         staggerItem?.cancel(); staggerItem = nil
-        guard next < candidates.count else {
+        guard next < destinations.count else {
             if attempts.allSatisfy(\.ended) { finish() }
             return
         }
-        let candidate = candidates[next]
+        let destination = destinations[next]
+        let candidate = destination.candidate
         next += 1
         guard let port = UInt16(exactly: candidate.port), port > 0 else {
             results.append((.noAnswer, candidate))
@@ -297,7 +333,7 @@ final class RemoteConnector {
             startNext()
             return
         }
-        startAttempt(candidate, host: host, port: port, bridge: nil)
+        startAttempt(candidate, host: host, port: port, bridge: nil, destination: destination)
     }
 
     /// Resolve Bonjour-style names once, reject foreign destinations, and dial the exact literal
@@ -327,7 +363,7 @@ final class RemoteConnector {
     }
 
     private func startAttempt(_ candidate: RemoteDialPolicy.Candidate, host: NWEndpoint.Host, port: UInt16,
-                              bridge: EmbeddedNetwork.Bridge?) {
+                              bridge: EmbeddedNetwork.Bridge?, destination: Destination? = nil) {
         guard let port = NWEndpoint.Port(rawValue: port) else { finish(); return }
         let alpn = sequential ? RemoteTLS.pairingALPN : RemoteTLS.sessionALPN
         let pin: Data? = { switch mode { case .session(let p): return p; case .pairing(let p): return p } }()
@@ -346,18 +382,18 @@ final class RemoteConnector {
                   let attempt = self.attempts.first(where: { $0.connection === refused.connection }), !attempt.ended else { return }
             self.end(attempt, .tls(-9808))
         }
-        let route = resolvedHomeKeys.contains(candidate.key) ? bonjour : nil
+        let route = destination?.bonjour
         let parameters = bridge.map {
             EmbeddedBridgeFramer.parameters(token: $0.token, tls: tls, tcp: RemoteTLS.tcpOptions(dialing: true))
         } ?? RemoteTLS.parameters(tls: tls, tcp: RemoteTLS.tcpOptions(dialing: true), peerToPeer: route?.direct == true)
         if bridge == nil {
             parameters.prohibitedInterfaceTypes = [.cellular, .other]
         }
-        if bridge == nil { parameters.requiredInterface = route?.interface ?? resolvedInterfaces[candidate.key] }
-        let open = {
+        if bridge == nil { parameters.requiredInterface = destination?.interface }
+        let open = { [self] in
             let connection = NWConnection(host: host, port: port, using: parameters)
             refused.connection = connection
-            let attempt = Attempt(candidate, connection, bridge: bridge)
+            let attempt = Attempt(candidate, connection, bridge: bridge, bonjour: route)
             self.attempts.append(attempt)
             connection.stateUpdateHandler = { [weak self, weak attempt] state in
                 guard let self, let attempt else { return }
@@ -365,13 +401,17 @@ final class RemoteConnector {
             }
             connection.start(queue: self.queue)
         }
-        if let authorize {
+        if strictLAN {
             guard bridge == nil, candidate.connectionLink,
-                  RemoteDialPolicy.validLinkLiteral(candidate.host, port: candidate.port, allowLoopback: StreamClient.keepsLoopback),
-                  cancelLock.withLock({ !cancelled && authorize(open) }) else { outOfTime(); return }
-        } else {
-            open()
+                  RemoteDialPolicy.validLinkLiteral(candidate.host, port: candidate.port,
+                                                   allowLoopback: StreamClient.keepsLoopback) else { startNext(); return }
         }
+        guard cancelLock.withLock({
+            guard !cancelled else { return false }
+            if let authorize { return authorize(open) }
+            open()
+            return true
+        }) else { bridge?.close(); outOfTime(); return }
         if !sequential && bridge == nil {
             let item = DispatchWorkItem { [weak self] in self?.startNext() }
             staggerItem = item
@@ -383,11 +423,12 @@ final class RemoteConnector {
         guard !attempt.ended else { return }
         switch state {
         case .ready:
-            if let authorize {
-                guard !cancelLock.withLock({ cancelled }),
-                      Self.matchesCheckedPath(attempt.connection, endpoint: attempt.connection.endpoint),
-                      case .session(let pin) = mode, RemoteTLS.peerFingerprint(attempt.connection) == pin,
-                      authorize({}) else { end(attempt, .notSill); return }
+            guard canStart() else { end(attempt, nil); return }
+            if strictLAN {
+                guard Self.matchesCheckedPath(attempt.connection, endpoint: attempt.connection.endpoint),
+                      case .session(let pin) = mode, RemoteTLS.peerFingerprint(attempt.connection) == pin else {
+                    end(attempt, .notSill); return
+                }
             }
             guard !finished else { attempt.ended = true; attempt.connection.cancel(); return }
             finished = true
@@ -417,7 +458,7 @@ final class RemoteConnector {
             }
             onWinner?(Winner(connection: c, candidate: attempt.candidate, fingerprint: fp,
                              usedTunnel: c.currentPath?.usesInterfaceType(.other) ?? false, bridge: bridge,
-                             bonjour: resolvedHomeKeys.contains(attempt.candidate.key) ? bonjour : nil))
+                             bonjour: attempt.bonjour))
         case .waiting(let error), .failed(let error):
             end(attempt, Self.end(of: error))
         case .cancelled:

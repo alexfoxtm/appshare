@@ -24,6 +24,24 @@ final class SavedMacAuthority: @unchecked Sendable {
     }
 }
 
+/// One saved pairing, independent of mutable addresses, display name and connection history.
+struct SavedMacPairing: Equatable, Sendable {
+    let macID: String
+    let pin: Data
+    let pairedAt: Date
+    let embeddedPeerID: String?
+
+    init?(_ mac: SavedMac) {
+        guard mac.revoked != true, mac.newKey != true, let pin = mac.fingerprintData else { return nil }
+        macID = mac.macID
+        self.pin = pin
+        pairedAt = mac.pairedAt
+        embeddedPeerID = mac.embeddedPeerID
+    }
+
+    func matches(_ mac: SavedMac?) -> Bool { mac.flatMap(Self.init) == self }
+}
+
 /// A Mac this device paired with (docs/remote-access-plan.md §7.2): what it needs to recognise the
 /// Mac on a network (the recognition key resolves its Bonjour TXT tag) and to reach it from afar
 /// (its pin, port and addresses). Saved only after a pairing whose proof_M checked; refreshed only
@@ -426,6 +444,11 @@ enum SavedMacs {
             next.revoked = true
             return next
         }
+    }
+
+    static func revoking(_ pairing: SavedMacPairing, in list: [SavedMac]) -> [SavedMac]? {
+        guard pairing.matches(list.first { $0.macID == pairing.macID }) else { return nil }
+        return revoking(pairing.macID, in: list)
     }
 
     /// `newKey` set on `id` (SavedMac.newKey). Nil when `id` is not saved or is marked already.

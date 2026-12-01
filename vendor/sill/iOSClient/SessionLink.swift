@@ -43,6 +43,7 @@ import Network
 /// Foundation and Network only: it is checked on its own with swiftc against a local stand-in for
 /// the Mac whose old connection is slow (docs/direct-wireless-plan.md, the review fixes).
 final class SessionLink {
+    typealias Authorization = (() -> Void) -> Bool
     /// What a fence or a hold let go of when it ended: how many messages went out, how many still
     /// wait (for another fence, or the hold), whether nothing stands any more (`clear`: what waited,
     /// if anything, has gone out), how long it stood, and, once clear, the old connections of the
@@ -70,6 +71,8 @@ final class SessionLink {
 
     private let lock = NSLock()
     private var current: NWConnection?
+    private var authorize: Authorization?
+    private var awaitingHello: NWConnection?
     /// Hand-overs whose fence is still up, oldest first.
     private var fences: [Fence] = []
     /// The session's connection has lost its path, and a move to another is under way.
@@ -107,29 +110,72 @@ final class SessionLink {
     /// Setting it leaves the fences and the hold alone; `dropHandOver` ends them.
     var connection: NWConnection? {
         get { lock.lock(); defer { lock.unlock() }; return current }
-        set { lock.lock(); current = newValue; inputs = waitingInputs; lock.unlock() }
+        set { setConnection(newValue, authorize: nil) }
+    }
+
+    func setConnection(_ connection: NWConnection?, authorize: Authorization?) {
+        lock.withLock {
+            current = connection
+            if awaitingHello !== connection { awaitingHello = nil }
+            self.authorize = authorize
+            inputs = waitingInputs
+        }
+    }
+
+    func deferHello(on owner: NWConnection) {
+        lock.withLock { awaitingHello = owner }
+    }
+
+    func sendDeferredHello(_ data: Data, on owner: NWConnection) -> Bool {
+        lock.withLock {
+            guard current === owner, awaitingHello === owner, owner.state == .ready else { return false }
+            guard withAuthority({ owner.send(content: data, completion: .contentProcessed { _ in }) }) else { return false }
+            awaitingHello = nil
+            return true
+        }
+    }
+
+    // Under the link lock. A failed authorization retires queued writes immediately, even if
+    // the scene has not yet received the pairing-change notification.
+    private func withAuthority(_ action: () -> Void) -> Bool {
+        guard let authorize else { action(); return true }
+        if authorize(action) { return true }
+        inputs -= waitingInputs
+        waiting.removeAll()
+        return false
+    }
+
+    /// Pings and credit belong to the current socket. They bypass input holds and still require
+    /// the current pairing.
+    func sendControl(_ data: Data, on owner: NWConnection) {
+        lock.withLock {
+            guard current === owner, awaitingHello !== owner else { return }
+            _ = withAuthority { owner.send(content: data, completion: .contentProcessed { _ in }) }
+        }
     }
 
     /// One message to the Mac: on the session's connection, or kept, in order, while a fence or a
     /// hold stands.
     func send(_ data: Data) {
         lock.lock(); defer { lock.unlock() }
-        if !fences.isEmpty || holding != nil {
-            waiting.append(data)
-            if Self.isInput(data) { inputs += 1 }
-            return
+        guard awaitingHello == nil || current !== awaitingHello else { return }
+        _ = withAuthority {
+            if !fences.isEmpty || holding != nil {
+                waiting.append(data)
+                if Self.isInput(data) { inputs += 1 }
+                return
+            }
+            current?.send(content: data, completion: .contentProcessed { _ in })
+            if current != nil, Self.isInput(data) { inputs += 1 }
         }
-        current?.send(content: data, completion: .contentProcessed { _ in })
-        if current != nil, Self.isInput(data) { inputs += 1 }
     }
 
     /// A scoped message belongs to the connection that granted its scope. Never hold it for a move.
     func sendOnCurrent(_ data: Data, connection expected: NWConnection,
                        processed: @escaping @Sendable (NWError?) -> Void = { _ in }) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard fences.isEmpty, holding == nil, current === expected, expected.state == .ready else { return false }
-        expected.send(content: data, completion: .contentProcessed(processed))
-        return true
+        guard fences.isEmpty, holding == nil, current === expected, awaitingHello !== expected, expected.state == .ready else { return false }
+        return withAuthority { expected.send(content: data, completion: .contentProcessed(processed)) }
     }
 
     /// What became of a microphone's packets message (`sendMicrophone`).
@@ -143,10 +189,12 @@ final class SessionLink {
         lock.lock(); defer { lock.unlock() }
         guard fences.isEmpty, holding == nil else { return .fenced }
         guard let c = current else { return .noConnection }
+        guard awaitingHello !== c else { return .fenced }
         guard micUnsent < unsentAtMost else { return .behind }
-        micUnsent += 1
-        c.send(content: data, completion: .contentProcessed { [weak self] _ in self?.microphoneTaken() })
-        return .sent
+        return withAuthority {
+            micUnsent += 1
+            c.send(content: data, completion: .contentProcessed { [weak self] _ in self?.microphoneTaken() })
+        } ? .sent : .noConnection
     }
 
     private func microphoneTaken() {
@@ -164,13 +212,16 @@ final class SessionLink {
     /// `fencePing`, a ping whose payload is `nonce`, goes on `old` after everything sent there, and
     /// what is sent from now on waits until its pong is back (`fenceReturned`) or the fence is
     /// released, and until every earlier fence still up is down too.
-    func handOver(from old: NWConnection, to new: NWConnection, fencePing: Data, nonce: Data) {
+    @discardableResult
+    func handOver(from old: NWConnection, to new: NWConnection, fencePing: Data, nonce: Data) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        current = new
-        inputs = waitingInputs
-        fences.append(Fence(old: old, nonce: nonce))
-        // Under the lock, as every send is: nothing can go out on `old` after this ping.
-        old.send(content: fencePing, completion: .contentProcessed { _ in })
+        guard current === old else { return false }
+        return withAuthority {
+            current = new
+            inputs = waitingInputs
+            fences.append(Fence(old: old, nonce: nonce))
+            old.send(content: fencePing, completion: .contentProcessed { _ in })
+        }
     }
 
     /// A pong read on `old`. When it is the pong of `old`'s fence, the Mac has read everything sent
@@ -217,8 +268,7 @@ final class SessionLink {
     /// it is down. Nil when nothing was held.
     func adopt(_ new: NWConnection) -> Released? {
         lock.lock(); defer { lock.unlock() }
-        current = new
-        inputs = waitingInputs
+        guard withAuthority({ current = new; inputs = waitingInputs }) else { return nil }
         guard let h = holding else { return nil }
         holding = nil
         return endedLocked(since: h.since)
@@ -228,7 +278,7 @@ final class SessionLink {
     /// path came back, or the move did not complete), once no fence stands. Nil when `c` had no hold.
     func unhold(_ c: NWConnection) -> Released? {
         lock.lock(); defer { lock.unlock() }
-        guard let h = holding, h.connection === c else { return nil }
+        guard let h = holding, h.connection === c, (authorize == nil || current === c) else { return nil }
         holding = nil
         return endedLocked(since: h.since)
     }
@@ -238,15 +288,22 @@ final class SessionLink {
     /// caller for closing.
     private func endedLocked(since: Double) -> Released {
         let seconds = ProcessInfo.processInfo.systemUptime - since
-        guard fences.isEmpty, holding == nil else {
+        let clear = fences.isEmpty && holding == nil
+        var sent = 0
+        _ = withAuthority {
+            guard clear else { return }
+            if let current {
+                for data in waiting { current.send(content: data, completion: .contentProcessed { _ in }) }
+                sent = waiting.count
+            }
+            waiting = []
+        }
+        guard clear else {
             return Released(held: 0, waiting: waiting.count, clear: false, seconds: seconds, close: [])
         }
-        let out = waiting
-        waiting = []
-        for data in out { current?.send(content: data, completion: .contentProcessed { _ in }) }
         let close = fencedOff
         fencedOff = []
-        return Released(held: out.count, waiting: 0, clear: true, seconds: seconds, close: close)
+        return Released(held: sent, waiting: 0, clear: true, seconds: seconds, close: close)
     }
 
     /// The session ended during a hand-over or a hold: what waited goes nowhere. Returns the

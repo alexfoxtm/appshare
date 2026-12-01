@@ -385,5 +385,35 @@ check("link DNS answers become only usable numeric LAN candidates with the resol
         == ["192.168.1.9|49000", "fe80::1%en0|49000"]
       && RemoteDialPolicy.checkedLinkLiterals(answers, port: 0, allowLoopback: false).isEmpty)
 
+var embeddedOrigin = linkedMac
+embeddedOrigin.embeddedPeerID = "original-peer"
+var embeddedReplacement = embeddedOrigin
+embeddedReplacement.pairedAt = embeddedOrigin.pairedAt.addingTimeInterval(1)
+var differentBridge = embeddedOrigin
+differentBridge.embeddedPeerID = "replacement-peer"
+var refreshedBridge = embeddedOrigin
+refreshedBridge.name = "Updated metadata"
+let originatingPairing = SavedMacPairing(embeddedOrigin)!
+check("saved dial authority and embedded revocation survive metadata changes only within the same pairing",
+      originatingPairing.matches(refreshedBridge)
+      && SavedMacs.revoking(originatingPairing, in: [embeddedOrigin])?.first?.revoked == true
+      && [[], [embeddedReplacement], [differentBridge]].allSatisfy {
+          SavedMacs.revoking(originatingPairing, in: $0) == nil
+      })
+
+let otherLookupStarted = DispatchSemaphore(value: 0)
+let results = RemoteDialPolicy.resolveLinkRoutes(timeout: 0.5, jobs: [
+    { _ in otherLookupStarted.wait(timeout: .now() + 0.25) == .success ? [] : ["serialized"] },
+    { _ in
+        otherLookupStarted.signal()
+        var batch = RemoteDialPolicy.LinkAddressBatch()
+        guard !batch.answer("192.0.2.10", port: 49000, moreComing: false),
+              batch.answer("192.168.1.10", port: 49000, moreComing: false) else { return [] }
+        return batch.hosts
+    },
+])
+check("another link lookup starts while the first waits and an unusable answer does not end its batch",
+      results == ["192.168.1.10"])
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
