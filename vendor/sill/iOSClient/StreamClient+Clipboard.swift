@@ -83,6 +83,9 @@ extension StreamClient {
     }
 
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var clipboardInForeground: Bool {
+        UIApplication.shared.applicationState == .active && sceneInFront
+    }
 
     /// Sill becoming active (and a scene of it) is when the chip looks; Sill no longer active, and
     /// VoiceOver turning on or off, stop or start the chip's time (`updateClipboardChipClock`). From init.
@@ -174,11 +177,9 @@ extension StreamClient {
 
     /// A kind 32 from the Mac.
     func receiveClipboard(_ payload: Data) {
-        if hostScopedWindow && !sceneInFront { return }
-        // While the picture shows only in Picture in Picture (#291), the person is in another app: the Mac's copy
-        // would replace what they copy there. Dropped, as before Picture in Picture, when Sill was suspended
-        // in the background and none came (PictureInPicturePolicy.onlyInPictureInPicture).
-        if backgroundGraceActive || shownOnlyInPictureInPicture {
+        // A socket can continue receiving after its background task ends or moves to another route.
+        // The Mac's copy must never replace the device clipboard while this window is away.
+        guard clipboardInForeground else {
             #if DEBUG
             print("clipboard: a copy from the Mac not written while AppShare is away")
             #endif
@@ -302,7 +303,7 @@ extension StreamClient {
     /// What the system's Paste control read on the person's tap (the chip's, or the Settings group's):
     /// sent to the Mac, with its receipt to wait for, or "too long".
     func sendClipboard(_ strings: [String]) {
-        guard !backgroundGraceActive else { return }
+        guard clipboardInForeground else { return }
         let mac = macName.isEmpty ? "the Mac" : macName
         switch ClipboardPolicy.deviceSends(strings, connected: connected, hostClipboard: hostClipboard, switchOn: Self.clipboardOn) {
         case .send(let payload):
@@ -353,7 +354,7 @@ extension StreamClient {
     /// streaming, the Mac still sharing its clipboard, and never while the tour shows, which keeps
     /// every input from the Mac).
     private func pastesNow(late: Bool) -> Bool {
-        guard !backgroundGraceActive else { return false }
+        guard clipboardInForeground else { return false }
         let pastes = ClipboardPolicy.pastesOnReceipt(rightAway: !hostScopedWindow && Self.pasteRightAwayOn, late: late, streaming: active != .none,
                                                      hostClipboard: hostClipboard, tourShows: inputPaused)
         #if DEBUG

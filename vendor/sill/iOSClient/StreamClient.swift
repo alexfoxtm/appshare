@@ -2402,7 +2402,7 @@ final class StreamClient: ObservableObject {
 
     /// The device's own input waits: the tour shows, or the picture shows only in Picture in Picture
     /// (`shownOnlyInPictureInPicture`). Main thread.
-    private var deviceInputHeld: Bool { inputPaused || backgroundGraceActive || shownOnlyInPictureInPicture }
+    private var deviceInputHeld: Bool { inputPaused || appInBackground || shownOnlyInPictureInPicture }
 
     var backgroundGraceActive: Bool {
         guard appInBackground, let grace = backgroundGrace else { return false }
@@ -3445,7 +3445,7 @@ final class StreamClient: ObservableObject {
         moveCheck?.cancel()
         moveCheck = nil
         guard connected, connectedDirectly, sessionListed, moving == nil, linkMoveResolution == nil, connection != nil,
-              let mac = macs.first(where: { $0.name == hostName && $0.route == .network }) else { return }
+              let mac = macs.first(where: { $0.name == pathBonjourName && $0.route == .network }) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let decision = DiscoveryPolicy.moveToNetwork(listedSince: sightings.since[mac.name], lastAttempt: lastMoveAttempt,
                                                      refusedListing: refusedListing, now: now)
@@ -3954,7 +3954,7 @@ final class StreamClient: ObservableObject {
                 // Another Mac of this name, on the network while this one is reached over AWDL: the
                 // two share no link, so mDNS renamed neither. Not tried again while that listing lasts.
                 print("move to the network refused: \(hostName) on the network is another Mac")
-                refusedListing = sightings.since[hostName]
+                refusedListing = sightings.since[pathBonjourName]
             } else {
                 // Sill relaunched on the Mac, most likely: the session's own connection is to the
                 // launch that went, and the reconnect joins the new one when that connection ends.
@@ -3991,7 +3991,7 @@ final class StreamClient: ObservableObject {
             if let row = homeMoveRow { homeMoveRows.refused.insert(row.id) }
         case .fromDirect:
             print("move to the network refused: \(hostName) on the network said goodbye (\(reason))")
-            refusedListing = sightings.since[hostName]
+            refusedListing = sightings.since[pathBonjourName]
         case .toCable:
             print("path: move refused: \(hostName) on the cable said goodbye (\(reason))")
             refusedCable = upListing
@@ -4293,7 +4293,8 @@ final class StreamClient: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, at - now), execute: work)
             }
         case .moveTo(.wired, let interface):
-            guard let mac = macs.first(where: { $0.name == hostName && $0.route == .network }), let wired = wiredDial(for: mac) else { return }
+            guard let mac = macs.first(where: { $0.name == pathBonjourName && $0.route == .network }),
+                  let wired = wiredDial(for: mac) else { return }
             #if DEBUG
             lastKept = nil
             print(input.upFailures > 0 ? "path: the cable is still listed: moving the session to \(interface) again (\(input.upFailures) did not complete)"
@@ -4312,13 +4313,17 @@ final class StreamClient: ObservableObject {
         }
     }
 
+    /// The discovery tables are keyed by service name, which may differ from the saved display label.
+    private var pathBonjourName: String { session?.bonjourName ?? hostName }
+
     /// The session as DiscoveryPolicy.pathPlan reads it. Main thread.
     private func pathInput(now: Double) -> DiscoveryPolicy.PathInput {
-        let listing = paths.wiredSince[hostName]
+        let name = pathBonjourName
+        let listing = paths.wiredSince[name]
         return DiscoveryPolicy.PathInput(now: now, route: connectedDirectly ? .direct : route, dead: sessionDead,
                                          pathReported: pathSignals.reported, pathHinted: pathSignals.hinted, lastPong: lastPongAt,
-                                         wired: paths.wired[hostName], wiredSince: listing,
-                                         wifi: DiscoveryPolicy.freshWifi(paths, name: hostName, now: now),
+                                         wired: paths.wired[name], wiredSince: listing,
+                                         wifi: DiscoveryPolicy.freshWifi(paths, name: name, now: now),
                                          lastUp: lastMoveUp, lastDown: lastMoveDown, refusedCable: refusedCable,
                                          upFailures: failedUps.map { $0.listing == listing ? $0.count : 0 } ?? 0,
                                          remote: session?.route.isRemote ?? false)
@@ -4329,8 +4334,9 @@ final class StreamClient: ObservableObject {
     /// its Wi-Fi interface (`wifiDial`). From now on what this device sends waits (`holdSends`) and
     /// goes out on the new connection first. False when there is no row to dial. Main thread.
     private func moveToWifi(_ interface: String, now: Double, why: String) -> Bool {
-        let listed = macs.first { $0.name == hostName && $0.route == .network && paths.wifi[hostName] != nil }
-        guard let mac = listed ?? lastWifiRow[hostName], let old = connection, let dial = wifiDial(for: mac) else { return false }
+        let name = pathBonjourName
+        let listed = macs.first { $0.name == name && $0.route == .network && paths.wifi[name] != nil }
+        guard let mac = listed ?? lastWifiRow[name], let old = connection, let dial = wifiDial(for: mac) else { return false }
         #if DEBUG
         lastKept = nil
         print("path: \(why)")
@@ -4354,7 +4360,7 @@ final class StreamClient: ObservableObject {
         case .wifi:
             return moveToWifi(interface, now: now, why: "the cable went away with the connection: reconnecting over Wi\u{2011}Fi on \(interface) now")
         case .wired:
-            guard let mac = macs.first(where: { $0.name == hostName && $0.route == .network }), let wired = wiredDial(for: mac),
+            guard let mac = macs.first(where: { $0.name == pathBonjourName && $0.route == .network }), let wired = wiredDial(for: mac),
                   let fallback = mac.endpoint, let old = connection else { return false }
             #if DEBUG
             lastKept = nil
@@ -5769,7 +5775,7 @@ final class StreamClient: ObservableObject {
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
         guard !inputPaused, fileReceiver.export == nil else { return }
-        if backgroundGraceActive {
+        if appInBackground {
             // A view leaving the foreground may still owe a release for an already-held input.
             switch event {
             case .pointer(.leftUp, _, _), .pointer(.rightUp, _, _), .key(_, false, _),
@@ -5870,7 +5876,7 @@ final class StreamClient: ObservableObject {
     /// pointer, no scroll, and a latched modifier stays latched. Main thread. True when it went.
     @discardableResult
     func sendGesture(_ gesture: TrackpadGestures.Gesture, fingers: Int) -> Bool {
-        guard !hostScopedWindow, !backgroundGraceActive else { return false }
+        guard !hostScopedWindow, !appInBackground else { return false }
         var windowStreams = false
         if case .window = active { windowStreams = true }
         let plan = TrackpadGestures.sending(switchOn: Self.gesturesOn, connected: connected, hostGestures: hostGestures,
