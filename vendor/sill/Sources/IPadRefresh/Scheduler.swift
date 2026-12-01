@@ -27,8 +27,13 @@ public enum RefreshScheduler {
 
     /// The arming for the configured device, and the floor to keep for it (nil: none kept).
     public static func arm(settings: RefreshSettings, receipt: InstallReceipt?, cachedExpiry: Date?, floor: Date?) -> (arming: Arming?, floor: Date?) {
-        guard settings.on, let udid = settings.device else { return (nil, nil) }
-        if let receipt {
+        guard let udid = settings.device else { return (nil, nil) }
+        return arm(udid: udid, on: settings.on, receipt: receipt, cachedExpiry: cachedExpiry, floor: floor)
+    }
+
+    public static func arm(udid: String, on: Bool, receipt: InstallReceipt?, cachedExpiry: Date?, floor: Date?) -> (arming: Arming?, floor: Date?) {
+        guard on else { return (nil, nil) }
+        if let receipt, receipt.udid == udid {
             return (Arming(udid: udid, source: .receipt, expiry: receipt.profileExpiry,
                            due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)
         }

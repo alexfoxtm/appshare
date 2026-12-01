@@ -8,7 +8,14 @@ public struct PairedDevice: Codable, Equatable, Sendable {
     public var name: String
     /// "iPhone" or "iPad".
     public var type: String
-    public var developerMode: Bool
+    /// nil means CoreDevice did not report a recognized mode.
+    public var developerMode: Bool?
+    public var connection: Connection = .unknown
+    public var transport: Transport = .unknown
+    public var ddiServicesAvailable: Bool?
+
+    public enum Connection: String, Codable, Sendable { case connected, available, unavailable, unknown }
+    public enum Transport: String, Codable, Sendable { case wired, localNetwork, unknown }
 }
 
 /// What devicectl says, read from its JSON (the `properties` dictionary, or the older fields).
@@ -17,6 +24,17 @@ public enum DeviceList {
 
     public static func isUDID(_ s: String) -> Bool {
         udidPattern.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    static func developerMode(_ raw: Any?) -> Bool? {
+        if let value = raw as? String {
+            return value == "enabled" ? true : value == "disabled" ? false : nil
+        }
+        if let value = raw as? [String: Any], value.count == 1 {
+            if value["enabled"] != nil { return true }
+            if value["disabled"] != nil { return false }
+        }
+        return nil
     }
 
     /// Paired, physical iPhones and iPads with a hardware UDID; simulators and anything ambiguous
@@ -29,17 +47,32 @@ public enum DeviceList {
         for d in devices {
             let props = d["properties"] as? [String: Any] ?? [:]
             let hw = props["hardware"] as? [String: Any] ?? d["hardwareProperties"] as? [String: Any] ?? [:]
-            let conn = props["connection"] as? [String: Any] ?? d["connectionProperties"] as? [String: Any] ?? [:]
+            let oldConnection = d["connectionProperties"] as? [String: Any] ?? [:]
+            let conn = oldConnection.merging(props["connection"] as? [String: Any] ?? [:]) { _, current in current }
             let state = props["state"] as? [String: Any] ?? [:]
             let legacy = d["deviceProperties"] as? [String: Any] ?? [:]
             guard let udid = (hw["udid"] as? String)?.uppercased(), isUDID(udid),
                   let identifier = d["identifier"] as? String,
                   (hw["reality"] as? String ?? "physical") == "physical",
+                  d["visibilityClass"] as? String != "simulators", state["visibilityClass"] as? String != "simulators",
+                  conn["transportType"] as? String != "sameMachine",
                   conn["pairingState"] as? String == "paired",
                   let type = hw["deviceType"] as? String, ["iPhone", "iPad"].contains(type) else { continue }
             let name = String((state["name"] as? String ?? legacy["name"] as? String ?? type).prefix(80))
-            let mode = (state["developerModeStatus"] as? String ?? legacy["developerModeStatus"] as? String) == "enabled"
-            let device = PairedDevice(udid: udid, identifier: identifier.uppercased(), name: name, type: type, developerMode: mode)
+            let mode = developerMode(state["developerModeStatus"] ?? legacy["developerModeStatus"])
+            let transport = PairedDevice.Transport(rawValue: conn["transportType"] as? String ?? "") ?? .unknown
+            let connection: PairedDevice.Connection
+            switch conn["state"] as? String ?? conn["tunnelState"] as? String {
+            case "connected": connection = .connected
+            case "available": connection = .available
+            case "unavailable": connection = .unavailable
+            case "disconnected": connection = transport == .unknown ? .unavailable : .available
+            case nil: connection = transport == .unknown ? .unknown : .available
+            default: connection = .unknown
+            }
+            let device = PairedDevice(udid: udid, identifier: identifier.uppercased(), name: name, type: type, developerMode: mode,
+                                      connection: connection, transport: transport,
+                                      ddiServicesAvailable: state["ddiServicesAvailable"] as? Bool ?? legacy["ddiServicesAvailable"] as? Bool)
             if let prior = found[udid], prior.identifier != device.identifier { ambiguous.insert(udid) }
             found[udid] = device
         }
@@ -55,16 +88,24 @@ public enum DeviceList {
         return (mine != nil, mine?["installationURL"] as? String)
     }
 
+    public struct Apps: Sendable {
+        public var exact: Int
+        public var suffixed: [String]
+        public var url: String?
+        public var build: Int?
+        public var version: String?
+    }
+
     /// `devicectl device info apps`: how many apps have exactly the bundle ID, whether any has it with
     /// a suffix (another App ID that a free team would count), and the exact one's URL.
-    public static func apps(_ json: Data, bundleID: String) -> (exact: Int, suffixed: [String], url: String?, build: Int?)? {
+    public static func apps(_ json: Data, bundleID: String) -> Apps? {
         guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
               let result = root["result"] as? [String: Any], let apps = result["apps"] as? [[String: Any]] else { return nil }
         let ids = apps.compactMap { $0["bundleIdentifier"] as? String }
         let exact = apps.filter { ($0["bundleIdentifier"] as? String) == bundleID }
         let suffixed = ids.filter { $0 != bundleID && $0.hasPrefix(bundleID) }
         let build = (exact.first?["bundleVersion"] as? String).flatMap(Int.init)
-        return (exact.count, suffixed, exact.first?["url"] as? String, build)
+        return Apps(exact: exact.count, suffixed: suffixed, url: exact.first?["url"] as? String, build: build, version: exact.first?["version"] as? String)
     }
 
     /// The error's domain in devicectl's JSON, or "CoreDeviceError" in its text.
@@ -100,6 +141,8 @@ public struct DeviceControl {
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case notListed(String)
         case developerModeOff(String)
+        case developerModeUnknown(String)
+        case unreachable(String)
         case unlock(String)
         case install(String)
         case unconfirmed(String)
@@ -109,6 +152,8 @@ public struct DeviceControl {
         public var description: String {
             switch self {
             case .notListed(let type): "Connect the \(type): it is not listed as paired"
+            case .unreachable(let type): "Connect the \(type): it is currently unavailable"
+            case .developerModeUnknown(let type): "Developer Mode could not be verified on the \(type). Connect or unlock it and try again."
             case .developerModeOff(let type): "Turn on Developer Mode on the \(type)"
             case .unlock(let type): "Unlock the \(type), then Refresh now"
             case .install(let why): "The device did not install AppShare: \(why)"
@@ -121,6 +166,7 @@ public struct DeviceControl {
 
     /// devicectl with `--json-output` to a private file; the result and the JSON.
     func core(_ args: [String], seconds: Int) throws -> (CommandResult, Data) {
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         let out = scratch.appendingPathComponent("devicectl-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: out) }
         let r = try runner.run("/usr/bin/xcrun", ["devicectl"] + args + ["-q", "--timeout", String(seconds), "--json-output", out.path],
@@ -140,13 +186,15 @@ public struct DeviceControl {
     public func target(_ udid: String, type: String) throws -> PairedDevice {
         let listed = try list().filter { $0.udid == udid.uppercased() }
         guard listed.count == 1, let device = listed.first else { throw Failure.notListed(type) }
-        guard device.developerMode else { throw Failure.developerModeOff(device.type) }
+        guard device.connection != .unavailable else { throw Failure.unreachable(device.type) }
+        guard let enabled = device.developerMode else { throw Failure.developerModeUnknown(device.type) }
+        guard enabled else { throw Failure.developerModeOff(device.type) }
         return device
     }
 
     /// The app's facts on the device (exact count, suffixed IDs, install URL).
-    public func apps(_ device: PairedDevice, bundleID: String) throws -> (exact: Int, suffixed: [String], url: String?, build: Int?) {
-        let (r, json) = try core(["device", "info", "apps", "--device", device.udid], seconds: 20)
+    public func apps(_ device: PairedDevice, bundleID: String, seconds: Int = 20) throws -> DeviceList.Apps {
+        let (r, json) = try core(["device", "info", "apps", "--device", device.udid], seconds: seconds)
         guard r.status == 0, let found = DeviceList.apps(json, bundleID: bundleID) else {
             throw Failure.inventory("Could not read the apps on the \(device.type)")
         }

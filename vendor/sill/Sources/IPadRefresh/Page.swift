@@ -24,8 +24,14 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var name: String
         public var type: String
         public var developerMode: Bool?
-        public init(udid: String, name: String, type: String, developerMode: Bool?) {
+        public var connection: PairedDevice.Connection = .unknown
+        public var transport: PairedDevice.Transport = .unknown
+        public var ddiServicesAvailable: Bool?
+        public init(udid: String, name: String, type: String, developerMode: Bool?,
+                    connection: PairedDevice.Connection = .unknown, transport: PairedDevice.Transport = .unknown,
+                    ddiServicesAvailable: Bool? = nil) {
             self.udid = udid; self.name = name; self.type = type; self.developerMode = developerMode
+            self.connection = connection; self.transport = transport; self.ddiServicesAvailable = ddiServicesAvailable
         }
     }
 
@@ -111,6 +117,42 @@ public struct PageModel: Codable, Equatable, Sendable {
             self.ok = ok; self.automatic = automatic; self.started = started; self.finished = finished; self.message = message
             self.renewal = renewal; self.renewalMessage = renewalMessage; self.installURL = installURL
         }
+    }
+
+    public struct InstalledApp: Codable, Equatable, Sendable {
+        public var installed: Bool
+        public var version: String?
+        public var build: String?
+        public var checkedAt: Moment
+        public var source: String
+        public init(installed: Bool, version: String?, build: String?, checkedAt: Moment, source: String) {
+            self.installed = installed; self.version = version; self.build = build; self.checkedAt = checkedAt; self.source = source
+        }
+    }
+
+    public struct ManagedRow: Codable, Equatable, Sendable {
+        public var device: Device
+        public var enrollment: UUID?
+        public var installed: InstalledApp?
+        public var profile: Profile?
+        public var newerCachedProfileExpiry: Moment?
+        public var armed: Armed?
+        public var retryNotBefore: Moment?
+        public var nextAutomatic: Moment?
+        public var last: Last?
+        public init(device: Device, enrollment: UUID? = nil) { self.device = device; self.enrollment = enrollment }
+    }
+    public var managedDevices: [ManagedRow] = []
+    public var on = false
+    public var auto = true
+    public var lastScannedAt: Moment?
+
+    /// Keep legacy status fields on the first device even when a different target is due earlier.
+    public mutating func mirrorFirstDevice() {
+        let first = managedDevices.first
+        configured = first.map { .init(udid: $0.device.udid, name: $0.device.name, type: $0.device.type, on: on, auto: auto) }
+        profile = first?.profile; armed = first?.armed; retryNotBefore = first?.retryNotBefore
+        nextAutomatic = first?.nextAutomatic; last = first?.last
     }
 
     public var xcode: XcodeState

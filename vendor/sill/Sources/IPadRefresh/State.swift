@@ -12,23 +12,64 @@ public enum IPadRefreshTime {
     static func parse(_ s: String) -> Date? { ISO8601DateFormatter().date(from: s) }
 }
 
-/// What the page's controls write (and `configure` writes the same): settings.json.
+public struct ManagedDevice: Codable, Equatable, Sendable {
+    public var udid: String
+    public var name: String
+    public var type: String
+    /// A fresh membership after Remove + Add cannot inherit work queued for its predecessor.
+    public var enrollment: UUID?
+
+    func matches(_ other: Self?) -> Bool { udid == other?.udid && enrollment == other?.enrollment }
+}
+
 public struct RefreshSettings: Codable, Equatable, Sendable {
-    /// The chosen device's UDID, upper-case.
-    public var device: String?
-    public var deviceName: String?
-    public var deviceType: String?
-    /// "Install and refresh AppShare from this Mac". Off by default.
+    public var devices: [ManagedDevice] = []
+    public var device: String? { devices.first?.udid }
+    public var deviceName: String? { devices.first?.name }
+    public var deviceType: String? { devices.first?.type }
     public var on: Bool
-    /// "Refresh automatically". On by default once the device is switched on.
     public var auto: Bool
 
     public init(device: String? = nil, deviceName: String? = nil, deviceType: String? = nil, on: Bool = false, auto: Bool = true) {
-        self.device = device?.uppercased()
-        self.deviceName = deviceName
-        self.deviceType = deviceType
         self.on = on
         self.auto = auto
+        if let device, DeviceList.isUDID(device) {
+            devices = [.init(udid: device.uppercased(), name: String((deviceName ?? deviceType ?? "iPad").prefix(80)),
+                             type: deviceType ?? "iPad")]
+        }
+    }
+
+    public func member(_ udid: String) -> ManagedDevice? { devices.first { $0.udid == udid.uppercased() } }
+
+    enum CodingKeys: String, CodingKey { case devices, device, deviceName, deviceType, on, auto }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(device: c.decodeIfPresent(String.self, forKey: .device),
+                      deviceName: c.decodeIfPresent(String.self, forKey: .deviceName),
+                      deviceType: c.decodeIfPresent(String.self, forKey: .deviceType),
+                      on: c.decodeIfPresent(Bool.self, forKey: .on) ?? false,
+                      auto: c.decodeIfPresent(Bool.self, forKey: .auto) ?? true)
+        if c.contains(.devices) {
+            var seen = Set<String>()
+            devices = try c.decode([ManagedDevice].self, forKey: .devices).compactMap { device in
+                var entry = device
+                entry.udid = entry.udid.uppercased()
+                entry.name = String(entry.name.prefix(80))
+                guard DeviceList.isUDID(entry.udid), seen.insert(entry.udid).inserted else { return nil }
+                return entry
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(devices, forKey: .devices)
+        try c.encodeIfPresent(device, forKey: .device)
+        try c.encodeIfPresent(deviceName, forKey: .deviceName)
+        try c.encodeIfPresent(deviceType, forKey: .deviceType)
+        try c.encode(on, forKey: .on)
+        try c.encode(auto, forKey: .auto)
     }
 }
 
@@ -128,6 +169,26 @@ public struct StateStore {
         return r
     }
     public func save(_ r: InstallReceipt) throws { try write(r, receiptURL(r.udid)) }
+
+    /// Short cross-process transaction for membership, receipts and schedule. Device commands and
+    /// profile scans stay outside it so Remove can fence a running attempt.
+    func withStateLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(dir.appendingPathComponent(".management.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(.EIO) }
+        }
+        return try body()
+    }
+
+    func removeArtifacts(_ udid: String) throws {
+        let receipt = receiptURL(udid)
+        if unlink(receipt.path) != 0 && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var schedule = schedule()
+        if schedule.devices.removeValue(forKey: udid) != nil { try save(schedule) }
+    }
 
     /// Changes the schedule under the caller's lock.
     public func updateSchedule(_ udid: String, _ change: (inout ScheduleState.Device) -> Void) throws {

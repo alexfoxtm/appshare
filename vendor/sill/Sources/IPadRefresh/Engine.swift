@@ -62,61 +62,52 @@ public final class RefreshEngine: @unchecked Sendable {
 
     // MARK: Arming
 
-    /// The arming for the configured device now, the floor it keeps, and the cached profile chosen.
     public func arming(settings: RefreshSettings? = nil, profiles known: [ProfileFacts]? = nil)
         -> (arming: RefreshScheduler.Arming?, floor: Date?, cached: ProfileFacts?) {
-        let s = settings ?? store.settings()
-        guard s.on, let udid = s.device else { return (nil, nil, nil) }
-        let receipt = store.receipt(udid)
+        let settings = settings ?? store.settings()
+        guard let udid = settings.device else { return (nil, nil, nil) }
         let cached = ProfileSelection.choose(known ?? profiles(), udid: udid, pins: pins, now: env.now())
-        let floor = store.schedule().devices[udid]?.floor
-        let r = RefreshScheduler.arm(settings: s, receipt: receipt, cachedExpiry: cached?.expiration, floor: floor)
-        return (r.arming, r.floor, cached)
+        let a = RefreshScheduler.arm(udid: udid, on: settings.on, receipt: store.receipt(udid),
+                                     cachedExpiry: cached?.expiration, floor: store.schedule().devices[udid]?.floor)
+        return (a.arming, a.floor, cached)
     }
 
-    /// Keeps the floor (best effort, under the run lock): set for the configured device without a
-    /// receipt, cleared for every other device, on a receipt, and with the switch off.
-    public func persistFloor(settings: RefreshSettings, floor: Date?) {
-        var schedule = store.schedule()
-        var changed = false
-        for (udid, var d) in schedule.devices {
-            let keep = settings.on && udid == settings.device ? floor : nil
-            if d.floor != keep { d.floor = keep; schedule.devices[udid] = d; changed = true }
+    /// Keep independent cached-expiry floors, also when profiles change outside the app.
+    private func persistFloors(settings previously: RefreshSettings, known: [ProfileFacts]) {
+        try? store.withStateLock {
+            let settings = store.settings()
+            guard previously == settings else { return }
+            var schedule = store.schedule()
+            let before = schedule
+            for member in settings.devices {
+                let udid = member.udid
+                let cached = ProfileSelection.choose(known, udid: udid, pins: pins, now: env.now())
+                var entry = schedule.devices[udid] ?? .init()
+                let a = RefreshScheduler.arm(udid: udid, on: settings.on, receipt: store.receipt(udid),
+                                             cachedExpiry: cached?.expiration, floor: entry.floor)
+                if entry.floor != a.floor { entry.floor = a.floor; schedule.devices[udid] = entry }
+            }
+            if schedule != before { try store.save(schedule) }
         }
-        if let udid = settings.device, settings.on, let floor, schedule.devices[udid] == nil {
-            schedule.devices[udid] = ScheduleState.Device(floor: floor)
-            changed = true
-        }
-        guard changed, (try? store.runLock.acquire()) != nil else { return }
-        defer { store.runLock.release() }
-        // Read again under the lock: a run may have written since.
-        var fresh = store.schedule()
-        for (udid, var d) in fresh.devices {
-            d.floor = settings.on && udid == settings.device ? floor : nil
-            fresh.devices[udid] = d
-        }
-        if let udid = settings.device, settings.on, let floor, fresh.devices[udid] == nil {
-            fresh.devices[udid] = ScheduleState.Device(floor: floor)
-        }
-        try? store.save(fresh)
     }
 
     // MARK: The page
 
-    public func page(devices listed: [PairedDevice]? = nil, refreshing: Bool = false) -> PageModel {
+    public func page(devices listed: [PairedDevice]? = nil, refreshing: Bool = false,
+                     inventory: [String: Inventory] = [:], scannedAt: Date? = nil, maintainSchedule: Bool = false) -> PageModel {
         let tz = env.timeZone
         let s = store.settings()
         let all = profiles()
+        if maintainSchedule { persistFloors(settings: s, known: all) }
         let xcode = XcodeProbe(runner: env.runner, preferences: env.renewal.xcodePreferences).state(team: pins.team)
         let listing = (try? env.runner.run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], timeout: 30))?.out ?? ""
         var model = PageModel(xcode: xcode, identity: .init(sha1: pins.identity, team: pins.team, valid: Certificates.pinnedListed(listing, pins: pins)),
-                              devices: listed?.map { .init(udid: $0.udid, name: $0.name, type: $0.type, developerMode: $0.developerMode) },
+                              devices: listed?.map { .init(udid: $0.udid, name: $0.name, type: $0.type, developerMode: $0.developerMode,
+                                                           connection: $0.connection, transport: $0.transport, ddiServicesAvailable: $0.ddiServicesAvailable) },
                               refreshing: refreshing || store.runLock.holder() != nil, backupPending: backupPending())
-        if let udid = s.device {
-            let named = listed?.first { $0.udid == udid }
-            model.configured = .init(udid: udid, name: named?.name ?? s.deviceName ?? "iPad", type: named?.type ?? s.deviceType ?? "iPad",
-                                     on: s.on, auto: s.auto)
-        }
+        model.on = s.on
+        model.auto = s.auto
+        model.lastScannedAt = scannedAt.map { .init($0, timeZone: tz) }
         switch IPAInventory.stored(in: store.dir) {
         case .success(let app):
             model.stored = .init(version: app.stamp.version, build: app.stamp.build, sha256: app.stamp.sha256,
@@ -135,28 +126,57 @@ public final class RefreshEngine: @unchecked Sendable {
                 return .init(uuid: p.uuid, expiry: .init(p.expiration, timeZone: tz), devices: p.devices.count,
                              listsConfigured: s.device.map { p.devices.contains($0) }, problem: why?.rawValue)
             }
-        if let udid = s.device {
-            if let r = store.receipt(udid) {
-                model.profile = .init(uuid: r.profileUUID, expiry: .init(r.profileExpiry, timeZone: tz), source: "install receipt")
-            } else if let c = ProfileSelection.choose(all, udid: udid, pins: pins, now: env.now()) {
-                model.profile = .init(uuid: c.uuid, expiry: .init(c.expiration, timeZone: tz), source: "cached Xcode profile")
+        let schedule = store.schedule()
+        for member in s.devices {
+            let udid = member.udid
+            let device = model.devices?.first { $0.udid == udid } ??
+                .init(udid: udid, name: member.name, type: member.type, developerMode: nil, connection: listed == nil ? .unknown : .unavailable)
+            var row = PageModel.ManagedRow(device: device, enrollment: member.enrollment)
+            let receipt = store.receipt(udid)
+            let cached = ProfileSelection.choose(all, udid: udid, pins: pins, now: env.now())
+            if let r = receipt {
+                row.profile = .init(uuid: r.profileUUID, expiry: .init(r.profileExpiry, timeZone: tz), source: "install receipt")
+                row.installed = .init(installed: true, version: r.version, build: r.build, checkedAt: .init(r.installed, timeZone: tz), source: "last install")
+                if let cached, cached.expiration > r.profileExpiry { row.newerCachedProfileExpiry = .init(cached.expiration, timeZone: tz) }
+            } else if let cached {
+                row.profile = .init(uuid: cached.uuid, expiry: .init(cached.expiration, timeZone: tz), source: "cached Xcode profile")
             }
-            let a = arming(settings: s, profiles: all)
-            let device = store.schedule().devices[udid]
+            if device.connection == .connected, device.developerMode == true, let probe = inventory[udid],
+               probe.member.matches(member), probe.at >= (receipt?.installed ?? .distantPast) {
+                row.installed = probe.app
+            }
+            let state = schedule.devices[udid]
+            let a = RefreshScheduler.arm(udid: udid, on: s.on, receipt: receipt, cachedExpiry: cached?.expiration, floor: state?.floor)
             if let armed = a.arming {
-                model.armed = .init(source: armed.source.rawValue, profilesUntil: .init(armed.expiry, timeZone: tz), due: .init(armed.due, timeZone: tz))
+                row.armed = .init(source: armed.source.rawValue, profilesUntil: .init(armed.expiry, timeZone: tz), due: .init(armed.due, timeZone: tz))
             }
-            if let retry = device?.retryNotBefore, retry > env.now() { model.retryNotBefore = .init(retry, timeZone: tz) }
-            if let next = RefreshScheduler.next(settings: s, arming: a.arming, retryNotBefore: device?.retryNotBefore) {
-                model.nextAutomatic = .init(next, timeZone: tz)
+            if let retry = state?.retryNotBefore, retry > env.now() { row.retryNotBefore = .init(retry, timeZone: tz) }
+            if let next = RefreshScheduler.next(settings: s, arming: a.arming, retryNotBefore: state?.retryNotBefore) {
+                row.nextAutomatic = .init(next, timeZone: tz)
             }
-            if let last = device?.last {
-                model.last = .init(ok: last.ok, automatic: last.automatic, started: .init(last.started, timeZone: tz),
-                                   finished: .init(last.finished, timeZone: tz), message: last.message, renewal: last.renewal,
-                                   renewalMessage: last.renewalMessage, installURL: last.installURL)
+            if let last = state?.last {
+                row.last = .init(ok: last.ok, automatic: last.automatic, started: .init(last.started, timeZone: tz),
+                                 finished: .init(last.finished, timeZone: tz), message: last.message, renewal: last.renewal,
+                                 renewalMessage: last.renewalMessage, installURL: last.installURL)
             }
+            model.managedDevices.append(row)
         }
+        model.mirrorFirstDevice()
         return model
+    }
+
+    public struct Inventory: Sendable {
+        public let member: ManagedDevice
+        public let at: Date
+        public let app: PageModel.InstalledApp
+    }
+
+    public func probe(_ device: PairedDevice, member: ManagedDevice) -> Inventory? {
+        guard device.udid == member.udid, device.connection == .connected, device.developerMode == true,
+              let apps = try? devices().apps(device, bundleID: pins.bundleID, seconds: 8), apps.exact <= 1 else { return nil }
+        let now = env.now()
+        return Inventory(member: member, at: now, app: .init(installed: apps.exact == 1, version: apps.version,
+                         build: apps.build.map(String.init), checkedAt: .init(now, timeZone: env.timeZone), source: "device"))
     }
 
     func backupPending() -> Bool {
@@ -171,36 +191,42 @@ public final class RefreshEngine: @unchecked Sendable {
         public var description: String { "--device needs a hardware UDID (00008142-… or 40 hex digits)" }
     }
 
-    /// What the page's controls write: the device (with its name and type when known), the switch,
-    /// and Refresh automatically (on by default once the device is switched on). A different device
-    /// or the switch off drops the floor.
     @discardableResult
     public func configure(device: String?, name: String? = nil, type: String? = nil, on: Bool?, auto: Bool?) throws -> RefreshSettings {
-        var s = store.settings()
-        if let device {
-            let udid = device.uppercased()
-            guard DeviceList.isUDID(udid) else { throw ConfigureError.notUDID }
-            if udid != s.device {
-                s.device = udid
-                s.deviceName = name
-                s.deviceType = type
-                s.auto = true
-                s.on = false
-            } else {
-                if let name { s.deviceName = name }
-                if let type { s.deviceType = type }
+        let settings = try store.withStateLock {
+            var s = store.settings()
+            if let device {
+                let udid = device.uppercased()
+                guard DeviceList.isUDID(udid) else { throw ConfigureError.notUDID }
+                if let i = s.devices.firstIndex(where: { $0.udid == udid }) {
+                    if let name { s.devices[i].name = String(name.prefix(80)) }
+                    if let type { s.devices[i].type = type }
+                } else {
+                    s.devices.append(.init(udid: udid, name: String((name ?? type ?? "iPad").prefix(80)), type: type ?? "iPad", enrollment: UUID()))
+                }
             }
+            if let on {
+                if on && !s.on && auto == nil { s.auto = true }
+                s.on = on
+            }
+            if let auto { s.auto = auto }
+            try store.save(s)
+            return s
         }
-        if let on {
-            if on && !s.on && auto == nil { s.auto = true }
-            s.on = on
+        persistFloors(settings: settings, known: settings.on ? profiles() : [])
+        return settings
+    }
+
+    /// Callback runs inside the short membership transaction, before any refresh records are erased.
+    public func remove(_ member: ManagedDevice, revoke: () throws -> Void = {}) throws {
+        try store.withStateLock {
+            var s = store.settings()
+            guard member.matches(s.member(member.udid)) else { throw Stop(message: "Device membership changed. Review the device again.") }
+            try revoke()
+            try store.removeArtifacts(member.udid)
+            s.devices.removeAll { $0.udid == member.udid }
+            try store.save(s)
         }
-        if let auto { s.auto = auto }
-        try store.save(s)
-        env.log("[ipad-refresh] settings: device \(s.device ?? "none"), install and refresh \(s.on ? "on" : "off"), refresh automatically \(s.auto ? "on" : "off")")
-        let a = arming(settings: s)
-        persistFloor(settings: s, floor: a.floor)
-        return s
     }
 
     // MARK: Attempts
@@ -213,7 +239,41 @@ public final class RefreshEngine: @unchecked Sendable {
 
     /// Refresh now: always renews first, then signs and installs. Exactly one attempt.
     public func refreshNow(device: String? = nil) -> AttemptResult {
-        attempt(device: device, automatic: false)
+        let s = store.settings()
+        let udid = device ?? (s.devices.count == 1 ? s.device : nil)
+        guard let udid, let member = s.member(udid) else {
+            return refused(device ?? "", s.devices.count > 1 && device == nil ? "Specify --device UDID or --all" : "Choose this device and switch on Install and refresh AppShare from this Mac first")
+        }
+        return attempt(member: member, automatic: false)
+    }
+
+    private func refused(_ udid: String, _ message: String) -> AttemptResult {
+        .init(udid: udid, automatic: false, started: env.now(), finished: env.now(), ok: false, message: message)
+    }
+
+    public struct BatchResult: Codable, Sendable {
+        public var results: [AttemptResult] = []
+        public var ok: Bool { !results.isEmpty && results.allSatisfy(\.ok) }
+    }
+
+    /// Captures membership generations, so removing and re-adding a queued UDID cannot grant an
+    /// old batch permission to install it. Reuse only a profile actually renewed by this batch.
+    public func refreshAll(_ targets: [ManagedDevice]? = nil, automatic: Bool = false,
+                           progress: (ManagedDevice, [ManagedDevice]) -> Void = { _, _ in }) -> BatchResult {
+        let targets = targets ?? store.settings().devices
+        var batch = BatchResult()
+        var renewedUUID: String?
+        for (i, member) in targets.enumerated() {
+            guard env.cancellation?.isCancelled != true else { break }
+            guard member.matches(store.settings().member(member.udid)) else { continue }
+            progress(member, Array(targets.dropFirst(i + 1)))
+            let result = attempt(member: member, automatic: automatic, reusedUUID: renewedUUID)
+            if automatic && result.message == Self.noLongerDue { continue }
+            batch.results.append(result)
+            if result.message == Self.busyMessage { break }
+            if result.renewal == RenewalOutcome.State.renewed.rawValue { renewedUUID = result.profileUUID }
+        }
+        return batch
     }
 
     private struct ViewerUpdate {
@@ -225,18 +285,17 @@ public final class RefreshEngine: @unchecked Sendable {
     /// The viewer confirmed a particular staged build. Use its existing cached profile and
     /// replace only an older installed AppShare on the locally configured device.
     public func installUpdate(device: String, build: Int, sha256: String, canInstall: @escaping () -> Bool) -> AttemptResult {
-        attempt(device: device, automatic: false, update: ViewerUpdate(build: build, sha256: sha256, canInstall: canInstall))
+        guard let member = store.settings().member(device) else { return refused(device, "This device is no longer managed.") }
+        return installUpdate(member: member, build: build, sha256: sha256, canInstall: canInstall)
     }
 
-    /// The scheduler's run, when it is due now; nil when it is not (or another run holds the lock).
+    public func installUpdate(member: ManagedDevice, build: Int, sha256: String, canInstall: @escaping () -> Bool) -> AttemptResult {
+        attempt(member: member, automatic: false, update: ViewerUpdate(build: build, sha256: sha256, canInstall: canInstall))
+    }
+
+    private static let noLongerDue = "No automatic refresh due"
     public func automaticIfDue() -> AttemptResult? {
-        let s = store.settings()
-        guard s.on, s.auto, let udid = s.device else { return nil }
-        let a = arming(settings: s)
-        persistFloor(settings: s, floor: a.floor)
-        let retry = store.schedule().devices[udid]?.retryNotBefore
-        guard RefreshScheduler.isDue(settings: s, arming: a.arming, retryNotBefore: retry, now: env.now()) else { return nil }
-        return attempt(device: udid, automatic: true, armedExpiry: a.arming?.expiry)
+        refreshAll(automatic: true).results.first
     }
 
     struct Stop: Error, CustomStringConvertible {
@@ -247,9 +306,11 @@ public final class RefreshEngine: @unchecked Sendable {
     /// The stored build signed for the configured device into `dir` (empty or missing), exactly as an
     /// install signs it, with the cached profile an install would use; nothing renewed or installed.
     /// The CLI's `sign-copy`, the signing path's evidence.
-    public func signCopy(into dir: URL) throws -> (app: URL, profileUUID: String, profileExpiry: Date) {
+    public func signCopy(device: String? = nil, into dir: URL) throws -> (app: URL, profileUUID: String, profileExpiry: Date) {
         let s = store.settings()
-        guard let udid = s.device else { throw Stop(message: "No device chosen (configure --device UDID)") }
+        guard let target = device ?? (s.devices.count == 1 ? s.device : nil), let udid = s.member(target)?.udid else {
+            throw Stop(message: "Choose a managed device with --device UDID")
+        }
         let stored: StoredApp
         switch IPAInventory.stored(in: store.dir) {
         case .success(let app): stored = app
@@ -264,16 +325,11 @@ public final class RefreshEngine: @unchecked Sendable {
         return (found.app, profile.uuid, profile.expiration)
     }
 
-    private func attempt(device requested: String?, automatic: Bool, armedExpiry: Date? = nil,
-                         update: ViewerUpdate? = nil) -> AttemptResult {
-        let s = store.settings()
+    private func attempt(member: ManagedDevice, automatic: Bool, reusedUUID: String? = nil, update: ViewerUpdate? = nil) -> AttemptResult {
+        let udid = member.udid
         let started = env.now()
-        let udid = (requested ?? s.device ?? "").uppercased()
         func result(_ ok: Bool, _ message: String) -> AttemptResult {
             AttemptResult(udid: udid, automatic: automatic, started: started, finished: env.now(), ok: ok, message: message)
-        }
-        guard !udid.isEmpty, s.device == udid, s.on else {
-            return result(false, "Choose this device and switch on Install and refresh AppShare from this Mac first")
         }
         lock.lock()
         if running { lock.unlock(); return result(false, Self.busyMessage) }
@@ -283,19 +339,55 @@ public final class RefreshEngine: @unchecked Sendable {
         do { try store.runLock.acquire() } catch { return result(false, Self.busyMessage) }
         defer { store.runLock.release() }
 
+        func allowed() -> Bool {
+            let s = store.settings()
+            return s.on && (!automatic || s.auto) && member.matches(s.member(udid)) && env.cancellation?.isCancelled != true
+        }
+        guard allowed() else {
+            return result(false, automatic ? Self.noLongerDue : "Choose this device and switch on Install and refresh AppShare from this Mac first")
+        }
+        var armedExpiry: Date?
+        if automatic {
+            let state = store.schedule().devices[udid]
+            let cached = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now())
+            let a = RefreshScheduler.arm(udid: udid, on: true, receipt: store.receipt(udid), cachedExpiry: cached?.expiration, floor: state?.floor)
+            guard RefreshScheduler.isDue(settings: store.settings(), arming: a.arming, retryNotBefore: state?.retryNotBefore, now: env.now()) else {
+                return result(false, Self.noLongerDue)
+            }
+            armedExpiry = a.arming?.expiry
+        }
+
+        // The process runner checks this token while a subprocess is active. A CLI removal can
+        // invalidate it as well as a local removal or Quit. Each target has its own token.
+        let token = Cancellation()
+        let monitor = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        monitor.schedule(deadline: .now(), repeating: .milliseconds(200))
+        monitor.setEventHandler { if !allowed() { token.cancel() } }
+        monitor.resume()
+        defer { monitor.cancel() }
+        var context = env
+        context.cancellation = token
+        if env.runner is ProcessRunner { context.runner = ProcessRunner(cancellation: token) }
+        let worker = RefreshEngine(context)
         let kind = update != nil ? "Update from the device" : automatic ? "automatic" : "Refresh now"
         env.log("[ipad-refresh] \(kind) attempt for \(udid) started")
         // The retry hold first, so an attempt that never finishes (a crash, a kill) counts as failed.
         if update == nil {
-            try? store.updateSchedule(udid) { d in
-                d.lastAttemptStart = started
-                d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)
-            }
+            do {
+                try store.withStateLock {
+                    guard allowed() else { throw DeviceControl.Failure.cancelled }
+                    try store.updateSchedule(udid) { d in
+                        d.lastAttemptStart = started
+                        d.retryNotBefore = started.addingTimeInterval(IPadRefreshRules.retryAfter)
+                    }
+                }
+            } catch { return result(false, "\(error)") }
         }
         // run() fills the result as it goes, so a failure still reports the renewal that ran.
         var outcome = result(false, "")
         do {
-            try run(udid: udid, automatic: automatic, armedExpiry: armedExpiry, settings: s, update: update, out: &outcome)
+            try worker.run(member: member, automatic: automatic, armedExpiry: armedExpiry, reusedUUID: reusedUUID,
+                           update: update, allowed: allowed, out: &outcome)
         } catch let stop as Stop {
             outcome.message = stop.message
         } catch {
@@ -303,20 +395,26 @@ public final class RefreshEngine: @unchecked Sendable {
         }
         outcome.finished = env.now()
         let retry = RefreshScheduler.retryAfter(attemptStart: started, succeeded: outcome.ok, newExpiry: outcome.profileExpiry, now: env.now())
-        try? store.updateSchedule(udid) { d in
-            if update == nil { d.retryNotBefore = retry }
-            d.last = outcome
-            if outcome.ok { d.floor = nil }
-        }
+        do {
+            try store.withStateLock {
+                guard member.matches(store.settings().member(udid)) else { throw DeviceControl.Failure.cancelled }
+                try store.updateSchedule(udid) { d in
+                    if update == nil { d.retryNotBefore = retry }
+                    d.last = outcome
+                    if outcome.ok { d.floor = nil }
+                }
+            }
+        } catch { return result(false, "\(error)") }
         let renewal = outcome.renewal.map { "; renewal \($0)\(outcome.renewalMessage.map { $0.isEmpty ? "" : " (\($0))" } ?? "")" } ?? ""
         env.log("[ipad-refresh] \(kind) attempt for \(udid) \(outcome.ok ? "succeeded" : "failed"): \(outcome.message)\(renewal)"
                 + (retry.map { "; next automatic attempt no sooner than \(IPadRefreshTime.iso($0, timeZone: env.timeZone))" } ?? ""))
         return outcome
     }
 
-    private func run(udid: String, automatic: Bool, armedExpiry: Date?, settings s: RefreshSettings,
-                     update: ViewerUpdate?, out: inout AttemptResult) throws {
-        let type = s.deviceType ?? "iPad"
+    private func run(member: ManagedDevice, automatic: Bool, armedExpiry: Date?, reusedUUID: String?,
+                     update: ViewerUpdate?, allowed: () -> Bool, out: inout AttemptResult) throws {
+        let udid = member.udid, type = member.type
+        guard allowed() else { throw DeviceControl.Failure.cancelled }
         guard case .success(let stored) = IPAInventory.stored(in: store.dir) else {
             if case .failure(let why) = IPAInventory.stored(in: store.dir) { throw Stop(message: why.description) }
             throw Stop(message: Self.noIPA)
@@ -335,7 +433,7 @@ public final class RefreshEngine: @unchecked Sendable {
         // An automatic run also needs AppShare already on it: it never adds the app where the user
         // removed it.
         if automatic || update != nil {
-            let apps: (exact: Int, suffixed: [String], url: String?, build: Int?)
+            let apps: DeviceList.Apps
             do { apps = try control.apps(listed, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
             if let update {
                 guard apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
@@ -351,12 +449,15 @@ public final class RefreshEngine: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: work) }
 
         // Renew: Refresh now always; an automatic run because less than 3 days remain.
-        var chosen = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now())
-        let renew = update == nil && (!automatic || (chosen.map {
+        let known = profiles()
+        let reused = known.first { $0.uuid == reusedUUID && ProfileSelection.judge($0, udid: udid, pins: pins, now: env.now()) == nil }
+        var chosen = reused ?? ProfileSelection.choose(known, udid: udid, pins: pins, now: env.now())
+        let renew = reused == nil && update == nil && (!automatic || (chosen.map {
             $0.expiration.timeIntervalSince(env.now()) < IPadRefreshRules.renewBefore
         } ?? true))
         if renew {
-            let r = renewer().renew(udid: udid)
+            guard allowed() else { throw DeviceControl.Failure.cancelled }
+            let r = renewer().renew(udid: udid, preserving: { self.store.settings().devices.map(\.udid) })
             out.renewal = r.state.rawValue
             out.renewalMessage = r.message
             try env.cancellation?.check()
@@ -373,6 +474,7 @@ public final class RefreshEngine: @unchecked Sendable {
                 throw Stop(message: "No profile newer than the one armed (until \(IPadRefreshTime.iso(basis ?? profile.expiration, timeZone: env.timeZone)))")
             }
         }
+        guard allowed() else { throw DeviceControl.Failure.cancelled }
         let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
         try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
         var source = stored
@@ -401,13 +503,13 @@ public final class RefreshEngine: @unchecked Sendable {
         let url: String?
         do {
             url = try control.install(found.app, on: device, bundleID: pins.bundleID) {
+                guard allowed() else { return false }
                 guard let update else { return true }
                 // Recheck the real installed build before each attempt, including CoreDevice retries.
                 guard let apps = try? control.apps(device, bundleID: self.pins.bundleID),
                       apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
                       installed > 0, installed < update.build else { return false }
-                let configured = self.store.settings()
-                return configured.on && configured.device == udid && update.canInstall()
+                return allowed() && update.canInstall()
             }
         } catch { throw Stop(message: "\(error)") }
         // Preserve the local refresh receipt timing. A viewer update records a receipt only
@@ -415,10 +517,16 @@ public final class RefreshEngine: @unchecked Sendable {
         let receipt = InstallReceipt(udid: udid, bundleID: pins.bundleID, profileUUID: profile.uuid, profileExpiry: profile.expiration,
                                      installed: env.now(), identity: pins.identity, team: pins.team, ipaSHA256: stored.stamp.sha256,
                                      installURL: url, version: found.version, build: found.build)
-        if update == nil { try store.save(receipt) }
+        func saveReceipt() throws {
+            try store.withStateLock {
+                guard allowed() else { throw DeviceControl.Failure.cancelled }
+                try store.save(receipt)
+            }
+        }
+        if update == nil { try saveReceipt() }
         out.profileUUID = profile.uuid
         out.profileExpiry = profile.expiration
-        let apps: (exact: Int, suffixed: [String], url: String?, build: Int?)
+        let apps: DeviceList.Apps
         do { apps = try control.apps(device, bundleID: pins.bundleID) } catch { throw Stop(message: "Installed, but \(error)") }
         guard apps.exact == 1, apps.suffixed.isEmpty else {
             throw Stop(message: "Installed, but the \(device.type) lists \(apps.exact) \(pins.bundleID) and \(apps.suffixed.count) suffixed bundle ID(s)")
@@ -426,7 +534,7 @@ public final class RefreshEngine: @unchecked Sendable {
         if let update, apps.build != update.build {
             throw Stop(message: "The device did not report the expected AppShare build after installation.")
         }
-        if update != nil { try store.save(receipt) }
+        if update != nil { try saveReceipt() }
         let installURL = apps.url ?? url
         out.ok = true
         out.installURL = installURL

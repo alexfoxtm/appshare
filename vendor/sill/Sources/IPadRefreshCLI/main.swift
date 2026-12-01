@@ -21,9 +21,11 @@ let usage = """
 usage: appshare-ipad-refresh [--state-dir DIR] [--log-file FILE] COMMAND
   status [--scan]
   configure [--device UDID] [--name NAME] [--type iPad|iPhone] [--on|--off] [--auto on|off]
-  refresh-now [--device UDID]
+  add --device UDID [--name NAME] [--type iPad|iPhone]
+  remove --device UDID
+  refresh-now [--device UDID | --all]
   verify FILE.ipa
-  sign-copy DIR
+  sign-copy [--device UDID] DIR
   stub-project DIR
 """
 
@@ -105,9 +107,15 @@ case "status":
     if args.contains("--scan") {
         listed = try? DeviceControl(runner: ProcessRunner(), scratch: FileManager.default.temporaryDirectory, log: log).list()
     }
-    print(engine.page(devices: listed).json())
+    var inventory: [String: RefreshEngine.Inventory] = [:]
+    let managed = engine.env.store.settings()
+    for device in listed ?? [] {
+        if let member = managed.member(device.udid) { inventory[device.udid] = engine.probe(device, member: member) }
+    }
+    print(engine.page(devices: listed, inventory: inventory, scannedAt: listed.map { _ in Date() }).json())
 
-case "configure":
+case "configure", "add":
+    if command == "add" && option("--device") == nil { fail(usage) }
     var on: Bool?
     if args.contains("--on") { on = true }
     if args.contains("--off") { on = false }
@@ -132,7 +140,20 @@ case "configure":
     if engine.env.store.settings().auto, let armed = engine.arming().arming { log(RefreshScheduler.armedLine(armed)) }
     print(engine.page().json())
 
+case "remove":
+    guard args.count == 2, let udid = option("--device"), DeviceList.isUDID(udid) else { fail(usage) }
+    guard let member = engine.env.store.settings().member(udid) else { fail("Device is not managed.", code: 1) }
+    do { try engine.remove(member) } catch { fail("\(error)", code: 1) }
+    print(engine.page().json())
+
 case "refresh-now":
+    if args == ["--all"] {
+        let batch = engine.refreshAll()
+        print(String(decoding: (try? encoder.encode(batch)) ?? Data(), as: UTF8.self))
+        exit(batch.ok ? 0 : 1)
+    }
+    guard args.isEmpty || (args.count == 2 && args[0] == "--device" && DeviceList.isUDID(args[1])) else { fail(usage) }
+    if args.isEmpty && engine.env.store.settings().devices.count > 1 { fail("Specify --device UDID or --all") }
     let result = engine.refreshNow(device: option("--device"))
     print(String(decoding: (try? encoder.encode(result)) ?? Data(), as: UTF8.self))
     exit(result.ok ? 0 : 1)
@@ -153,9 +174,14 @@ case "verify":
     }
 
 case "sign-copy":
-    guard let dir = args.first else { fail(usage) }
+    let device = option("--device")
+    if let i = args.firstIndex(of: "--device") {
+        guard let device, DeviceList.isUDID(device) else { fail(usage) }
+        args.removeSubrange(i...i + 1)
+    }
+    guard args.count == 1, let dir = args.first else { fail(usage) }
     do {
-        let signed = try engine.signCopy(into: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
+        let signed = try engine.signCopy(device: device, into: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
         print("{\"app\":\"\(signed.app.path)\",\"profileUUID\":\"\(signed.profileUUID)\",\"profileExpiry\":\"\(IPadRefreshTime.iso(signed.profileExpiry))\"}")
     } catch {
         fail("sign-copy: \(error)", code: 1)
