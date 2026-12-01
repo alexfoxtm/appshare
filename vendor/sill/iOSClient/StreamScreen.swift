@@ -627,7 +627,7 @@ struct StreamScreen: View {
                 }
                 // Under the pairing overlay and the tour nothing takes a touch: not the bar, and
                 // not the stream's UIKit input view (nor, so, the Pencil, a hover or a key).
-                .ignoresSafeArea(usesScopedViewer && client.showsInlineAppPicker ? [] : .keyboard)
+                .ignoresSafeArea(showsInlinePicker ? [] : .keyboard)
                 .opacity(client.macTerminal == nil ? 1 : 0)
                 .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen && client.macTerminal == nil)
                 .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOwnsInput)
@@ -832,8 +832,9 @@ struct StreamScreen: View {
         // panel away. (Opening the panel closes them, the drawer and the keyboard.)
         .onChange(of: scaleOpen) { _, open in if open { closeSettings(.bar) } }
         .onChange(of: windowMenu) { _, menu in if menu != nil { closeSettings(.bar) } }
-        // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(client.macTerminal == nil ? .all : [], edges: chromeHidden ? .all : .bottom)
+        // Let the keyboard shorten the geometry reader while the inline picker is searching.
+        .ignoresSafeArea(client.macTerminal == nil ? (showsInlinePicker ? .container : .all) : [],
+                         edges: chromeHidden ? .all : .bottom)
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -2476,6 +2477,10 @@ struct StreamScreen: View {
 
     private var usesScopedViewer: Bool {
         client.hostScopedWindow
+    }
+
+    private var showsInlinePicker: Bool {
+        usesScopedViewer && client.showsInlineAppPicker
     }
 
     /// The stream's own input holds the keyboard (a field's, the person's, a hardware keyboard's hold)

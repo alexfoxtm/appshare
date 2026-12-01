@@ -660,10 +660,18 @@ internal class WindowChoiceDialog(
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             // Retain the first visible choice when the same rows move between columns.
-            val anchor = if (changed && scrollY > 0 && !searchFocused()) visibleChoice() else null
+            val anchor = if (changed && scrollY > 0 && !focusedSearchIsVisible()) visibleChoice() else null
             val offset = anchor?.let { choiceTop(it) - scrollY }
             super.onLayout(changed, left, top, right, bottom)
             if (anchor != null && offset != null) scrollTo(0, choiceTop(anchor) - offset)
+        }
+
+        private fun focusedSearchIsVisible(): Boolean {
+            val field = queryField ?: return false
+            if (findFocus() !== field) return false
+            val bounds = Rect(0, 0, field.width, field.height)
+            offsetDescendantRectToMyCoords(field, bounds)
+            return bounds.bottom > scrollY && bounds.top < scrollY + height
         }
 
         private fun visibleChoice(): View? {

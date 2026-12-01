@@ -73,6 +73,9 @@ check(pickerLayout(cover).columns == 1 && pickerLayout(coverSide).columns == 1 &
       bookRoom.maxX <= bookFold.minX && pickerLayout(bookRoom.size).columns == 1 &&
       tabletopWithKeyboard.maxY <= laptopFold.minY,
       "cover, split, large text and IME stay compact and book/tabletop stay off active creases")
+let largeTextOnWideIPad = pickerLayout(size(1194, 770), scale: 1.8)
+check(largeTextOnWideIPad.columns == 1 && largeTextOnWideIPad.width == 560,
+      "both columns must fit the capped rail even when the wide iPad viewport fits them")
 
 // The Terminal workspace fills an uninterrupted display and keeps interactive content clear of a fold.
 let flatTerminal = rect(0, 0, 951, 669)

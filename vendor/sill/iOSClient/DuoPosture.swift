@@ -221,9 +221,9 @@ struct ConnectedPickerLayout {
     let columns: Int
 
     init(size: CGSize, gutter: CGFloat, gap: CGFloat, minimumColumn: CGFloat, minimumHeight: CGFloat) {
-        let available = max(0, size.width - 2 * gutter)
+        let available = min(960, max(0, size.width - 2 * gutter))
         columns = available >= 2 * minimumColumn + gap && size.height >= minimumHeight ? 2 : 1
-        width = min(available, columns == 2 ? 960 : 560)
+        width = columns == 2 ? available : min(available, 560)
     }
 }
 
