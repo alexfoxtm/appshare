@@ -1629,6 +1629,15 @@ check(movedSample == frameBeforeRecoveryActivation
 check(HeadlessWindowPolicy.resumeBounds(live: restoredFrame, matching: frameBeforeRecoveryActivation) == nil
         && HeadlessWindowPolicy.resumeBounds(live: frameBeforeRecoveryActivation, matching: restoredFrame) == nil,
       "a second move invalidates the lookup, and an encoder return still requires its bound frame")
+check(ordered(recovery, ["while let delay = retries.nextDelay(current: current())",
+                         "await self.lookupPickerContent(", "$0.isOnScreen && $0.frame == bounds",
+                         "await self.capture.stop(owned: retiring)", "guard current() else { break }",
+                         "if live != share.frame {",
+                         "if hardwareReturn == nil, self.headlessWithdrawalClaims == provedAt { continue }",
+                         "if beforeRestart != restartBounds {",
+                         "if hardwareReturn == nil, self.headlessWithdrawalClaims == provedAt { continue }",
+                         "self.scopedStarting = share.publication.generation"]),
+      "independent movement during the drain spends another bounded loss retry before capture starts")
 check(!HeadlessWindowPolicy.mayActivateInstalled(
     restarted: true, epochMatches: true, consent: true, frameReady: true,
     boundsMatch: frameBeforeRecoveryActivation == restoredFrame)

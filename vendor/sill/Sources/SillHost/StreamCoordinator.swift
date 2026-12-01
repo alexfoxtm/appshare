@@ -9272,11 +9272,16 @@ extension StreamCoordinator {
                 await self.capture.stop(owned: retiring)
                 guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
                 guard current() else { break }
-                let live = share.liveBounds()
+                guard let live = HeadlessWindowPolicy.resumeBounds(live: share.liveBounds()) else { break }
                 var restartBounds = bounds
                 var restartWindow = window
                 if HeadlessWindowPolicy.sampleCrossedWithdrawal(sampled: bounds, live: live) {
-                    guard let live, live == share.frame, live.width >= 1, live.height >= 1 else { break }
+                    if live != share.frame {
+                        // Independent movement invalidates this lookup. Spend the next loss retry
+                        // on a fresh exact lookup, with delivery still suspended.
+                        if hardwareReturn == nil, self.headlessWithdrawalClaims == provedAt { continue }
+                        break
+                    }
                     provedAt = self.headlessWithdrawalClaims
                     let (again, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
                     guard current(), let fresh = again?.windows.first(where: {
@@ -9286,7 +9291,11 @@ extension StreamCoordinator {
                     restartBounds = live
                     restartWindow = fresh
                 }
-                guard current(), share.liveBounds() == restartBounds else { break }
+                guard current(), let beforeRestart = HeadlessWindowPolicy.resumeBounds(live: share.liveBounds()) else { break }
+                if beforeRestart != restartBounds {
+                    if hardwareReturn == nil, self.headlessWithdrawalClaims == provedAt { continue }
+                    break
+                }
                 self.scopedStarting = share.publication.generation
                 self.scopedWindowNote = note
                 self.sessionLog.notice("capture.retry win=\(share.window.windowID, privacy: .public)")
