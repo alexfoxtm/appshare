@@ -271,7 +271,7 @@ public final class RefreshEngine: @unchecked Sendable {
             if automatic && result.message == Self.noLongerDue { continue }
             batch.results.append(result)
             if result.message == Self.busyMessage { break }
-            if result.renewal == RenewalOutcome.State.renewed.rawValue { renewedUUID = result.profileUUID }
+            if result.renewal == RenewalOutcome.State.renewed.rawValue { renewedUUID = result.renewedProfileUUID }
         }
         return batch
     }
@@ -457,7 +457,13 @@ public final class RefreshEngine: @unchecked Sendable {
         } ?? true))
         if renew {
             guard allowed() else { throw DeviceControl.Failure.cancelled }
-            let r = renewer().renew(udid: udid, preserving: { self.store.settings().devices.map(\.udid) })
+            let r = renewer().renew(udid: udid) { commit in
+                try store.withStateLock {
+                    guard allowed() else { throw CommandError.cancelled }
+                    try commit(store.settings().devices.map(\.udid))
+                }
+            }
+            out.renewedProfileUUID = r.profileUUID
             out.renewal = r.state.rawValue
             out.renewalMessage = r.message
             try env.cancellation?.check()

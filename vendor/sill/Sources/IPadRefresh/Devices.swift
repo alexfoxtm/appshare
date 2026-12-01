@@ -20,7 +20,7 @@ public struct PairedDevice: Codable, Equatable, Sendable {
 
 /// What devicectl says, read from its JSON (the `properties` dictionary, or the older fields).
 public enum DeviceList {
-    static let udidPattern = try! NSRegularExpression(pattern: "^(?:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40})$")
+    static let udidPattern = try! NSRegularExpression(pattern: "^(?:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40})\\z")
 
     public static func isUDID(_ s: String) -> Bool {
         udidPattern.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -39,9 +39,11 @@ public enum DeviceList {
 
     /// Paired, physical iPhones and iPads with a hardware UDID; simulators and anything ambiguous
     /// (one UDID under two identifiers) are left out.
-    public static func parse(_ json: Data) -> [PairedDevice] {
+    public static func parse(_ json: Data) -> [PairedDevice] { parseList(json) ?? [] }
+
+    static func parseList(_ json: Data) -> [PairedDevice]? {
         guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
-              let result = root["result"] as? [String: Any], let devices = result["devices"] as? [[String: Any]] else { return [] }
+              let result = root["result"] as? [String: Any], let devices = result["devices"] as? [[String: Any]] else { return nil }
         var found: [String: PairedDevice] = [:]
         var ambiguous = Set<String>()
         for d in devices {
@@ -178,7 +180,8 @@ public struct DeviceControl {
     public func list() throws -> [PairedDevice] {
         let (r, json) = try core(["list", "devices"], seconds: 10)
         guard r.status == 0 else { throw Failure.notListed("device") }
-        return DeviceList.parse(json)
+        guard let list = DeviceList.parseList(json) else { throw Failure.inventory("CoreDevice returned an unreadable device list") }
+        return list
     }
 
     /// The configured device, exactly: listed once with this UDID, paired, Developer Mode on.

@@ -12,6 +12,7 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
 
 let env = ProcessInfo.processInfo.environment
 let fm = FileManager.default
+let worldRoot = fm.temporaryDirectory.appendingPathComponent("ipad-refresh-check-\(UUID().uuidString)")
 let certDir = URL(fileURLWithPath: env["IPAD_CHECK_CERT_DIR"] ?? "")
 guard let der = try? Data(contentsOf: certDir.appendingPathComponent("cert.der")),
       let pem = try? String(contentsOf: certDir.appendingPathComponent("cert.pem"), encoding: .utf8),
@@ -214,7 +215,7 @@ struct World {
     var logs: [String] = []
 
     init(_ name: String, account: Bool = true) {
-        root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ipad-refresh-check-\(name)-\(UUID().uuidString)")
+        root = worldRoot.appendingPathComponent(name + "-" + UUID().uuidString)
         userData = root.appendingPathComponent("UserData")
         xcodeProfiles = userData.appendingPathComponent("Provisioning Profiles")
         deviceProfiles = root.appendingPathComponent("MobileDevice/Provisioning Profiles")
@@ -605,7 +606,9 @@ do {
     try! relaunched.configure(device: nil, on: nil, auto: true)
     check(relaunched.arming().arming?.source == .receipt && StateStore(dir: w.state).schedule().devices[udid]?.floor == nil, "a receipt drops the floor")
     try! relaunched.configure(device: otherUDID, on: nil, auto: nil)
-    check(relaunched.store.settings().on == false, "another device starts switched off")
+    check(relaunched.store.settings().on && relaunched.store.settings().devices.map(\.udid) == [udid, otherUDID],
+          "adding a device retains the first device and its switches")
+    try! relaunched.configure(device: nil, on: false, auto: nil)
 
     // Refresh now for a device that is not the configured one, or switched off, does nothing.
     let refused = relaunched.refreshNow(device: udid)
@@ -849,6 +852,139 @@ do {
     }, "no version refused")
 }
 
+// MARK: Two managed devices, legacy migration and current CoreDevice inventory
+
+let duo = "00008160-00191C692EA80036"
+func managementListing(padState: String = "connected", duoMode: Any? = ["enabled": ["mode": 1]]) -> String {
+    func item(_ id: String, _ type: String, _ state: String, _ transport: String, _ mode: Any?) -> [String: Any] {
+        var facts: [String: Any] = ["name": "Fixture \(type)"]
+        facts["developerModeStatus"] = mode
+        return ["identifier": "core-\(id)", "properties": [
+            "hardware": ["udid": id, "deviceType": type], "state": facts,
+            "connection": ["pairingState": "paired", "state": state, "transportType": transport]
+        ]]
+    }
+    let phone = item(duo, "iPhone", "connected", "wired", duoMode)
+    var simulator = item("00008160-0000000000000004", "iPhone", "connected", "wired", "enabled")
+    simulator["visibilityClass"] = "simulators"
+    let sameMac = item("00008160-0000000000000005", "iPad", "connected", "sameMachine", "enabled")
+    let simUUID = item("04B3D062-F2FE-476E-87BE-8DE4A08F237E", "iPhone", "connected", "wired", "enabled")
+    let pad = item(udid, "iPad", padState, "localNetwork", ["enabled": [:] as [String: Any]])
+    return String(decoding: try! JSONSerialization.data(withJSONObject: ["info": ["jsonVersion": 5],
+                                 "result": ["devices": [pad, phone, simulator, sameMac, simUUID]]]), as: UTF8.self)
+}
+
+do {
+    let (w, e, d) = attemptWorld("managed")
+    let store = e.env.store
+    try! Data(#"{"device":"\#(udid.lowercased())","deviceName":"MJ iPad","deviceType":"iPad","on":true,"auto":false}"#.utf8)
+        .write(to: store.settingsURL)
+    try! store.save(receipt)
+    try! store.updateSchedule(udid) { $0.lastAttemptStart = clock }
+    let initial = store.settings()
+    check(initial.devices.count == 1 && initial.device == udid && initial.deviceName == "MJ iPad" && initial.on && !initial.auto,
+          "legacy settings migrate with the original name, identity and switches")
+    let sharedData = profileData(uuid: "shared", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
+    let shared = put(sharedData, w.xcodeProfiles, "shared")
+    try! e.configure(device: duo, name: "Fixture Duo", type: "iPhone", on: nil, auto: nil)
+    try! e.configure(device: duo.lowercased(), name: nil, type: nil, on: nil, auto: nil)
+    let settings = store.settings(), phone = settings.member(duo)!
+    check(settings.devices.count == 2 && settings.device == udid && settings.on && !settings.auto, "Duo enrollment is additive and idempotent")
+    check(store.receipt(udid) == receipt && store.schedule().devices[udid]?.lastAttemptStart == clock, "legacy iPad state survives enrollment")
+
+    d.listing = managementListing(padState: "disconnected")
+    let control = DeviceControl(runner: w.fake, scratch: w.scratch, log: { _ in })
+    let list = try! control.list(), livePhone = list.first { $0.udid == duo }!
+    check(list.count == 2 && livePhone.connection == .connected && livePhone.transport == .wired && livePhone.developerMode == true,
+          "version 5 parses wired enabled Duo and excludes simulator UUID, simulator visibility and same-machine transport")
+    check(list.first { $0.udid == udid }?.connection == .available, "disconnected Wi-Fi tunnel remains available")
+    for (raw, expected): (Any?, Bool?) in [(nil, nil), ("unrecognized", nil), (["somethingElse": 2], nil),
+                                          (["disabled": [:] as [String: Any]], false), ("disabled", false)] {
+        d.listing = managementListing(duoMode: raw)
+        check((try! control.list()).first { $0.udid == duo }?.developerMode == expected, "unknown and explicit disabled remain distinct")
+        do { _ = try control.target(duo, type: "iPhone"); check(false, "unverified target refused") }
+        catch { check(error as? DeviceControl.Failure == (expected == false ? .developerModeOff("iPhone") : .developerModeUnknown("iPhone")),
+                      "unknown and off return their exact errors before provisioning") }
+    }
+    d.listing = managementListing(padState: "unavailable")
+    d.apps = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","bundleVersion":"17","version":"0.6"}]}}"#
+    let live = e.probe(livePhone, member: phone)!
+    let page = e.page(devices: try! control.list(), inventory: [duo: live])
+    check(page.managedDevices.map(\.device.udid) == [udid, duo] && page.configured?.udid == udid, "status keeps legacy first device and ordered managed rows")
+    check(page.managedDevices[1].installed?.build == "17" && page.managedDevices[1].installed?.source == "device" &&
+          page.managedDevices[0].installed?.source == "last install", "live build and offline receipt are attributed to their owners")
+    check(page.managedDevices[0].profile?.source == "install receipt" && page.managedDevices[1].profile?.uuid == "shared", "profile expiry uses each target's receipt or matching cache")
+    w.fake.xcodebuild = issues(w, profileData(uuid: "phone-only", devices: [duo], created: clock, expires: clock.addingTimeInterval(7 * day)))
+    var started: [String] = []
+    let batch = e.refreshAll { member, _ in started.append(member.udid) }
+    check(started == [udid, duo] && batch.results.map(\.ok) == [false, true] && !batch.ok, "batch continues after offline iPad and installs on Duo")
+    check(w.fake.count("xcodebuild") == 1 && w.fake.count("install") == 1, "offline target was never provisioned or installed")
+    check((try? Data(contentsOf: shared)) == sharedData, "phone-only replacement preserves iPad's original shared profile")
+    let survivor = store.schedule().devices[udid], phoneReceipt = store.receipt(duo)
+    check(survivor?.retryNotBefore == clock.addingTimeInterval(6 * 3600) && store.schedule().devices[duo]?.retryNotBefore == nil &&
+          phoneReceipt?.udid == duo && phoneReceipt?.profileUUID == "phone-only", "retry, outcome and signed profile receipt are target specific")
+    struct SimulatedKeychainFailure: Error {}
+    do { try e.remove(phone) { throw SimulatedKeychainFailure() }; check(false, "revocation failure must keep membership") } catch {}
+    check(store.settings().member(duo) == phone && store.receipt(duo) == phoneReceipt, "failed exact-peer revocation preserves refresh state")
+    let ipa = w.state.appendingPathComponent("AppShare.ipa"), stamp = w.state.appendingPathComponent("AppShare.ipa.stamp")
+    let before = [ipa: try! Data(contentsOf: ipa), stamp: try! Data(contentsOf: stamp), shared: sharedData]
+    try! e.remove(phone)
+    check(store.settings().devices.map(\.udid) == [udid] && store.schedule().devices[duo] == nil && store.receipt(duo) == nil, "remove only Duo membership, receipt and schedule")
+    check(store.schedule().devices[udid] == survivor && store.receipt(udid) == receipt && intact(before) && w.fake.count("unpair") == 0,
+          "surviving records, staged IPA and shared profiles remain intact")
+    try! e.remove(store.settings().member(udid)!)
+    let empty = try! StateStore.decoder.decode(RefreshSettings.self, from: Data(#"{"devices":[],"device":"\#(udid)"}"#.utf8))
+    check(store.settings().devices.isEmpty && empty.devices.isEmpty, "explicit empty membership never falls back to the legacy mirror")
+}
+
+do {
+    let (w, e, d) = attemptWorld("membership-races")
+    let store = e.env.store
+    try! e.configure(device: duo, type: "iPhone", on: nil, auto: nil)
+    let pad = store.settings().member(udid)!, phone = store.settings().member(duo)!
+    let shared = profileData(uuid: "original", devices: [udid, duo], expires: clock.addingTimeInterval(2 * day))
+    let old = put(shared, w.xcodeProfiles, "original")
+    d.listing = managementListing()
+    // The first install is removed and re-added while xcodebuild is running. The second target
+    // must start with the first target's parked profile restored and no stale receipt or schedule.
+    var commands = 0, restored = false
+    w.fake.xcodebuild = { args in
+        commands += 1
+        if commands == 1 {
+            try! e.remove(pad)
+            try! e.configure(device: udid, type: "iPad", on: nil, auto: nil)
+        }
+        return issues(w, profileData(uuid: "fresh-\(commands)", devices: [duo, udid], created: clock,
+                                     expires: clock.addingTimeInterval(7 * day)))(args)
+    }
+    let batch = e.refreshAll { member, _ in
+        if member.udid == duo { restored = (try? Data(contentsOf: old)) == shared }
+    }
+    check(restored && batch.results.map(\.ok) == [false, true] && w.fake.count("install") == 1, "active removal restores parked profile; next target installs")
+    check(store.settings().member(udid)?.enrollment != pad.enrollment && store.receipt(udid) == nil && store.schedule().devices[udid]?.last == nil,
+          "an old generation cannot finalize into a re-added device")
+    w.fake.xcodebuild = issues(w, profileData(uuid: "latest", devices: [duo, udid], created: clock, expires: clock.addingTimeInterval(8 * day)))
+    let before = w.fake.count("xcodebuild")
+    let both = e.refreshAll()
+    check(both.ok && both.results.map(\.udid) == [duo, udid] && w.fake.count("xcodebuild") == before + 1, "both serial installs reuse the verified same-batch profile")
+    let prior = store.settings().member(udid)!
+    w.fake.xcodebuild = { args in
+        try! e.remove(prior)
+        try! e.configure(device: udid, type: "iPad", on: nil, auto: nil)
+        return issues(w, profileData(uuid: "next", devices: [duo], created: clock, expires: clock.addingTimeInterval(9 * day)))(args)
+    }
+    let queue = e.refreshAll([phone, prior])
+    check(queue.results.map(\.udid) == [duo] && store.receipt(udid) == nil, "queued removal and re-enrollment never run the old request")
+    let iPad = store.settings().member(udid)!
+    var duePad = receipt; duePad.udid = udid; duePad.profileExpiry = clock.addingTimeInterval(day)
+    var duePhone = duePad; duePhone.udid = duo
+    try! store.save(duePad); try! store.save(duePhone)
+    d.listing = managementListing(padState: "unavailable")
+    let automatic = e.refreshAll([iPad, phone], automatic: true)
+    check(automatic.results.map(\.ok) == [false, true] && store.receipt(duo)!.profileExpiry > duePhone.profileExpiry &&
+          store.schedule().devices[udid]?.retryNotBefore != nil, "offline automatic retry leaves the other due device eligible")
+}
+
 // MARK: The stub project
 
 do {
@@ -862,9 +998,6 @@ do {
     check(!words.isEmpty && words.allSatisfy { $0.allSatisfy { $0.isHexDigit && !$0.isLowercase } }, "object IDs are 24 upper-case hex digits")
 }
 
-// Clean up the temporary worlds.
-for name in (try? fm.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [] where name.hasPrefix("ipad-refresh-check-") {
-    try? fm.removeItem(atPath: NSTemporaryDirectory() + name)
-}
+try? fm.removeItem(at: worldRoot)
 print("ipad-refresh: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

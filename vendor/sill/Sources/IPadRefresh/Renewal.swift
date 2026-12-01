@@ -194,7 +194,8 @@ public final class ProfileRenewer {
         return ok
     }
 
-    public func renew(udid: String, preserving managedUDIDs: () -> [String] = { [] }) -> RenewalOutcome {
+    public func renew(udid: String,
+                      commitWhileManaged: (_ commit: ([String]) throws -> Void) throws -> Void = { try $0([]) }) -> RenewalOutcome {
         let udid = udid.uppercased()
         // An interrupted run's backup goes back first, whatever this run then finds (signed out, no
         // Xcode, no identity).
@@ -289,21 +290,21 @@ public final class ProfileRenewer {
                 log("[ipad-refresh] the new profile does not list \(udid) with the pinned certificate, or is not new")
                 return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": the new profile does not list this device and certificate")
             }
-            try cancellation?.check()
-            let preserve = managedUDIDs().contains { other in
-                guard other != udid,
-                      let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { return false }
-                let replacement = ProfileSelection.choose(fresh, udid: other, pins: pins, now: now())
-                return replacement == nil || replacement!.expiration < old.expiration
-            }
-            if preserve {
-                guard restore(parkedDir) else {
-                    return RenewalOutcome(.failed, "A shared profile could not be restored; its backup was kept.")
+            try commitWhileManaged { managedUDIDs in
+                try cancellation?.check()
+                let preserve = managedUDIDs.contains { other in
+                    guard other != udid,
+                          let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { return false }
+                    guard let replacement = ProfileSelection.choose(fresh, udid: other, pins: pins, now: now()) else { return true }
+                    return replacement.expiration < old.expiration
                 }
-            } else {
-                try fm.removeItem(at: parkedDir)
+                if preserve {
+                    guard restore(parkedDir) else { throw CommandError.launch("restore shared provisioning profile") }
+                } else {
+                    try fm.removeItem(at: parkedDir)
+                }
+                restoreNeeded = false
             }
-            restoreNeeded = false
             log("[ipad-refresh] renewed: profile \(newest.uuid) until \(IPadRefreshTime.iso(newest.expiration))")
             return RenewalOutcome(.renewed, "", profileUUID: newest.uuid, profileExpiry: newest.expiration)
         } catch CommandError.cancelled {

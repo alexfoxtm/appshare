@@ -99,6 +99,7 @@ public struct AttemptResult: Codable, Equatable, Sendable {
     /// The renewal's state and message, when one ran.
     public var renewal: String?
     public var renewalMessage: String?
+    public var renewedProfileUUID: String?
     public var profileUUID: String?
     public var profileExpiry: Date?
     public var installURL: String?
