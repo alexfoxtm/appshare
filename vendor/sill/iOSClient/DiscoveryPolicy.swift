@@ -910,7 +910,8 @@ enum DiscoveryPolicy {
     /// request (`choseSinceLastAuto`: a pick, a launch, or a pick made again after a move). On
     /// 2026-10-28 the Mac could not start the Desktop the device asked for on its first list, its
     /// next lists came within the spacing, and nothing asked again: the panel stayed black until the
-    /// person left. A clock set back waits the spacing, never longer.
+    /// person left. A vanished window gets a recheck after both its grace period and the remaining
+    /// spacing. A clock set back waits the spacing, never longer.
     static func autoDesktop(watched: Watched, sinceLastAuto: Double, choseSinceLastAuto: Bool) -> AutoDesktop {
         let spaced = sinceLastAuto > autoDesktopSpacing
         switch watched {
@@ -918,9 +919,12 @@ enum DiscoveryPolicy {
             if spaced { return .ask }
             return choseSinceLastAuto ? .leave : .askIn(min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))
         case .window(let listed):
-            guard spaced else { return .leave }
             return listed ? .leave : .askAfterWait
         }
+    }
+
+    static func closedWindowDesktopWait(spaceGrace: Double, sinceLastAuto: Double) -> Double {
+        max(spaceGrace, min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))
     }
 
     /// The re-check `askIn` set, come due: the Desktop again only while nothing streams still, the

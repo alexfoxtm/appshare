@@ -224,9 +224,13 @@ func afterSleepPolicy() {
     check("autoDesktop: a window still listed (a pick that failed): left to the person", auto(.window(listed: true), 30) == .leave)
     check("autoDesktop: never asks at once within 10 s of the last automatic request",
           allWatched.allSatisfy { w in [0.0, 5, 10].allSatisfy { since in [false, true].allSatisfy { chose in
-              let a = auto(w, since, chose: chose); return a != .ask && a != .askAfterWait } } })
-    check("autoDesktop: a window within the spacing is left as before (no re-check)",
-          [true, false].allSatisfy { listed in [0.0, 5, 10].allSatisfy { auto(.window(listed: listed), $0) == .leave && auto(.window(listed: listed), $0, chose: true) == .leave } })
+              auto(w, since, chose: chose) != .ask } } })
+    check("autoDesktop: a confirmed window that closed waits for both Space grace and Desktop spacing",
+          auto(.window(listed: false), 2, chose: true) == .askAfterWait
+          && P.closedWindowDesktopWait(spaceGrace: 2, sinceLastAuto: 2) == 8
+          && P.closedWindowDesktopWait(spaceGrace: 3, sinceLastAuto: 9) == 3
+          && P.closedWindowDesktopWait(spaceGrace: 2, sinceLastAuto: -1) == 10
+          && auto(.window(listed: true), 2, chose: true) == .leave)
     check("autoDesktop: just past 10 s it asks", auto(.desktop, 10.001) == .ask && auto(.nothing, 10.001) == .ask)
 
     // MARK: The Desktop that did not start (2026-10-28)

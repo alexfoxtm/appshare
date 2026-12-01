@@ -7312,7 +7312,8 @@ final class StreamClient: ObservableObject {
                     case .desktop: watched = .desktop
                     case .window(let id): watched = .window(listed: list.windows.contains { $0.id == id })
                     }
-                    switch DiscoveryPolicy.autoDesktop(watched: watched, sinceLastAuto: Date().timeIntervalSince(self.lastAutoDesktop),
+                    let sinceLastAuto = Date().timeIntervalSince(self.lastAutoDesktop)
+                    switch DiscoveryPolicy.autoDesktop(watched: watched, sinceLastAuto: sinceLastAuto,
                                                        choseSinceLastAuto: self.choicesSent != self.choicesAtLastAuto) {
                     case .ask:
                         #if DEBUG
@@ -7330,7 +7331,8 @@ final class StreamClient: ObservableObject {
                         // Two seconds plus the worst recent round trip: from afar the host's next
                         // list, which would bring the window back, takes that much longer.
                         let choices = self.choicesSent
-                        let wait = self.missingWindowWait
+                        let wait = DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: self.missingWindowWait,
+                                                                           sinceLastAuto: sinceLastAuto)
                         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                             guard let self, self.connection === from, self.connected,
                                   self.active == .none, self.choicesSent == choices,

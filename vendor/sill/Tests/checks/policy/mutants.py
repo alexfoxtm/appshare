@@ -211,8 +211,9 @@ MUTANTS = {
     "N31 the re-check a whole spacing after the list, not when the spacing ends": ("            return choseSinceLastAuto ? .leave : .askIn(min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))", "            return choseSinceLastAuto ? .leave : .askIn(autoDesktopSpacing)"),
     "N32 the re-check at once (a loop against a Mac that cannot start it)": ("            return choseSinceLastAuto ? .leave : .askIn(min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))", "            return choseSinceLastAuto ? .leave : .ask"),
     "N33 a clock set back waits longer than the spacing": ("            return choseSinceLastAuto ? .leave : .askIn(min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))", "            return choseSinceLastAuto ? .leave : .askIn(autoDesktopSpacing - sinceLastAuto)"),
-    "N34 a window within the spacing re-checked too": ("            guard spaced else { return .leave }\n",
-                                                       "            guard spaced else { return .askIn(autoDesktopSpacing - sinceLastAuto) }\n"),
+    "N34 a vanished window inside the spacing never re-checked": (
+        "            return listed ? .leave : .askAfterWait",
+        "            guard spaced else { return .leave }\n            return listed ? .leave : .askAfterWait"),
     "N35 the re-check only for a Desktop stopped, not one that never started": (
         "            if spaced { return .ask }\n            return choseSinceLastAuto",
         "            if spaced { return .ask }\n            if watched == .nothing { return .leave }\n            return choseSinceLastAuto"),
