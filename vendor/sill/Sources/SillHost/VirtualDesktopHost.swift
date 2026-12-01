@@ -57,7 +57,8 @@ final class VirtualDesktopHost {
     /// at the negotiated surface and keeps it only when the id is dedicated. Unknown bounds
     /// destroy the display. They are not replaced with a rectangle at the origin.
     func open(_ request: VirtualDesktopMode.Request, homes: [UInt32: CGRect], synthetic: Bool,
-              surface: VirtualDesktopMode.Surface, still: () -> Bool) async -> VirtualDesktopMode.Session? {
+              surface: VirtualDesktopMode.Surface, still: () -> Bool, mayCreate: () -> Bool,
+              onActualCreate: (HeadlessWindowPolicy.CreateEvent) -> Void) async -> VirtualDesktopMode.Session? {
         guard still(), case .virtualDesktop = book.decide(request) else { return nil }
         guard let before = Self.physicalIDs() else { return nil }
         physicalAtCreate = before
@@ -77,15 +78,18 @@ final class VirtualDesktopHost {
             captureRect = CGRect(x: 64, y: 64, width: CGFloat(surface.width), height: CGFloat(surface.height))
             return started
         }
-        guard still() else { return nil }
+        guard mayCreate(), still() else { return nil }
         let made: VirtualDisplay
+        onActualCreate(.armed)
         do {
             made = try VirtualDisplay(name: "AppShare", widthPt: surface.width, heightPt: surface.height,
                                      scale: surface.scale, refreshHz: Double(surface.hertz),
                                      productID: 0x0002, serialNum: Self.serial(request.recipient))
         } catch {
+            onActualCreate(.failed)
             return nil
         }
+        onActualCreate(.created)
         guard await made.waitUntilOnline(), still() else {
             made.destroy()
             return nil

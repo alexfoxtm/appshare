@@ -492,7 +492,7 @@ package enum DarkenPolicy {
         switch reason {
         case "lock", "watch.locked", "resume.locked",
              "disconnect", "disconnect.hold", "viewer.disconnect",
-             "sibling.replacement", "grant-bounds":
+             "sibling.replacement", "virtualDesktop.handoff", "grant-bounds":
             return false
         case "source.none":
             return !routesEmpty

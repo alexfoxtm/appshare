@@ -86,12 +86,14 @@ final class StreamServer {
     /// The capture queue, the network queue and the main actor all change it under `verifiedLock`.
     private var verified = VirtualDesktopMode.ProofLedger()
     private let verifiedLock = NSLock()
+    private var verifiedForeground: (@Sendable () -> Bool)?
 
     /// A Virtual Desktop start announces its capture before its stream exists, and a stop announces none.
     /// Frames of any other capture prove nothing and close nothing from then on.
     func beginVerifiedProducer(_ epoch: UUID?) {
         verifiedLock.lock()
         verified.begin(epoch)
+        verifiedForeground = nil
         verifiedLock.unlock()
     }
 
@@ -101,11 +103,14 @@ final class StreamServer {
     @discardableResult
     func setVerifiedCapture(epoch: UUID?, window: UInt32, display: UInt32, topology: UInt64,
                             crop: CGRect, displayActive: Bool, stream: UInt64 = 0,
+                            foreground: (@Sendable () -> Bool)? = nil,
                             publishBefore deadline: TimeInterval = .infinity) -> Bool {
         verifiedLock.lock()
         defer { verifiedLock.unlock() }
-        // The publication lock may be busy even after the caller checked the picker ticket.
-        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        // The publication lock may be busy even after the caller checked the lifecycle and ticket.
+        guard epoch == nil || (foreground?() == true && verified.producer == epoch),
+              ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        verifiedForeground = foreground
         if let epoch, displayActive, window != 0, display != 0, crop.width >= 40, crop.height >= 40 {
             verified.publish(VirtualDesktopMode.Sample(epoch: epoch, window: window, display: display,
                                                        topology: topology, crop: crop, stream: stream))
@@ -139,6 +144,7 @@ final class StreamServer {
     func verifiedProof(epoch: UUID?) -> UInt64 {
         verifiedLock.lock()
         defer { verifiedLock.unlock() }
+        guard verifiedForeground?() == true else { return 0 }
         return verified.currentProof(for: epoch)
     }
 
@@ -164,7 +170,7 @@ final class StreamServer {
     private func currentVerifiedCapture() -> VerifiedCapture? {
         verifiedLock.lock()
         defer { verifiedLock.unlock() }
-        guard let live = verified.live else { return nil }
+        guard verifiedForeground?() == true, let live = verified.live else { return nil }
         return VerifiedCapture(epoch: live.epoch, window: live.window, display: live.display, topology: live.topology,
                                crop: live.crop, stream: live.stream, displayActive: true, proof: verified.proof)
     }
@@ -1959,6 +1965,19 @@ final class StreamServer {
         }
     }
 
+    /// Captures this viewer's foreground lifetime. A quick background and foreground never renew it.
+    func verifiedViewerForeground(on connection: NWConnection) -> (@Sendable () -> Bool)? {
+        queue.sync {
+            let id = ObjectIdentifier(connection)
+            guard let client = clients[id], client.connection === connection, !client.revoked,
+                  !client.evicted, !client.backgroundPaused, !client.viewerDisconnected,
+                  client.route.encrypted, client.route.fingerprint != nil else { return nil }
+            let foreground = client.viewerForeground
+            guard let stamp = foreground.withLock({ $0 }) else { return nil }
+            return { foreground.withLock { $0 == stamp } }
+        }
+    }
+
     /// The Apple installer can start only for the live session that requested it.
     func viewerUpdateForeground(on connection: NWConnection) -> UUID? {
         queue.sync {
@@ -2155,12 +2174,13 @@ final class StreamServer {
     /// carries, judged here, on the network queue, against the gate, the same connection and the offer still
     /// being live (ScopedPublication.admitsWaitingList). Every list belongs to the lock reading it was built under.
     func sendScoped(_ message: StreamMessage, to connection: NWConnection, generation: UUID?, offer: UUID? = nil,
-                    listLock: LockGate.Snapshot? = nil, signInFence: ScreenSignInFence.Snapshot? = nil) {
+                    listLock: LockGate.Snapshot? = nil, signInFence: ScreenSignInFence.Snapshot? = nil,
+                    viewerForeground: (@Sendable () -> Bool)? = nil) {
         let id = ObjectIdentifier(connection)
         let data = message.serialized()
         queue.async { [self] in
             guard let scopedPublication, let client = clients[id], !client.revoked,
-                  client.connection.state == .ready else { return }
+                  client.connection.state == .ready, viewerForeground?() != false else { return }
             let currentLock = lockGate.snapshot
             if message.kind == .windowList, listLock != currentLock { return }
             if let signInFence {
@@ -2261,7 +2281,9 @@ final class StreamServer {
                     self.receiveLoop(client)
                     return
                 }
-                if header.kind == .goodbye, (client.macTerminal || client.fileReceive == FileTransfer.generation),
+                if header.kind == .goodbye,
+                   (client.macTerminal || client.fileReceive == FileTransfer.generation
+                    || (self.scopedPublication != nil && client.route.encrypted && client.route.fingerprint != nil)),
                    payload.count <= 1024,
                    let goodbye = Wire.decode(Goodbye.self, from: payload) {
                     switch goodbye.reason {
@@ -2382,7 +2404,7 @@ final class StreamServer {
                             // The capture, window and frame proof are read here, on the queue that admitted the
                             // event. A retarget that runs before the main actor takes it does not lend it the new
                             // window, and a binding no frame has proven admits it under nothing.
-                            let bound = self.currentVerifiedCapture()
+                            let bound = client.backgroundPaused ? nil : self.currentVerifiedCapture()
                             onVerifiedInput(message, c, lockAtArrival,
                                             VirtualDesktopMode.InputAdmission(
                                                 grant: grant.generation, recipient: UInt64(UInt(bitPattern: id)),

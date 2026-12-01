@@ -677,7 +677,7 @@ check("a retarget throw does not become granted when the grant changed",
       !retarget.contains("virtualDesktopGrant != previous\n"))
 check("no startup throw reports granted", !coordinator.contains("return virtualDesktopGrant != previous"))
 
-let publisher = slice(coordinator, from: "private func publishCommittedVirtualDesktop(", to: "private func stopVirtualDesktop(")
+let publisher = slice(coordinator, from: "private func publishCommittedVirtualDesktop(", to: "private func endVirtualDesktopCurtain(")
 inOrder(publisher, [
     "openVerifiedCapture(epoch: epoch, crop: crop, arm: arm, publicationDeadline:",
     "virtualDesktopStill(fence, connection: connection)",
@@ -708,11 +708,39 @@ inOrder(opener, [
 ], "the last topology and stream reads precede the picker deadline and any binding publication")
 let setter = slice(sourceText("Sources/SillHost/StreamServer.swift"),
                    from: "func setVerifiedCapture(", to: "func clearVerifiedCapture(")
-inOrder(setter, ["verifiedLock.lock()", "guard ProcessInfo.processInfo.systemUptime < deadline",
+inOrder(setter, ["verifiedLock.lock()", "ProcessInfo.processInfo.systemUptime < deadline",
                  "verified.publish(VirtualDesktopMode.Sample"],
         "waiting on the publication lock cannot let an expired ticket open")
 
 let starting = slice(coordinator, from: "private func startVirtualDesktop(", to: "private func openApprovedApp(")
+inOrder(starting, ["virtualDesktopCurtainHandoff = true", "stopScopedShare(reason: \"virtualDesktop.handoff\"",
+                   "capture.revokeStarts()", "active = .none", "encoder = nil", "server.resetForNewStream()",
+                   "virtualDesktopSurface(for: connection)", "virtualDesktopHost.open("],
+        "handoff retains the curtain and retires the outgoing pipeline even if replacement fails")
+inOrder(starting, ["loadCreateLatchIfNeeded()", "!createLatch.held", "displayLedger.mayCreate",
+                   "headlessCensus()", "census.functioningPhysical > 0", "onActualCreate: noteCreate"],
+        "real Virtual Desktop creation uses the shared latch and functioning physical census")
+let desktopHost = sourceText("Sources/SillHost/VirtualDesktopHost.swift")
+inOrder(desktopHost, ["guard mayCreate(), still()", "onActualCreate(.armed)", "try VirtualDisplay(",
+                     "onActualCreate(.failed)", "onActualCreate(.created)", "await made.waitUntilOnline()"],
+        "create events bracket the actual constructor and settle before online wait")
+inOrder(publisher, ["guard openVerifiedCapture", "virtualDesktopCurtainHandoff = false",
+                    "noteDarkenShareBegan()", "watchVirtualDesktopGeometry()"],
+        "only the successful commit completes the curtain handoff")
+let repeatDelivery = slice(coordinator, from: "private func applyVerifiedDesktopInput(", to: "private func releaseOnly(")
+let injectorSource = sourceText("Sources/SillHost/InputInjector.swift")
+let repeatStep = slice(injectorSource, from: "private func repeatStep(", to: "private func postRepeat(")
+inOrder(repeatDelivery, ["VirtualDesktopMode.inputOwns", "self.server.verifiedProof", "guard stillAuthorized()",
+                         "repeatAuthorization: stillAuthorized"],
+        "the delivered key and its repeat keep the original stamped authorization")
+inOrder(repeatStep, ["repeatAuthorization?()", "stopRepeating()", "postRepeat("],
+        "loss of proof ends the held repeat before posting")
+check("a background viewer cannot use or publish a binding from its old lifetime",
+      opener.contains("foreground: foreground")
+      && setter.contains("foreground?() == true")
+      && sourceText("Sources/SillHost/StreamServer.swift").contains("guard verifiedForeground?() == true else { return 0 }")
+      && starting.contains("server.verifiedViewerForeground(on: connection)")
+      && coordinator.contains("virtualDesktopOwned(by: id), virtualDesktopForeground?() != true"))
 check("a start does not publish the catalog through the generic sender", !starting.contains("sendVirtualDesktopCatalog("))
 check("a start publishes the committed catalog once",
       starting.components(separatedBy: "publishCommittedVirtualDesktop(").count == 2)

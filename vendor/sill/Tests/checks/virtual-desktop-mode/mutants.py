@@ -115,25 +115,28 @@ coord_mutants = [
         guard virtualDesktopEpoch == epoch, window != 0,
               VirtualDesktopMode.bindingPublishable(arm, epoch: epoch, window: window),
               virtualDesktopHost.framesAllowed(),
-              let displayID = virtualDesktopHost.session?.displayID, displayID != 0 else { return false }
+              let displayID = virtualDesktopHost.session?.displayID, displayID != 0,
+              let foreground = virtualDesktopForeground else { return false }
         let streamID = capture.currentStream.map { UInt64(UInt(bitPattern: ObjectIdentifier($0))) } ?? 0
         let topology = virtualDesktopHost.session?.binding.topology ?? 0
         let deadline = publicationDeadline()
         guard pickerNow < deadline,
               server.setVerifiedCapture(epoch: epoch, window: window, display: displayID, topology: topology,
                                         crop: crop, displayActive: true, stream: streamID,
-                                        publishBefore: deadline) else { return false }""",
+                                        foreground: foreground, publishBefore: deadline) else { return false }""",
      """        let deadline = publicationDeadline()
         guard pickerNow < deadline else { return false }
         let window = virtualDesktopWindow.id
         guard virtualDesktopEpoch == epoch, window != 0,
               VirtualDesktopMode.bindingPublishable(arm, epoch: epoch, window: window),
               virtualDesktopHost.framesAllowed(),
-              let displayID = virtualDesktopHost.session?.displayID, displayID != 0 else { return false }
+              let displayID = virtualDesktopHost.session?.displayID, displayID != 0,
+              let foreground = virtualDesktopForeground else { return false }
         let streamID = capture.currentStream.map { UInt64(UInt(bitPattern: ObjectIdentifier($0))) } ?? 0
         let topology = virtualDesktopHost.session?.binding.topology ?? 0
         guard server.setVerifiedCapture(epoch: epoch, window: window, display: displayID, topology: topology,
-                                        crop: crop, displayActive: true, stream: streamID) else { return false }"""),
+                                        crop: crop, displayActive: true, stream: streamID,
+                                        foreground: foreground) else { return false }"""),
 ]
 clean = os.path.join(out, "coordinator-order")
 os.makedirs(clean, exist_ok=True)

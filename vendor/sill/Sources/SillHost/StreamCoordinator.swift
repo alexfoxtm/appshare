@@ -117,6 +117,8 @@ package final class StreamCoordinator {
     private var virtualDesktopPlacements: [(placement: WindowSizer.Placement, display: UInt32, placed: CGRect, landed: Bool)] = []
     private var virtualDesktopHold: Task<Void, Never>?
     private var virtualDesktopAttempt: VirtualDesktopMode.AttemptFence?
+    private var virtualDesktopForeground: (@Sendable () -> Bool)?
+    private var virtualDesktopCurtainHandoff = false
     private var virtualDesktopAttemptConnection: (id: ObjectIdentifier, connection: NWConnection, ticket: WindowPickerBroker.Ticket?, windowID: UInt32)?
     private var virtualDesktopStop: UInt64 = 0
     private var virtualDesktopCaptureToken: UUID?
@@ -3778,7 +3780,30 @@ package final class StreamCoordinator {
             return
         }
         logClick(event, in: rect)
-        injector.apply(event, in: rect, from: device)
+        if let admitted {
+            applyVerifiedDesktopInput(event, in: rect, from: device, admitted: admitted)
+        } else {
+            injector.apply(event, in: rect, from: device)
+        }
+    }
+
+    private func applyVerifiedDesktopInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
+                                           admitted: VirtualDesktopMode.InputAdmission) {
+        let stillAuthorized = { [weak self] in
+            guard let self, let grant = self.publication.grant, grant.verifiedSurface, grant.control,
+                  grant.recipient == device, self.connections[device]?.state == .ready,
+                  !self.revoked.contains(device), self.virtualDesktopHost.session?.control == true else { return false }
+            return VirtualDesktopMode.inputOwns(
+                admitted, sender: UInt64(UInt(bitPattern: device)), liveGrant: self.virtualDesktopGrant,
+                liveRecipient: UInt64(UInt(bitPattern: grant.recipient)), liveEpoch: self.virtualDesktopEpoch,
+                liveWindow: self.virtualDesktopWindow.id, armed: self.virtualDesktopCapture?.armed == true,
+                liveProof: self.server.verifiedProof(epoch: self.virtualDesktopEpoch))
+        }
+        guard stillAuthorized() else {
+            releaseOnly(event, from: device)
+            return
+        }
+        injector.apply(event, in: rect, from: device, repeatAuthorization: stillAuthorized)
     }
 
     /// A verified-surface event that was refused lands nowhere. The up of a key or a button its own sender
@@ -3827,7 +3852,9 @@ package final class StreamCoordinator {
                         continue
                     }
                     logClick(event, in: fresh)
-                    injector.apply(event, in: fresh, from: device)
+                    applyVerifiedDesktopInput(event, in: fresh, from: device,
+                                              admitted: .init(grant: grant, recipient: token, epoch: epoch,
+                                                              window: window, proof: proof))
                     continue
                 }
                 logClick(event, in: rect); injector.apply(event, in: rect, from: device)
@@ -9433,12 +9460,18 @@ extension StreamCoordinator {
                     }
                 case "background":
                     fileTransfer.peerBackgrounded(id)
+                    if virtualDesktopOwned(by: id), virtualDesktopForeground?() != true {
+                        stopVirtualDesktop(reason: .revoke, owner: virtualDesktopOwners[id])
+                        publishPicker(id)
+                    }
                     if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
                         pauseScopedShareForBackground(share, id: id)
                     }
                 case "foreground":
                     if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
                         resumeScopedShareFromBackground(share)
+                    } else if virtualDesktopHellos[id] === connection {
+                        publishPicker(id)
                     }
                 default:
                     break
@@ -10987,7 +11020,7 @@ extension StreamCoordinator {
             epoch: epoch)
             && VirtualDesktopMode.attemptOwns(fence, connection: Self.connectionToken(connection),
                                               liveRevision: virtualDesktopAttempt?.revision)
-            && virtualDesktopHellos[id] === connection
+            && virtualDesktopHellos[id] === connection && virtualDesktopForeground?() == true
             && VirtualDesktopMode.pickHolds(own: ownTicket.map { pickerBroker.canPublish($0, now: pickerNow) },
                                             owed: owedTicket.map { pickerBroker.canPublish($0, now: pickerNow) })
     }
@@ -11098,7 +11131,13 @@ extension StreamCoordinator {
             retireVirtualDesktopAttempt(owner)
             return .denied(String(describing: reason))
         }
+        guard let foreground = server.verifiedViewerForeground(on: connection),
+              !sameGrant || virtualDesktopForeground?() == true else {
+            retireVirtualDesktopAttempt(owner)
+            return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+        }
         let fence = makeVirtualDesktopFence(owner: owner, connection: connection, ticket: ticket)
+        virtualDesktopForeground = foreground
         virtualDesktopAttempt = fence
         virtualDesktopAttemptConnection = (id, connection, ticket, exactWindow)
         defer {
@@ -11110,6 +11149,10 @@ extension StreamCoordinator {
                live?.ticket == fence.ticket, live?.epoch == fence.epoch {
                 virtualDesktopAttempt = nil
                 virtualDesktopAttemptConnection = nil
+                if scopedShare == nil, virtualDesktopGrant == nil, virtualDesktopCurtainHandoff {
+                    virtualDesktopCurtainHandoff = false
+                    endVirtualDesktopCurtain(reason: .provenance, recipient: id)
+                }
             }
         }
         // Declared after the cleanup above, so it runs first, while this revision is still the live one.
@@ -11135,7 +11178,16 @@ extension StreamCoordinator {
                 return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
             }
             let outgoing = capture.currentStream
-            stopScopedShare(reason: "virtualDesktop", windowSwitch: false, keepConnection: true)
+            virtualDesktopCurtainHandoff = true
+            stopScopedShare(reason: "virtualDesktop.handoff", windowSwitch: false, keepConnection: true)
+            // This attempt ended the ordinary grant. Retire its status and callback before any
+            // candidate lookup can fail or another capture can take the slot.
+            capture.revokeStarts()
+            streamCallbackEpoch = UUID()
+            active = .none
+            encoder = nil
+            lastParameterSets = nil
+            server.resetForNewStream()
             let deadline = Date().addingTimeInterval(2)
             while scopedCleanup, Date() < deadline {
                 guard virtualDesktopStill(fence, connection: connection) else { break }
@@ -11248,7 +11300,12 @@ extension StreamCoordinator {
         guard let started = await virtualDesktopHost.open(request, homes: [:], synthetic: synthetic, surface: surface, still: { [weak self] in
             guard let self else { return false }
             return self.virtualDesktopStill(fence, connection: connection)
-        }) else {
+        }, mayCreate: {
+            loadCreateLatchIfNeeded()
+            guard !createLatch.held, displayLedger.mayCreate,
+                  case .known(let census, _) = headlessCensus() else { return false }
+            return census.functioningPhysical > 0
+        }, onActualCreate: noteCreate) else {
             retireVirtualDesktopAttempt(owner)
             return .denied(String(describing: VirtualDesktopMode.Reason.displayUnavailable))
         }
@@ -11544,9 +11601,10 @@ extension StreamCoordinator {
     }
 
     private func sendVirtualDesktopCatalog(to connection: NWConnection, generation: UUID) {
+        guard let foreground = virtualDesktopForeground else { return }
         let delivery = virtualDesktopCatalogDelivery(to: connection, window: virtualDesktopCommittedCatalog)
         server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
-                          listLock: delivery.listLock)
+                          listLock: delivery.listLock, viewerForeground: foreground)
     }
 
     private func noteVirtualDesktopContents() {
@@ -11731,14 +11789,15 @@ extension StreamCoordinator {
         guard virtualDesktopEpoch == epoch, window != 0,
               VirtualDesktopMode.bindingPublishable(arm, epoch: epoch, window: window),
               virtualDesktopHost.framesAllowed(),
-              let displayID = virtualDesktopHost.session?.displayID, displayID != 0 else { return false }
+              let displayID = virtualDesktopHost.session?.displayID, displayID != 0,
+              let foreground = virtualDesktopForeground else { return false }
         let streamID = capture.currentStream.map { UInt64(UInt(bitPattern: ObjectIdentifier($0))) } ?? 0
         let topology = virtualDesktopHost.session?.binding.topology ?? 0
         let deadline = publicationDeadline()
         guard pickerNow < deadline,
               server.setVerifiedCapture(epoch: epoch, window: window, display: displayID, topology: topology,
                                         crop: crop, displayActive: true, stream: streamID,
-                                        publishBefore: deadline) else { return false }
+                                        foreground: foreground, publishBefore: deadline) else { return false }
         virtualDesktopFrames.open(epoch)
         return true
     }
@@ -11946,12 +12005,25 @@ extension StreamCoordinator {
         virtualDesktopAttempt = next
         virtualDesktopCapture = arm
         virtualDesktopCommittedCatalog = staged
-        if let generation {
+        virtualDesktopCurtainHandoff = false
+        noteDarkenShareBegan()
+        if let generation, let foreground = virtualDesktopForeground {
             server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
-                              listLock: delivery.listLock)
+                              listLock: delivery.listLock, viewerForeground: foreground)
         }
         watchVirtualDesktopGeometry()
         return true
+    }
+
+    private func endVirtualDesktopCurtain(reason: VirtualDesktopMode.EndReason, recipient: ObjectIdentifier?) {
+        let recipientCurrent = recipient.map { connections[$0]?.state == .ready } ?? false
+        let cause: String
+        switch reason {
+        case .lock, .offConsole: cause = "lock"
+        case .stopped: cause = "disconnect"
+        default: cause = recipientCurrent ? "virtualDesktop.ended" : "disconnect"
+        }
+        noteDarkenShareEnded(reason: cause, windowSwitch: false)
     }
 
     private func stopVirtualDesktop(reason: VirtualDesktopMode.EndReason, owner explicit: UInt64? = nil) {
@@ -11964,6 +12036,11 @@ extension StreamCoordinator {
         let holding = virtualDesktopHost.resources.displays > 0 || virtualDesktopAttempt != nil
         guard ownedCapture || holding else { return }
         virtualDesktopStop &+= 1
+        let recipient = publication.grant.flatMap { $0.verifiedSurface ? $0.recipient : nil }
+            ?? virtualDesktopAttemptConnection?.id
+        let endCurtain = scopedShare == nil && (ownedCapture || virtualDesktopCurtainHandoff)
+        virtualDesktopCurtainHandoff = false
+        virtualDesktopForeground = nil
         closeVerifiedCapture()
         injector.stopRepeating()
         for id in routes.keys where virtualDesktopOwned(by: id) { injector.releaseKeys(of: id, revoked: true) }
@@ -12000,6 +12077,7 @@ extension StreamCoordinator {
         if let grant = virtualDesktopGrant ?? live?.grant {
             publication.revoke(grant)
         }
+        if endCurtain { endVirtualDesktopCurtain(reason: reason, recipient: recipient) }
         virtualDesktopGrant = nil
         virtualDesktopEpoch = nil
         virtualDesktopWindow = (0, .zero, 0)

@@ -92,7 +92,8 @@ final class InputInjector {
     /// come up or it leaves (`releaseKeys`). `rect` is the streamed source's rectangle, or `.null` for
     /// input with nowhere to land that still goes (`isUpOfSomethingDown`: StreamCoordinator), a
     /// button's up then going where the pointer is.
-    func apply(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+    func apply(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
+               repeatAuthorization: (() -> Bool)? = nil) {
         // A Mac off console takes nothing from a device but the up of what it holds down (LockPolicy,
         // docs/locked-mac-plan.md): the coordinator decides first; this is the last word before a post.
         if lockReading?() == .offConsole, !releasesWhatItHolds(event, from: device) {
@@ -122,7 +123,8 @@ final class InputInjector {
         case .scrollGesture(let phase, let x, let y):
             scrollGesture(phase, at: point(x, y, in: rect))
         case .key(let hidUsage, let down, let modifiers):
-            key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
+            key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device,
+                repeatAuthorization: repeatAuthorization)
         case .terminalShortcut:
             break
         }
@@ -524,12 +526,13 @@ final class InputInjector {
     /// in the HID state table that the next click and scroll start from.
     private var keys = KeyStrokes()
 
-    private func key(hidUsage: UInt16, down: Bool, modifiers: UInt64, from device: KeyStrokes.Device) {
+    private func key(hidUsage: UInt16, down: Bool, modifiers: UInt64, from device: KeyStrokes.Device,
+                     repeatAuthorization: (() -> Bool)?) {
         guard let strokes = keys.key(usage: hidUsage, down: down, modifiers: modifiers, from: device) else {
             Stats.shared.bump("in.unknownKey")
             return
         }
-        post(strokes, by: device)
+        post(strokes, by: device, repeatAuthorization: repeatAuthorization)
     }
 
     /// Posts KeyStrokes' events in order, each made from `source` with exactly its flags (a modifier's
@@ -537,11 +540,21 @@ final class InputInjector {
     /// (KeyUpCheck: the table read just before each down, a read that needs no permission). Each is
     /// told to the repeat (KeyRepeat.posted), `device`'s key down with the Mac's settings now: the
     /// held key repeats, and stops at its up.
-    private func post(_ strokes: [KeyStroke], letGo: Bool = false, by device: KeyStrokes.Device? = nil) {
+    private func post(_ strokes: [KeyStroke], letGo: Bool = false, by device: KeyStrokes.Device? = nil,
+                      repeatAuthorization: (() -> Bool)? = nil) {
         defer { if !strokes.isEmpty { repeatChanged() } }
         for stroke in strokes {
+            let previous = repeating.held
             repeating.posted(virtualKey: stroke.virtualKey, down: stroke.down, flags: stroke.flags, by: device,
                              at: Self.clock(), timing: stroke.down ? Self.macTiming() : nil)
+            if let held = repeating.held {
+                if held.device != previous?.device || held.virtualKey != previous?.virtualKey
+                    || held.pressedAt != previous?.pressedAt {
+                    self.repeatAuthorization = repeatAuthorization
+                }
+            } else {
+                self.repeatAuthorization = nil
+            }
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: stroke.virtualKey, keyDown: stroke.down) else { continue }
             event.flags = CGEventFlags(rawValue: stroke.flags)
             // A dry run reads no table: what it would hold is the last event's flags, none of them the Mac's own.
@@ -632,6 +645,7 @@ final class InputInjector {
     var heardFrom: ((KeyStrokes.Device) -> Double?)?
     /// Where a repeat would land now (the coordinator's, KeyRepeat.Landing). Unset: on the source.
     var repeatLanding: (() -> KeyRepeat.Landing)?
+    private var repeatAuthorization: (() -> Bool)?
     /// The lock's reading now (the coordinator's: SessionLock's gate; LockPolicy). Off console nothing is
     /// posted but the up of what a device holds down; locked, no gesture's shortcut and no key repeat.
     /// Unset: as ever.
@@ -650,6 +664,7 @@ final class InputInjector {
     /// input with nowhere to land, a switch dropping what was held). The key stays down on the Mac
     /// until its up comes.
     func stopRepeating() {
+        repeatAuthorization = nil
         repeating.stop()
         repeatChanged()
     }
@@ -682,6 +697,7 @@ final class InputInjector {
         // A locked Mac repeats no key (LockPolicy): the coordinator stops the repeat at the lock, and a
         // step that comes first finds the gate.
         if lockReading?().locked == true {
+            repeatAuthorization = nil
             repeating.stop()
             repeatScheduled = nil
             repeatTask = nil
@@ -690,8 +706,14 @@ final class InputInjector {
         let now = Self.clock()
         var heard: Double? = now
         if let held = repeating.held, let heardFrom { heard = heardFrom(held.device) }
-        switch repeating.step(at: now, heard: heard, landing: repeatLanding?() ?? .lands, holding: keys.heldFlags) {
+        let landing = repeatLanding?() ?? .lands
+        guard repeatAuthorization?() != false else {
+            stopRepeating()
+            return nil
+        }
+        switch repeating.step(at: now, heard: heard, landing: landing, holding: keys.heldFlags) {
         case .idle:
+            repeatAuthorization = nil
             repeatScheduled = nil
             repeatTask = nil
             return nil

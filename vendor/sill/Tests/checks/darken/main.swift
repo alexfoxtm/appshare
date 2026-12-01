@@ -2171,6 +2171,10 @@ check(D.startupStopReason(locked: false, recipientCurrent: true, stage: nil, cap
       "an unlocked capture refusal is still a capture failure")
 check(!D.shareEndLiftsCurtain(reason: "lock", windowSwitch: false, routesEmpty: false, locked: true),
       "carrying lock into teardown leaves the curtain")
+check(!D.shareEndLiftsCurtain(reason: "virtualDesktop.handoff", windowSwitch: false, routesEmpty: false, locked: false),
+      "a scoped to Virtual Desktop handoff preserves the curtain on the same connection")
+check(D.shareEndLiftsCurtain(reason: "virtualDesktop.ended", windowSwitch: false, routesEmpty: false, locked: false),
+      "a terminal Virtual Desktop failure lifts the curtain while unlocked")
 check(!D.shareEndLiftsCurtain(reason: "disconnect", windowSwitch: false, routesEmpty: false, locked: false),
       "carrying a departure into teardown leaves the curtain")
 check(D.shareEndLiftsCurtain(reason: "mac.stop", windowSwitch: false, routesEmpty: false, locked: false),
