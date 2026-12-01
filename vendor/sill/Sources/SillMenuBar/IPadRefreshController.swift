@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import IPadRefresh
 import Observation
+import class SillHostCore.RemoteAccess
 
 /// The pane and CLI share the refresh engine. Listing devices runs independently of a long install.
 @MainActor @Observable
@@ -91,7 +92,7 @@ final class IPadRefreshController {
             let modified = (try? prefs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if modified != self.accountModified {
                 self.accountModified = modified
-                self.evaluate()
+                self.becameActive()
             }
         }
         becameActive()
@@ -191,14 +192,23 @@ final class IPadRefreshController {
         }
     }
 
-    func remove(_ row: PageModel.ManagedRow, revoke: () throws -> Void) {
+    func remove(_ row: PageModel.ManagedRow, confirmed: RemoteAccess.LinkedPairings, remote: RemoteAccess?,
+                removeDevice: (String) -> String?) {
         guard enabled else { return }
         let udid = row.device.udid
         do {
             guard let member = engine.env.store.settings().member(udid), member.enrollment == row.enrollment else {
                 throw ManagementError("Device membership changed. Review the device again.")
             }
-            try engine.remove(member, revoke: revoke)
+            try engine.remove(member) {
+                guard let lookup = remote?.linkedPairings(matchingAppleUDID: udid) else {
+                    throw ManagementError("AppShare could not read its linked pairings. Try again when the keychain is available.")
+                }
+                guard lookup == confirmed else { throw ManagementError("The linked pairing changed. Review the device again.") }
+                for id in confirmed.grants.keys.sorted() {
+                    if let problem = removeDevice(id) { throw ManagementError(problem) }
+                }
+            }
             inventory[udid] = nil
             lastAutomaticStart[udid] = nil
             queuedUDIDs.removeAll { $0 == udid }

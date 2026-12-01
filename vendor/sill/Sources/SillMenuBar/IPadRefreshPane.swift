@@ -1,18 +1,12 @@
 import AppKit
 import IPadRefresh
 import StreamProtocol
+import class SillHostCore.RemoteAccess
 import SwiftUI
 
 struct LiveIPadRefreshPane: View {
     let model: AppModel
     var controller: IPadRefreshController { model.ipadRefresh }
-
-    /// Include the pairing date so a new trust grant cannot be revoked by an older confirmation.
-    private func linked(_ udid: String) -> [String: Date] {
-        let exact = Set(model.remote?.pairedFingerprints(matchingAppleUDID: udid) ?? [])
-        let paired = model.coordinator?.status.snapshot.remote?.paired ?? []
-        return Dictionary(uniqueKeysWithValues: paired.filter { exact.contains($0.id) }.map { ($0.id, $0.pairedAt) })
-    }
 
     var body: some View {
         IPadRefreshPane(page: controller.page, scanning: controller.scanning, scanProblem: controller.scanProblem,
@@ -20,18 +14,10 @@ struct LiveIPadRefreshPane: View {
                         active: controller.activeUDID, queued: controller.queuedUDIDs,
                         actions: .init(scan: { controller.scan() }, add: controller.add,
                                        setOn: controller.setOn, setAuto: controller.setAuto,
-                                       refresh: { controller.refresh($0) }, linked: linked,
+                                       refresh: { controller.refresh($0) },
+                                       linked: { model.remote?.linkedPairings(matchingAppleUDID: $0) },
                                        remove: { row, confirmed in
-                                           controller.remove(row) {
-                                               guard linked(row.device.udid) == confirmed else {
-                                                   throw IPadRefreshController.ManagementError("The linked pairing changed. Review the device again.")
-                                               }
-                                               for id in confirmed.keys {
-                                                   if let problem = model.removeDevice(id) {
-                                                       throw IPadRefreshController.ManagementError(problem)
-                                                   }
-                                               }
-                                           }
+                                           controller.remove(row, confirmed: confirmed, remote: model.remote, removeDevice: model.removeDevice)
                                        }, openXcode: Self.openXcode))
             .onChange(of: model.visibleSettingsTab == .iosDevices, initial: true) { _, visible in controller.setVisible(visible) }
             .onDisappear { controller.setVisible(false) }
@@ -57,8 +43,8 @@ struct IPadRefreshPane: View {
         var setOn: (Bool) -> Void = { _ in }
         var setAuto: (Bool) -> Void = { _ in }
         var refresh: ([PageModel.ManagedRow]) -> Void = { _ in }
-        var linked: (String) -> [String: Date] = { _ in [:] }
-        var remove: (PageModel.ManagedRow, [String: Date]) -> Void = { _, _ in }
+        var linked: (String) -> RemoteAccess.LinkedPairings? = { _ in nil }
+        var remove: (PageModel.ManagedRow, RemoteAccess.LinkedPairings) -> Void = { _, _ in }
         var openXcode: () -> Void = {}
     }
 
@@ -73,7 +59,7 @@ struct IPadRefreshPane: View {
     var actions = Actions()
     private struct Removal {
         let row: PageModel.ManagedRow
-        let linked: [String: Date]
+        let linked: RemoteAccess.LinkedPairings?
         let working: Bool
     }
     @State private var removal: Removal?
@@ -142,14 +128,22 @@ struct IPadRefreshPane: View {
         .alert("Remove “\(removal?.row.device.name ?? "")”?",
                isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { item in
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) { actions.remove(item.row, item.linked) }
+            if let linked = item.linked {
+                Button("Cancel", role: .cancel) {}
+                Button("Remove", role: .destructive) { actions.remove(item.row, linked) }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
         } message: { item in
-            let pairing = item.linked.isEmpty
-                ? "Any separately paired streaming device can be removed in Settings › Devices."
-                : "This also revokes its linked AppShare pairing on this Mac."
-            Text("AppShare will forget this device’s install receipt and refresh schedule. \(pairing) The installed app, shared profiles and Apple pairing stay in place."
-                 + (item.working ? " Its active or queued refresh will be cancelled." : ""))
+            if let linked = item.linked {
+                let pairing = linked.grants.isEmpty
+                    ? "Any separately paired streaming device can be removed in Settings › Devices."
+                    : "This also revokes its linked AppShare pairing on this Mac."
+                Text("AppShare will forget this device’s install receipt and refresh schedule. \(pairing) The installed app, shared profiles and Apple pairing stay in place."
+                     + (item.working ? " Its active or queued refresh will be cancelled." : ""))
+            } else {
+                Text("AppShare could not read its linked pairings. Try again when the keychain is available.")
+            }
         }
     }
 

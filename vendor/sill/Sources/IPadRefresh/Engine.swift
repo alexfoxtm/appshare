@@ -48,7 +48,7 @@ public final class RefreshEngine: @unchecked Sendable {
     var store: StateStore { env.store }
     func renewer() -> ProfileRenewer {
         ProfileRenewer(runner: env.runner, pins: pins, paths: env.renewal, now: env.now, cancellation: env.cancellation,
-                       managedUDIDs: { [store] in store.settings().devices.map(\.udid) }, log: env.log)
+                       store: store, log: env.log)
     }
     func devices() -> DeviceControl { DeviceControl(runner: env.runner, scratch: env.scratch, log: env.log) }
 
@@ -478,11 +478,8 @@ public final class RefreshEngine: @unchecked Sendable {
         } ?? true))
         if renew {
             guard allowed() else { throw DeviceControl.Failure.cancelled }
-            let r = renewer().renew(udid: udid) { commit in
-                try store.withStateLock {
-                    guard allowed() else { throw CommandError.cancelled }
-                    try commit(store.settings().devices.map(\.udid))
-                }
+            let r = renewer().renew(udid: udid) {
+                guard allowed() else { throw CommandError.cancelled }
             }
             out.renewedProfileUUID = r.profileUUID
             out.renewal = r.state.rawValue

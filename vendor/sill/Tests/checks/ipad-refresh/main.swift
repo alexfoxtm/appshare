@@ -12,7 +12,8 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
 
 let env = ProcessInfo.processInfo.environment
 let fm = FileManager.default
-let worldRoot = fm.temporaryDirectory.appendingPathComponent("ipad-refresh-check-\(UUID().uuidString)")
+let temporary = env["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? fm.temporaryDirectory
+let worldRoot = temporary.appendingPathComponent("ipad-refresh-check-\(UUID().uuidString)")
 let certDir = URL(fileURLWithPath: env["IPAD_CHECK_CERT_DIR"] ?? "")
 guard let der = try? Data(contentsOf: certDir.appendingPathComponent("cert.der")),
       let pem = try? String(contentsOf: certDir.appendingPathComponent("cert.pem"), encoding: .utf8),
@@ -164,6 +165,7 @@ let checkEntitlements = plist(["application-identifier": "CHECKTEAM1.dev.appshar
 
 final class Fake: CommandRunner, @unchecked Sendable {
     var calls: [[String]] = []
+    var cmsRead: (() -> Void)?
     var xcodeInstalled = true
     var identities: String
     var certificatePEM: String
@@ -186,6 +188,7 @@ final class Fake: CommandRunner, @unchecked Sendable {
         case ("/usr/bin/security", "find-identity"): return ok(identities)
         case ("/usr/bin/security", "find-certificate"): return ok(certificatePEM)
         case ("/usr/bin/security", "cms"):
+            cmsRead?()
             return ok(String(decoding: (try? Data(contentsOf: URL(fileURLWithPath: arguments[3]))) ?? Data(), as: UTF8.self))
         case ("/usr/bin/xcrun", "xcodebuild"): return xcodebuild?(arguments) ?? ok("** BUILD SUCCEEDED **")
         case ("/usr/bin/ditto", "-x"):   // ditto -x -k IPA DIR: the stored build's app
@@ -229,7 +232,7 @@ struct World {
     }
 
     var paths: ProfileRenewer.Paths { .init(profileDirs: [xcodeProfiles, deviceProfiles], backupRoot: userData, xcodePreferences: prefs, scratch: scratch) }
-    func renewer() -> ProfileRenewer { ProfileRenewer(runner: fake, pins: pins, paths: paths, now: { clock }, log: { _ in }) }
+    func renewer() -> ProfileRenewer { engine().renewer() }
     func engine(log: @escaping (String) -> Void = { _ in }) -> RefreshEngine {
         RefreshEngine(.init(runner: fake, pins: pins, store: StateStore(dir: state), renewal: paths, scratch: scratch,
                             now: { clock }, timeZone: ny, log: log))
@@ -381,7 +384,7 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
     try! fm.createDirectory(at: backup, withIntermediateDirectories: true)
     let parked = backup.appendingPathComponent("000-parked.mobileprovision")
     try! data.write(to: parked)
-    try! Data("\(orig.path)\t\(parked.path)\n\(orig.path)-killed\t\(backup.path)/001-never-moved.mobileprovision\n".utf8)
+    try! Data("\(orig.path)\t\(parked.path)\n\(w.xcodeProfiles.path)/never-moved.mobileprovision\t\(backup.path)/001-never-moved.mobileprovision\n".utf8)
         .write(to: backup.appendingPathComponent(ProfileRenewer.manifestName))
     check(w.renewer().recoverIfIdle(), "recovery succeeds")
     check((try? Data(contentsOf: orig)) == data && w.backups().isEmpty, "the parked profile is back and the backup gone")
@@ -1014,6 +1017,130 @@ do {
     let next = e.refreshNow(device: udid)
     check(next.ok && next.renewal == "renewed" && w.fake.count("xcodebuild") == 1 && w.backups().isEmpty,
           "the next renewal after interrupted same-filename replacement reaches Xcode and installs")
+}
+
+// Release and multi-device manifests share the same destination and parked-byte boundaries.
+func interrupted(_ w: World, old: Data, active: Data, prefix: String = "") -> (backup: URL, parked: URL, original: URL) {
+    let backup = try! Files.makeTempDirectory(in: w.userData, prefix: ProfileRenewer.backupPrefix)
+    let original = put(active, w.xcodeProfiles, "P")
+    let parked = backup.appendingPathComponent(prefix + "000-P.mobileprovision")
+    try! old.write(to: parked)
+    try! Data("\(original.path)\t\(parked.path)\n".utf8).write(to: backup.appendingPathComponent(ProfileRenewer.manifestName))
+    return (backup, parked, original)
+}
+
+do {
+    let (w, e, _) = attemptWorld("release-upgrade")
+    let old = profile("release", days: 2), shared = profileData(uuid: "replacement", devices: [udid, duo], expires: week)
+    let b = interrupted(w, old: old, active: shared)
+    check(e.renewer().recoverIfIdle() && w.backups().isEmpty && (try? Data(contentsOf: b.original)) == shared,
+          "release-format collision retires only the superseded profile")
+    w.fake.xcodebuild = issues(w, profileData(uuid: "upgrade-renewal", devices: [udid, duo], created: clock, expires: week))
+    check(e.refreshNow(device: udid).renewal == "renewed" && w.fake.count("xcodebuild") == 1 && w.backups().isEmpty,
+          "the next renewal reaches Xcode after release-format recovery")
+}
+
+do {
+    let (w, e, _) = attemptWorld("interrupted-staging")
+    let old = profile("parked-before-interruption", days: 2)
+    let b = interrupted(w, old: old, active: old)
+    try! fm.removeItem(at: b.original)
+    let first = try! Files.makeTempDirectory(in: w.userData, prefix: ProfileRenewer.backupPrefix)
+    let tempBytes = Data("partial manifest before rename".utf8)
+    for dir in [b.backup, first] { try! tempBytes.write(to: dir.appendingPathComponent(".manifest.tsv.123.ABCD0123")) }
+    check(e.renewer().recoverIfIdle() && w.backups().isEmpty && (try? Data(contentsOf: b.original)) == old,
+          "crashes before the first and subsequent manifest renames leave recoverable backups")
+    let evidence = w.files(w.userData).filter { (try? Data(contentsOf: w.userData.appendingPathComponent($0))) == tempBytes }
+    check(evidence.count == 2, "both legacy staging files survive outside the active backup with exact bytes")
+    w.fake.xcodebuild = issues(w, profileData(uuid: "after-interrupted-write", created: clock, expires: week))
+    check(e.refreshNow(device: udid).renewal == "renewed" && w.fake.count("xcodebuild") == 1,
+          "renewal proceeds after moving old manifest staging evidence")
+}
+
+do {
+    let (w, e, _) = attemptWorld("strict-membership")
+    let old = profile("ipad-only", days: 2), phone = profileData(uuid: "duo-only", devices: [duo], expires: week)
+    let b = interrupted(w, old: old, active: phone, prefix: duo + "--")
+    let saved = try! Data(contentsOf: e.env.store.settingsURL)
+    try! Data("{broken".utf8).write(to: e.env.store.settingsURL)
+    check(!e.renewer().recoverIfIdle() && (try? Data(contentsOf: b.parked)) == old && (try? Data(contentsOf: b.original)) == phone,
+          "unreadable membership preserves the only iPad profile and the active Duo bytes")
+    try! saved.write(to: e.env.store.settingsURL)
+    check(e.renewer().recoverIfIdle() && e.profiles().contains { $0.raw == old } && w.backups().isEmpty,
+          "repairing membership lets recovery restore the required sibling")
+}
+
+do {
+    let w = World("recovery-enrollment-lock"), e = w.engine(), store = e.env.store
+    let old = profile("ipad-only", days: 2), phone = profileData(uuid: "duo-only", devices: [duo], expires: week)
+    let b = interrupted(w, old: old, active: phone, prefix: duo + "--")
+    let decoded = DispatchSemaphore(value: 0), finished = DispatchGroup()
+    w.fake.cmsRead = { decoded.signal() }
+    try! store.withStateLock {
+        try store.save(RefreshSettings(device: duo))
+        finished.enter()
+        DispatchQueue.global().async { _ = e.renewer().recoverIfIdle(); finished.leave() }
+        check(decoded.wait(timeout: .now() + 3) == .success, "recovery can decode outside the membership lock")
+        check(finished.wait(timeout: .now() + 0.12) == .timedOut && (try? Data(contentsOf: b.parked)) == old,
+              "recovery cannot retire parked bytes while an enrollment writer holds the lock")
+        try store.save(RefreshSettings(device: udid))
+    }
+    check(finished.wait(timeout: .now() + 3) == .success && e.profiles().contains { $0.raw == old } && w.backups().isEmpty,
+          "the serialized retirement decision sees the enrollment committed during recovery")
+}
+
+for prefix in ["", duo + "--"] {
+    for wrongDirectory in [true, false] {
+        let w = World("invalid-entry")
+        let b = interrupted(w, old: profile("parked", days: 2), active: profile("active", days: 7), prefix: prefix)
+        let bytes = try! Data(contentsOf: b.parked), manifest = b.backup.appendingPathComponent(ProfileRenewer.manifestName)
+        let invalid = wrongDirectory ? w.root.appendingPathComponent("P.mobileprovision") : w.xcodeProfiles.appendingPathComponent("Q.mobileprovision")
+        try! Data("\(invalid.path)\t\(b.parked.path)\n".utf8).write(to: manifest)
+        check(!w.renewer().recoverIfIdle() && (try? Data(contentsOf: b.parked)) == bytes && !fm.fileExists(atPath: invalid.path),
+              "recovery refuses a wrong directory or basename in either manifest format")
+    }
+}
+
+for sibling in [false, true] {
+    let (w, e, _) = attemptWorld("success-with-unlisted")
+    if sibling { try! e.configure(device: duo, on: nil, auto: nil) }
+    let old = profileData(uuid: "old", devices: [udid, duo], expires: week)
+    let original = put(old, w.xcodeProfiles, "new")
+    let sentinel = Data("unlisted and unrelated".utf8)
+    let replacement = profileData(uuid: "renewed-target", created: clock, expires: week)
+    var unlisted: URL?
+    w.fake.xcodebuild = { args in
+        let backup = w.userData.appendingPathComponent(w.backups()[0])
+        let file = backup.appendingPathComponent("unlisted")
+        try! sentinel.write(to: file)
+        unlisted = file
+        return issues(w, replacement)(args)
+    }
+    let result = e.refreshNow(device: udid)
+    check(result.renewal == "failed" && unlisted.flatMap { try? Data(contentsOf: $0) } == sentinel && (try? Data(contentsOf: original)) == replacement,
+          "successful Xcode output preserves an unlisted sentinel and reports the undrained backup")
+    check(!sibling || e.profiles().contains { $0.raw == old }, "sibling restoration survives an unlisted sentinel")
+    if let unlisted { try? fm.removeItem(at: unlisted) }
+    check(e.renewer().recoverIfIdle() && w.backups().isEmpty, "cleanup retries after the sentinel owner moves it away")
+}
+
+do {
+    let (w, e, _) = attemptWorld("changed-parked")
+    _ = put(profile("original", days: 2), w.xcodeProfiles, "new")
+    let changed = Data("changed after parking".utf8)
+    var parked: URL?
+    w.fake.xcodebuild = { args in
+        let backup = w.userData.appendingPathComponent(w.backups()[0])
+        if let name = w.files(backup).first(where: { $0.hasSuffix(".mobileprovision") }) {
+            let file = backup.appendingPathComponent(name)
+            try! changed.write(to: file)
+            parked = file
+        }
+        return issues(w, profileData(uuid: "new", created: clock, expires: week))(args)
+    }
+    check(e.refreshNow(device: udid).renewal == "failed" && parked.flatMap { try? Data(contentsOf: $0) } == changed,
+          "successful Xcode output cannot retire changed manifest-listed bytes")
+    check(!e.renewer().recoverIfIdle() && parked.flatMap { try? Data(contentsOf: $0) } == changed, "retry preserves the changed foreign bytes")
 }
 
 do {

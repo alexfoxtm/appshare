@@ -139,12 +139,12 @@ public struct PidLock {
 }
 
 enum Files {
-    /// Writes beside the target, then renames over it: a reader sees the old file or the new one.
-    static func writeAtomically(_ data: Data, to url: URL) throws {
+    /// Stage on the target volume, then rename over the target in one step.
+    static func writeAtomically(_ data: Data, to url: URL, stagingIn directory: URL? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8))")
-        try data.write(to: temp)
+        let temp = (directory ?? url.deletingLastPathComponent()).appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8))")
+        try data.write(to: temp, options: .withoutOverwriting)
         if rename(temp.path, url.path) != 0 {
             let code = errno
             try? fm.removeItem(at: temp)

@@ -108,16 +108,16 @@ public final class ProfileRenewer {
     let now: () -> Date
     let log: (String) -> Void
     let cancellation: Cancellation?
-    let managedUDIDs: () -> [String]
+    let store: StateStore
 
     public init(runner: CommandRunner, pins: IPadRefreshPins, paths: Paths, now: @escaping () -> Date = Date.init,
-                cancellation: Cancellation? = nil, managedUDIDs: @escaping () -> [String] = { [] }, log: @escaping (String) -> Void) {
+                cancellation: Cancellation? = nil, store: StateStore, log: @escaping (String) -> Void) {
         self.runner = runner
         self.pins = pins
         self.paths = paths
         self.now = now
         self.cancellation = cancellation
-        self.managedUDIDs = managedUDIDs
+        self.store = store
         self.log = log
     }
 
@@ -142,7 +142,7 @@ public final class ProfileRenewer {
     /// Backups left by an interrupted run go back first. Every one of them; false when anything stays.
     func recover() -> Bool {
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: paths.backupRoot.path) else { return true }
+        guard let names = try? fm.contentsOfDirectory(atPath: paths.backupRoot.path) else { return false }
         var ok = true
         for name in names.sorted() where name.hasPrefix(Self.backupPrefix) {
             let backup = paths.backupRoot.appendingPathComponent(name, isDirectory: true)
@@ -152,45 +152,65 @@ public final class ProfileRenewer {
         return ok
     }
 
-    /// Restore without overwriting active profiles. Recovery considers every current enrollment.
-    /// A successful renewal supplies the specific parked bytes still needed by its siblings.
-    func restore(_ backup: URL, keeping required: [String: Data]? = nil) -> Bool {
-        let fm = FileManager.default
-        let manifest = backup.appendingPathComponent(Self.manifestName)
-        guard let text = try? String(contentsOf: manifest, encoding: .utf8) else {
-            // Nothing parked (it was made but nothing moved) or an unreadable manifest: only an empty
-            // backup goes.
-            if removeDrainedBackup(backup) { return true }
-            log("[ipad-refresh] backup \(backup.lastPathComponent) has no readable manifest; kept")
-            return false
+    private func hasType(_ url: URL, _ type: mode_t) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == type
+    }
+
+    private func matches(_ url: URL, _ bytes: Data) -> Bool {
+        hasType(url, S_IFREG) && (try? Data(contentsOf: url)) == bytes
+    }
+
+    /// Released writers used NNN-basename. Multi-device writers prefix that with the target UDID.
+    private func validEntry(original: URL, parked: URL, in backup: URL) -> Bool {
+        let filename = original.lastPathComponent
+        let suffix = "-" + filename
+        guard filename.hasSuffix(".mobileprovision"), parked.lastPathComponent.hasSuffix(suffix),
+              paths.profileDirs.contains(where: { $0.appendingPathComponent(filename).path == original.path }),
+              backup.appendingPathComponent(parked.lastPathComponent).path == parked.path else { return false }
+        let fields = parked.lastPathComponent.dropLast(suffix.count).components(separatedBy: "--")
+        guard fields.count == 1 || (fields.count == 2 && DeviceList.isUDID(fields[0])),
+              let digits = fields.last, digits.count >= 3, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return false }
+        return digits.count == 3 || digits.first != "0"
+    }
+
+    /// The old atomic writer could leave its temporary file in the backup before the first
+    /// manifest existed. Preserve those exact temporary files outside the active backup.
+    private func preserveManifestTemps(in backup: URL) throws {
+        for name in try FileManager.default.contentsOfDirectory(atPath: backup.path)
+        where name.range(of: #"^\.manifest\.tsv\.[1-9][0-9]*\.[0-9A-Fa-f]{8}\z"#, options: .regularExpression) != nil {
+            let temp = backup.appendingPathComponent(name)
+            guard hasType(temp, S_IFREG) else { continue }
+            let evidence = paths.backupRoot.appendingPathComponent(".appshare-interrupted-manifest-" + UUID().uuidString)
+            try Files.renameExclusive(temp, evidence)
+            log("[ipad-refresh] saved interrupted manifest at \(evidence.path)")
         }
+    }
+
+    private func restore(_ backup: URL) -> Bool {
+        guard hasType(backup, S_IFDIR), (try? preserveManifestTemps(in: backup)) != nil else { return false }
+        let manifest = backup.appendingPathComponent(Self.manifestName)
+        guard hasType(manifest, S_IFREG), let data = try? Data(contentsOf: manifest),
+              let text = String(data: data, encoding: .utf8) else { return rmdir(backup.path) == 0 }
         var ok = true
         for line in text.split(separator: "\n").reversed() {
-            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
+            let parts = line.components(separatedBy: "\t")
+            guard parts.count == 2, parts.allSatisfy({ $0.hasPrefix("/") }) else { ok = false; continue }
             let original = URL(fileURLWithPath: parts[0]), parked = URL(fileURLWithPath: parts[1])
-            guard parked.deletingLastPathComponent().standardizedFileURL.path == backup.standardizedFileURL.path else {
-                ok = false
-                continue
+            guard validEntry(original: original, parked: parked, in: backup) else { ok = false; continue }
+            var info = stat()
+            if lstat(parked.path, &info) != 0 {
+                if errno != ENOENT { ok = false }
+                continue // restored already, or the writer died before parking it
             }
-            // On success keep only the profiles another managed device still needs.
-            if let required, required[original.path] == nil { continue }
-            guard fm.fileExists(atPath: parked.path) else { continue }  // already back
+            guard info.st_mode & S_IFMT == S_IFREG else { ok = false; continue }
             do {
-                try fm.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Files.renameExclusive(parked, original)
                 log("[ipad-refresh] restored \(original.lastPathComponent)")
             } catch let error as POSIXError where error.code == .EEXIST {
-                let resolved: Bool
-                if let a = try? Data(contentsOf: parked), let b = try? Data(contentsOf: original), a == b {
-                    resolved = unlink(parked.path) == 0
-                } else if let verified = required?[original.path] {
-                    resolved = restoreAlongside(parked, original: original, verified: verified)
-                } else {
-                    resolved = recoverCollision(parked, original: original)
-                }
-                if !resolved {
-                    log("[ipad-refresh] \(original.lastPathComponent) exists again with other contents; the parked copy stays in \(backup.path)")
+                if !recoverCollision(parked, original: original) {
+                    log("[ipad-refresh] could not resolve \(original.lastPathComponent); kept in \(backup.path)")
                     ok = false
                 }
             } catch {
@@ -198,46 +218,52 @@ public final class ProfileRenewer {
                 ok = false
             }
         }
-        guard ok else { return false }
-        if required != nil { return (try? fm.removeItem(at: backup)) != nil }
-        return removeDrainedBackup(backup)
+        return ok && removeDrainedBackup(backup, manifestBytes: data)
     }
 
-    private func removeDrainedBackup(_ backup: URL) -> Bool {
+    private func removeDrainedBackup(_ backup: URL, manifestBytes: Data?) -> Bool {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: backup.path) else { return false }
-        if names == [Self.manifestName] {
-            guard unlink(backup.appendingPathComponent(Self.manifestName).path) == 0 else { return false }
+        if names == [Self.manifestName], let manifestBytes {
+            let manifest = backup.appendingPathComponent(Self.manifestName)
+            guard matches(manifest, manifestBytes), unlink(manifest.path) == 0 else { return false }
         }
         return rmdir(backup.path) == 0
     }
 
     private func recoverCollision(_ parked: URL, original: URL) -> Bool {
-        let name = parked.lastPathComponent.components(separatedBy: "--")
-        var info = stat()
-        guard name.count >= 2, DeviceList.isUDID(name[0]), lstat(parked.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              let dir = try? Files.makeTempDirectory(in: paths.scratch, prefix: "restore-profile-") else { return false }
+        guard let bytes = try? Data(contentsOf: parked) else { return false }
+        if matches(original, bytes) {
+            return (try? store.withStateLock {
+                _ = try store.settingsForUpdate()
+                return matches(original, bytes) && matches(parked, bytes) && unlink(parked.path) == 0
+            }) == true
+        }
+        guard let dir = try? Files.makeTempDirectory(in: paths.scratch, prefix: "restore-profile-") else { return false }
         defer { try? FileManager.default.removeItem(at: dir) }
-        // Recovery after cancellation can still decode CMS facts. No other commands use this runner.
+        // Decode outside the management lock, even if the interrupted target was cancelled.
         let reader = ProfileReader(runner: runner is ProcessRunner ? ProcessRunner() : runner, dirs: paths.profileDirs)
         guard let old = reader.read(parked, scratch: dir), ProfileSelection.isAppShares(old, pins: pins) else { return false }
         let active = reader.all(scratch: dir)
-        let instant = now()
-        for udid in managedUDIDs() where ProfileSelection.judge(old, udid: udid, pins: pins, now: instant) == nil {
-            let replacement = ProfileSelection.choose(active, udid: udid, pins: pins, now: instant)
-            if old.expiration > (replacement?.expiration ?? .distantPast) {
-                return restoreAlongside(parked, original: original, verified: old.raw)
+        return (try? store.withStateLock {
+            let members = try store.settingsForUpdate().devices
+            let instant = now()
+            let current = active.filter { matches(URL(fileURLWithPath: $0.path), $0.raw) }
+            for member in members where ProfileSelection.judge(old, udid: member.udid, pins: pins, now: instant) == nil {
+                let replacement = ProfileSelection.choose(current, udid: member.udid, pins: pins, now: instant)
+                if old.expiration > (replacement?.expiration ?? .distantPast) {
+                    return restoreAlongside(parked, original: original, verified: old.raw)
+                }
             }
-        }
-        // Only a verified AppShare occupant at the original path can retire a superseded backup.
-        guard let current = active.first(where: { $0.path == original.path }), ProfileSelection.isAppShares(current, pins: pins),
-              (try? Data(contentsOf: original)) == current.raw, (try? Data(contentsOf: parked)) == old.raw else { return false }
-        return unlink(parked.path) == 0
+            guard let occupant = current.first(where: { $0.path == original.path }), ProfileSelection.isAppShares(occupant, pins: pins),
+                  matches(original, occupant.raw), matches(parked, old.raw) else { return false }
+            return unlink(parked.path) == 0
+        }) == true
     }
 
     private func restoreAlongside(_ parked: URL, original: URL, verified: Data) -> Bool {
         let directory = original.deletingLastPathComponent().standardizedFileURL
         guard paths.profileDirs.contains(where: { $0.standardizedFileURL.path == directory.path }),
-              (try? Data(contentsOf: parked)) == verified,
+              matches(parked, verified),
               let hash = try? IPAInventory.sha256(of: parked) else { return false }
         let base = "AppShare-preserved-" + hash
         var filename = base
@@ -250,7 +276,7 @@ public final class ProfileRenewer {
                 var info = stat()
                 if lstat(destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
                    (try? Data(contentsOf: destination)) == verified {
-                    guard unlink(parked.path) == 0 else { return false }
+                    guard matches(parked, verified), unlink(parked.path) == 0 else { return false }
                     break
                 }
                 filename = base + "-" + UUID().uuidString
@@ -260,8 +286,7 @@ public final class ProfileRenewer {
         return true
     }
 
-    public func renew(udid: String,
-                      commitWhileManaged: (_ commit: ([String]) throws -> Void) throws -> Void = { try $0([]) }) -> RenewalOutcome {
+    public func renew(udid: String, checkTarget: () throws -> Void = {}) -> RenewalOutcome {
         let udid = udid.uppercased()
         // An interrupted run's backup goes back first, whatever this run then finds (signed out, no
         // Xcode, no identity).
@@ -304,18 +329,22 @@ public final class ProfileRenewer {
             restoreNeeded = true
             let manifest = parkedDir.appendingPathComponent(Self.manifestName)
             var lines = ""
-            var moved: [String] = []
+            var entries: [(profile: ProfileFacts, parked: URL)] = []
             for (i, p) in current.enumerated() {
                 try cancellation?.check()
                 let original = URL(fileURLWithPath: p.path)
                 let parked = parkedDir.appendingPathComponent(udid + "--" + String(format: "%03d-", i) + original.lastPathComponent)
+                guard validEntry(original: original, parked: parked, in: parkedDir),
+                      original.path.rangeOfCharacter(from: .newlines.union(CharacterSet(charactersIn: "\t"))) == nil,
+                      matches(original, p.raw) else { throw CommandError.launch("invalid profile backup entry") }
                 // The manifest first: a kill between the two leaves a line whose parked file is
                 // missing, which restore skips.
                 lines += "\(original.path)\t\(parked.path)\n"
-                try Files.writeAtomically(Data(lines.utf8), to: manifest)
+                try Files.writeAtomically(Data(lines.utf8), to: manifest, stagingIn: paths.backupRoot)
                 try Files.renameExclusive(original, parked)   // same volume: a rename, never a copy
-                moved.append(p.uuid)
+                entries.append((p, parked))
             }
+            let moved = entries.map { $0.profile.uuid }
             if !moved.isEmpty { log("[ipad-refresh] moved aside \(moved.count) AppShare profile(s): \(moved.joined(separator: ", "))") }
 
             let args = xcodebuildArguments(project: project, derivedData: dir.appendingPathComponent("build", isDirectory: true))
@@ -356,20 +385,39 @@ public final class ProfileRenewer {
                 log("[ipad-refresh] the new profile does not list \(udid) with the pinned certificate, or is not new")
                 return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": the new profile does not list this device and certificate")
             }
-            try commitWhileManaged { managedUDIDs in
+            try store.withStateLock {
+                let members = try store.settingsForUpdate().devices
+                try checkTarget()
                 try cancellation?.check()
-                var needed: [String: Data] = [:]
-                for other in managedUDIDs where other != udid {
+                guard matches(URL(fileURLWithPath: newest.path), newest.raw) else { throw CommandError.launch("replacement changed") }
+                let active = fresh.filter { matches(URL(fileURLWithPath: $0.path), $0.raw) }
+                var needed = Set<String>()
+                for other in members.map(\.udid) where other != udid {
                     guard let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { continue }
-                    let replacement = ProfileSelection.choose(fresh, udid: other, pins: pins, now: now())
-                    if old.expiration > (replacement?.expiration ?? .distantPast) { needed[old.path] = old.raw }
+                    let replacement = ProfileSelection.choose(active, udid: other, pins: pins, now: now())
+                    if old.expiration > (replacement?.expiration ?? .distantPast) { needed.insert(old.path) }
                 }
-                if needed.isEmpty {
-                    try fm.removeItem(at: parkedDir)
-                } else {
-                    guard restore(parkedDir, keeping: needed) else { throw CommandError.launch("restore shared provisioning profile") }
-                }
+                // From here on, leave any incomplete cleanup for recovery. A rollback must never
+                // reinterpret a changed or unlisted file as one of this run's verified originals.
                 restoreNeeded = false
+                let written = entries.isEmpty ? nil : Data(lines.utf8)
+                guard written.map({ matches(manifest, $0) }) ?? true else { throw CommandError.launch("backup manifest changed") }
+                var drained = true
+                for (profile, parked) in entries {
+                    let original = URL(fileURLWithPath: profile.path)
+                    guard matches(parked, profile.raw) else {
+                        drained = false
+                        continue
+                    }
+                    if needed.contains(profile.path) {
+                        do { try Files.renameExclusive(parked, original) }
+                        catch let error as POSIXError where error.code == .EEXIST {
+                            if !restoreAlongside(parked, original: original, verified: profile.raw) { drained = false }
+                        }
+                        catch { drained = false }
+                    } else if unlink(parked.path) != 0 { drained = false }
+                }
+                guard drained, removeDrainedBackup(parkedDir, manifestBytes: written) else { throw CommandError.launch("backup not empty") }
             }
             log("[ipad-refresh] renewed: profile \(newest.uuid) until \(IPadRefreshTime.iso(newest.expiration))")
             return RenewalOutcome(.renewed, "", profileUUID: newest.uuid, profileExpiry: newest.expiration)

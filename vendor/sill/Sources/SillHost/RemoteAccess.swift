@@ -517,11 +517,21 @@ package final class RemoteAccess {
         windowClosed(.cancelled, reopen: false)
     }
 
-    package func pairedFingerprints(matchingAppleUDID udid: String) -> [String] {
-        paired.compactMap { device in
-            guard let cable = device.cableDevice, CableLink.matchesAppleUDID(udid, cableDevice: cable) else { return nil }
-            return device.fingerprint
-        }.sorted()
+    package struct LinkedPairings: Equatable {
+        package let hostFingerprint: Data
+        package let grants: [String: Double]
+    }
+
+    /// A removal may rewrite the whole trust list. Confirm that the loaded host still has an
+    /// authoritative list, including when there are zero cable grants for this UDID.
+    package func linkedPairings(matchingAppleUDID udid: String) -> LinkedPairings? {
+        guard let identity, let store, let saved = try? store.loadPaired(), saved == paired else { return nil }
+        var grants: [String: Double] = [:]
+        for device in saved {
+            guard let cable = device.cableDevice, CableLink.matchesAppleUDID(udid, cableDevice: cable) else { continue }
+            guard grants.updateValue(device.pairedAt, forKey: device.fingerprint) == nil else { return nil }
+        }
+        return LinkedPairings(hostFingerprint: identity.fingerprint, grants: grants)
     }
 
     /// Removes a paired device: from the store, then the snapshot (its next handshake fails in the

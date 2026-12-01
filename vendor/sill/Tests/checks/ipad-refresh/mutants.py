@@ -12,7 +12,7 @@ M = [
     (S("Renewal.swift"), "a new identity ignored", "if identitiesAfter != identitiesBefore {", "if false {"),
     (S("Renewal.swift"), "a new profile not judged", "ProfileSelection.judge(newest, udid: udid, pins: pins, now: now()) == nil else {", "true else {"),
     (S("Renewal.swift"), "an old profile accepted as new", "!moved.contains(newest.uuid),", ""),
-    (S("Renewal.swift"), "the backup kept", "try fm.removeItem(at: parkedDir)", "()"),
+    (S("Renewal.swift"), "the backup kept", "guard drained, removeDrainedBackup(parkedDir, manifestBytes: written) else", "guard drained else"),
     (S("Renewal.swift"), "device registration", "\"-allowProvisioningUpdates\", \"build\"]", "\"-allowProvisioningUpdates\", \"-allowProvisioningDeviceRegistration\", \"build\"]"),
     (S("Renewal.swift"), "No Accounts not Sign in", "let account = [\"no accounts\", ", "let account = ["),
     (S("Profiles.swift"), "wildcards allowed", "if p.applicationIdentifier?.contains(\"*\") == true { return .wildcard }", ""),
