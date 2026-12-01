@@ -5,10 +5,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.FoldPosture
+import sill.protocol.HingeBand
 import sill.protocol.PictureStroke
 import sill.protocol.PixelRect
 
 class StreamPictureTest {
+    @Test
+    fun chromeStaysOnOneVisiblePageEvenWhenTheKeyboardCoversTheOther() {
+        val book = FoldPosture.layout(900, 640, HingeBand(400, 0, 420, 640, vertical = true, halfOpen = true))
+        val room = PixelRect(20, 60, 875, 350)
+        assertEquals(listOf(PixelRect(420, 60, 875, 350), PixelRect(20, 60, 400, 350)), book.clearPanes(room))
+        assertEquals(PixelRect(420, 60, 875, 350), book.largestPane(room))
+        val tabletop = FoldPosture.layout(900, 640, HingeBand(0, 380, 900, 400, vertical = false, halfOpen = true))
+        assertEquals(listOf(room), tabletop.clearPanes(room))
+        assertEquals(room, tabletop.largestPane(room))
+    }
+
     @Test
     fun parallelFingersRevealClippedEdgesAndKeepTapsMappedToTheWindow() {
         val slot = PixelRect(120, 100, 660, 410)

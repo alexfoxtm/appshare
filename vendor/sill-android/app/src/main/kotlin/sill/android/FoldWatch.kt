@@ -49,6 +49,7 @@ class FoldWatch(
                 vertical = feature.orientation == FoldingFeature.Orientation.VERTICAL,
                 halfOpen = feature.state == FoldingFeature.State.HALF_OPENED,
                 occludes = feature.occlusionType == FoldingFeature.OcclusionType.FULL,
+                separating = feature.isSeparating,
             )
         }
     }

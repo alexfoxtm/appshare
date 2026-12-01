@@ -81,6 +81,22 @@ check(DuoPosture(hinge: .fullyOpen, fold: bookFold, divisionActive: true).info(i
 check(DuoPosture(hinge: .partiallyOpen, fold: bookFold, divisionActive: false).info(in: book) == .known(nil),
       "inactive division releases its space before the hinge callback catches up")
 let camera = rect(21, 215.7, 37, 58)
+let earlyDivision = DuoPosture.fromRegions(reported: .unknown, division: laptopFold, active: true, occlusions: [])
+let noDivision = DuoPosture.fromRegions(reported: .unknown, division: nil, active: nil, occlusions: [camera])
+check(noDivision == .unknown, "a device without a hinge or division keeps its existing safe area")
+check(DuoPosture.fromRegions(reported: .closed, division: nil, active: nil, occlusions: [camera]).occlusions == [camera],
+      "the Duo cover keeps its reported occlusion")
+let scopedEnglish = earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 56, keysHeight: 0)
+check(scopedEnglish?.picture.maxY == laptopFold.minY && scopedEnglish?.controls.minY == laptopFold.maxY &&
+      scopedEnglish?.controls.maxY == 555 && scopedEnglish?.headerFits == true, "the active division and English glass leave a full header")
+check(earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 70, keysHeight: 0)?.headerFits == false,
+      "an enlarged header must fit at its measured height")
+let englishTerminal = earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 56, keysHeight: 46)
+check(englishTerminal?.keysBelow == true && englishTerminal?.headerFits == false, "terminal keys dock on the lower page")
+for tall in [CGFloat(506), nil] {
+    let covered = earlyDivision.scopedLaptop(size: upright, glass: .init(top: tall), headerHeight: 56, keysHeight: 46)
+    check(covered?.keysBelow == false && covered?.headerFits == false, "a tall or unknown keyboard leaves controls above the fold")
+}
 let laptopPage = rect(0, 0, upright.width, laptopFold.minY)
 let clearPage = DuoPosture(occlusions: [camera]).clearOfOcclusions(laptopPage)
 check(laptopPage.contains(clearPage) && clearPage.width >= 44 && clearPage.height >= 44

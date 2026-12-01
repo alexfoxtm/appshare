@@ -38,7 +38,6 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
-import androidx.window.layout.FoldingFeature
 import sill.android.embedded.EmbeddedHub
 import sill.android.embedded.NetworkPairQr
 import sill.android.embedded.NetworkPairScanner
@@ -210,7 +209,6 @@ class MainActivity : Activity() {
     @Volatile private var micScope: MicScope? = null
     private var micNonce = 0L
     private var foldWatch: FoldWatch? = null
-    private var foldFeature: FoldingFeature? = null
     private val thumbnails = ConcurrentHashMap<Long, ByteArray>()
     private val icons = ConcurrentHashMap<String, ByteArray>()
     @Volatile private var apps: List<AppInfo> = emptyList()
@@ -2903,7 +2901,7 @@ class MainActivity : Activity() {
         sv.onTrackpadChange = { on ->
             trackpadExplicit = on
             if (windowList?.scopedWindow != true) store.trackpadMode = on
-            applyFold()
+            sv.refreshFold()
         }
         windowList?.let { applyTrackpadFor(it) }
         sv.onViewportChanged = { publishViewport() }
@@ -2971,7 +2969,7 @@ class MainActivity : Activity() {
             val size = v.width to sv.streamWindowHeight
             if (size != lastSize && v.width > 0) {
                 lastSize = size
-                applyFold()
+                sv.refreshFold()
                 publishViewport()
             }
         }
@@ -2993,8 +2991,7 @@ class MainActivity : Activity() {
         }
         foldWatch?.stop()
         foldWatch = FoldWatch(this) { feature ->
-            foldFeature = feature
-            applyFold()
+            if (streamView === sv) sv.onWindowFeature(feature)
         }.also { it.start() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.insetsController?.let {
@@ -3120,7 +3117,6 @@ class MainActivity : Activity() {
         streamView = null
         foldWatch?.stop()
         foldWatch = null
-        foldFeature = null
         menuDialog?.dismiss()
         menuDialog = null
         dismissQuitConfirm()
@@ -3632,7 +3628,7 @@ class MainActivity : Activity() {
             fileTransfer.onMacLocked()
         }
         applyTrackpadFor(list)
-        applyFold()
+        streamView?.refreshFold()
         syncPickerChrome()
         if (arrival != WindowChoice.Arrival.IGNORED) {
             switchRetry?.let { main.removeCallbacks(it) }
@@ -3691,7 +3687,7 @@ class MainActivity : Activity() {
     private fun dialogWorkspace(): android.graphics.Rect? {
         val view = streamView ?: return if (::connectRoot.isInitialized) connectRoot.dialogWorkspace() else null
         if (view.width <= 0 || view.streamWindowHeight <= 0) return null
-        val hinge = FoldWatch.hingeIn(view, foldFeature) ?: return null
+        val hinge = FoldWatch.hingeIn(view, view.windowFeature) ?: return null
         val layout = FoldPosture.layout(view.width, view.streamWindowHeight, hinge, directTouch = false)
         val other = layout.controls ?: return null
         val safeBottom = view.height
@@ -3704,17 +3700,6 @@ class MainActivity : Activity() {
         return android.graphics.Rect(pane.left, pane.top, pane.right, minOf(pane.bottom, safeBottom)).apply {
             offset(origin[0], origin[1])
         }
-    }
-
-    private fun applyFold() {
-        val sv = streamView ?: return
-        if (sv.width <= 0 || sv.height <= 0) return
-        val direct = windowList?.scopedWindow == true && !sv.trackpadMode
-        val hinge = FoldWatch.hingeIn(sv, foldFeature)
-        val terminalLayout = FoldPosture.layout(sv.width, sv.streamWindowHeight, hinge, directTouch = false)
-        val pictureLayout = if (direct) FoldPosture.layout(sv.width, sv.streamWindowHeight, hinge, directTouch = true)
-            else terminalLayout
-        sv.applyFold(pictureLayout, terminalLayout)
     }
 
     private fun attachMic(s: Session) {

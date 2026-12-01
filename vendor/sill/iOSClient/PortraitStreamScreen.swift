@@ -198,10 +198,6 @@ struct PortraitStreamScreen: View {
     var chromeTransition: AnyTransition = .identity
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
-    var scopedHeader: ScopedWindowHeader? = nil
-    var showsScopedTrackpad = false
-    var chooseScopedWindow: (() -> Void)?
-
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
     /// The Duo's fold across this screen (StreamScreen, iOS 27.1): where the halves split.
     @Environment(\.duoFold) private var duoFold
@@ -272,8 +268,7 @@ struct PortraitStreamScreen: View {
             // after it for VoiceOver.
             if standIn?.toggle == true, !preview {
                 let rect = DuoPosture.keyboardToggle(paneBottom: half - DuoPosture.paneInset, sides: metrics.padSide)
-                keyboardToggle
-                    .background { KeyboardToggleFrame() }      // the toggle's own 44 pt, before it is placed
+                DuoKeyboardToggle(hide: toggleStreamKeyboard)
                     .placed(rect, in: size)
                     .transition(.opacity)
             }
@@ -356,19 +351,6 @@ struct PortraitStreamScreen: View {
                composerLabel: inlineFieldKeyboard ? "Hide the keyboard" : client.scopedComposerLabel)
     }
 
-    /// The Keyboard toggle (Noah, 2026-11-10): the bar's look, lit, the key row's Keyboard symbol; a tap puts
-    /// the keyboard away, as the row's Keyboard cap does. At the accessibility text sizes a long press shows
-    /// it large, as a phone's bar buttons do.
-    private var keyboardToggle: some View {
-        BarButton(open: true, width: DuoPosture.keyboardToggleSize, height: DuoPosture.keyboardToggleSize, radius: 11,
-                  accessibilityLabel: "Hide the keyboard", action: toggleStreamKeyboard) {
-            Image(systemName: "keyboard")
-                .font(.system(size: 20))
-                .foregroundStyle(Palette.accent)
-        }
-        .accessibilityShowsLargeContentViewer { Label("Keyboard", systemImage: "keyboard") }
-    }
-
     #if DEBUG
     /// The console's line for the gates: `keyboard: the row 500–551 (51 pt): the glass at 555, 59 pt under
     /// the fold's edge at 496 (read: 0,555 669×396; reported 455.5)`, `keyboard: the toggle at 14,395
@@ -402,18 +384,9 @@ struct PortraitStreamScreen: View {
     /// `hidden`: the key row alone or the toggle above the software keyboard stands in for them (#215).
     private func controls(width: CGFloat, hidden: Bool = false) -> some View {
         VStack(spacing: metrics.rowGap) {
-            if let scopedHeader {
-                scopedHeader.frame(height: metrics.barHeight)
-                if showsScopedTrackpad {
-                    if client.terminalInputAvailable { keyRow(.full, hidden: hidden) }
-                    trackpad(verticalSpan: nil)
-                }
-                Spacer(minLength: 0)
-            } else {
-                windowBar(width: width - 2 * metrics.padSide)
-                keyRow(.full, hidden: hidden)
-                trackpad(verticalSpan: nil)
-            }
+            windowBar(width: width - 2 * metrics.padSide)
+            keyRow(.full, hidden: hidden)
+            trackpad(verticalSpan: nil)
         }
         .padding(.top, metrics.padTop)
         .padding(.horizontal, metrics.padSide)
@@ -684,7 +657,6 @@ struct PortraitStreamScreen: View {
         .background(hidden ? Color.black : Palette.panel)
         // A locked Mac: its cover over the picture (LockedMac), under the link's line.
         .overlay { LockedMacShade(client: client) }
-        .overlay { if let chooseScopedWindow { ScopedWindowWaiting(client: client, choose: chooseScopedWindow) } }
         .overlay(alignment: .top) { LinkLineView(text: linkLine, lines: linkLineLines) }
         // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
         .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "The Mac" : client.macName, show: showChrome) }
@@ -1383,6 +1355,21 @@ private struct KeyRow: View {
 struct KeyboardToggleFrameKey: PreferenceKey {
     static let defaultValue: CGRect? = nil
     static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
+}
+
+struct DuoKeyboardToggle: View {
+    let hide: () -> Void
+
+    var body: some View {
+        BarButton(open: true, width: DuoPosture.keyboardToggleSize, height: DuoPosture.keyboardToggleSize, radius: 11,
+                  accessibilityLabel: "Hide the keyboard", action: hide) {
+            Image(systemName: "keyboard")
+                .font(.system(size: 20))
+                .foregroundStyle(Palette.accent)
+        }
+        .accessibilityShowsLargeContentViewer { Label("Keyboard", systemImage: "keyboard") }
+        .background { KeyboardToggleFrame() }
+    }
 }
 
 private struct KeyboardToggleFrame: View {

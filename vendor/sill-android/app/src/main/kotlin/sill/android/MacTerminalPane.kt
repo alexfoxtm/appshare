@@ -51,7 +51,6 @@ import sill.protocol.DesignTokens
 import sill.protocol.MacTerminal
 import sill.protocol.Session
 import java.util.UUID
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** One pane, one request on one exact connection. All view and emulator work runs on the main thread. */
@@ -154,9 +153,7 @@ internal class MacTerminalPane(
             addView(title)
             addView(sessionStatus)
         }
-        val closeWidth = maxOf(target, ceil(close.paint.measureText(close.text.toString())).toInt() +
-            close.compoundPaddingLeft + close.compoundPaddingRight)
-        header.addView(close, LayoutParams(closeWidth, LayoutParams.WRAP_CONTENT))
+        header.addView(close, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         header.addView(titleColumn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
@@ -168,8 +165,10 @@ internal class MacTerminalPane(
             setPadding(dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP),
                 dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP))
         }
-        bar.addView(rail, LayoutParams(0, target, 1f))
-        bar.addView(endLabel, LayoutParams(0, target, 1f))
+        rail.minimumHeight = target
+        bar.addView(rail, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        endLabel.minimumHeight = target
+        bar.addView(endLabel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addKey("Paste", "Paste into Terminal") { pasteClipboard() }
         addKey("Select", "Select Terminal text") { selectAtCursor() }
         controlKey = addKey("Ctrl", "Control") {
@@ -238,7 +237,8 @@ internal class MacTerminalPane(
         minimumWidth = target
         isSingleLine = true
         setOnClickListener { click() }
-        keys.addView(this, LayoutParams(LayoutParams.WRAP_CONTENT, target))
+        minHeight = target
+        keys.addView(this, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
     private fun updateControl() {

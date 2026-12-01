@@ -249,7 +249,7 @@ class FoldFeaturesTest {
         assertEquals(940, layout.controls?.top)
         assertTrue(layout.picture.bottom <= hinge.top)
         assertTrue((layout.controls?.top ?: 0) >= hinge.bottom)
-        val flat = FoldPosture.layout(800, 1800, hinge.copy(halfOpen = false, occludes = false))
+        val flat = FoldPosture.layout(800, 1800, hinge.copy(halfOpen = false, occludes = false, separating = false))
         assertEquals(FoldPose.FULL, flat.pose)
         val cover = FoldPosture.layout(360, 800, null)
         assertEquals(FoldPose.FULL, cover.pose)
@@ -302,6 +302,14 @@ class FoldFeaturesTest {
         assertEquals(FoldPose.TABLETOP, FoldPosture.layout(1080, 2000, crease.copy(occludes = true, halfOpen = false)).pose)
         assertEquals(FoldPose.FULL, unfolded.pose)
         assertNull(unfolded.controls)
+        val bookCrease = HingeBand(540, 0, 540, 2000, vertical = true, halfOpen = false,
+            occludes = false, separating = true)
+        assertEquals(FoldPose.FULL, FoldPosture.layout(1080, 2000, bookCrease, directTouch = true).pose)
+        assertEquals(FoldPose.BOOK, FoldPosture.layout(1080, 2000, bookCrease).pose)
+        for (direct in listOf(true, false)) {
+            assertEquals(FoldPose.FULL, FoldPosture.layout(1080, 2000,
+                crease.copy(separating = false), directTouch = direct).pose)
+        }
         assertEquals(1080, unfolded.picture.width)
         assertEquals(2000, unfolded.picture.height)
         val creasePx = ScopedFit.usablePixels(1080, 2000, unfolded.picture, ScopedFit.Insets(0, 0, 0, 0), 96, null)

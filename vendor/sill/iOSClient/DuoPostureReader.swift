@@ -132,10 +132,10 @@ extension DuoPosture {
             return DuoPosture(hinge: environment.hinge, fold: fold?.offsetBy(dx: -origin.x, dy: -origin.y))
         case .reservedRegions:
             if #available(iOS 27.1, *) {
-                let region = geo.reservedRegions(kind: .division, options: .includeInactive).first
-                let hinge = hinge(reported: environment.hinge, regionActive: region?.isActive)
-                return DuoPosture(hinge: hinge, fold: region?.frame, divisionActive: region?.isActive ?? false,
-                                  occlusions: geo.reservedRegions(kind: .occlusion).map(\.frame))
+                let regions = geo.reservedRegions(kind: .division, options: .includeInactive)
+                let region = regions.first(where: \.isActive) ?? regions.first
+                return fromRegions(reported: environment.hinge, division: region?.frame, active: region?.isActive,
+                                   occlusions: geo.reservedRegions(kind: .occlusion).map(\.frame))
             }
             return .unknown
         }

@@ -286,6 +286,8 @@ struct StreamScreen: View {
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
     /// The Keyboard toggle on the Duo's inner display (#215), while it shows: the clipboard's chip keeps clear.
+    @State private var scopedHeaderHeight: CGFloat = CGFloat(AppShareDesign.MinTarget.ios) + 12
+    @State private var scopedKeysHeight = StreamFit.terminalKeyBar
     @State private var keyboardToggleFrame: CGRect? = nil
     /// This session's first picture (the Mac's name, a frame size, a source), systemUptime.
     @State private var tourPictureStart: TourPictureStart?
@@ -607,11 +609,8 @@ struct StreamScreen: View {
             ZStack {
                 Group {
                     if usesScopedViewer {
-                        if fold.horizontalBand != nil && !client.showsInlineAppPicker {
-                            portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
-                        } else {
-                            scopedViewer(size: geo.size, hidden: hidden, room: room, fold: fold)
-                        }
+                        scopedViewer(size: geo.size, origin: geo.frame(in: .global).origin, hidden: hidden,
+                                     room: room, posture: posture)
                     } else {
                         layouts(duo, size: geo.size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden, room: room)
                     }
@@ -661,7 +660,9 @@ struct StreamScreen: View {
                 // inside the stream panel's corner; never while something is open over the stream.
                 if clipboardChipAllowed, client.clipboardChip || client.clipboardNote != nil, let panel = tourTargets[.stream] {
                     let corner = ClipboardPolicy.chipCorner(landscape: layout == .landscape, linkLineShown: streamLine != nil)
-                    let trailingPage = fold.verticalBand == nil ? panel : fold.pages(in: panel)?.trailing ?? panel
+                    let pages = fold.verticalBand == nil ? nil : fold.pages(in: panel)
+                    let trailingPage = pages.map { $0.trailing.width >= CGFloat(AppShareDesign.MinTarget.ios)
+                        ? $0.trailing : $0.leading } ?? panel
                     let chipPanel = posture.clearOfOcclusions(trailingPage)
                     // Never over the Keyboard toggle in the pane's other bottom corner (#215).
                     let widest = corner == .bottomTrailing ? DuoPosture.clipboardChipMaxWidth(panel: chipPanel, toggle: keyboardToggleFrame)
@@ -2385,9 +2386,8 @@ struct StreamScreen: View {
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
     /// `preview`: full screen's, as `landscape`'s.
     private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil, hidden: Bool = false,
-                          room: CGRect = .zero, preview: Bool = false, scopedWidth: CGFloat? = nil) -> some View {
-        let scoped = scopedWidth != nil
-        return PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
+                          room: CGRect = .zero, preview: Bool = false) -> some View {
+        PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              drawerSearchPending: $drawerSearchPending,
                              keyboardShown: $keyboardShown,
                              inlineFieldKeyboard: inlineFieldKeyboard || scopedFieldKeyboard,
@@ -2398,10 +2398,7 @@ struct StreamScreen: View {
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,
                              onPanelSize: { size in
-                                 if !preview {
-                                     panelSize = size
-                                     if scoped { measureScopedFit(size) }
-                                 }
+                                 if !preview { panelSize = size }
                              },
                              linkLine: streamLine,
                              linkLineLines: streamLineLines,
@@ -2409,10 +2406,7 @@ struct StreamScreen: View {
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
-                             showChrome: { showChrome(by: "an assistive technology") },
-                             scopedHeader: scopedWidth.map { scopedHeader(width: $0) },
-                             showsScopedTrackpad: scopedTrackpadShown,
-                             chooseScopedWindow: scoped ? showWindowPicker : nil)
+                             showChrome: { showChrome(by: "an assistive technology") })
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
@@ -2489,8 +2483,10 @@ struct StreamScreen: View {
         guard let screenKeyboard = inlineKeyboardFrame.frame,
               let window = MacMenuHub.shared.window(for: client), let scene = window.windowScene else { return 0 }
         let keyboard = window.convert(screenKeyboard, from: scene.screen.coordinateSpace)
-        return StreamFit.keyboardInset(pane: picture, keyboard: keyboard, streamKeyboard: streamHoldsKeyboard,
-                                       terminalBar: terminalKeyBarShown)
+        let inset = StreamFit.keyboardInset(pane: picture, keyboard: keyboard, streamKeyboard: streamHoldsKeyboard,
+                                            terminalBar: terminalKeyBarShown)
+        guard terminalKeyBarShown && inset > 0 else { return inset }
+        return min(picture.height - 1, inset + scopedKeysHeight - StreamFit.terminalKeyBar)
     }
 
     /// True while the window has rotated to a new screen size and UIKit has not yet delivered
@@ -2619,10 +2615,20 @@ struct StreamScreen: View {
         }
     }
 
-    private func scopedViewer(size: CGSize, hidden: Bool, room: CGRect, fold: FoldInfo) -> some View {
-        let trailingPageWidth = fold.verticalBand.map { max(0, size.width - $0.maxX) } ?? size.width
+    private func scopedViewer(size: CGSize, origin: CGPoint, hidden: Bool, room: CGRect, posture: DuoPosture) -> some View {
+        let fold = posture.info(in: size)
+        let controlsTop = fold.horizontalBand?.maxY ?? 0
+        let wantsRead = fold.horizontalBand != nil && streamHoldsKeyboard && (keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard)
+        let glass = wantsRead ? DuoPosture.keyboardGlass(reported: inlineKeyboardFrame.frame.map { $0.minY - origin.y },
+            read: inlineKeyboardFrame.read.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }, size: size,
+            controlsTop: controlsTop, laptop: true) : nil
+        let laptop = posture.scopedLaptop(size: size, glass: glass, headerHeight: scopedHeaderHeight,
+                                          keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
+        let width = fold.verticalBand.map { max(0, size.width - $0.maxX) } ?? size.width
+        let pictureSize = laptop?.picture.size ?? size
+        let showHeader = !hidden || client.showsInlineAppPicker
         return VStack(spacing: 0) {
-            if !hidden || client.showsInlineAppPicker { scopedHeader(fold: fold, width: size.width) }
+            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width) }
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
@@ -2632,30 +2638,90 @@ struct StreamScreen: View {
                     }
                 }
                 .background(Palette.panel)
+                .frame(height: laptop?.picture.height)
             } else {
-                scopedPicture(size: size, hidden: hidden, room: room)
+                scopedPicture(size: pictureSize, hidden: hidden, room: room, laptop: laptop)
+                    .frame(height: laptop?.picture.height)
             }
-
-            if !hidden && scopedTrackpadShown && scopedWindow != nil {
-                ScopedPointerPanel(client: client, latched: $latched, width: trailingPageWidth,
-                                   height: min(150, max(84, size.height * 0.2)),
-                                   compose: toggleStreamKeyboard, close: toggleScopedTrackpad)
-                    .frame(width: trailingPageWidth)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .opacity(inlineFieldKeyboard ? 0 : 1)
-                    .allowsHitTesting(!settingsOpen && !inlineFieldKeyboard)
-                    .accessibilityHidden(settingsOpen || inlineFieldKeyboard)
-                    .transition(.opacity)
+            if laptop == nil && !hidden && scopedTrackpadShown && scopedWindow != nil {
+                scopedPad(width: width, height: size.height)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.black)
+        .overlay(alignment: .topLeading) {
+            if let laptop, showHeader {
+                scopedLaptopControls(laptop, fold: fold, glass: glass, posture: posture)
+            }
+        }
+        .onChange(of: wantsRead ? origin.y + controlsTop : nil, initial: true) { previous, top in
+            guard previous != nil || top != nil else { return }
+            inlineKeyboardFrame.setWantsReadings(top != nil, controlsTop: top ?? 0)
+        }
+        .onChange(of: fold) { _, _ in if wantsRead { inlineKeyboardFrame.poseChanged() } }
+        .onDisappear { if wantsRead { inlineKeyboardFrame.setWantsReadings(false, controlsTop: 0) } }
     }
 
-    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect) -> some View {
+    private func scopedPad(width: CGFloat, height: CGFloat) -> some View {
+        ScopedPointerPanel(client: client, latched: $latched, width: width,
+                           height: min(150, max(84, height * 0.2)),
+                           compose: toggleStreamKeyboard, close: toggleScopedTrackpad)
+            .frame(width: width)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .opacity(inlineFieldKeyboard ? 0 : 1)
+            .allowsHitTesting(!settingsOpen && !inlineFieldKeyboard)
+            .accessibilityHidden(settingsOpen || inlineFieldKeyboard)
+            .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private func scopedLaptopControls(_ laptop: DuoPosture.ScopedLaptop, fold: FoldInfo,
+                                      glass: DuoPosture.KeyboardGlass?, posture: DuoPosture) -> some View {
+        let page = laptop.controls
+        VStack(spacing: 0) {
+            scopedHeader(fold: fold, width: page.width)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedHeaderHeight = $0 }
+                .opacity(laptop.headerFits ? 1 : 0)
+                .allowsHitTesting(laptop.headerFits)
+                .accessibilityHidden(!laptop.headerFits)
+                .frame(height: laptop.headerFits ? nil : 0)
+            if glass == nil && scopedTrackpadShown && scopedWindow != nil {
+                ScrollView { scopedPad(width: page.width, height: page.height) }
+            }
+            Spacer(minLength: 0)
+            if laptop.keysBelow { scopedKeys }
+        }
+        .frame(width: page.width, height: page.height)
+        .clipped()
+        .position(x: page.midX, y: page.midY)
+        if glass != nil && !laptop.headerFits && !terminalKeyBarShown {
+            let clear = posture.clearOfOcclusions(laptop.picture)
+            let toggle = DuoPosture.keyboardToggle(paneBottom: clear.maxY, sides: clear.minX + DuoPosture.keyboardToggleInset)
+            if clear.contains(toggle) {
+                DuoKeyboardToggle {
+                    if inlineFieldKeyboard { inlineFieldKeyboard = false }
+                    else if scopedFieldKeyboard { scopedFieldKeyboard = false }
+                    else { overlay.setKeyboard(shown: false) }
+                }
+                .position(x: toggle.midX, y: toggle.midY)
+            }
+        }
+    }
+
+    private var scopedKeys: some View {
+        ScopedTerminalKeyBar(sendKey: { usage, mods in
+            guard let startedAt = client.connectedAt else { return }
+            client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
+        }, hideKeyboard: { overlay.setKeyboard(shown: false) })
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedKeysHeight = $0 }
+    }
+
+    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect, laptop: DuoPosture.ScopedLaptop?) -> some View {
         GeometryReader { picture in
             let pictureFrame = picture.frame(in: .global)
-            let kbInset = scopedKeyboardInset(in: pictureFrame)
+            let keysOnPicture = terminalKeyBarShown && laptop?.keysBelow != true
+            let kbInset = laptop == nil ? scopedKeyboardInset(in: pictureFrame) : (keysOnPicture ? scopedKeysHeight : 0)
             // The Mac window takes the shape of the pane left above a docked keyboard, so its
             // picture fills that pane whole (TB-21); the whole pane again when the keyboard goes.
             let pane = StreamFit.Pane(size: picture.size, inset: kbInset)
@@ -2717,20 +2783,14 @@ struct StreamScreen: View {
                     measureScopedFit(next, keyboardEndpoint: true, flushWithheld: true)
                 }
                 .overlay(alignment: .bottom) {
-                    if terminalKeyBarShown {
-                        let kbHeight = max(0, kbInset - StreamFit.terminalKeyBar)
+                    if keysOnPicture {
+                        let kbHeight = max(0, kbInset - scopedKeysHeight)
                         let posture = DuoPosture.read(picture, duoEnvironment)
                         let fold = posture.info(in: picture.size)
-                        let row = CGRect(x: 0, y: picture.size.height - kbHeight - StreamFit.terminalKeyBar,
-                                         width: picture.size.width, height: StreamFit.terminalKeyBar)
-                        let page = fold.pages(in: row)?.trailing ?? row
-                        ScopedTerminalKeyBar(
-                            sendKey: { usage, mods in
-                                guard let startedAt = client.connectedAt else { return }
-                                client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
-                            },
-                            hideKeyboard: { overlay.setKeyboard(shown: false) }
-                        )
+                        let row = CGRect(x: 0, y: picture.size.height - kbHeight - scopedKeysHeight,
+                                         width: picture.size.width, height: scopedKeysHeight)
+                        let page = posture.clearOfOcclusions(fold.pages(in: row)?.trailing ?? row)
+                        scopedKeys
                         .frame(width: page.width)
                         .padding(.leading, page.minX)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -5104,23 +5164,36 @@ private struct ScopedTerminalKeyBar: View {
     let hideKeyboard: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            ViewThatFits(in: .horizontal) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                 keys
+                Spacer(minLength: 0)
+                hide
+            }
+                .padding(.horizontal, CGFloat(AppShareDesign.Space.md))
+            HStack(spacing: 0) {
+                keys
+                Spacer(minLength: 0)
+                hide
+            }
+            HStack(spacing: 0) {
                 ScrollView(.horizontal) { keys }
                     .scrollIndicators(.hidden)
+                hide
             }
-            Spacer(minLength: 0)
-            iconKey("Hide keyboard", symbol: "keyboard.chevron.compact.down") { hideKeyboard() }
         }
-        .padding(.horizontal, 12)
-        .frame(height: StreamFit.terminalKeyBar)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: StreamFit.terminalKeyBar)
         .background(Color.black)
         .overlay(alignment: .top) { WorkspacePalette.rowSeparator }
     }
 
+    private var hide: some View {
+        iconKey("Hide keyboard", symbol: "keyboard.chevron.compact.down", action: hideKeyboard)
+    }
+
     private var keys: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
             textKey("Esc") { sendKey(HIDKey.escape, []) }
             textKey("Tab") { sendKey(HIDKey.tab, []) }
             textKey("Ctrl-C") {
@@ -5139,7 +5212,7 @@ private struct ScopedTerminalKeyBar: View {
             Text(label)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(WorkspacePalette.text)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, CGFloat(AppShareDesign.Space.xs))
                 .frame(minWidth: CGFloat(AppShareDesign.MinTarget.ios), minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                 .background(WorkspacePalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())

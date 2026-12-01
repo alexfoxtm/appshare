@@ -19,6 +19,7 @@ data class HingeBand(
     val halfOpen: Boolean,
     /** False for a continuous crease that does not hide content. The picture stays one pane. */
     val occludes: Boolean = true,
+    val separating: Boolean = occludes || halfOpen,
 )
 
 data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -27,7 +28,21 @@ data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: In
     fun contains(x: Int, y: Int) = x >= left && x < right && y >= top && y < bottom
 }
 
-data class FoldLayout(val pose: FoldPose, val picture: PixelRect, val controls: PixelRect?)
+data class FoldLayout(val pose: FoldPose, val picture: PixelRect, val controls: PixelRect?) {
+    /** Visible parts of the physical panes, including when the IME completely covers one side. */
+    fun clearPanes(bounds: PixelRect): List<PixelRect> {
+        if (bounds.width == 0 || bounds.height == 0) return emptyList()
+        if (pose == FoldPose.FULL) return listOf(bounds)
+        return listOfNotNull(picture, controls).mapNotNull { pane ->
+            val clipped = PixelRect(maxOf(bounds.left, pane.left), maxOf(bounds.top, pane.top),
+                minOf(bounds.right, pane.right), minOf(bounds.bottom, pane.bottom))
+            clipped.takeIf { it.width > 0 && it.height > 0 }
+        }
+    }
+
+    fun largestPane(bounds: PixelRect): PixelRect = clearPanes(bounds)
+        .maxByOrNull { it.width.toLong() * it.height } ?: PixelRect(bounds.left, bounds.top, bounds.left, bounds.top)
+}
 
 object FoldPosture {
     private const val MIN_PANE = 48
@@ -36,7 +51,7 @@ object FoldPosture {
         val full = FoldLayout(FoldPose.FULL, PixelRect(0, 0, width.coerceAtLeast(0), height.coerceAtLeast(0)), null)
         if (width < MIN_PANE || height < MIN_PANE) return full
         if (hinge == null) return full
-        val divide = hinge.occludes || (!directTouch && hinge.halfOpen)
+        val divide = hinge.occludes || (!directTouch && hinge.separating)
         if (!divide) return full
         return if (hinge.vertical) book(width, height, hinge) else tabletop(width, height, hinge)
     }

@@ -160,6 +160,36 @@ struct DuoPosture: Equatable {
         return regionActive ? .partiallyOpen : .fullyOpen
     }
 
+    static func fromRegions(reported: Hinge, division: CGRect?, active: Bool?, occlusions: [CGRect]) -> Self {
+        let resolved = hinge(reported: reported, regionActive: active)
+        guard resolved != .unknown else { return .unknown }
+        return Self(hinge: resolved, fold: division, divisionActive: active ?? false, occlusions: occlusions)
+    }
+
+    struct ScopedLaptop {
+        let picture: CGRect
+        let controls: CGRect
+        let headerFits: Bool
+        let keysBelow: Bool
+    }
+
+    /// In laptop pose UIKit can report the entire bottom page as the keyboard. Only a measured
+    /// glass leaves usable room there. The picture stays on its own side of the actual division.
+    func scopedLaptop(size: CGSize, glass: KeyboardGlass?, headerHeight: CGFloat, keysHeight: CGFloat) -> ScopedLaptop? {
+        let fold = info(in: size)
+        guard fold.horizontalBand != nil, let pages = fold.pages(in: CGRect(origin: .zero, size: size)) else { return nil }
+        var lower = pages.trailing
+        if let glass {
+            lower.size.height = max(0, min(lower.maxY, glass.top ?? lower.minY) - lower.minY)
+        }
+        lower = clearOfOcclusions(lower)
+        let keysBelow = keysHeight > 0 && lower.height >= keysHeight
+        let headerRoom = lower.height - (keysBelow ? keysHeight : 0)
+        let headerFits = headerRoom >= headerHeight && (glass == nil ||
+            Self.keyboardRowFits(glassTop: lower.minY + headerRoom, controlsTop: lower.minY))
+        return ScopedLaptop(picture: pages.leading, controls: lower, headerFits: headerFits, keysBelow: keysBelow)
+    }
+
     /// Whether the stream screen hides the status bar: on the inner display in every pose (Noah,
     /// 2026-10-09: option 1 of the three the mock canvas drew side by side). Upright (the laptop
     /// pose, open flat upright) it would take 82 pt at the top out of the picture above the fold;

@@ -109,12 +109,15 @@ internal object GalaxyChrome {
             val initialObserver = anchor.viewTreeObserver
             var anchorWidth = anchor.width
             var anchorHeight = anchor.height
+            var density = anchor.resources.configuration.densityDpi
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 val next = workspace()
-                if (next != current || anchorWidth != anchor.width || anchorHeight != anchor.height) {
+                if (next != current || anchorWidth != anchor.width || anchorHeight != anchor.height ||
+                    density != anchor.resources.configuration.densityDpi) {
                     current = next
                     anchorWidth = anchor.width
                     anchorHeight = anchor.height
+                    density = anchor.resources.configuration.densityDpi
                     position(dialog, sheet, anchor, next, keyboardInput)
                 }
             }

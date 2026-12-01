@@ -3,6 +3,7 @@ package sill.android
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -48,6 +49,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.window.layout.FoldingFeature
 import androidx.core.view.doOnLayout
 import sill.protocol.AppUpdate
 import sill.protocol.ClipboardWire
@@ -58,6 +60,7 @@ import sill.protocol.FieldComposer
 import sill.protocol.Source
 import sill.protocol.FoldLayout
 import sill.protocol.FoldPose
+import sill.protocol.FoldPosture
 import sill.protocol.HostScope
 import sill.protocol.InlineField
 import sill.protocol.InlineFieldEditor
@@ -93,6 +96,24 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+/** Book pages in reading order, clipped to the space this particular bar can occupy. */
+internal fun headerPages(bounds: PixelRect, controls: FoldLayout, rtl: Boolean): List<PixelRect> {
+    if (controls.pose != FoldPose.BOOK) return emptyList()
+    val pages = controls.clearPanes(bounds).sortedBy { it.left }
+    return if (rtl) pages.asReversed() else pages
+}
+
+/** Pages arrive in preferred order, already clipped to the system insets and keyboard. */
+internal fun controlsPane(panes: List<PixelRect>, minWidth: Int, minHeight: Int): PixelRect? {
+    val wide = panes.filter { it.width >= minWidth }
+    return wide.firstOrNull { it.height >= minHeight } ?: wide.maxByOrNull { it.height }
+        ?: panes.maxByOrNull { it.width }
+}
+
+/** Session controls always owns the last full slot. */
+internal fun inlineActionCount(room: Int, step: Int, offered: Int): Int =
+    (room / step - 1).coerceIn(0, offered)
 
 private const val FIELD_IME_WINDOW_MS = 1_200L
 private const val FOCUSED_FIELD_GRACE_MS = 900L
@@ -163,6 +184,7 @@ class StreamView(
     private var fieldImeTarget: View? = null
     private var inlineResume: Pair<InlineFieldEditor.Target, Boolean>? = null
     private var terminalInput: TerminalInput? = null
+    private var terminalKeyboardOnFocus: (() -> Boolean)? = null
     private val focusedKeyboard = ScopedKeyboardState()
     private var scopedInput: TerminalInput? = null
     private var inlineTap: InlineTap? = null
@@ -174,17 +196,13 @@ class StreamView(
     private var fieldStamp = 0L
     private var writingComposer = false
     private val cursorModel = RelativeCursor()
-    private val bar = object : LinearLayout(context) {
-        var availableWidth = 0
-            private set
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            availableWidth = MeasureSpec.getSize(widthMeasureSpec)
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        }
-    }
+    private val bar = LinearLayout(context)
     private val barRule = View(context)
     private val appIcon = ImageView(context)
+    private val headerActions = LinearLayout(context)
+    private var headerDensity = resources.configuration.densityDpi
+    private var offeredHeaderActions = emptyList<ImageButton>()
+    private var macTerminalAvailable = false
     private val titleGroup = LinearLayout(context)
     private val minimumWindowTabWidth get() = dp(96)
     private val windowTabsScroll = HorizontalScrollView(context)
@@ -202,6 +220,7 @@ class StreamView(
     private val heldSharedKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val sessionButton = ImageButton(context)
     private var controlsMenu: AlertDialog? = null
+    private var refreshOverflowRows: (() -> Unit)? = null
     private var settingsDialog: AlertDialog? = null
     private val keyRow = LinearLayout(context)
     private val keyRowScroll = HorizontalScrollView(context)
@@ -221,6 +240,7 @@ class StreamView(
     private val accessory = LinearLayout(context)
     private val padHint = TextView(context)
     private val waitBox = LinearLayout(context)
+    private val waitScroll = ScrollView(context)
     private val waitCard = object : LinearLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (inlineListShowing()) {
@@ -289,6 +309,9 @@ class StreamView(
     private var iconBundle: String? = null
     /** A mouse or stylus is using the picture. A finger does not draw the trackpad dot. */
     private var precisePointer = false
+    internal var windowFeature: FoldingFeature? = null
+        private set
+    private var receivedWindowFeature = false
     private var foldLayout = FoldLayout(FoldPose.FULL, PixelRect(0, 0, 0, 0), null)
     private var terminalFoldLayout = foldLayout
 
@@ -353,10 +376,6 @@ class StreamView(
         val next = if (show) VISIBLE else GONE
         val changed = inlinePicker.visibility != next
         inlinePicker.visibility = next
-        val horizontal = dp(if (show) DesignTokens.Layout.GUTTER_DP else DesignTokens.Layout.WINDOW_PADDING_DP)
-        val vertical = dp(if (show) DesignTokens.Space.SM_DP else DesignTokens.Layout.WINDOW_PADDING_DP)
-        waitBox.setPadding(horizontal, vertical, horizontal, vertical)
-        waitBox.gravity = if (show) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
         refreshWaitChrome()
         if (changed && isAttachedToWindow) updateAppBar()
     }
@@ -434,7 +453,7 @@ class StreamView(
         waitBox.setBackgroundColor(DesignTokens.Neutral.CANVAS)
         waitBox.visibility = GONE
         waitBox.isClickable = true
-        waitBox.setPadding(dp(24), dp(24), dp(24), dp(24))
+        waitScroll.overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         waitCard.orientation = LinearLayout.VERTICAL
         waitCard.gravity = Gravity.CENTER_HORIZONTAL
         val cardPad = dp(DesignTokens.Layout.GUTTER_DP)
@@ -461,9 +480,6 @@ class StreamView(
             gravity = Gravity.CENTER_HORIZONTAL
         })
         inlinePicker.visibility = GONE
-        waitCard.addView(inlinePicker, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            topMargin = dp(DesignTokens.Space.SM_DP)
-        })
         signInNotice.setTextColor(DesignTokens.Neutral.TEXT)
         signInNotice.textSize = 16f
         signInNotice.gravity = Gravity.CENTER
@@ -488,7 +504,11 @@ class StreamView(
         waitCard.addView(unlockDisclosure, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
-        waitBox.addView(waitCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        waitScroll.addView(waitCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        waitBox.addView(waitScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        waitBox.addView(inlinePicker, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(DesignTokens.Space.SM_DP)
+        })
         addView(waitBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         buildAppBar()
@@ -537,6 +557,7 @@ class StreamView(
     }
 
     private fun buildAppBar() {
+        bar.visibility = INVISIBLE
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.minimumHeight = dp(DesignTokens.MinTarget.ANDROID + 2 * DesignTokens.Space.XS_DP)
@@ -572,37 +593,18 @@ class StreamView(
             when (slot.id) {
                 "identity" -> {
                     bar.addView(appIcon, LinearLayout.LayoutParams(iconSize, iconSize))
-                    val center = object : LinearLayout(context) {
-                        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                            // The fixed icon and actions are measured before this weighted slot.
-                            val centerWidth = MeasureSpec.getSize(widthMeasureSpec)
-                            val gap = dp(DesignTokens.Space.SM_DP)
-                            val identityCap = (minOf(dp(220), (bar.availableWidth * 0.35f).toInt()) -
-                                iconSize - dp(DesignTokens.Layout.ICON_GAP_DP)).coerceIn(0, centerWidth)
-                            var showsTabs = false
-                            if (windowTabs.isNotEmpty() && centerWidth >= minimumWindowTabWidth + gap) {
-                                titleGroup.measure(MeasureSpec.makeMeasureSpec(identityCap, MeasureSpec.AT_MOST),
-                                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-                                showsTabs = centerWidth - titleGroup.measuredWidth - gap >= minimumWindowTabWidth
-                            }
-                            titleGroup.layoutParams.width = if (showsTabs) titleGroup.measuredWidth else LayoutParams.WRAP_CONTENT
-                            windowTabsScroll.visibility = if (showsTabs) VISIBLE else GONE
-                            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                        }
-                    }.apply { gravity = Gravity.CENTER_VERTICAL }
-                    bar.addView(center, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    bar.addView(titleGroup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT).apply {
                         marginStart = dp(DesignTokens.Layout.ICON_GAP_DP)
                     })
-                    center.addView(titleGroup, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
                     windowTabsScroll.isHorizontalScrollBarEnabled = false
                     windowTabsScroll.isFocusable = false
-                    windowTabsScroll.addView(windowTabsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+                    windowTabsScroll.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                    windowTabsScroll.addView(windowTabsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
                     windowTabsScroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
                         if (right - left != oldRight - oldLeft) revealActiveTab()
                     }
-                    center.addView(windowTabsScroll, LinearLayout.LayoutParams(0, dp(DesignTokens.MinTarget.ANDROID), 1f).apply {
-                        marginStart = dp(DesignTokens.Space.SM_DP)
-                    })
+                    bar.addView(windowTabsScroll, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    bar.addView(headerActions, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
                 }
                 "macMenus" -> headerAction(menusButton, ViewerGlyph.APP_MENU, slot.label, onMenus)
                 "compose" -> {
@@ -626,8 +628,90 @@ class StreamView(
         updateAppBar()
     }
 
+    /** The identity stays on the leading page and the tabs and actions on the trailing page. */
+    private fun measureHeaderSlots(bounds: PixelRect, controls: FoldLayout) {
+        val width = bounds.width
+        val gutter = dp(DesignTokens.Space.MD_DP)
+        val gap = dp(DesignTokens.Space.XS_DP)
+        val step = dp(DesignTokens.MinTarget.ANDROID) + gap
+        val identityIcon = dp(DesignTokens.Layout.ICON_SLOT_DP) + dp(DesignTokens.Layout.ICON_GAP_DP)
+        val pages = headerPages(bounds, controls, bar.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        val split = pages.size == 2 && pages.first().width >= gutter + identityIcon + minimumWindowTabWidth &&
+            pages.last().width >= gutter + 2 * step
+        // If one fragment is too narrow even for a title or two actions, use the larger page.
+        val single = if (split) null else pages.maxByOrNull { it.width }
+        val leftEdge = single?.left ?: pages.minOfOrNull { it.left } ?: bounds.left
+        val rightEdge = single?.right ?: pages.maxOfOrNull { it.right } ?: bounds.right
+        val leftPad = gutter + leftEdge - bounds.left
+        val rightPad = gutter + bounds.right - rightEdge
+        bar.setPadding(leftPad, gap, rightPad, gap)
+        val usable = (width - leftPad - rightPad).coerceAtLeast(0)
+        val otherActions = offeredHeaderActions.count { it !== trackpadButton }
+        val showIcon = split || usable >= identityIcon + minimumWindowTabWidth + (otherActions + 1) * step
+        appIcon.visibility = if (showIcon) VISIBLE else GONE
+        val iconRoom = if (showIcon) identityIcon else 0
+        (titleGroup.layoutParams as LinearLayout.LayoutParams).apply {
+            marginStart = if (showIcon) dp(DesignTokens.Layout.ICON_GAP_DP) else 0
+            resolveLayoutDirection(bar.layoutDirection)
+        }
+        val actionsRoom = if (split) pages.last().width - gutter else usable - iconRoom - minimumWindowTabWidth
+        val inline = offeredHeaderActions.take(inlineActionCount(actionsRoom, step, offeredHeaderActions.size))
+        for (i in 0 until headerActions.childCount) {
+            val button = headerActions.getChildAt(i)
+            button.visibility = if (button in inline) VISIBLE else GONE
+        }
+        refreshOverflowRows?.invoke()
+        val actions = inline.size * step
+        val spare = if (split) actionsRoom - step - actions else usable - iconRoom - step - actions
+        val tabGap = dp(DesignTokens.Space.SM_DP)
+        val maxTitle = if (split) pages.first().width - gutter - iconRoom else
+            minOf(dp(220) - iconRoom, maxOf(minimumWindowTabWidth, (width * 0.35f).toInt() - iconRoom))
+        titleGroup.measure(MeasureSpec.makeMeasureSpec(maxTitle.coerceAtLeast(0), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val title = titleGroup.measuredWidth
+        val showTabs = windowTabs.isNotEmpty() && spare - (if (split) 0 else title) >= minimumWindowTabWidth + tabGap
+        titleGroup.layoutParams.width = if (split) pages.first().width - gutter - iconRoom else
+            if (showTabs) title else (usable - iconRoom - step - actions).coerceAtLeast(0)
+        // The weighted slot also keeps actions trailing when no tab fits.
+        windowTabsRow.visibility = if (showTabs) VISIBLE else GONE
+        windowTabsScroll.minimumHeight = if (showTabs) dp(DesignTokens.MinTarget.ANDROID) else 0
+        val hingeWidth = if (split) rightEdge - leftEdge - pages.sumOf { it.width } else 0
+        (windowTabsScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            marginStart = hingeWidth + (if (showTabs) tabGap else 0)
+            resolveLayoutDirection(bar.layoutDirection)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (headerDensity == newConfig.densityDpi) return
+        headerDensity = newConfig.densityDpi
+        val target = dp(DesignTokens.MinTarget.ANDROID)
+        for (button in listOf(menusButton, keyboardButton, trackpadButton, macTerminalButton, sessionButton)) {
+            (button.layoutParams as LinearLayout.LayoutParams).apply {
+                width = target
+                height = target
+                marginStart = dp(DesignTokens.Space.XS_DP)
+            }
+        }
+        val icon = dp(DesignTokens.Layout.ICON_SLOT_DP)
+        appIcon.layoutParams.width = icon
+        appIcon.layoutParams.height = icon
+        (titleGroup.layoutParams as LinearLayout.LayoutParams).marginStart = dp(DesignTokens.Layout.ICON_GAP_DP)
+        bar.minimumHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
+        for (i in 0 until windowTabsRow.childCount) {
+            val tab = windowTabsRow.getChildAt(i) as Button
+            tab.minHeight = target
+            tab.minWidth = minimumWindowTabWidth
+            tab.maxWidth = dp(160)
+        }
+        requestLayout()
+    }
+
     internal fun setMacTerminalAvailable(available: Boolean) {
-        macTerminalButton.visibility = if (available) VISIBLE else GONE
+        if (macTerminalAvailable == available) return
+        macTerminalAvailable = available
+        updateAppBar()
     }
 
     internal fun setMacTerminalPane(pane: MacTerminalPane?) {
@@ -653,9 +737,12 @@ class StreamView(
     }
 
     private fun headerAction(button: ImageButton, icon: ViewerGlyph, label: String, action: () -> Unit) {
-        initIconButton(button, icon, label, action)
+        initIconButton(button, icon, label) {
+            if (bar.visibility == VISIBLE && (button === sessionButton || button in offeredHeaderActions)) action()
+        }
         val touchSize = dp(DesignTokens.MinTarget.ANDROID)
-        bar.addView(button, LinearLayout.LayoutParams(touchSize, touchSize).apply {
+        val parent = if (button === sessionButton) bar else headerActions
+        parent.addView(button, LinearLayout.LayoutParams(touchSize, touchSize).apply {
             marginStart = dp(DesignTokens.Space.XS_DP)
         })
     }
@@ -850,6 +937,7 @@ class StreamView(
             post { resumeFieldKeyboards(); syncScopedKeyboard() }
         } else {
             touch.cancelGesture()
+            terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
             suspendFieldKeyboards()
@@ -858,16 +946,28 @@ class StreamView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!hasWindowFocus && gesturesLive) {
+            terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
             suspendFieldKeyboards(keepTap = true)
         }
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) post { resumeFieldKeyboards(); syncScopedKeyboard() }
+        if (hasWindowFocus) post {
+            if (!hasWindowFocus()) return@post
+            resumeFieldKeyboards()
+            syncScopedKeyboard()
+            val current = terminalKeyboardOnFocus
+            terminalKeyboardOnFocus = null
+            if (current?.invoke() == true && keyboardButton.isEnabled && keyboardButton in offeredHeaderActions &&
+                scopedInput == null && windowVisibility == VISIBLE && isAttachedToWindow) {
+                openTerminalKeyboard(soft = true)
+            }
+        }
     }
 
     fun setFieldForeground(foreground: Boolean) {
         fieldForeground = foreground
+        if (!foreground) terminalKeyboardOnFocus = null
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
         syncScopedKeyboard()
     }
@@ -962,9 +1062,6 @@ class StreamView(
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)
         if (sourceChanged || gestureScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
-        if (terminalInput != null && (sourceChanged || !PhoneText.openTerminalComposerOnTap(list))) {
-            dismissTerminalKeyboard()
-        }
         if (sourceChanged || ScopedFieldFocus.scope(list) != focusedKeyboard.hint?.scope) {
             focusedKeyboard.observe(null)
             dismissScopedKeyboard()
@@ -1002,6 +1099,8 @@ class StreamView(
         fieldStamp = sessionStamp
         inlineTap = inlineTap?.takeIf { it.current(sessionStamp, list) }
         setScope(list.scopedWindow == true, list.active == Source.None, HostScope.allowsText(list))
+        if (sourceChanged || previous?.scopedWindowSwitch != list.scopedWindowSwitch ||
+            previous?.offConsole != list.offConsole || !canOpenTerminalKeyboard()) dismissTerminalKeyboard()
         val extrasVisibility = if (TerminalShortcut.offered(list)) VISIBLE else GONE
         terminalShortcutButtons.forEach { it.visibility = extrasVisibility }
         observeInlineField(sessionStamp, list)
@@ -1414,7 +1513,9 @@ class StreamView(
         }
         if (!input.requestFocus()) return false
         if (soft) input.post {
-            if (input === terminalInput && input.hasFocus()) showNativeKeyboard(input)
+            if (input === terminalInput && input.hasFocus() && hasWindowFocus() && fieldForeground && canOpenTerminalKeyboard()) {
+                showNativeKeyboard(input)
+            }
         }
         return true
     }
@@ -1436,7 +1537,9 @@ class StreamView(
     }
 
     fun dismissTerminalKeyboard(): Boolean {
-        val token = terminalInput?.windowToken ?: return retireTerminalInput() != null
+        val pending = terminalKeyboardOnFocus != null
+        terminalKeyboardOnFocus = null
+        val token = terminalInput?.windowToken ?: return retireTerminalInput() != null || pending
         retireTerminalInput()
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
         return true
@@ -1756,21 +1859,14 @@ class StreamView(
         val list = inlineListShowing()
         val onLock = waiting && hostList?.locked == true && hostList?.offConsole != true && !signInOpen
         lockMark.visibility = if (onLock && !list) VISIBLE else GONE
-        val pad = if (list) 0 else dp(DesignTokens.Layout.GUTTER_DP)
-        if (waitCard.paddingLeft != pad) waitCard.setPadding(pad, pad, pad, pad)
+        val inset = if (list) 0 else dp(DesignTokens.Layout.GUTTER_DP)
+        waitCard.setPadding(inset, inset, inset, inset)
         waitCard.background = if (!list && waiting) GalaxyChrome.surface(context, outlined = true) else null
-        waitCard.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER_HORIZONTAL
-        val params = waitCard.layoutParams as? LinearLayout.LayoutParams ?: return
-        params.width = if (list) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
-        params.height = if (list) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
-        params.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
-        waitCard.layoutParams = params
     }
 
     fun setRemoteMenusAvailable(available: Boolean) {
         if (menuReady == available) return
         menuReady = available
-        controlsMenu?.dismiss()
         updateAppBar()
     }
 
@@ -1817,14 +1913,17 @@ class StreamView(
                 (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit)) add("composer")
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
-        menusButton.visibility = if (slots.any { it.id == "macMenus" }) VISIBLE else GONE
-        keyboardButton.visibility = if (macTerminalPane == null && slots.any { it.id == "compose" }) VISIBLE else GONE
+        offeredHeaderActions = buildList {
+            if (slots.any { it.id == "macMenus" }) add(menusButton)
+            if (macTerminalPane == null && slots.any { it.id == "compose" }) add(keyboardButton)
+            if (macTerminalAvailable) add(macTerminalButton)
+            if (macTerminalPane == null && hasPicture() && !waiting && !signInOpen) add(trackpadButton)
+        }
         keyboardButton.isEnabled = ScopedFieldFocus.scope(hostList) == null ||
             (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) || field.acceptsCommit ||
             focusedKeyboard.hint != null
         updateWindowTabs()
-        val showPointerToggle = macTerminalPane == null && hasPicture() && !waiting && !signInOpen
-        trackpadButton.visibility = if (showPointerToggle) VISIBLE else GONE
+        bar.requestLayout()
         val padActive = trackpadVisible()
         trackpadButton.contentDescription = if (padActive) "Hide trackpad and pointer" else "Show trackpad and pointer"
         val toggleFill = if (padActive) pill(DesignTokens.Neutral.DIVIDER, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2) else null
@@ -1852,6 +1951,7 @@ class StreamView(
                 }
             }
         }
+        refreshOverflowRows?.invoke()
     }
 
     private fun updateWindowTabs() {
@@ -1867,13 +1967,16 @@ class StreamView(
                         textSize = 14f
                         setTextColor(DesignTokens.Neutral.TEXT)
                         background = null
+                        minHeight = dp(DesignTokens.MinTarget.ANDROID)
                         minWidth = minimumWindowTabWidth
                         maxWidth = dp(160)
                         val inset = dp(DesignTokens.Space.SM_DP)
                         setPaddingRelative(inset, 0, inset, 0)
-                        setOnClickListener { hostList?.let { requestScopedSwitch(it, tab.id) } }
+                        setOnClickListener {
+                            if (bar.visibility == VISIBLE) hostList?.let { requestScopedSwitch(it, tab.id) }
+                        }
                     }
-                    windowTabsRow.addView(button, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                    windowTabsRow.addView(button, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(DesignTokens.Space.XS_DP)
                     })
                 }
@@ -1947,8 +2050,9 @@ class StreamView(
     fun frameRateChangeAllowed(): Boolean = !switching && !opening && pendingScopedSwitch == null
 
     private fun sessionSheetWorkspace(): Rect? {
-        val panes = dockPanes()
-        val pane = panes.firstOrNull { it.height >= dp(160) } ?: panes.maxByOrNull { it.height } ?: return null
+        val rowWidth = GalaxyChrome.dp(context, DesignTokens.MinTarget.ANDROID)
+        val gutter = GalaxyChrome.dp(context, DesignTokens.Layout.GUTTER_DP)
+        val pane = controlsPane(dockPanes(), rowWidth + 2 * gutter, dp(160)) ?: return null
         val origin = IntArray(2)
         getLocationOnScreen(origin)
         return Rect(pane.left + origin[0], pane.top + origin[1],
@@ -1984,7 +2088,7 @@ class StreamView(
         fun current() = hostList?.launchID == list?.launchID &&
             hostList?.active == list?.active && hostList?.scopedWindowSwitch == list?.scopedWindowSwitch &&
             hostList?.locked == list?.locked && hostList?.offConsole == list?.offConsole
-        fun row(label: String, icon: ViewerGlyph, action: () -> Unit) {
+        fun row(label: String, icon: ViewerGlyph, action: () -> Unit): Button {
             val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
                 text = label
                 contentDescription = label
@@ -1994,11 +2098,13 @@ class StreamView(
                 setCompoundDrawablesRelative(glyph, null, null, null)
                 compoundDrawablePadding = dp(DesignTokens.Layout.ICON_GAP_DP)
                 setOnClickListener {
+                    if (controlsMenu !== sheet || !sheet.isShowing) return@setOnClickListener
                     sheet.dismiss()
                     action()
                 }
             }
             body.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            return button
         }
         fun windowChoices() {
             if (list == null || !current()) return
@@ -2030,6 +2136,26 @@ class StreamView(
             controlsMenu = picker
             picker.setOnDismissListener { if (controlsMenu === picker) controlsMenu = null }
             GalaxyChrome.show(picker, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
+        }
+        val overflowRows = listOf(menusButton to ViewerGlyph.APP_MENU, keyboardButton to ViewerGlyph.KEYBOARD,
+            macTerminalButton to ViewerGlyph.TERMINAL).map { (button, glyph) ->
+            button to row(button.contentDescription.toString(), glyph) {
+                if (current() && fieldStamp == renderedStamp && bar.visibility == VISIBLE &&
+                    button.visibility == GONE && button in offeredHeaderActions && button.isEnabled) {
+                    if (button === keyboardButton) toggleKeyboard { current() && fieldStamp == renderedStamp }
+                    else button.performClick()
+                }
+            }
+        }
+        val refreshRows = {
+            for ((button, item) in overflowRows) {
+                item.visibility = if (button in offeredHeaderActions && button.visibility == GONE) VISIBLE else GONE
+                item.isEnabled = button.isEnabled
+                if (item.text != button.contentDescription) {
+                    item.text = button.contentDescription
+                    item.contentDescription = button.contentDescription
+                }
+            }
         }
         var previousGroup: Int? = null
         for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
@@ -2088,12 +2214,8 @@ class StreamView(
                 val button = android.widget.Button(context).apply {
                     text = label
                     contentDescription = label
-                    textSize = 16f
-                    isAllCaps = false
-                    setTextColor(DesignTokens.Neutral.TEXT)
-                    minHeight = dp(DesignTokens.MinTarget.ANDROID)
-                    val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-                    setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                    GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setOnClickListener {
                         if (!current()) { sheet.dismiss(); return@setOnClickListener }
                         virtualDesktopCustomWidth = width
@@ -2110,7 +2232,12 @@ class StreamView(
             sizeRow("1920×1080", 1920.0, 1080.0)
         }
         controlsMenu = sheet
-        sheet.setOnDismissListener { if (controlsMenu === sheet) controlsMenu = null }
+        refreshOverflowRows = refreshRows
+        refreshRows()
+        sheet.setOnDismissListener {
+            if (controlsMenu === sheet) controlsMenu = null
+            if (refreshOverflowRows === refreshRows) refreshOverflowRows = null
+        }
         GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
     }
 
@@ -2244,18 +2371,29 @@ class StreamView(
         send(Input.scroll(point.first, point.second, 0.0, dy))
     }
 
-    fun applyFold(layout: FoldLayout, terminalLayout: FoldLayout) {
+    internal fun onWindowFeature(feature: FoldingFeature?) {
+        windowFeature = feature
+        receivedWindowFeature = true
+        refreshFold()
+    }
+
+    internal fun refreshFold() {
+        if (!receivedWindowFeature || width <= 0 || height <= 0) return
+        val hinge = FoldWatch.hingeIn(this, windowFeature)
+        val terminalLayout = FoldPosture.layout(width, streamWindowHeight, hinge)
+        val layout = if (!wholeHost && !trackpadMode) FoldPosture.layout(width, streamWindowHeight, hinge, directTouch = true)
+            else terminalLayout
         val terminalChanged = terminalFoldLayout != terminalLayout
         terminalFoldLayout = terminalLayout
-        if (foldLayout == layout) {
-            if (terminalChanged) requestLayout()
-            return
-        }
-        val before = if (width > 0) panelSizeDp() else null
-        controlsMenu?.dismiss()
-        settingsDialog?.dismiss()
+        val pictureChanged = foldLayout != layout
+        if (!pictureChanged && !terminalChanged && bar.visibility == VISIBLE) return
+        val before = if (pictureChanged && width > 0) panelSizeDp() else null
         foldLayout = layout
+        bar.visibility = VISIBLE
         updateChrome()
+        // FoldWatch can report the pages from our own layout callback, before the first draw.
+        if (terminalChanged && width > 0 && height > 0) positionFoldChrome()
+        if (!pictureChanged) post { onViewportChanged() }
         requestLayout()
         invalidate()
         if (before != null && panelSizeDp() != before) onViewportChanged()
@@ -2391,14 +2529,7 @@ class StreamView(
 
     private fun terminalWorkspace(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
-        val second = terminalFoldLayout.controls ?: return safe
-        val first = terminalFoldLayout.picture
-        val pages = listOf(first, second).map {
-            PixelRect(max(safe.left, it.left), max(safe.top, it.top),
-                min(safe.right, it.right), min(safe.bottom, it.bottom))
-        }
-        return pages.filter { it.width > 0 && it.height > 0 }
-            .maxByOrNull { it.width.toLong() * it.height } ?: safe
+        return terminalFoldLayout.largestPane(safe)
     }
 
     private fun PixelRect.toRectF() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
@@ -2486,6 +2617,8 @@ class StreamView(
         positionTransferBanner()
         invalidate()
         if (signInSlot.visibility == VISIBLE) {
+            val pane = terminalWorkspace()
+            signInSlot.setPadding(pane.left, pane.top, width - pane.right, height - pane.bottom)
             signInSlot.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
             signInSlot.layout(0, 0, width, height)
@@ -2516,7 +2649,6 @@ class StreamView(
     private fun positionFoldChrome() {
         val controls = foldLayout.controls
         val safeBottom = liveBottom()
-        fun visibleHeight(pane: PixelRect) = min(safeBottom, pane.bottom) - max(safeTop, pane.top)
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, safeBottom)
         val showTerminalKeys = canOpenTerminalKeyboard() && terminalImeShowing() && terminalInput?.hasFocus() == true
         val target = dp(DesignTokens.MinTarget.ANDROID)
@@ -2527,19 +2659,21 @@ class StreamView(
         } else null
         val minimum = dp(if (composerOpen) 196 else 72) + (controlsKeys?.height ?: 0)
         // The terminal keys can sit next to the IME even if the app bar must move across the hinge.
-        chromeInPicture = controls != null && visibleHeight(controls) < minimum &&
-            visibleHeight(foldLayout.picture) > visibleHeight(controls)
-        val pane = if (chromeInPicture) foldLayout.picture else controls
+        val pane = headerPane(safe, minimum)
+        chromeInPicture = pane?.overlaps(foldLayout.picture) == true
         val paneLeft = max(safeLeft, pane?.left ?: 0)
         val paneRight = min(width - safeRight, pane?.right ?: width)
         val top = max(safeTop, pane?.top ?: 0) + verticalGap
         val paneBottom = min(safeBottom, pane?.bottom ?: height)
         val bottom = paneBottom - verticalGap
         val barRect = if (paneRight > paneLeft && bottom > top) {
+            measureHeaderSlots(PixelRect(paneLeft, top, paneRight, bottom), terminalFoldLayout)
+            // Slot widths and relative margins can change while the actual bar bounds stay identical.
+            bar.forceLayout()
             measureChrome(bar, paneRight - paneLeft, bottom - top)
             bar.layout(paneLeft, top, paneRight, top + bar.measuredHeight)
             val rule = dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)
-            barRule.visibility = VISIBLE
+            barRule.visibility = bar.visibility
             barRule.layout(bar.left, bar.bottom - rule, bar.right, bar.bottom)
             PixelRect(bar.left, bar.top, bar.right, bar.bottom)
         } else {
@@ -2548,16 +2682,17 @@ class StreamView(
             null
         }
         val keys = if (showTerminalKeys) {
-            controls?.let { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
-                ?: StreamPicture.terminalKeyStrip(picturePane(), safe, barRect, keysHeight, target, verticalGap)
+            dockPanes().firstNotNullOfOrNull { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
         } else null
         positionTerminalKeys(keys)
         if (composerOpen && barRect != null) {
-            val (railWidth, offset) = DiscoveryStyle.column(paneRight - paneLeft, resources.displayMetrics.density)
+            val editor = terminalFoldLayout.largestPane(PixelRect(paneLeft, top, paneRight, bottom))
+            val editorTop = if (barRect.overlaps(editor)) max(editor.top, barRect.bottom) else editor.top
+            val (railWidth, offset) = DiscoveryStyle.column(editor.width, resources.displayMetrics.density)
             val editorWidth = min(railWidth, dp(560))
-            val editorLeft = paneLeft + offset + (railWidth - editorWidth) / 2
-            measureChrome(chrome, editorWidth, bottom - barRect.bottom)
-            chrome.layout(editorLeft, bottom - chrome.measuredHeight, editorLeft + editorWidth, bottom)
+            val editorLeft = editor.left + offset + (railWidth - editorWidth) / 2
+            measureChrome(chrome, editorWidth, editor.bottom - editorTop)
+            chrome.layout(editorLeft, editor.bottom - chrome.measuredHeight, editorLeft + editorWidth, editor.bottom)
         }
     }
 
@@ -2602,28 +2737,10 @@ class StreamView(
         requestLayout()
     }
 
-    /** One physical pane inside the safe area. Never the whole window when a hinge is present. */
-    private fun clipPane(pane: PixelRect, safe: PixelRect): PixelRect? {
-        val left = max(safe.left, pane.left)
-        val top = max(safe.top, pane.top)
-        val right = min(safe.right, pane.right)
-        val bottom = min(safe.bottom, pane.bottom)
-        return if (right > left && bottom > top) PixelRect(left, top, right, bottom) else null
-    }
-
-    /**
-     * The pane chrome already uses. When the keyboard covers the preferred pane, the other
-     * physical pane is used. A failed clip does not fall back to a rect that crosses the hinge.
-     */
     private fun dockPanes(): List<PixelRect> {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
-        if (safe.width <= 0 || safe.height <= 0) return emptyList()
-        val layout = terminalFoldLayout
-        val controls = layout.controls ?: return listOf(safe)
-        val picture = layout.picture
-        val primary = if (layout.pose == FoldPose.TABLETOP || !chromeInPicture) controls else picture
-        val secondary = if (primary === controls) picture else controls
-        return listOfNotNull(clipPane(primary, safe), clipPane(secondary, safe))
+        val pages = terminalFoldLayout.clearPanes(safe)
+        return if (terminalFoldLayout.pose == FoldPose.TABLETOP || !chromeInPicture) pages.asReversed() else pages
     }
 
     private fun transferSuppressed() =
@@ -2671,6 +2788,14 @@ class StreamView(
         val width = room.width().toInt().coerceAtLeast(0)
         val height = room.height().toInt().coerceAtLeast(0)
         if (waitBox.visibility == VISIBLE) {
+            val bounds = pictureSlot()
+            val pane = terminalFoldLayout.largestPane(bounds)
+            val list = inlineListShowing()
+            val x = minOf(pane.width / 4, dp(if (list) DesignTokens.Layout.GUTTER_DP else DesignTokens.Layout.WINDOW_PADDING_DP))
+            val y = minOf(pane.height / 4, dp(if (list) DesignTokens.Space.SM_DP else DesignTokens.Layout.WINDOW_PADDING_DP))
+            waitBox.setPadding(pane.left - bounds.left + x, pane.top - bounds.top + y,
+                bounds.right - pane.right + x, bounds.bottom - pane.bottom + y)
+            waitBox.gravity = if (list) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
             waitBox.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
             waitBox.layout(room.left.toInt(), room.top.toInt(), room.right.toInt(), room.bottom.toInt())
@@ -2724,7 +2849,7 @@ class StreamView(
             if (bottom - top < dp(DesignTokens.MinTarget.ANDROID) || right <= left) return null
             return PixelRect(left, top, right, bottom)
         }
-        val moved = if (keyboardClosed) hostChromeInPicture() else chromeInPicture
+        val moved = if (keyboardClosed) hostHeaderPane()?.overlaps(foldLayout.picture) == true else chromeInPicture
         val barBottom = if (keyboardClosed) hostBarRect().bottom else bar.bottom
         val top = if (moved) c.top else max(c.top, barBottom)
         val bottom = min(c.bottom, safeBottom)
@@ -2734,20 +2859,19 @@ class StreamView(
         return PixelRect(left, top, right, bottom)
     }
 
-    /** True when the controls pane itself is too small for the app bar. The keyboard is not a reason. */
-    private fun hostChromeInPicture(): Boolean {
-        val controls = foldLayout.controls ?: return false
-        val safeBottom = streamWindowHeight - systemBottom
-        fun visible(pane: PixelRect) = min(safeBottom, pane.bottom) - max(safeTop, pane.top)
-        return visible(controls) < dp(72) && visible(foldLayout.picture) > visible(controls)
+    private fun headerPane(safe: PixelRect, minHeight: Int): PixelRect? {
+        if (foldLayout.pose == FoldPose.FULL) return null
+        val width = 2 * dp(DesignTokens.Space.MD_DP) + dp(DesignTokens.Space.XS_DP) + dp(DesignTokens.MinTarget.ANDROID)
+        return controlsPane(foldLayout.clearPanes(safe).asReversed(), width, minHeight)
     }
+
+    private fun hostHeaderPane() = headerPane(
+        PixelRect(safeLeft, safeTop, width - safeRight, streamWindowHeight - systemBottom), dp(72))
 
     /** Where the app bar sits with the software keyboard closed. */
     private fun hostBarRect(): PixelRect {
         val gap = dp(DesignTokens.Space.SM_DP)
-        val controls = foldLayout.controls
-        val moved = hostChromeInPicture()
-        val pane = if (moved) foldLayout.picture.takeIf { it.width > 0 && it.height > 0 } else controls
+        val pane = hostHeaderPane()
         val paneLeft = max(safeLeft, pane?.left ?: 0)
         val paneRight = min(width - safeRight, pane?.right ?: width).coerceAtLeast(paneLeft)
         val top = max(safeTop, pane?.top ?: 0) + gap
@@ -3015,11 +3139,19 @@ class StreamView(
         latchButtons.values.forEach { styleKey(it, false) }
     }
 
-    fun toggleKeyboard() {
+    fun toggleKeyboard() = toggleKeyboard(null)
+
+    private fun toggleKeyboard(overflowOwner: (() -> Boolean)?) {
         if (macTerminalPane != null) return
         inlineTap = inlineTap?.retainingGrant(SystemClock.uptimeMillis(), explicitKeyboard = true)
         if (canOpenTerminalKeyboard()) {
-            if (!terminalImeShowing() || !dismissTerminalKeyboard()) openTerminalKeyboard(soft = true)
+            if (!terminalImeShowing() || !dismissTerminalKeyboard()) {
+                // The controls dialog can still own window focus after its row dismisses it.
+                if (overflowOwner != null && !hasWindowFocus() &&
+                    fieldForeground && windowVisibility == VISIBLE && isAttachedToWindow) {
+                    terminalKeyboardOnFocus = overflowOwner
+                } else openTerminalKeyboard(soft = true)
+            }
         } else if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) {
             if (!dismissScopedKeyboard(manual = true)) syncScopedKeyboard(explicit = true)
         } else if (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) {
