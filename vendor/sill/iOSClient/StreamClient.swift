@@ -300,7 +300,7 @@ final class StreamClient: ObservableObject {
     /// when a list within the spacing still says nothing streams after this device's own request.
     /// Cancelled by the next automatic request (its spacing is over) and at a session's end or move.
     private var desktopRecheck: DispatchWorkItem?
-    private var deferredAutomaticDesktop = false
+    private weak var deferredAutomaticDesktopOwner: NWConnection?
     /// DEBUG `-SillNoAutoDesktop 1`: the device never picks the Desktop by itself, so a live gate's
     /// session streams nothing and no host encodes (a test host's software encoder included) while
     /// it runs. Always false in a Release build.
@@ -512,7 +512,11 @@ final class StreamClient: ObservableObject {
     /// reconnect made it: the tour's decision and the device's auto-lock hold both carry the session
     /// before it then, and start afresh for a session the person started. Main thread.
     func sessionConnected(reconnected: Bool) {
-        backgroundWindowToResume = reconnected ? reconnect?.backgroundSource : nil
+        if reconnected, let owner = connection, let previous = reconnect?.backgroundSource {
+            backgroundWindowToResume = (owner, previous)
+        } else {
+            backgroundWindowToResume = nil
+        }
         startTourSession(reconnected: reconnected)
         personSessionAt = DeviceIdlePolicy.sessionStart(previous: personSessionAt, reconnected: reconnected,
                                                         now: ProcessInfo.processInfo.systemUptime)
@@ -916,8 +920,10 @@ final class StreamClient: ObservableObject {
         case desktop
         case window(WindowInfo)
     }
-    private var resumeSource: MovedSource?
-    private var backgroundWindowToResume: ReconnectSource?
+    private var resumeSource: (owner: NWConnection, source: MovedSource)?
+    private var backgroundWindowToResume: (owner: NWConnection, previous: ReconnectSource)?
+    /// The connection whose window list is reflected in `active` and `windows`. Main thread.
+    private weak var sourceListOwner: NWConnection?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
     private var lastKept: DiscoveryPolicy.Keep?
@@ -3862,6 +3868,7 @@ final class StreamClient: ObservableObject {
                 wasReady = true
                 if let pairing, let authorize {
                     DispatchQueue.main.async {
+                        let viewport = !self.appInBackground && self.sceneInFront ? homeViewport : nil
                         guard self.moving?.connection === c, self.moving?.owner === owner,
                               self.connection === owner, c.state == .ready,
                               target == nil || self.goodbye == nil,
@@ -3870,7 +3877,7 @@ final class StreamClient: ObservableObject {
                               RemoteTLS.peerFingerprint(c) == pairing.pin,
                               authorize({
                                   self.sendHello(on: c, paired: true)
-                                  if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
+                                  if let viewport { c.send(content: viewport, completion: .contentProcessed { _ in }) }
                               }) else {
                             checked?.receipt.stopReceiving()
                             c.cancel()
@@ -3878,8 +3885,15 @@ final class StreamClient: ObservableObject {
                         }
                         self.queue.async { self.probeMove(c, untilMacInfo: kind == .fromRemote, checked: checked) }
                     }
+                } else if let homeViewport {
+                    DispatchQueue.main.async {
+                        guard self.moving?.connection === c, self.connection === owner, c.state == .ready else { return }
+                        if !self.appInBackground, self.sceneInFront {
+                            c.send(content: homeViewport, completion: .contentProcessed { _ in })
+                        }
+                        self.queue.async { self.probeMove(c, untilMacInfo: kind == .fromRemote) }
+                    }
                 } else {
-                    if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
                     self.probeMove(c, untilMacInfo: kind == .fromRemote)
                 }
             case .waiting(let e):
@@ -4180,7 +4194,7 @@ final class StreamClient: ObservableObject {
     }
 
     /// Settlement after the candidate receipt has been sealed. Main thread.
-    private func settleLinkMoveRefusal(_ move: Move, candidate: CheckedMoveAttempt, goodbye: Goodbye,
+    private func settleLinkMoveRefusal(_ move: Move, candidate: CheckedMoveAttempt, goodbye candidateGoodbye: Goodbye,
                                        ownerEnding: Bool = false) {
         guard let checked = currentLinkMove(move, candidate: candidate) else { return }
         linkMove = nil
@@ -4188,6 +4202,7 @@ final class StreamClient: ObservableObject {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
             return
         }
+        let goodbye = GoodbyePolicy.handoverRefusal(owner: self.goodbye, candidate: candidateGoodbye)
         if goodbye.reason == Goodbye.removed {
             revokeLinkMovePairing(checked)
             finishDisconnect(status: DiscoveryPolicy.HomeCopy.removed(mac: hostName, device: Self.deviceWord))
@@ -4256,9 +4271,9 @@ final class StreamClient: ObservableObject {
             closeSoon(released?.close ?? [])
             switch active {
             case .none: resumeSource = nil
-            case .desktop: resumeSource = .desktop
+            case .desktop: resumeSource = (c, .desktop)
             case .window(let id):
-                resumeSource = windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop
+                resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
             }
             #if DEBUG
             let waiting = (released?.waiting ?? 0) > 0 ? " (\(released!.waiting) wait for an earlier hand-over's fence)" : ""
@@ -4796,7 +4811,8 @@ final class StreamClient: ObservableObject {
         failedUps = nil
         resumeSource = nil
         backgroundWindowToResume = nil
-        deferredAutomaticDesktop = false
+        sourceListOwner = nil
+        deferredAutomaticDesktopOwner = nil
         #if DEBUG
         lastKept = nil
         #endif
@@ -5675,7 +5691,7 @@ final class StreamClient: ObservableObject {
     /// is not the person's doing.
     private func request(_ source: StreamSource) {
         guard !hostScopedWindow, !appInBackground, sceneInFront else { return }
-        deferredAutomaticDesktop = false
+        deferredAutomaticDesktopOwner = nil
         choicesSent += 1
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
         sendAfterInput(.selectSource, Wire.encode(source))
@@ -5689,9 +5705,9 @@ final class StreamClient: ObservableObject {
     /// list, a Desktop the Mac stopped, a closed window, a re-check. Its spacing starts here, and a
     /// re-check of the spacing before is over.
     private func askForDesktopByItself() {
-        guard !hostScopedWindow else { return }
+        guard !hostScopedWindow, let owner = connection, sourceListOwner === owner else { return }
         guard !appInBackground, sceneInFront else {
-            deferredAutomaticDesktop = true
+            deferredAutomaticDesktopOwner = owner
             return
         }
         desktopRecheck?.cancel()
@@ -5704,18 +5720,18 @@ final class StreamClient: ObservableObject {
     /// Revalidate the current list and pairing when this viewer can choose a source again.
     @discardableResult
     private func resumeDeferredSource() -> Bool {
-        guard connected, sessionListed else { return false }
+        guard connected, sessionListed, let owner = connection, sourceListOwner === owner else { return false }
         if active != .none || hostScopedWindow || lockWhy != nil || goodbye != nil {
             backgroundWindowToResume = nil
             resumeSource = nil
-            deferredAutomaticDesktop = false
+            deferredAutomaticDesktopOwner = nil
             return false
         }
         guard !appInBackground, sceneInFront,
               session?.dialPairing.map({ $0.matches(savedMac($0.macID)) }) != false else { return false }
-        let previous = backgroundWindowToResume
+        let previous = backgroundWindowToResume.flatMap { $0.owner === owner ? $0.previous : nil }
         backgroundWindowToResume = nil
-        let source = resumeSource
+        let source = resumeSource.flatMap { $0.owner === owner ? $0.source : nil }
         resumeSource = nil
         func listed(_ window: WindowInfo) -> Bool {
             windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
@@ -5732,7 +5748,10 @@ final class StreamClient: ObservableObject {
             }
             return true
         }
-        guard deferredAutomaticDesktop else { return false }
+        guard deferredAutomaticDesktopOwner === owner else {
+            deferredAutomaticDesktopOwner = nil
+            return false
+        }
         askForDesktopByItself()
         return true
     }
@@ -5743,13 +5762,13 @@ final class StreamClient: ObservableObject {
     /// nothing and no other automatic request went out (`autoDesktopRecheck`); that request starts its
     /// own spacing and, if it brings no stream either, its own re-check: every 10 s, never faster.
     private func recheckDesktop(in wait: Double) {
-        guard desktopRecheck == nil else { return }   // one re-check a spacing
+        guard desktopRecheck == nil, let owner = connection else { return }   // one re-check a spacing
         let choices = choicesSent, last = lastAutoDesktop
         #if DEBUG
         print("session: nothing streams after this device's Desktop request; asking again in \(String(format: "%.1f", wait)) s, when the 10 s spacing ends")
         #endif
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, self.connection === owner else { return }
             self.desktopRecheck = nil
             guard self.connected,
                   DiscoveryPolicy.autoDesktopRecheck(nothingStreams: self.active == .none, choseSince: self.choicesSent != choices,
@@ -6968,6 +6987,7 @@ final class StreamClient: ObservableObject {
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
+                self.sourceListOwner = from
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
@@ -7003,7 +7023,8 @@ final class StreamClient: ObservableObject {
                         let choices = self.choicesSent
                         let wait = 2 + Double(self.lastRttMaxMs ?? 0) / 1000
                         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                            guard let self, self.connected, self.active == .none, self.choicesSent == choices,
+                            guard let self, self.connection === from, self.connected,
+                                  self.active == .none, self.choicesSent == choices,
                                   !self.windows.contains(where: { $0.id == id }) else { return }
                             self.askForDesktopByItself()
                         }

@@ -18,6 +18,12 @@ enum GoodbyePolicy {
         hasSelection ? reason == Goodbye.windowSwitch : reason == Goodbye.siblingFollow
     }
 
+    /// Both receipts belong to the current pairing. A removal cannot be replaced by a move refusal.
+    static func handoverRefusal(owner: Goodbye?, candidate: Goodbye) -> Goodbye {
+        if let owner, owner.reason == Goodbye.removed { return owner }
+        return candidate
+    }
+
     /// A failed move can stay on its old socket only if that route can still carry the session.
     /// Otherwise the authenticated refusal is the reason for termination, even before a close.
     enum MoveFailure: Equatable {

@@ -66,6 +66,12 @@ check(out(g("x", "**Update** [here](https://evil.example)")).text == "**Update**
 check(GoodbyePolicy.messageLimit == 300, "the limit")
 // "update": the host's words, the App Store link, a reconnect only when asked.
 let refusal = g("update", "Update AppShare on your iPad to keep using Mac mini. It needs version 1.2 or later.", min: "1.2", reconnect: false)
+let removal = g(Goodbye.removed)
+check(GoodbyePolicy.handoverRefusal(owner: removal, candidate: refusal) == removal
+      && GoodbyePolicy.handoverRefusal(owner: refusal, candidate: removal) == removal,
+      "authenticated removal from either handover socket survives the other refusal")
+check(GoodbyePolicy.handoverRefusal(owner: g(Goodbye.quit), candidate: refusal) == refusal,
+      "a candidate refusal keeps its policy when no removal was received")
 check(out(refusal, saved: true) == O(text: "Update AppShare on your iPad to keep using Mac mini. It needs version 1.2 or later.", reconnect: false,
                                      remoteAllowed: true, storeLink: true, isNotice: true), "update, with its message")
 check(GoodbyePolicy.isNotice(refusal), "update is a notice")
