@@ -231,6 +231,24 @@ func afterSleepPolicy() {
           && P.closedWindowDesktopWait(spaceGrace: 3, sinceLastAuto: 9) == 3
           && P.closedWindowDesktopWait(spaceGrace: 2, sinceLastAuto: -1) == 10
           && auto(.window(listed: true), 2, chose: true) == .leave)
+    let closedOwner = NSObject()
+    let replacementOwner = NSObject()
+    let original = ObjectIdentifier(closedOwner)
+    let replacement = ObjectIdentifier(replacementOwner)
+    let start = DispatchTime.now()
+    var missing = P.ClosedWindowDesktop(owner: original, window: 3, choices: 4)
+    let originalDue = missing.schedule(now: start, spaceGrace: 2, sinceLastAuto: 9.8)
+    missing.observe(listed: false)
+    let pastSpacing = start + 0.3
+    let secondSchedule = missing.schedule(now: pastSpacing, spaceGrace: 2, sinceLastAuto: 10.1)
+    check("closed-window Desktop: repeated empty lists preserve the Space deadline and exact owner and choice",
+          secondSchedule == nil && missing.deadline == originalDue
+          && !missing.permitsDesktop(on: original, choices: 4, listed: false, now: pastSpacing)
+          && missing.permitsDesktop(on: original, choices: 4, listed: false, now: start + 3)
+          && !missing.permitsDesktop(on: replacement, choices: 4, listed: false, now: start + 3)
+          && !missing.permitsDesktop(on: original, choices: 5, listed: false, now: start + 3)
+          && missing.observe(listed: true)
+          && !missing.permitsDesktop(on: original, choices: 4, listed: true, now: start + 3))
     check("autoDesktop: just past 10 s it asks", auto(.desktop, 10.001) == .ask && auto(.nothing, 10.001) == .ask)
 
     // MARK: The Desktop that did not start (2026-10-28)

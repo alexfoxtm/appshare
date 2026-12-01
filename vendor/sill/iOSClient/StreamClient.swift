@@ -301,14 +301,7 @@ final class StreamClient: ObservableObject {
     /// Cancelled by the next automatic request (its spacing is over) and at a session's end or move.
     private var desktopRecheck: DispatchWorkItem?
     private weak var deferredAutomaticDesktopOwner: NWConnection?
-    /// Keep the vanished source and its wait even after empty lists replace `active`.
-    private struct ClosedWindowDesktop {
-        let owner: NWConnection
-        let window: UInt32
-        let choices: Int
-        var deadline: DispatchTime?
-    }
-    private var closedWindowDesktop: ClosedWindowDesktop?
+    private var closedWindowDesktop: DiscoveryPolicy.ClosedWindowDesktop?
     /// DEBUG `-SillNoAutoDesktop 1`: the device never picks the Desktop by itself, so a live gate's
     /// session streams nothing and no host encodes (a test host's software encoder included) while
     /// it runs. Always false in a Release build.
@@ -4126,14 +4119,13 @@ final class StreamClient: ObservableObject {
             }
             if header.payloadLength == 0 { next(ReceivedHostPacket(header, Data(), clock: { headerReceivedAt })); return }
             c.receive(minimumIncompleteLength: header.payloadLength, maximumLength: header.payloadLength) { data, _, isComplete, error in
-                let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0
                 // As in MessageReader: fewer bytes than announced is the connection ending
                 // mid-message, never a message to keep.
                 guard let data, data.count == header.payloadLength else {
                     if isComplete || error != nil || data != nil { stop() }
                     return
                 }
-                next(ReceivedHostPacket(header, data, clock: { receivedAt }))
+                next(ReceivedHostPacket(header, data, clock: { headerReceivedAt }))
             }
         }
     }
@@ -6044,6 +6036,7 @@ final class StreamClient: ObservableObject {
                 guard let self, self.queuedManualSource == token else { return }
                 self.queuedManualSource = nil
                 guard self.connection === owner, let catalog = self.manualSourceCatalog(on: owner),
+                      let receipt = self.sourceListReceipt,
                       var pending = self.pendingManualSource,
                       captured.stillAllows(self.automaticSourceContext(on: owner),
                           eligible: self.manualSourceEligible(on: owner) && self.manualSourceCanContinue(pending, on: owner),
@@ -6075,7 +6068,7 @@ final class StreamClient: ObservableObject {
                                             isKeyframe: false, payload: payload)
                 var sentAt: TimeInterval = 0
                 let deadline = pending.intent.deadline
-                guard self.link.sendOnCurrent(message.serialized(), connection: owner, beforeSend: {
+                guard self.link.sendOnCurrent(message.serialized(), connection: owner, list: receipt, beforeSend: {
                     sentAt = ProcessInfo.processInfo.systemUptime
                     return sentAt < deadline
                 }) else { return }
@@ -6099,29 +6092,28 @@ final class StreamClient: ObservableObject {
             return
         }
         if case .window(let id) = previous {
-            closedWindowDesktop = ClosedWindowDesktop(owner: owner, window: id, choices: choicesSent)
+            closedWindowDesktop = .init(owner: ObjectIdentifier(owner), window: id, choices: choicesSent)
         }
-        guard let recovery = closedWindowDesktop, recovery.owner === owner, recovery.choices == choicesSent else {
+        guard let recovery = closedWindowDesktop, recovery.applies(on: ObjectIdentifier(owner), choices: choicesSent) else {
             closedWindowDesktop = nil
             return
         }
-        if recovery.deadline != nil, windows.contains(where: { $0.id == recovery.window }) {
-            closedWindowDesktop?.deadline = nil
+        if closedWindowDesktop?.observe(listed: windows.contains { $0.id == recovery.window }) == true {
             deferredAutomaticDesktopOwner = nil
             queuedAutomaticSource = nil
         }
     }
 
     private func recheckClosedWindowDesktop(sinceLastAuto: TimeInterval) {
-        guard let recovery = closedWindowDesktop, recovery.deadline == nil else { return }
-        let wait = DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: missingWindowWait, sinceLastAuto: sinceLastAuto)
-        let deadline = DispatchTime.now() + wait
-        closedWindowDesktop?.deadline = deadline
+        guard let owner = connection, let recovery = closedWindowDesktop,
+              recovery.applies(on: ObjectIdentifier(owner), choices: choicesSent),
+              let deadline = closedWindowDesktop?.schedule(now: .now(), spaceGrace: missingWindowWait,
+                                                           sinceLastAuto: sinceLastAuto) else { return }
         DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
             guard let self, let current = self.closedWindowDesktop, current.deadline == deadline,
-                  current.owner === recovery.owner, self.connection === current.owner,
-                  self.connected, self.active == .none, self.choicesSent == current.choices,
-                  !self.windows.contains(where: { $0.id == current.window }) else { return }
+                  self.connection === owner, self.connected, self.active == .none,
+                  current.permitsDesktop(on: ObjectIdentifier(owner), choices: self.choicesSent,
+                    listed: self.windows.contains { $0.id == current.window }, now: .now()) else { return }
             self.askForDesktopByItself()
         }
     }
@@ -6130,20 +6122,24 @@ final class StreamClient: ObservableObject {
         func listed(_ window: WindowInfo) -> Bool {
             windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
         }
+        func desktop(ask: Bool) -> (source: StreamSource, desktopAsk: Bool)? {
+            if let recovery = closedWindowDesktop,
+               !recovery.permitsDesktop(on: ObjectIdentifier(owner), choices: choicesSent,
+                                        listed: windows.contains { $0.id == recovery.window }, now: .now()) {
+                return nil
+            }
+            return (.desktop, ask)
+        }
         if let resume = backgroundWindowToResume, resume.owner === owner,
            currentMacTerminalPairing == resume.previous.pairing, listed(resume.previous.window) {
             return (.window(resume.previous.window.id), false)
         }
         if let resume = resumeSource, resume.owner === owner {
             if case .window(let window) = resume.source, listed(window) { return (.window(window.id), false) }
-            return (.desktop, false)
+            return desktop(ask: false)
         }
         guard deferredAutomaticDesktopOwner === owner, !Self.noAutoDesktop else { return nil }
-        if let recovery = closedWindowDesktop, recovery.owner === owner {
-            guard let deadline = recovery.deadline, DispatchTime.now() >= deadline,
-                  !windows.contains(where: { $0.id == recovery.window }) else { return nil }
-        }
-        return (.desktop, true)
+        return desktop(ask: true)
     }
 
     private var automaticSourceEligible: Bool {
@@ -6182,13 +6178,13 @@ final class StreamClient: ObservableObject {
                 self.queuedAutomaticSource = nil
                 guard self.connected, self.sessionListed, let current = self.connection, self.sourceListOwner === current,
                       captured.stillAllows(self.automaticSourceContext(on: current), eligible: self.automaticSourceEligible),
-                      let choice = self.automaticSource(on: owner) else {
+                      let choice = self.automaticSource(on: owner), let receipt = self.sourceListReceipt else {
                     self.resumeDeferredSource()
                     return
                 }
                 let packet = StreamMessage(kind: .selectSource, timestamp: Date().timeIntervalSince1970,
                                            isKeyframe: false, payload: Wire.encode(choice.source)).serialized()
-                guard self.link.sendOnCurrent(packet, connection: owner) else { return }
+                guard self.link.sendOnCurrent(packet, connection: owner, list: receipt) else { return }
                 self.clearAutomaticSources()
                 self.confirmedManualWindow = nil
                 self.lastUnconfirmedManualSource = nil

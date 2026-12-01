@@ -215,11 +215,15 @@ final class SessionLink {
     }
 
     /// A scoped message belongs to the connection that granted its scope. Never hold it for a move.
+    /// A source choice can also require the exact catalog main accepted. Reject it if the
+    /// reader has already recorded a newer catalog for this socket.
     func sendOnCurrent(_ data: Data, connection expected: NWConnection,
+                       list: ViewerWindowListReceipt? = nil,
                        beforeSend: (() -> Bool)? = nil,
                        processed: @escaping @Sendable (NWError?) -> Void = { _ in }) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard fences.isEmpty, holding == nil, current === expected, awaitingHello !== expected, expected.state == .ready else { return false }
+        if let list, latestWindowList != list { return false }
         var handed = false
         _ = withAuthority {
             // A caller may stamp this handoff or reject an expired intent without reentering either lock.

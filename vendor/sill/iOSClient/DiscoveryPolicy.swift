@@ -894,6 +894,37 @@ enum DiscoveryPolicy {
         case leave
     }
 
+    /// A vanished window's wait survives empty catalogs until it returns or the owner changes.
+    struct ClosedWindowDesktop {
+        let owner: ObjectIdentifier
+        let window: UInt32
+        let choices: Int
+        private(set) var deadline: DispatchTime?
+
+        func applies(on owner: ObjectIdentifier, choices: Int) -> Bool {
+            self.owner == owner && self.choices == choices
+        }
+
+        mutating func schedule(now: DispatchTime, spaceGrace: TimeInterval, sinceLastAuto: TimeInterval) -> DispatchTime? {
+            guard deadline == nil else { return nil }
+            let due = now + DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: spaceGrace, sinceLastAuto: sinceLastAuto)
+            deadline = due
+            return due
+        }
+
+        @discardableResult
+        mutating func observe(listed: Bool) -> Bool {
+            guard listed, deadline != nil else { return false }
+            deadline = nil
+            return true
+        }
+
+        func permitsDesktop(on owner: ObjectIdentifier, choices: Int, listed: Bool, now: DispatchTime) -> Bool {
+            guard applies(on: owner, choices: choices), !listed, let deadline else { return false }
+            return now >= deadline
+        }
+    }
+
     /// The automatic Desktop requests are at least this far apart, so a Mac that cannot start the
     /// Desktop is not asked again and again.
     static let autoDesktopSpacing = 10.0

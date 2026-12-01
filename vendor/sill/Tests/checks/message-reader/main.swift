@@ -86,6 +86,7 @@ func header(_ kind: StreamMessageKind, _ length: Int) -> Data {
 final class Seen {
     var reads: [(t: Double, n: Int)] = []
     var messages: [(header: StreamHeader, payload: Data, reads: Int)] = []
+    var catalogReceipts: [ViewerWindowListReceipt] = []
     var readsInMessage = 0
     var ends: [MessageReader.End] = []
     var reading = true
@@ -149,6 +150,7 @@ final class Rig {
                               dispatchPrecondition(condition: .onQueue(device))
                               if !seen.reading { seen.callbacksAfterStop += 1 }
                               seen.messages.append((packet.header, packet.payload, seen.readsInMessage))
+                              if let receipt = packet.windowList { seen.catalogReceipts.append(receipt) }
                               seen.readsInMessage = 0
                               self.onMessage?(seen)
                           },
@@ -497,8 +499,27 @@ func viewerCreditClock() {
     check(credit.allowsFrame(frame(1100.15), now: 15.3), "credit: a forward host clock step supplies the new offset")
 }
 
+func splitCatalogReceipt() {
+    let rig = Rig()
+    let wire = message(1, .windowList, 512)
+    let header = StreamMessage.headerLength
+    rig.read()
+    rig.write(Data(wire.prefix(header)))
+    let headerRead = rig.wait(5) { $0.reads.count == 1 && $0.messages.isEmpty }
+    let sameWindowPick = ProcessInfo.processInfo.systemUptime
+    rig.write(wire.subdata(in: header..<header + 8))
+    let partRead = rig.wait(5) { $0.reads.count >= 2 && $0.messages.isEmpty }
+    rig.write(Data(wire.dropFirst(header + 8)))
+    let delivered = rig.wait(5) { $0.catalogReceipts.count == 1 }
+    check(headerRead && partRead && delivered && rig.look {
+        $0.messages.first?.payload == payload(1, 512)
+            && ($0.catalogReceipts.first?.receivedAt ?? .infinity) < sameWindowPick
+    }, "split catalog: header before same-window pick remains the receipt after both later payload reads")
+    rig.close()
+}
+
 let cases: [(String, () -> Void)] = [
-    ("random", random), ("burst", burst), ("slow", slow), ("eof", eof), ("eofheader", eofAfterHeader), ("eofbetween", eofBetween), ("eoflater", eofLater),
+    ("split-catalog", splitCatalogReceipt), ("random", random), ("burst", burst), ("slow", slow), ("eof", eof), ("eofheader", eofAfterHeader), ("eofbetween", eofBetween), ("eoflater", eofLater),
     ("toobig", { tooBigCase(.frame, 40 << 20, "a frame announcing 40 MB"); tooBigCase(.windowList, (4 << 20) + 1, "a window list announcing 4 MB + 1"); tooBigCase(.fileTransfer, StreamMessage.maxHostFilePayload + 1, "a file chunk above the maximum") }),
     ("viewer-credit", viewerCreditClock), ("caps", caps), ("stop", stop), ("stopend", stopAtEnd), ("stopmid", stopMid),
 ]

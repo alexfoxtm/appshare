@@ -12,7 +12,7 @@ struct ViewerWindowListReceipt: Equatable {
     let receivedAt: TimeInterval
 }
 
-/// A complete packet at its network read. Replay keeps the original catalog receipt.
+/// A complete packet. A catalog keeps the time its header arrived through assembly and replay.
 struct ReceivedHostPacket {
     let header: StreamHeader
     let payload: Data
@@ -128,15 +128,14 @@ final class MessageReader {
             }
             self.header = header
             buffer = Data()
-            readPiece()
+            readPiece(receivedAt: receivedAt)
         }
     }
 
-    private func readPiece() {
+    private func readPiece(receivedAt: TimeInterval) {
         guard stillReads(), let header else { return }
         let remaining = header.payloadLength - buffer.count
         connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in
-            let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0
             guard stillReads() else { return }
             let ended = isComplete || error != nil
             if let data, !data.isEmpty {
@@ -171,7 +170,7 @@ final class MessageReader {
             // A read with nothing, no end and no error: as the reader before it, stop (the session's
             // liveness then ends it). Network does not complete a read that way on a stream.
             guard let data, !data.isEmpty else { return }
-            readPiece()
+            readPiece(receivedAt: receivedAt)
         }
     }
 }

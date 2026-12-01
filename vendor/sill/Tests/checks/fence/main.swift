@@ -524,6 +524,7 @@ func countMode(_ c0: NWConnection) -> Never {
     if !mixedInput.deferGesture(Data([1])) || mixedInput.forwards(typing, mayDefer: true) { bad += 1 }
     if mixedInput.packetsForRelease(gesturesAllowed: true).map(\.kind) != [.gesture, .input]
         || mixedInput.packetsForRelease(gesturesAllowed: false).map(\.kind) != [.input] { bad += 1 }
+    else { print("count: disabling gestures drops only the gesture from a pending mixed batch") }
     let expectedOrder: [SourceOrderEvent] = [.input(press), .input(release), .choice(.window(2)),
                                             .input(typing), .input(newPress), .input(newRelease)]
 
@@ -554,15 +555,29 @@ func countMode(_ c0: NWConnection) -> Never {
         let chosenWindow = DiscoveryPolicy.ManualWindow(id: 2, bundleID: "B", title: "B")
         var pending = DiscoveryPolicy.ManualSourceIntent(choice: .window(chosenWindow), owner: ObjectIdentifier(previous),
                                                          now: 2, missingWindowWait: 2)
-        if !link.sendOnCurrent(message(.selectSource, Wire.encode(StreamSource.window(2))), connection: owner) { bad += 1 }
-        pending.markSent(on: ObjectIdentifier(owner), at: 2)
         let replayed = buffered[0].windowList!
+        let newer = ReceivedHostPacket(header, Data(), clock: { 1.5 }).windowList!
+        let windowPick = message(.selectSource, Wire.encode(StreamSource.window(2)))
+        let oldDesktopPick = message(.selectSource, Wire.encode(StreamSource.desktop))
+        link.noteWindowList(replayed, on: owner)
+        // The network accepts the newer catalog while main is still processing
+        // the old one. Neither selection may cross the send lock with that receipt.
+        link.noteWindowList(newer, on: owner)
+        var handedStale = false
+        if link.sendOnCurrent(windowPick, connection: owner, list: replayed, beforeSend: {
+            handedStale = true
+            return true
+        }) || handedStale || link.sendOnCurrent(oldDesktopPick, connection: owner, list: replayed) {
+            bad += 1
+        }
+        if !link.sendOnCurrent(windowPick, connection: owner, list: newer) { bad += 1 }
+        else { print("count: a newer network catalog blocks stale manual and automatic source sends") }
+        pending.markSent(on: ObjectIdentifier(owner), at: 2)
         let catalog = { (receipt: ViewerWindowListReceipt) in
             DiscoveryPolicy.ManualSourceCatalog(owner: ObjectIdentifier(owner), activeWindow: 2, desktopActive: false,
                                                  windows: [chosenWindow], display: nil, receivedAt: receipt.receivedAt)
         }
         if replayed.receivedAt != 1 || pending.hasAcceptedResult(catalog(replayed)) { bad += 1 }
-        link.noteWindowList(replayed, on: owner)
         let fresh = ReceivedHostPacket(header, Data(), clock: { 3 }).windowList!
         link.noteWindowList(fresh, on: owner)
         let batch = input.packets.map { message($0.kind, $0.payload) }
