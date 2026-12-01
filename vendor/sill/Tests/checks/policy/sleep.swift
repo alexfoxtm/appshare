@@ -267,6 +267,12 @@ func afterSleepPolicy() {
           && exactWindow.resumeWindow(on: original, choices: 5) == nil
           && P.ClosedWindowDesktop(owner: original, window: 3, choices: 4, identity: expected)
               .resumeWindow(on: original, choices: 4) == nil)
+    let afterRestore = automaticResume.map { P.ClosedWindowDesktop.watching($0, on: replacement, choices: 5) }
+    let stillListed = [expected].contains { afterRestore?.matches($0) == true }
+    check("closed-window Desktop: a still-listed exact window after one restore send leaves an empty catalog to the user",
+          afterRestore?.identity == expected && afterRestore?.applies(on: replacement, choices: 5) == true
+          && afterRestore?.resumeWindow(on: replacement, choices: 5) == nil
+          && auto(.window(listed: stillListed), .infinity, chose: true) == .leave)
     check("closed-window Desktop: repeated empty lists preserve the Space deadline and exact owner and choice",
           secondSchedule == nil && missing.deadline == originalDue
           && !missing.permitsDesktop(on: original, choices: 4, listed: false, now: pastSpacing)

@@ -902,6 +902,10 @@ enum DiscoveryPolicy {
         var identity: ManualWindow?
         private(set) var deadline: DispatchTime?
 
+        static func watching(_ identity: ManualWindow, on owner: ObjectIdentifier, choices: Int) -> Self {
+            Self(owner: owner, window: identity.id, choices: choices, identity: identity)
+        }
+
         func applies(on owner: ObjectIdentifier, choices: Int) -> Bool {
             self.owner == owner && self.choices == choices
         }

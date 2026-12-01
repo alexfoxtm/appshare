@@ -947,6 +947,13 @@ final class StreamClient: ObservableObject {
     private enum MovedSource {
         case desktop
         case window(DiscoveryPolicy.ManualWindow)
+
+        var streamSource: StreamSource {
+            switch self {
+            case .desktop: return .desktop
+            case .window(let window): return .window(window.id)
+            }
+        }
     }
     private var resumeSource: (owner: NWConnection, source: MovedSource)?
     private var backgroundWindowToResume: (owner: NWConnection, previous: ReconnectSource)?
@@ -6159,11 +6166,11 @@ final class StreamClient: ObservableObject {
         }
     }
 
-    private func automaticSource(on owner: NWConnection) -> StreamSource? {
+    private func automaticSource(on owner: NWConnection) -> MovedSource? {
         func listed(_ expected: DiscoveryPolicy.ManualWindow) -> Bool {
             return windows.contains { Self.manualIdentity($0) == expected }
         }
-        func desktop() -> StreamSource? {
+        func desktop() -> MovedSource? {
             if let recovery = closedWindowDesktop,
                !recovery.permitsDesktop(on: ObjectIdentifier(owner), choices: choicesSent,
                                         listed: closedWindowIsListed(recovery), now: .now()) {
@@ -6178,10 +6185,10 @@ final class StreamClient: ObservableObject {
         }
         if let resume = backgroundWindowToResume, resume.owner === owner,
            currentMacTerminalPairing == resume.previous.pairing, listed(Self.manualIdentity(resume.previous.window)) {
-            return .window(resume.previous.window.id)
+            return .window(Self.manualIdentity(resume.previous.window))
         }
         if let resume = resumeSource, resume.owner === owner {
-            if case .window(let window) = resume.source, listed(window) { return .window(window.id) }
+            if case .window(let window) = resume.source, listed(window) { return .window(window) }
             return desktop()
         }
         guard deferredAutomaticDesktopOwner === owner, !Self.noAutoDesktop else { return nil }
@@ -6229,14 +6236,17 @@ final class StreamClient: ObservableObject {
                     return
                 }
                 let packet = StreamMessage(kind: .selectSource, timestamp: Date().timeIntervalSince1970,
-                                           isKeyframe: false, payload: Wire.encode(choice)).serialized()
+                                           isKeyframe: false, payload: Wire.encode(choice.streamSource)).serialized()
                 guard self.link.sendOnCurrent(packet, connection: owner, list: receipt) else { return }
                 self.clearAutomaticSources()
                 self.confirmedManualWindow = nil
                 self.lastUnconfirmedManualSource = nil
                 self.manualSourceUnconfirmed = false
                 self.choicesSent += 1
-                if choice == .desktop {
+                switch choice {
+                case .window(let window):
+                    self.closedWindowDesktop = .watching(window, on: ObjectIdentifier(owner), choices: self.choicesSent)
+                case .desktop:
                     self.desktopRecheck?.cancel()
                     self.desktopRecheck = nil
                     self.lastAutoDesktop = ProcessInfo.processInfo.systemUptime
