@@ -286,16 +286,21 @@ final class IPadRefreshController {
         guard enabled, !cancellation.isCancelled else { return }
         if evaluating { evaluateAgain = true; return }
         evaluating = true
-        let listed = devices, running = running, checked = inventory, time = scannedAt
+        let epoch = scanEpoch, listed = devices, running = running, checked = inventory, time = scannedAt
         reads.async { [engine] in
             let page = engine.page(devices: listed, refreshing: running, inventory: checked, scannedAt: time, maintainSchedule: true)
             DispatchQueue.main.async {
                 self.evaluating = false
-                if self.evaluateAgain { self.evaluateAgain = false; self.evaluate(); return }
+                let again = self.evaluateAgain
+                self.evaluateAgain = false
+                guard !self.cancellation.isCancelled else { return }
+                guard epoch == self.scanEpoch else { self.evaluate(); return }
                 self.page = page
                 let line = page.logLine
                 if line != self.lastPageLine { self.lastPageLine = line; print(line) }
                 self.schedule(page)
+                // A coalesced poll starts after the current page and schedule are applied.
+                if again { self.evaluate() }
             }
         }
     }

@@ -210,9 +210,14 @@ struct IPadRefreshPane: View {
             if let next = row.nextAutomatic { Text("Next automatic refresh \(next.local)") }
             if let retry = row.retryNotBefore { Text("Retry after \(retry.local)") }
             if let last = row.last {
+                let hasNewIdentity = last.renewal == RenewalOutcome.State.newIdentity.rawValue
+                if hasNewIdentity {
+                    Warning(last.renewalMessage ?? RenewalOutcome.newIdentityMessage)
+                }
                 DisclosureGroup("Last refresh \(last.ok ? "succeeded" : "failed") · \(last.finished.local)") {
                     Text(last.message).textSelection(.enabled)
-                    if let renewal = last.renewalMessage, !renewal.isEmpty, !last.message.contains(renewal) { Text(renewal) }
+                    if !hasNewIdentity, let renewal = last.renewalMessage,
+                       !renewal.isEmpty, !last.message.contains(renewal) { Text(renewal) }
                 }
             }
         }.font(.caption).fixedSize(horizontal: false, vertical: true)
