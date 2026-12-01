@@ -600,13 +600,13 @@ struct StreamScreen: View {
             // sensor housing, down to the bottom edge; above the fold in the Duo's laptop pose).
             let hidden = chromeHidden
             let insets = deviceInsets(geo)
+            let fold = posture.info(in: geo.size)
             let room = FullScreenPolicy.room(size: geo.size, insets: insets, choice: Self.roomChoice,
                                              topIsStatusBar: !DuoLayout.phoneArrangement,
-                                             foldTop: posture.info(in: geo.size).horizontalBand?.minY)
+                                             foldTop: fold.horizontalBand?.minY)
             ZStack {
                 Group {
                     if usesScopedViewer {
-                        let fold = posture.info(in: geo.size)
                         if fold.horizontalBand != nil && !client.showsInlineAppPicker {
                             portrait(metrics: .regular, hidden: hidden, room: room, scopedWidth: geo.size.width)
                         } else {
@@ -637,7 +637,7 @@ struct StreamScreen: View {
                 // with the finger over the hidden picture, which shows through its picture's pane.
                 if hidden, client.macTerminal == nil, let progress = reveal {
                     if usesScopedViewer {
-                        scopedHeader(fold: posture.info(in: geo.size), width: geo.size.width)
+                        scopedHeader(fold: fold, width: geo.size.width)
                             .opacity(min(1, progress))
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -661,33 +661,40 @@ struct StreamScreen: View {
                 // inside the stream panel's corner; never while something is open over the stream.
                 if clipboardChipAllowed, client.clipboardChip || client.clipboardNote != nil, let panel = tourTargets[.stream] {
                     let corner = ClipboardPolicy.chipCorner(landscape: layout == .landscape, linkLineShown: streamLine != nil)
+                    let trailingPage = fold.verticalBand == nil ? panel : fold.pages(in: panel)?.trailing ?? panel
+                    let chipPanel = posture.clearOfOcclusions(trailingPage)
                     // Never over the Keyboard toggle in the pane's other bottom corner (#215).
-                    let widest = corner == .bottomTrailing ? DuoPosture.clipboardChipMaxWidth(panel: panel, toggle: keyboardToggleFrame)
-                                                           : max(0, panel.width - 16)
+                    let widest = corner == .bottomTrailing ? DuoPosture.clipboardChipMaxWidth(panel: chipPanel, toggle: keyboardToggleFrame)
+                                                           : max(0, chipPanel.width - 16)
                     ClipboardChip(client: client)
                         .frame(maxWidth: widest, alignment: .trailing)
                         .padding(8)
-                        .frame(width: panel.width, height: panel.height,
+                        .frame(width: chipPanel.width, height: chipPanel.height,
                                alignment: corner == .topTrailing ? .topTrailing : .bottomTrailing)
-                        .position(x: panel.midX, y: panel.midY)
+                        .position(x: chipPanel.midX, y: chipPanel.midY)
                         .transition(.opacity)
                 }
                 if let terminal = client.macTerminal {
-                    let fold = posture.info(in: geo.size)
                     let bounds = CGRect(origin: .zero, size: geo.size)
-                    let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
-                    let origin = geo.frame(in: .global).origin
+                    let page = posture.clearOfOcclusions(fold.preferredPage(in: bounds, minimumLeadingExtent: 200))
+                    let simulatedBookFold: CGRect? = {
+                        guard case .standIn = duoEnvironment.source else { return nil }
+                        let origin = geo.frame(in: .global).origin
+                        return fold.verticalBand?.offsetBy(dx: origin.x, dy: origin.y)
+                    }()
                     ZStack(alignment: .topLeading) {
                         Color.black.ignoresSafeArea(.container)
                         MacTerminalPanel(session: terminal,
-                                         bookFold: fold.verticalBand?.offsetBy(dx: origin.x, dy: origin.y),
+                                         bookFold: fold.verticalBand,
+                                         simulatedBookFold: simulatedBookFold,
                                          backLabel: scopedWindow == nil ? "Apps" : "Shared App",
                                          leadingInset: scopedHeaderLeadingInset) {
                             client.closeMacTerminal()
                         }
                         .id(terminal.id)
                         .frame(width: page.width, height: page.height)
-                        .offset(x: page.minX, y: page.minY)
+                        .padding(.leading, page.minX)
+                        .padding(.top, page.minY)
                     }
                     .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen)
                     .accessibilityElement(children: .contain)
@@ -2712,6 +2719,11 @@ struct StreamScreen: View {
                 .overlay(alignment: .bottom) {
                     if terminalKeyBarShown {
                         let kbHeight = max(0, kbInset - StreamFit.terminalKeyBar)
+                        let posture = DuoPosture.read(picture, duoEnvironment)
+                        let fold = posture.info(in: picture.size)
+                        let row = CGRect(x: 0, y: picture.size.height - kbHeight - StreamFit.terminalKeyBar,
+                                         width: picture.size.width, height: StreamFit.terminalKeyBar)
+                        let page = fold.pages(in: row)?.trailing ?? row
                         ScopedTerminalKeyBar(
                             sendKey: { usage, mods in
                                 guard let startedAt = client.connectedAt else { return }
@@ -2719,6 +2731,9 @@ struct StreamScreen: View {
                             },
                             hideKeyboard: { overlay.setKeyboard(shown: false) }
                         )
+                        .frame(width: page.width)
+                        .padding(.leading, page.minX)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, kbHeight)
                     }
                 }
@@ -5046,23 +5061,33 @@ private struct ScopedTerminalKeyBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                keys
+                ScrollView(.horizontal) { keys }
+                    .scrollIndicators(.hidden)
+            }
+            Spacer(minLength: 0)
+            iconKey("Hide keyboard", symbol: "keyboard.chevron.compact.down") { hideKeyboard() }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: StreamFit.terminalKeyBar)
+        .background(Color.black)
+        .overlay(alignment: .top) { WorkspacePalette.rowSeparator }
+    }
+
+    private var keys: some View {
+        HStack(spacing: 8) {
             textKey("Esc") { sendKey(HIDKey.escape, []) }
             textKey("Tab") { sendKey(HIDKey.tab, []) }
             textKey("Ctrl-C") {
                 if let c = HIDKey.usage(for: "c") { sendKey(c, .control) }
             }
-            Spacer(minLength: 4)
             iconKey("Left arrow", symbol: "arrow.left") { sendKey(HIDKey.leftArrow, []) }
             iconKey("Down arrow", symbol: "arrow.down") { sendKey(HIDKey.downArrow, []) }
             iconKey("Up arrow", symbol: "arrow.up") { sendKey(HIDKey.upArrow, []) }
             iconKey("Right arrow", symbol: "arrow.right") { sendKey(HIDKey.rightArrow, []) }
-            iconKey("Hide keyboard", symbol: "keyboard.chevron.compact.down") { hideKeyboard() }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 46)
-        .frame(maxWidth: .infinity)
-        .background(Color.black)
-        .overlay(alignment: .top) { WorkspacePalette.rowSeparator }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func textKey(_ label: String, action: @escaping () -> Void) -> some View {
@@ -5071,8 +5096,9 @@ private struct ScopedTerminalKeyBar: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(WorkspacePalette.text)
                 .padding(.horizontal, 12)
-                .frame(minHeight: 34)
+                .frame(minWidth: CGFloat(AppShareDesign.MinTarget.ios), minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                 .background(WorkspacePalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -5082,8 +5108,9 @@ private struct ScopedTerminalKeyBar: View {
             Image(systemName: symbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(WorkspacePalette.text)
-                .frame(minWidth: 36, minHeight: 34)
+                .frame(width: CGFloat(AppShareDesign.MinTarget.ios), height: CGFloat(AppShareDesign.MinTarget.ios))
                 .background(WorkspacePalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)

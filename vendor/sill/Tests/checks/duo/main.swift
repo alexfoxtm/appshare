@@ -57,6 +57,15 @@ check(offsetPages?.leading.width == 0 &&
 check(DuoPosture.unknown.hinge == .unknown && DuoPosture.unknown.fold == nil && !DuoPosture.unknown.foldActive, "unknown is nothing")
 check(DuoPosture(hinge: .partiallyOpen, fold: bookFold).foldActive, "half-folded: the fold in the way")
 check(!DuoPosture(hinge: .fullyOpen, fold: bookFold).foldActive, "open flat: the fold reported, not in the way")
+check(DuoPosture(hinge: .fullyOpen, fold: bookFold, divisionActive: true).info(in: book) == .known(bookFold),
+      "active division displaces controls before the hinge callback catches up")
+check(DuoPosture(hinge: .partiallyOpen, fold: bookFold, divisionActive: false).info(in: book) == .known(nil),
+      "inactive division releases its space before the hinge callback catches up")
+let camera = rect(21, 215.7, 37, 58)
+let laptopPage = rect(0, 0, upright.width, laptopFold.minY)
+let clearPage = DuoPosture(occlusions: [camera]).clearOfOcclusions(laptopPage)
+check(laptopPage.contains(clearPage) && clearPage.width >= 44 && clearPage.height >= 44
+      && clearPage.intersection(camera).isEmpty, "the terminal's upper page clears the active inner camera")
 check(!DuoPosture(hinge: .partiallyOpen).foldActive && DuoPosture(hinge: .partiallyOpen).info(in: book) == .known(nil),
       "half-folded with no region (another display): nothing in the way, but known")
 check(!DuoPosture(hinge: .closed, fold: bookFold).foldActive && DuoPosture(hinge: .closed, fold: bookFold).info(in: book) == .known(nil),

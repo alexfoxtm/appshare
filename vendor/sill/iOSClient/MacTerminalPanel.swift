@@ -226,7 +226,7 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
     private lazy var extendedKeyRow = MacTerminalKeyRow(terminal: self)
     private var reportedSize: CGSize?
     private var reportScheduled = false
-    /// The vertical fold in the terminal's window coordinates.
+    /// The SwiftUI division update invalidates the separately hosted accessory's layout.
     var bookFold: CGRect? {
         didSet {
             if bookFold != oldValue {
@@ -235,6 +235,7 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
             }
         }
     }
+    var simulatedBookFold: CGRect? { didSet { extendedKeyRow.setNeedsLayout() } }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -751,14 +752,15 @@ private final class MacTerminalKeyRow: UIInputView {
     override func layoutSubviews() {
         var leading: CGFloat = 0
         var trailing = Self.padding
-        if let terminal, let bookFold = terminal.bookFold,
-           let terminalWindow = terminal.window, let scene = terminalWindow.windowScene, window != nil {
+        if let terminal, let terminalWindow = terminal.window, let scene = terminalWindow.windowScene, window != nil {
             // UIKit can host the accessory in a separate window. Convert through the scene's
             // screen so the row also works when the system keyboard already fits on one page.
             let screen = scene.screen.coordinateSpace
-            let band = convert(terminalWindow.convert(bookFold, to: screen), from: screen)
             let safe = bounds.inset(by: safeAreaInsets)
-            if band.minX < safe.maxX, band.maxX > safe.minX {
+            let band = (terminal.simulatedBookFold ?? Self.bookDivision(in: terminalWindow)).map {
+                convert(terminalWindow.convert($0, to: screen), from: screen)
+            }
+            if let band, band.intersects(safe) {
                 let rightWidth = safe.maxX - band.maxX
                 let leftWidth = band.minX - safe.minX
                 let minimumWidth = 2 * Self.target + 4 * Self.padding
@@ -774,6 +776,11 @@ private final class MacTerminalKeyRow: UIInputView {
         if rowLeading.constant != leading { rowLeading.constant = leading }
         if hideTrailing.constant != -trailing { hideTrailing.constant = -trailing }
         super.layoutSubviews()
+    }
+
+    private static func bookDivision(in window: UIWindow) -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return window.reservedRegions(kind: .division).map(\.frame).first { $0.height > $0.width }
     }
 
     private func key(_ label: String, name: String?, _ action: @escaping (AppShareTerminalView) -> Void) -> UIButton {
@@ -851,6 +858,7 @@ private final class MacTerminalKeyRow: UIInputView {
 struct MacTerminalPanel: View {
     @ObservedObject var session: MacTerminalPanelSession
     let bookFold: CGRect?
+    let simulatedBookFold: CGRect?
     let backLabel: String
     let leadingInset: CGFloat
     let close: () -> Void
@@ -916,7 +924,7 @@ struct MacTerminalPanel: View {
             .buttonStyle(.borderless)
             .padding(.vertical, CGFloat(AppShareDesign.Space.xs))
             .background(Palette.bar)
-            TerminalSurface(view: session.view, bookFold: bookFold)
+            TerminalSurface(view: session.view, bookFold: bookFold, simulatedBookFold: simulatedBookFold)
                 .padding(CGFloat(AppShareDesign.Space.sm))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -941,10 +949,14 @@ struct MacTerminalPanel: View {
     private struct TerminalSurface: UIViewRepresentable {
         let view: AppShareTerminalView
         let bookFold: CGRect?
+        let simulatedBookFold: CGRect?
         func makeUIView(context: Context) -> AppShareTerminalView {
-            view.bookFold = bookFold
+            updateUIView(view, context: context)
             return view
         }
-        func updateUIView(_ view: AppShareTerminalView, context: Context) { view.bookFold = bookFold }
+        func updateUIView(_ view: AppShareTerminalView, context: Context) {
+            if view.simulatedBookFold != simulatedBookFold { view.simulatedBookFold = simulatedBookFold }
+            view.bookFold = bookFold
+        }
     }
 }

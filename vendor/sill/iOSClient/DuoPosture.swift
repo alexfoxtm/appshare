@@ -90,16 +90,33 @@ struct DuoPosture: Equatable {
     /// The display's fold (its `.division` reserved region, margins included) in the screen's own
     /// space, in the way or not; nil on a display without one (the cover).
     var fold: CGRect? = nil
+    /// Production layout follows the region even if the hinge callback is a frame behind.
+    var divisionActive: Bool? = nil
+    var occlusions: [CGRect] = []
+
+    /// Keep an interactive control group in a single rectangular part of its page.
+    func clearOfOcclusions(_ bounds: CGRect) -> CGRect {
+        occlusions.reduce(bounds) { room, occlusion in
+            let overlap = room.intersection(occlusion)
+            guard !overlap.isNull, !overlap.isEmpty else { return room }
+            let candidates = [
+                CGRect(x: room.minX, y: room.minY, width: room.width, height: overlap.minY - room.minY),
+                CGRect(x: room.minX, y: overlap.maxY, width: room.width, height: room.maxY - overlap.maxY),
+                CGRect(x: room.minX, y: room.minY, width: overlap.minX - room.minX, height: room.height),
+                CGRect(x: overlap.maxX, y: room.minY, width: room.maxX - overlap.maxX, height: room.height)
+            ]
+            return candidates.max { $0.width * $0.height < $1.width * $1.height } ?? room
+        }
+    }
 
     static let unknown = DuoPosture()
 
-    /// The fold is in the way exactly while the hinge is partly open: iOS reports the region active
-    /// then and only then (90° and 174° alike), and the hinge's change is what redraws the layouts.
-    var foldActive: Bool { hinge == .partiallyOpen && fold != nil }
+    /// Fixtures without an SDK region use their simulated hinge state.
+    var foldActive: Bool { fold != nil && (divisionActive ?? (hinge == .partiallyOpen)) }
 
     /// What the layout rules get for a screen of `size`.
     func info(in size: CGSize) -> FoldInfo {
-        guard hinge != .unknown else { return .inferred }
+        guard hinge != .unknown || foldActive else { return .inferred }
         guard foldActive, let fold else { return .known(nil) }
         let band = fold.intersection(CGRect(origin: .zero, size: size))
         return .known(band.isNull || band.isEmpty ? nil : band)

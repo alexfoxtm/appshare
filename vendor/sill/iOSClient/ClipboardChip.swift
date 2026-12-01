@@ -29,7 +29,8 @@ struct ClipboardChip: View {
     }
 
     private var chip: some View {
-        HStack(spacing: 10) {
+        let target = CGFloat(AppShareDesign.MinTarget.ios)
+        return HStack(spacing: 10) {
             Image(systemName: "doc.on.clipboard")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Palette.muted)
@@ -55,7 +56,7 @@ struct ClipboardChip: View {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Palette.muted)
-                    .frame(width: 32, height: 32)
+                    .frame(width: target, height: target)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

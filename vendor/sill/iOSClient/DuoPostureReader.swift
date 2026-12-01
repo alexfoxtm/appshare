@@ -10,8 +10,7 @@ import SwiftUI
 // - The fold: each screen reads it from its own GeometryReader (`DuoPosture.read`), as
 //   `GeometryProxy.reservedRegions(kind: .division, options: .includeInactive)` gives it: in that
 //   reader's own space. The stream screen hands it to its layouts and overlays as `\.duoFold`.
-//   Before the hinge's first report the fold alone says which display this is and whether it is
-//   folded (DuoPosture.hinge(reported:regionActive:)), so the first layout is already the pose's.
+//   Region activity governs clearance, even when the hinge update arrives in a different frame.
 // - The stream screen hides the status bar on the inner display in every pose
 //   (DuoPosture.hidesStatusBar, `duoStatusBar`); every other screen keeps it.
 //
@@ -135,8 +134,8 @@ extension DuoPosture {
             if #available(iOS 27.1, *) {
                 let region = geo.reservedRegions(kind: .division, options: .includeInactive).first
                 let hinge = hinge(reported: environment.hinge, regionActive: region?.isActive)
-                guard hinge != .unknown else { return .unknown }
-                return DuoPosture(hinge: hinge, fold: region?.frame)
+                return DuoPosture(hinge: hinge, fold: region?.frame, divisionActive: region?.isActive ?? false,
+                                  occlusions: geo.reservedRegions(kind: .occlusion).map(\.frame))
             }
             return .unknown
         }
