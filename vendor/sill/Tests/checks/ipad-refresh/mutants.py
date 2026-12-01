@@ -40,7 +40,7 @@ M = [
     (S("Scheduler.swift"), "receipt due is the expiry", "due: receipt.profileExpiry.addingTimeInterval(-IPadRefreshRules.renewBefore)), nil)", "due: receipt.profileExpiry), nil)"),
     (S("Devices.swift"), "missing Developer Mode becomes off", "        return nil\n    }\n\n    /// Paired, physical", "        return false\n    }\n\n    /// Paired, physical"),
     (S("Devices.swift"), "simulator visibility accepted", 'd["visibilityClass"] as? String != "simulators", ', ""),
-    (S("State.swift"), "survivor schedule erased", "schedule.devices.removeValue(forKey: udid) != nil", "{ schedule.devices.removeAll(); return true }()"),
+    (S("State.swift"), "survivor schedule erased", "if schedule.devices.removeValue(forKey: udid) != nil { try save(schedule) }", "schedule.devices.removeAll(); try save(schedule)"),
     (S("Engine.swift"), "batch stops on offline target", "if result.message == Self.busyMessage { break }", "if !result.ok { break }"),
     (S("Engine.swift"), "removed enrollment writes result", "guard member.matches(store.settings().member(udid)) else { throw DeviceControl.Failure.cancelled }", ""),
     (S("Engine.swift"), "renewal commits after removal", "guard allowed() else { throw CommandError.cancelled }", ""),

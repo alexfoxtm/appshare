@@ -142,7 +142,7 @@ case "configure", "add":
 
 case "remove":
     guard args.count == 2, let udid = option("--device"), DeviceList.isUDID(udid) else { fail(usage) }
-    guard let member = engine.env.store.settings().member(udid) else { fail("Device is not managed.", code: 1) }
+    guard let member = engine.env.store.settings().removalTarget(udid) else { fail("Device is not managed.", code: 1) }
     do { try engine.remove(member) } catch { fail("\(error)", code: 1) }
     print(engine.page().json())
 

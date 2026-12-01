@@ -24,6 +24,9 @@ public struct ManagedDevice: Codable, Equatable, Sendable {
 
 public struct RefreshSettings: Codable, Equatable, Sendable {
     public var devices: [ManagedDevice] = []
+    // A removal fences its enrollment durably before erasing the two per-device artifacts.
+    // A crash or write failure can resume only the same enrollment's cleanup.
+    var pendingRemovals: [ManagedDevice] = []
     public var device: String? { devices.first?.udid }
     public var deviceName: String? { devices.first?.name }
     public var deviceType: String? { devices.first?.type }
@@ -41,7 +44,11 @@ public struct RefreshSettings: Codable, Equatable, Sendable {
 
     public func member(_ udid: String) -> ManagedDevice? { devices.first { $0.udid == udid.uppercased() } }
 
-    enum CodingKeys: String, CodingKey { case devices, device, deviceName, deviceType, on, auto }
+    public func removalTarget(_ udid: String) -> ManagedDevice? {
+        member(udid) ?? pendingRemovals.first { $0.udid == udid.uppercased() }
+    }
+
+    enum CodingKeys: String, CodingKey { case pendingRemovals, devices, device, deviceName, deviceType, on, auto }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,6 +57,7 @@ public struct RefreshSettings: Codable, Equatable, Sendable {
                       deviceType: c.decodeIfPresent(String.self, forKey: .deviceType),
                       on: c.decodeIfPresent(Bool.self, forKey: .on) ?? false,
                       auto: c.decodeIfPresent(Bool.self, forKey: .auto) ?? true)
+        pendingRemovals = try c.decodeIfPresent([ManagedDevice].self, forKey: .pendingRemovals) ?? []
         if c.contains(.devices) {
             var seen = Set<String>()
             devices = try c.decode([ManagedDevice].self, forKey: .devices).compactMap { device in
@@ -64,6 +72,7 @@ public struct RefreshSettings: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        if !pendingRemovals.isEmpty { try c.encode(pendingRemovals, forKey: .pendingRemovals) }
         try c.encode(devices, forKey: .devices)
         try c.encodeIfPresent(device, forKey: .device)
         try c.encodeIfPresent(deviceName, forKey: .deviceName)
@@ -184,16 +193,53 @@ public struct StateStore {
         return try body()
     }
 
-    func removeArtifacts(_ udid: String) throws {
-        let receipt = receiptURL(udid)
-        if unlink(receipt.path) != 0 && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        var schedule = schedule()
+    /// A missing file is normal on first use. Never replace an existing unreadable file with
+    /// default state. The page's nonthrowing read remains available for legacy status consumers.
+    private func existing<T: Decodable>(_ type: T.Type, at url: URL) throws -> T? {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadInvalidFileName) }
+        return try Self.decoder.decode(type, from: Data(contentsOf: url))
+    }
+
+    func settingsForUpdate() throws -> RefreshSettings {
+        try existing(RefreshSettings.self, at: settingsURL) ?? RefreshSettings()
+    }
+
+    func scheduleForUpdate() throws -> ScheduleState {
+        try existing(ScheduleState.self, at: scheduleURL) ?? ScheduleState()
+    }
+
+    func validateReceipt(_ udid: String, bundleID: String) throws {
+        guard DeviceList.isUDID(udid) else { throw RefreshEngine.ConfigureError.notUDID }
+        if let receipt = try existing(InstallReceipt.self, at: receiptURL(udid)),
+           receipt.udid.uppercased() != udid || receipt.bundleID != bundleID {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
+    /// Caller holds withStateLock. Verify the removal marker before each retry. An enrollment
+    /// created after Remove wins over a stale cleanup request.
+    func finishRemoval(_ member: ManagedDevice, bundleID: String, settings: inout RefreshSettings) throws {
+        let udid = member.udid
+        guard settings.member(udid) == nil,
+              settings.pendingRemovals.contains(where: { member.matches($0) }) else { return }
+        var schedule = try scheduleForUpdate()
+        try validateReceipt(udid, bundleID: bundleID)
         if schedule.devices.removeValue(forKey: udid) != nil { try save(schedule) }
+        if unlink(receiptURL(udid).path) != 0 && errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        settings.pendingRemovals.removeAll { member.matches($0) }
+        try save(settings)
     }
 
     /// Changes the schedule under the caller's lock.
     public func updateSchedule(_ udid: String, _ change: (inout ScheduleState.Device) -> Void) throws {
-        var s = schedule()
+        var s = try scheduleForUpdate()
         var d = s.devices[udid.uppercased()] ?? ScheduleState.Device()
         change(&d)
         s.devices[udid.uppercased()] = d

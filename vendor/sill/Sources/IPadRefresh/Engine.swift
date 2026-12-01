@@ -75,9 +75,9 @@ public final class RefreshEngine: @unchecked Sendable {
     /// Keep independent cached-expiry floors, also when profiles change outside the app.
     private func persistFloors(settings previously: RefreshSettings, known: [ProfileFacts]) {
         try? store.withStateLock {
-            let settings = store.settings()
+            let settings = try store.settingsForUpdate()
             guard previously == settings else { return }
-            var schedule = store.schedule()
+            var schedule = try store.scheduleForUpdate()
             let before = schedule
             for member in settings.devices {
                 let udid = member.udid
@@ -194,10 +194,14 @@ public final class RefreshEngine: @unchecked Sendable {
     @discardableResult
     public func configure(device: String?, name: String? = nil, type: String? = nil, on: Bool?, auto: Bool?) throws -> RefreshSettings {
         let settings = try store.withStateLock {
-            var s = store.settings()
+            var s = try store.settingsForUpdate()
+            _ = try store.scheduleForUpdate()
             if let device {
                 let udid = device.uppercased()
                 guard DeviceList.isUDID(udid) else { throw ConfigureError.notUDID }
+                if let pending = s.pendingRemovals.first(where: { $0.udid == udid }) {
+                    try store.finishRemoval(pending, bundleID: pins.bundleID, settings: &s)
+                }
                 if let i = s.devices.firstIndex(where: { $0.udid == udid }) {
                     if let name { s.devices[i].name = String(name.prefix(80)) }
                     if let type { s.devices[i].type = type }
@@ -220,12 +224,18 @@ public final class RefreshEngine: @unchecked Sendable {
     /// Callback runs inside the short membership transaction, before any refresh records are erased.
     public func remove(_ member: ManagedDevice, revoke: () throws -> Void = {}) throws {
         try store.withStateLock {
-            var s = store.settings()
-            guard member.matches(s.member(member.udid)) else { throw Stop(message: "Device membership changed. Review the device again.") }
-            try revoke()
-            try store.removeArtifacts(member.udid)
-            s.devices.removeAll { $0.udid == member.udid }
-            try store.save(s)
+            var s = try store.settingsForUpdate()
+            if member.matches(s.member(member.udid)) {
+                _ = try store.scheduleForUpdate()
+                try store.validateReceipt(member.udid, bundleID: pins.bundleID)
+                try revoke()
+                s.devices.removeAll { $0.udid == member.udid }
+                s.pendingRemovals.append(member)
+                try store.save(s)
+            } else if !s.pendingRemovals.contains(where: { member.matches($0) }) || s.member(member.udid) != nil {
+                throw Stop(message: "Device membership changed. Review the device again.")
+            }
+            try store.finishRemoval(member, bundleID: pins.bundleID, settings: &s)
         }
     }
 
@@ -235,7 +245,17 @@ public final class RefreshEngine: @unchecked Sendable {
     public static let busyMessage = "A refresh is already running"
 
     /// At launch: puts back profiles an interrupted renewal moved aside (unless one is running).
-    public func recoverInterruptedRenewal() { _ = renewer().recoverIfIdle() }
+    public func recoverInterruptedRenewal() {
+        _ = renewer().recoverIfIdle()
+        for pending in store.settings().pendingRemovals {
+            do {
+                try store.withStateLock {
+                    var settings = try store.settingsForUpdate()
+                    try store.finishRemoval(pending, bundleID: pins.bundleID, settings: &settings)
+                }
+            } catch { env.log("[ipad-refresh] Pending removal could not finish: \(error)") }
+        }
+    }
 
     /// Refresh now: always renews first, then signs and installs. Exactly one attempt.
     public func refreshNow(device: String? = nil) -> AttemptResult {

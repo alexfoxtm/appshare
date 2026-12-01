@@ -31,8 +31,8 @@ public enum DeviceList {
             return value == "enabled" ? true : value == "disabled" ? false : nil
         }
         if let value = raw as? [String: Any], value.count == 1 {
-            if value["enabled"] != nil { return true }
-            if value["disabled"] != nil { return false }
+            if value["enabled"] is [String: Any] { return true }
+            if value["disabled"] is [String: Any] { return false }
         }
         return nil
     }

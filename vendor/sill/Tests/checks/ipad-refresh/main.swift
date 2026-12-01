@@ -898,7 +898,7 @@ do {
     check(list.count == 2 && livePhone.connection == .connected && livePhone.transport == .wired && livePhone.developerMode == true,
           "version 5 parses wired enabled Duo and excludes simulator UUID, simulator visibility and same-machine transport")
     check(list.first { $0.udid == udid }?.connection == .available, "disconnected Wi-Fi tunnel remains available")
-    for (raw, expected): (Any?, Bool?) in [(nil, nil), ("unrecognized", nil), (["somethingElse": 2], nil),
+    for (raw, expected): (Any?, Bool?) in [(nil, nil), ("unrecognized", nil), (["somethingElse": 2], nil), (["disabled": false], nil),
                                           (["disabled": [:] as [String: Any]], false), ("disabled", false)] {
         d.listing = managementListing(duoMode: raw)
         check((try! control.list()).first { $0.udid == duo }?.developerMode == expected, "unknown and explicit disabled remain distinct")
@@ -967,6 +967,35 @@ do {
     let before = w.fake.count("xcodebuild")
     let both = e.refreshAll()
     check(both.ok && both.results.map(\.udid) == [duo, udid] && w.fake.count("xcodebuild") == before + 1, "both serial installs reuse the verified same-batch profile")
+    // Corruption is distinguishable from a genuinely missing file. No other UDID's records
+    // can be overwritten with empty defaults by Configure, Remove or the attempt journal.
+    func fails(_ body: () throws -> Void) -> Bool { do { try body(); return false } catch { return true } }
+    let goodSettings = try! Data(contentsOf: store.settingsURL), goodSchedule = try! Data(contentsOf: store.scheduleURL)
+    let malformed = Data("{".utf8)
+    for url in [store.settingsURL, store.scheduleURL] {
+        try! malformed.write(to: url, options: .atomic)
+        check(fails { _ = try e.configure(device: otherUDID, on: nil, auto: nil) }, "invalid \(url.lastPathComponent) refuses configure")
+        var revoked = false
+        check(fails { try e.remove(phone) { revoked = true } } && !revoked, "invalid state refuses removal before peer revocation")
+        check((try! Data(contentsOf: store.settingsURL)) == (url == store.settingsURL ? malformed : goodSettings) &&
+              (try! Data(contentsOf: store.scheduleURL)) == (url == store.scheduleURL ? malformed : goodSchedule),
+              "corrupt file and surviving settings/schedule stay byte-for-byte intact")
+        try! (url == store.settingsURL ? goodSettings : goodSchedule).write(to: url, options: .atomic)
+    }
+    // Simulate a process stopping after the durable membership fence but before artifact cleanup.
+    let retired = store.settings().member(udid)!
+    let siblingReceipt = store.receipt(duo), siblingSchedule = store.schedule().devices[duo]
+    var pending = store.settings()
+    pending.devices.removeAll { $0.udid == udid }; pending.pendingRemovals = [retired]
+    try! store.save(pending)
+    try! e.configure(device: udid, type: "iPad", on: nil, auto: nil)
+    check(store.settings().pendingRemovals.isEmpty && store.receipt(udid) == nil && store.schedule().devices[udid]?.last == nil,
+          "re-enrollment completes interrupted cleanup first")
+    var replacementReceipt = receipt; replacementReceipt.udid = udid; replacementReceipt.build = "123"
+    try! store.save(replacementReceipt)
+    check(fails { try e.remove(retired) } && store.receipt(udid) == replacementReceipt &&
+          store.receipt(duo) == siblingReceipt && store.schedule().devices[duo] == siblingSchedule,
+          "retry for old membership spares newly enrolled device and sibling")
     let prior = store.settings().member(udid)!
     w.fake.xcodebuild = { args in
         try! e.remove(prior)
