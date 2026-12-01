@@ -25,6 +25,11 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
    On Galaxy, tap the shared terminal to open the native keyboard. AppShare fits that window above the keyboard and places Tab, Shift+Tab, Ctrl, navigation and symbol keys in a row above it. Swipe sideways on the row to reveal more keys. Supported Macs also offer tmux pane shortcuts. Committed typing and dictation go to the selected terminal. Use **Go** or **Return** to send Return. Clipboard sharing requires separate consent. Use **Stop Sharing** in the Mac menu to end a share.
 
+On iPhone or iPad, touch and hold a paired Mac’s row or tile and choose **Copy Connection Link**.
+Open that link from another app or a Shortcuts **Open URLs** action to connect on the local network.
+Links can use the copied Mac ID or a saved LAN address, for example
+`appshare://connect?address=studio.local`. If another Mac is connected, AppShare asks before switching.
+
 ## Close a shared window or quit its app
 
 During a controlled app share on Galaxy, iPhone Duo, or iPad, open **Session controls**.

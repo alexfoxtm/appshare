@@ -389,14 +389,26 @@ extension StreamClient {
     /// then on, without those words. Main thread.
     func homeSessionEnded(_ s: Session?, error: NWError?, goodbye: String?) -> Bool {
         guard let s, !s.route.isRemote else { return false }
-        let end = DiscoveryPolicy.homeEnd(trust: s.home, goodbye: goodbye, tls: error.flatMap { RemoteTLS.status(of: $0) })
         let saved = s.macID.flatMap { savedMac($0) }
         let name = saved.map { displayName($0.macID) } ?? hostName
+        if let target = s.connectionLink, !target.matches(saved) {
+            endAtHome(ConnectionLink.Failure.needsPairing.message)
+            return true
+        }
+        // A Bonjour row selected by a URL may have been replayed. Only an authenticated
+        // Goodbye can mark its saved record removed; TLS alerts alone cannot change it.
+        let tls = s.connectionLink == nil ? error.flatMap { RemoteTLS.status(of: $0) } : nil
+        let end = DiscoveryPolicy.homeEnd(trust: s.home, goodbye: goodbye, tls: tls)
         #if DEBUG
         if end != .other { print("home: the session ended: \(end) (\(goodbye ?? error.map { "\($0)" } ?? "no reason"))") }
         #endif
         switch end {
         case .other:
+            if !connected, let target = s.connectionLink {
+                endAtHome(DiscoveryPolicy.HomeCopy.noAnswer(mac: name))
+                dialSaved(target.macID, why: .connectionLink)
+                return true
+            }
             return false
         case .removed:
             // Revoked only when the saved Mac's own key answered this session (its connections

@@ -47,6 +47,8 @@ enum RemoteDialPolicy {
         /// after the Mac's own list (`order`), pinned to this record's key alone (`successors`),
         /// and spoken of as `remembered` is (`classify`): it is the person's word, not the Mac's.
         var typed = false
+        /// A saved local route selected by a connection link. It takes only the exact stored key.
+        var connectionLink = false
 
         /// "host|port", how `SavedMac.lastWorked` names the address that won.
         var key: String { "\(host)|\(port)" }
@@ -170,12 +172,20 @@ enum RemoteDialPolicy {
     /// (`Candidate.typed == true`), preserving typed provenance even for pre-existing saved
     /// `typedAddresses`. Remembered VPN addresses are never included.
     static func localCandidates(for mac: SavedMac, allowLoopback: Bool,
-                                localIPv4: [(address: [UInt8], prefix: Int)]) -> [Candidate] {
+                                localIPv4: [(address: [UInt8], prefix: Int)],
+                                connectionLink: Bool = false) -> [Candidate] {
         guard mac.embeddedPeerID == nil else { return [] }
-        let advertised = mac.addresses.filter { canDialOnLAN($0, allowLoopback: allowLoopback) }
-        let typed = (mac.typedAddresses ?? []).filter { canDialOnLAN($0, allowLoopback: allowLoopback) }
+        func eligible(_ address: MacAddress) -> Bool {
+            canDialOnLAN(address, allowLoopback: allowLoopback) && (!connectionLink || address.kind == MacAddress.lan)
+        }
+        let advertised = mac.addresses.filter { eligible($0) && (!connectionLink || $0.port == nil) }
+        let typed = (mac.typedAddresses ?? []).filter(eligible)
         return order(advertised, typed: typed, remotePort: mac.remotePort, lastWorked: mac.lastWorked,
-                     localIPv4: localIPv4)
+                     localIPv4: localIPv4).map {
+            var candidate = $0
+            candidate.connectionLink = connectionLink
+            return candidate
+        }
     }
 
     /// The saved Macs whose key a dial of `old` at `candidate` takes in its place (Noah, 2026-09-28:
@@ -198,7 +208,7 @@ enum RemoteDialPolicy {
     ///   `Candidate.typed`), which may be another machine's by now and proves nothing about who
     ///   holds which key.
     static func successors(of old: SavedMac, at candidate: Candidate, in list: [SavedMac], allowLoopback: Bool) -> [SavedMac] {
-        guard !candidate.remembered, !candidate.typed else { return [] }
+        guard !candidate.remembered, !candidate.typed, !candidate.connectionLink else { return [] }
         let h = candidate.host.lowercased()
         let loopback = h.hasPrefix("127.") || h == "::1" || h == "localhost"
         let unique = isVPNAddress(h) || (candidate.kind != MacAddress.lan && kind(ofHost: h) == MacAddress.internet)
@@ -298,11 +308,11 @@ enum RemoteDialPolicy {
     /// VPN may be off (#309).
     static func classify(_ end: End, candidate: Candidate, usedTunnel: Bool?) -> Failure? {
         let vpnAddress = candidate.kind == MacAddress.vpn || isVPNAddress(candidate.host)
-        if candidate.remembered || candidate.typed {
+        if candidate.remembered || candidate.typed || candidate.connectionLink {
             switch end {
             case .tls(-9825), .tls(-9829):
-                // A typed route cannot report revocation before the pin has been verified.
-                if candidate.typed { return nil }
+                // These routes cannot report revocation before the pin has been verified.
+                if candidate.typed || candidate.connectionLink { return nil }
             case .tls(-9816), .tls(-9806): break
             case .tls, .dns: return nil
             default: break

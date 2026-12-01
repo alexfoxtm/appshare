@@ -336,5 +336,37 @@ vpnMemory()
 // A local address typed onto a saved Mac's record without pairing (2026-11-27), in typedadd.swift.
 typedAdd()
 
+var linkedMac = savedMac(3)
+linkedMac.addresses.append(MacAddress(host: "192.168.1.9", kind: MacAddress.lan, via: "Wi-Fi"))
+linkedMac.addresses.append(MacAddress(host: "192.168.1.10", port: 8443, kind: MacAddress.lan, via: "Router"))
+linkedMac.typedAddresses = [MacAddress(host: "studio.local", port: 7456, kind: MacAddress.lan, via: "")]
+let linkedTarget = ConnectionLink.Target(mac: linkedMac)
+let copiedLink = ConnectionLink.url(for: linkedMac).flatMap(ConnectionLink.parse)
+func addressLink(_ address: String) -> ConnectionLink? {
+    URL(string: "appshare://connect?address=\(address)").flatMap(ConnectionLink.parse)
+}
+let routes = RemoteDialPolicy.localCandidates(for: linkedMac, allowLoopback: false, localIPv4: [], connectionLink: true)
+check("connection link selects the exact pairing from its copied ID or saved typed LAN address",
+      linkedTarget != nil && copiedLink?.target(in: [m1, linkedMac], allowLoopback: false) == linkedTarget.map(Result.success)
+      && addressLink("STUDIO.local:7456")?.target(in: [m1, linkedMac], allowLoopback: false) == linkedTarget.map(Result.success)
+      && routes.map(\.key) == ["192.168.1.9|7455", "studio.local|7456"] && routes.last?.typed == true)
+
+var replacedLink = linkedMac
+replacedLink.pairedAt = linkedMac.pairedAt.addingTimeInterval(1)
+var duplicateAddress = savedMac(4)
+duplicateAddress.typedAddresses = linkedMac.typedAddresses
+check("connection links reject stale pairings, forwarded, internet and VPN addresses, and unverified revocation",
+      linkedTarget?.matches(replacedLink) == false
+      && addressLink("studio.local")?.target(in: [linkedMac, duplicateAddress], allowLoopback: false) == .failure(.ambiguous)
+      && addressLink("studio.local&mac=\(linkedMac.macID)") == nil
+      && addressLink("192.168.1.10:8443")?.target(in: [linkedMac], allowLoopback: false) == .failure(.missing)
+      && ["100.64.0.9", "home.example.net", "192.0.2.1", "%5Bfd7a:115c:a1e0::1%5D"].allSatisfy {
+          addressLink($0)?.target(in: [linkedMac], allowLoopback: false) == .failure(.outsideLAN)
+      }
+      && routes.first.map {
+          RemoteDialPolicy.classify(.tls(-9825), candidate: $0, usedTunnel: false) == nil
+              && RemoteDialPolicy.classify(.goodbye(Goodbye.removed), candidate: $0, usedTunnel: false) == .revoked
+      } == true)
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

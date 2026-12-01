@@ -249,7 +249,7 @@ final class RemoteConnector {
                 return
             }
             let fp: Data? = RemoteTLS.peerFingerprint(c) ?? {
-                if bridge == nil, case .session(let p) = mode { return p }
+                if bridge == nil, !attempt.candidate.connectionLink, case .session(let p) = mode { return p }
                 return nil
             }()
             guard let fp else { c.cancel(); onFailed?(Failed(failure: .notSill, candidate: attempt.candidate)); return }

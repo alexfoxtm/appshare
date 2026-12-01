@@ -20,6 +20,25 @@ enum PairingPhase: Equatable {
     case paired(String)
 }
 
+enum ConnectionLinkPrompt {
+    case error(String)
+    case switchMac(ConnectionLink.Target, name: String, owner: NWConnection)
+
+    var title: String {
+        switch self {
+        case .error: return "Can’t Open Connection Link"
+        case .switchMac(_, let name, _): return "Connect to \(name)?"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .error(let words): return words
+        case .switchMac: return "AppShare will disconnect from the Mac you’re using now."
+        }
+    }
+}
+
 /// Why a pairing did not happen, in the words of §7.8.
 enum PairingProblem: Equatable {
     enum Field { case address, code, card }
@@ -238,6 +257,9 @@ extension StreamClient {
     /// status line says so.
     func forget(_ macID: String) {
         let name = savedMac(macID) != nil ? displayName(macID) : (macs.first { $0.macID == macID }?.name ?? "the Mac")
+        if pendingConnectionLink?.macID == macID { pendingConnectionLink = nil }
+        if connectionLinkDialTarget?.macID == macID { cancelRemoteDial() }
+        if !connected, session?.connectionLink?.macID == macID { finishDisconnect() }
         if reconnect?.macID == macID { reconnect = nil }
         if windowSelectionMacID == macID {
             EmbeddedNetwork.shared.suppressAutomaticSelection()
@@ -395,6 +417,7 @@ extension StreamClient {
     }
 
     func connectEmbedded(_ peer: EmbeddedNetwork.Peer, macID: String) {
+        pendingConnectionLink = nil
         EmbeddedNetwork.shared.prefer(peer.id)
         reconnect = nil
         cancelPairing()
@@ -402,6 +425,7 @@ extension StreamClient {
     }
 
     func connectEmbeddedAutomatically(_ peer: EmbeddedNetwork.Peer) {
+        guard pendingConnectionLink == nil else { return }
         guard !connected, !reconnectingWindow, connection == nil, remoteDial == nil, reconnect == nil, homeAsk == nil,
               pairing == .idle, pendingLink == nil, let saved = embeddedSavedMac(peer.id),
               EmbeddedNetwork.shared.takeAutomaticSelection() else { return }
@@ -572,9 +596,13 @@ extension StreamClient {
     func dialSaved(_ macID: String, why: DialReason, embeddedPeer: EmbeddedNetwork.Peer? = nil,
                    handoffCandidate: RemoteDialPolicy.Candidate? = nil) {
         guard let mac = savedMac(macID), let pin = mac.fingerprintData else { return }
+        let linkTarget = why == .connectionLink ? ConnectionLink.Target(mac: mac) : nil
+        if why == .connectionLink {
+            guard linkTarget != nil, embeddedPeer == nil, handoffCandidate == nil else { return }
+        }
         let name = displayName(macID)
         let localCandidates = embeddedPeer != nil ? [] : RemoteDialPolicy.localCandidates(
-            for: mac, allowLoopback: Self.keepsLoopback, localIPv4: Self.localIPv4Networks())
+            for: mac, allowLoopback: Self.keepsLoopback, localIPv4: Self.localIPv4Networks(), connectionLink: linkTarget != nil)
         if let peer = embeddedPeer {
             guard mac.embeddedPeerID == peer.id, mac.revoked != true, mac.newKey != true else { return }
             guard EmbeddedNetwork.shared.snapshot.state == .running else {
@@ -608,7 +636,7 @@ extension StreamClient {
         // one machine, its newer record's key may answer for this one, and a handshake completed
         // with it retires this record (RemoteDialPolicy.successors, SavedMacs.superseding).
         var successors: [String: [Data]] = [:]
-        for c in candidates where handoffCandidate == nil {
+        for c in candidates where handoffCandidate == nil && linkTarget == nil {
             let keys = RemoteDialPolicy.successors(of: mac, at: c, in: savedMacs, allowLoopback: Self.keepsLoopback)
                 .compactMap(\.fingerprintData)
             if !keys.isEmpty { successors[c.key] = keys }
@@ -616,10 +644,20 @@ extension StreamClient {
         let connector = RemoteConnector(candidates: candidates, mode: .session(pin: pin), identity: identity, queue: queue,
                                         successors: successors, embeddedPeer: embeddedPeer)
         remoteDial = connector
+        connectionLinkDialTarget = linkTarget
         connector.onWinner = { [weak self, weak connector] winner in
             DispatchQueue.main.async {
                 guard let self, let connector, self.remoteDial === connector else { winner.connection.cancel(); return }
                 self.remoteDial = nil
+                self.connectionLinkDialTarget = nil
+                if let linkTarget {
+                    guard linkTarget.matches(self.savedMac(macID)), !winner.usedTunnel,
+                          winner.fingerprint == linkTarget.pin else {
+                        winner.connection.cancel()
+                        self.status = ConnectionLink.Failure.needsPairing.message
+                        return
+                    }
+                }
                 var macID = macID
                 if winner.fingerprint != pin,
                    let newer = self.savedMacs.first(where: { $0.fingerprintData == winner.fingerprint && $0.macID != macID }),
@@ -640,13 +678,14 @@ extension StreamClient {
                     self.remoteDialFailed(macID: macID, why: why, failure: .wrongMac, candidate: winner.candidate, embedded: embeddedPeer != nil)
                     return
                 }
-                self.remoteWinner(winner, macID: macID, why: why, embeddedPeerID: embeddedPeer?.id)
+                self.remoteWinner(winner, macID: macID, why: why, embeddedPeerID: embeddedPeer?.id, connectionLink: linkTarget)
             }
         }
         connector.onFailed = { [weak self, weak connector] failed in
             DispatchQueue.main.async {
                 guard let self, let connector, self.remoteDial === connector else { return }
                 self.remoteDial = nil
+                self.connectionLinkDialTarget = nil
                 self.remoteDialFailed(macID: macID, why: why, failure: failed.failure, candidate: failed.candidate, embedded: embeddedPeer != nil)
             }
         }
@@ -671,11 +710,13 @@ extension StreamClient {
     func cancelRemoteDial() {
         remoteDial?.cancel()
         remoteDial = nil
+        connectionLinkDialTarget = nil
     }
 
     /// The first attempt to reach `.ready`: the session connection, not yet `connected`: with TLS
     /// 1.3 the device is ready before the Mac has judged its key, so its first window list decides.
-    private func remoteWinner(_ w: RemoteConnector.Winner, macID: String, why: DialReason, embeddedPeerID: String?) {
+    private func remoteWinner(_ w: RemoteConnector.Winner, macID: String, why: DialReason, embeddedPeerID: String?,
+                              connectionLink: ConnectionLink.Target?) {
         // Through a tunnel: the address's VPN service name when it has one ("Tailscale"), else "your
         // VPN" (a LAN address reached through a VPN into the home network, an unnamed tunnel).
         let c0 = w.candidate
@@ -687,7 +728,8 @@ extension StreamClient {
         #endif
         let c = w.connection
         adopt(c, session: Session(route: .remote(route), macID: macID, bonjourName: nil, candidate: w.candidate, why: why,
-                                  remotePin: w.fingerprint, embeddedPeerID: embeddedPeerID, embeddedBridge: w.bridge))
+                                  remotePin: w.fingerprint, embeddedPeerID: embeddedPeerID, embeddedBridge: w.bridge,
+                                  connectionLink: connectionLink))
         let deadline = DispatchWorkItem { [weak self] in
             guard let self, self.connection === c, !self.connected else { return }
             self.connectionLost(c, end: .noWindowList)
@@ -773,7 +815,7 @@ extension StreamClient {
             afterPairingWatch = nil
             pairing = .idle
             status = failure == .remoteOff ? words : "\(name) is saved. Tap it to connect."
-        case .tap, .connectRemotely, .launchArgument:
+        case .tap, .connectRemotely, .launchArgument, .connectionLink:
             status = words
         }
         discoveryChanged()
@@ -797,11 +839,20 @@ extension StreamClient {
             return
         }
         if let s, s.route.isRemote, !connected, let id = s.macID {
+            if let target = s.connectionLink, !target.matches(saved) {
+                tearDown(status: ConnectionLink.Failure.needsPairing.message)
+                return
+            }
             let how: RemoteDialPolicy.End = end ?? goodbye.map { .goodbye($0.reason) } ?? error.map { e in
                 if case .tls(let st) = e { return .tlsAfterReady(st) }
                 return RemoteConnector.end(of: e)
             } ?? .posix(ECONNRESET)
             let failure = s.candidate.flatMap { RemoteDialPolicy.classify(how, candidate: $0, usedTunnel: nil) } ?? .noAnswer
+            if failure == .revoked, let linkTarget = s.connectionLink,
+               s.remotePin == linkTarget.pin, let next = SavedMacs.revoking(id, in: savedMacs) {
+                savedMacs = next
+                persistSavedMacs()
+            }
             tearDown(status: status, restartSearch: false)
             remoteDialFailed(macID: id, why: s.why ?? .tap, failure: failure, candidate: s.candidate, embedded: s.embeddedPeerID != nil)
             return
@@ -829,6 +880,7 @@ extension StreamClient {
             EmbeddedNetwork.shared.suppressAutomaticSelection()
         }
         if goodbye?.reason == Goodbye.removed, let mac = saved,
+           s?.connectionLink.map({ $0.matches(mac) && s?.remotePin == $0.pin }) ?? true,
            DiscoveryPolicy.removalRevokes(remote: s?.route.isRemote == true, trust: s?.home, savedKey: mac.fingerprintData),
            let next = SavedMacs.revoking(mac.macID, in: savedMacs) {
             // One trust list on the Mac: removed away is removed at home too. The row reads Not
@@ -1076,6 +1128,7 @@ extension StreamClient {
     /// A tap on a saved Mac's network row menu: Connect Remotely, a remote dial at home, to test
     /// the VPN path.
     func connectRemotely(_ macID: String) {
+        pendingConnectionLink = nil
         reconnect = nil
         dialSaved(macID, why: .connectRemotely)
     }
@@ -1163,12 +1216,17 @@ extension StreamClient {
         return ParsedAddress(host: pick.host, port: pick.port, kind: pick.isIPv6 ? .ipv6 : (pick.isName ? .name : .ipv4)).text
     }
 
-    /// A appshare://pair link from outside the app: shown for confirmation, never acted on by itself (a
-    /// poster or a message could otherwise add a look-alike "Mac" that collects keystrokes).
     func handleOpenURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "appshare", url.host?.lowercased() == "pair" else { return }
+        guard url.scheme?.lowercased() == "appshare" else { return }
+        if url.host?.lowercased() == "connect" {
+            openConnectionLink(url)
+            return
+        }
+        guard url.host?.lowercased() == "pair" else { return }
         switch PairLink.parse(url.absoluteString) {
         case .success(let link):
+            pendingConnectionLink = nil
+            connectionLinkPrompt = nil
             pendingLink = link
             #if DEBUG
             print("remote: a link to pair with \(link.name) is waiting for the confirmation")
@@ -1176,6 +1234,79 @@ extension StreamClient {
         case .failure:
             pairing = .failed(.notALink)
         }
+    }
+
+    private var pairingBlocksConnectionLink: Bool {
+        if case .working = pairing { return true }
+        return pendingLink != nil || homeAsk != nil
+    }
+
+    private func openConnectionLink(_ url: URL) {
+        pendingConnectionLink = nil
+        connectionLinkPrompt = nil
+        guard let link = ConnectionLink.parse(url) else {
+            connectionLinkPrompt = .error(ConnectionLink.Failure.malformed.message)
+            return
+        }
+        switch link.target(in: savedMacs, allowLoopback: Self.keepsLoopback) {
+        case .failure(let failure): connectionLinkPrompt = .error(failure.message)
+        case .success(let target):
+            if connected, let owner = connection {
+                guard session?.macID != target.macID else { return }
+                connectionLinkPrompt = .switchMac(target, name: displayName(target.macID), owner: owner)
+            } else {
+                connectFromLink(target)
+            }
+        }
+    }
+
+    func connectFromLink(_ target: ConnectionLink.Target, replacing owner: NWConnection? = nil) {
+        if let owner {
+            guard connected, connection === owner, session?.macID != target.macID else { return }
+        } else if connected {
+            return
+        }
+        guard !pairingBlocksConnectionLink else {
+            connectionLinkPrompt = .error("Finish pairing before opening a connection link.")
+            return
+        }
+        guard target.matches(savedMac(target.macID)) else {
+            connectionLinkPrompt = .error(ConnectionLink.Failure.needsPairing.message)
+            return
+        }
+        if connected || connection != nil || remoteDial != nil || reconnectingWindow { finishDisconnect() }
+        reconnect = nil
+        EmbeddedNetwork.shared.skipAutomaticSelection()
+        pendingConnectionLink = target
+        status = "Looking for \(displayName(target.macID))…"
+        startBrowsing()
+        continueConnectionLink()
+    }
+
+    func continueConnectionLink() {
+        guard let target = pendingConnectionLink, !connected, appInForeground, connection == nil, remoteDial == nil else { return }
+        let id = target.macID
+        if pairingBlocksConnectionLink || !target.matches(savedMac(id)) {
+            pendingConnectionLink = nil
+            status = pairingBlocksConnectionLink ? "Finish pairing before opening a connection link."
+                : ConnectionLink.Failure.needsPairing.message
+            return
+        }
+        if let row = macs.first(where: {
+            $0.savedID == id && $0.route != .remote && $0.door != .plain && !pinRefusedRows.contains($0.id)
+                && $0.endpoint.map { Self.localService($0) } == true
+        }) {
+            pendingConnectionLink = nil
+            dialRow(row, macID: id, trust: .saved(pin: target.pin), tagNamed: row.macID == id, connectionLink: target)
+        } else if localNetworkDenied || ProcessInfo.processInfo.systemUptime >= searchingSince + DiscoveryPolicy.networkFirst {
+            pendingConnectionLink = nil
+            dialSaved(id, why: .connectionLink)
+        }
+    }
+
+    private static func localService(_ endpoint: NWEndpoint) -> Bool {
+        guard case .service(_, _, let domain, _) = endpoint else { return false }
+        return domain.lowercased() == "local." || domain.lowercased() == "local"
     }
 
     /// Confirmed: to the row the ask reached when it names that key, else the home rows pinned to

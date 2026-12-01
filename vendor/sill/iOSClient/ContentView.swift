@@ -70,10 +70,23 @@ struct ContentView: View {
             Self.orientFromLaunchArgument()      // -SillOrientation landscape|portrait
             #endif
         }
-        // appshare://pair from the Camera, Messages or `xcrun simctl openurl`: a confirmation first.
         .onOpenURL { client.handleOpenURL($0) }
+        .alert(client.connectionLinkPrompt?.title ?? "AppShare Connection Link", isPresented: Binding(
+            get: { client.connectionLinkPrompt != nil },
+            set: { if !$0 { client.connectionLinkPrompt = nil } }
+        ), presenting: client.connectionLinkPrompt) { prompt in
+            if case .switchMac(let target, _, let owner) = prompt {
+                Button("Cancel", role: .cancel) {}
+                Button("Connect") { client.connectFromLink(target, replacing: owner) }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: { prompt in
+            Text(prompt.message)
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
+                client.continueConnectionLink()
                 if client.hostScopedWindow || client.hasScopedBackgroundHold {
                     client.leaveScopedBackgroundHold()
                 }
@@ -1682,6 +1695,11 @@ struct ConnectScreen: View {
             // Only an actively paired, non-embedded saved Mac can take a local fallback address.
             if client.canOfferAddLocalAddress(for: id) {
                 Button { unfoldAddress(id) } label: { Label("Add a Local Address…", systemImage: "plus.circle") }
+            }
+            if let url = client.savedMac(id).flatMap(ConnectionLink.url(for:)) {
+                Button { UIPasteboard.general.string = url.absoluteString } label: {
+                    Label("Copy Connection Link", systemImage: "link")
+                }
             }
             let currentGroup = ConnectionList.cleanGroup(client.macGroups[id])
             Menu {

@@ -23,6 +23,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-11-30 — Adapted [Saffsanity/sill#431](https://github.com/Saffsanity/sill/pull/431), head `d677982520a531b40c7a90017f1034ebf0f6a5d1`. The Apple viewer opens `appshare://connect` links for existing pairings by Mac ID or a saved local address. A link prefers pinned Bonjour, then the saved record's eligible LAN addresses. It cannot supply a new dial endpoint. A link to a different Mac asks before replacing the active connection. Pre-authentication refusals leave the saved pairing intact.
+
 - 2026-11-30 — Adapted [Saffsanity/sill#448](https://github.com/Saffsanity/sill/pull/448), head `e2d16bb9c7661adf44cb9c897eb16ff422b36f96`. Stay Connected in the Background starts off. The Apple viewer asks iOS for time to keep an already connected, paired session alive. Expiry closes the session and waits for foreground before reconnecting. An automatic reconnect can resume a matching whole-Mac window. Scoped sessions keep the host's existing grant rules. The Picture in Picture stop window and teardown remain in force.
 
 - 2026-11-30 — Adapted headless window sharing from [Saffsanity/sill#395](https://github.com/Saffsanity/sill/pull/395), merge `f25976ce6ce691c9179d4546d50eb732241c3ee1`. AppShare’s local Virtual Display setting permits a temporary stage when an approved window needs a functioning display. Capture remains limited to the selected window and paired recipient. Display withdrawal preserves the window’s saved placement and restores it on return to a physical screen, Stop, or loss of permission.
