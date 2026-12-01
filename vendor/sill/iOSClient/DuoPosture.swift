@@ -65,12 +65,9 @@ enum FoldInfo: Equatable {
         return leading >= minimumLeadingExtent || leading >= trailing ? pages.leading : pages.trailing
     }
 
-    /// Reserved regions use physical coordinates; the header's stack follows reading order.
-    func bookHeaderWidths(in width: CGFloat, rightToLeft: Bool) -> (leading: CGFloat, trailing: CGFloat)? {
-        guard let band = verticalBand else { return nil }
-        let left = band.minX
-        let right = width - band.maxX
-        return rightToLeft ? (right, left) : (left, right)
+    /// The reader reports SwiftUI's top-leading coordinates, including mirroring in RTL.
+    func bookHeaderWidths(in width: CGFloat) -> (leading: CGFloat, trailing: CGFloat)? {
+        verticalBand.map { ($0.minX, width - $0.maxX) }
     }
 
 }
@@ -152,13 +149,13 @@ struct DuoPosture: Equatable {
     }
 
     enum BookSide {
-        case left, right
+        case leading, trailing
     }
 
-    /// Pick the physical side once so the picture and trackpad can share the split.
+    /// Pick a side in reader coordinates once for both the picture and trackpad.
     func bookPictureSide(in size: CGSize) -> BookSide? {
         guard let band = info(in: size).verticalBand else { return nil }
-        return overlayPage(in: size).minX >= band.maxX ? .right : .left
+        return overlayPage(in: size).minX >= band.maxX ? .trailing : .leading
     }
 
     /// Only book mode narrows this reader; tabletop supplies its picture height upstream.
@@ -167,7 +164,7 @@ struct DuoPosture: Equatable {
         let fold = info(in: size)
         guard fold.verticalBand != nil else { return bounds }
         guard let side, let pages = fold.pages(in: bounds) else { return overlayPage(in: size) }
-        return clearOfOcclusions(side == .left ? pages.leading : pages.trailing)
+        return clearOfOcclusions(side == .leading ? pages.leading : pages.trailing)
     }
 
     /// Fixtures without an SDK region use their simulated hinge state.

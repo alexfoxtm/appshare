@@ -308,7 +308,6 @@ struct StreamScreen: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     /// The Duo's hinge (iOS 27.1, DuoPostureReader): with the fold, the book and laptop poses.
     @Environment(\.duoEnvironment) private var duoEnvironment
-    @Environment(\.layoutDirection) private var layoutDirection
     /// This device's Larger Picture switch (the Settings panel's This iPhone; docs/larger-picture-plan.md).
     /// It acts only while a window streams (`largerPictureNow`).
     @AppStorage(StreamClient.largerPictureKey) private var largerPicture = false
@@ -2586,7 +2585,7 @@ struct StreamScreen: View {
     }
 
     private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
-        let pages = fold?.bookHeaderWidths(in: width, rightToLeft: layoutDirection == .rightToLeft)
+        let pages = fold?.bookHeaderWidths(in: width)
         return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
             leadingPageWidth: pages?.leading,
@@ -2647,9 +2646,8 @@ struct StreamScreen: View {
                                           keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
         let bookPages = fold.verticalBand.flatMap { _ in fold.pages(in: CGRect(origin: .zero, size: size)) }
         let bookSide = posture.bookPictureSide(in: size)
-        let pictureOnRight = bookSide == .right
-        let padPage = pictureOnRight ? bookPages?.leading : bookPages?.trailing
-        let padOnLeading = pictureOnRight != (layoutDirection == .rightToLeft)
+        let padOnLeading = bookSide == .trailing
+        let padPage = padOnLeading ? bookPages?.leading : bookPages?.trailing
         let pictureSize = laptop?.picture.size ?? size
         let showHeader = !hidden || client.showsInlineAppPicker
         return VStack(spacing: 0) {
