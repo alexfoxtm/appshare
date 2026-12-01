@@ -89,6 +89,7 @@ final class PictureInPicture: NSObject {
         forgetIfUnused()
         guard on != offered else { return }
         offered = on
+        if !on { client?.displayView.endPiPCrop() }
         if on, controller == nil { makeController() }
         controller?.canStartPictureInPictureAutomaticallyFromInline = on
         holdSession(on || state.active)
@@ -292,6 +293,9 @@ final class PictureInPicture: NSObject {
 
 extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        if offered, let client, PictureInPicturePolicy.qualifies(client.pictureInPictureSession) {
+            client.displayView.beginPiPCrop(source: client.active)
+        }
         event("iOS starts Picture in Picture") { $0.willStart() }
     }
 
@@ -312,6 +316,11 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         }
     }
 
+    private func finishPiPCrop() {
+        guard let client else { return }
+        client.displayView.endPiPCrop(restoringInline: offered && PictureInPicturePolicy.qualifies(client.pictureInPictureSession))
+    }
+
     /// How long after Picture in Picture starts its window is looked at (`pictureInPictureControllerDidStart`).
     private static let settle = 0.5
 
@@ -325,16 +334,19 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         #if DEBUG
         print("pip: failed to start: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)")
         #endif
+        finishPiPCrop()
         event("it failed to start") { $0.ended() }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        finishPiPCrop()
         #if DEBUG
         print("pip: stopping (AVKit)")
         #endif
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        finishPiPCrop()
         event("it stopped") { $0.ended() }
     }
 

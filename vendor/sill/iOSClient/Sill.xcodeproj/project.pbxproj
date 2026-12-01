@@ -31,6 +31,7 @@
 		A1000001000000000000AE30 /* DeviceIdlePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE30 /* DeviceIdlePolicy.swift */; };
 		A1000001000000000000A29A /* PictureInPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F29A /* PictureInPicture.swift */; };
 		A1000001000000000000A291 /* PictureInPicturePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F291 /* PictureInPicturePolicy.swift */; };
+		EE620001000000000000A291 /* PictureInPictureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE620001000000000000F291 /* PictureInPictureFrame.swift */; };
 		A1000001000000000000A279 /* FullScreenPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F279 /* FullScreenPolicy.swift */; };
 		A1000001000000000000A27A /* FullScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27A /* FullScreen.swift */; };
 		A1000001000000000000A27B /* RevealEdgePan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27B /* RevealEdgePan.swift */; };
@@ -169,6 +170,7 @@
 		A1000001000000000000FE30 /* DeviceIdlePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdlePolicy.swift; sourceTree = "<group>"; };
 		A1000001000000000000F29A /* PictureInPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicture.swift; sourceTree = "<group>"; };
 		A1000001000000000000F291 /* PictureInPicturePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicturePolicy.swift; sourceTree = "<group>"; };
+		EE620001000000000000F291 /* PictureInPictureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPictureFrame.swift; sourceTree = "<group>"; };
 		A1000001000000000000F279 /* FullScreenPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenPolicy.swift; sourceTree = "<group>"; };
 		A1000001000000000000F27A /* FullScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreen.swift; sourceTree = "<group>"; };
 		A1000001000000000000F27B /* RevealEdgePan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RevealEdgePan.swift; sourceTree = "<group>"; };
@@ -289,6 +291,7 @@
 				A1000001000000000000FE30 /* DeviceIdlePolicy.swift */,
 				A1000001000000000000F29A /* PictureInPicture.swift */,
 				A1000001000000000000F291 /* PictureInPicturePolicy.swift */,
+				EE620001000000000000F291 /* PictureInPictureFrame.swift */,
 				A1000001000000000000F279 /* FullScreenPolicy.swift */,
 				A1000001000000000000F27A /* FullScreen.swift */,
 				A1000001000000000000F27B /* RevealEdgePan.swift */,
@@ -526,6 +529,7 @@
 				A1000001000000000000AE30 /* DeviceIdlePolicy.swift in Sources */,
 				A1000001000000000000A29A /* PictureInPicture.swift in Sources */,
 				A1000001000000000000A291 /* PictureInPicturePolicy.swift in Sources */,
+				EE620001000000000000A291 /* PictureInPictureFrame.swift in Sources */,
 				A1000001000000000000A279 /* FullScreenPolicy.swift in Sources */,
 				A1000001000000000000A27A /* FullScreen.swift in Sources */,
 				A1000001000000000000A27B /* RevealEdgePan.swift in Sources */,

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Picture in Picture (issue #291, docs/picture-in-picture-plan.md): when Sill lets iOS take a window's
@@ -109,6 +110,24 @@ enum PictureInPicturePolicy {
             if (w.lastUsedAt ?? -.infinity) > (b.lastUsedAt ?? -.infinity) { best = w }
         }
         return best?.id
+    }
+
+    /// Map the unzoomed pane viewport through its aspect-fitted video. A pan into a
+    /// letterbox keeps the crop's size and slides it flush to the nearest video edge.
+    static func pixelCrop(visible: CGRect, fitted: CGRect, video: CGSize) -> CGRect? {
+        guard !visible.isEmpty, !fitted.isEmpty, video.width > 0, video.height > 0 else { return nil }
+        let width = min(fitted.width, visible.width), height = min(fitted.height, visible.height)
+        let x = min(max(visible.minX, fitted.minX), fitted.maxX - width)
+        let y = min(max(visible.minY, fitted.minY), fitted.maxY - height)
+        let sx = video.width / fitted.width, sy = video.height / fitted.height
+        return CGRect(x: (x - fitted.minX) * sx, y: (y - fitted.minY) * sy,
+                      width: width * sx, height: height * sy).integral
+            .intersection(CGRect(origin: .zero, size: video))
+    }
+
+    static func cursorPosition(_ fraction: CGPoint, video: CGSize, crop: CGRect, output: CGSize) -> CGPoint {
+        CGPoint(x: (fraction.x * video.width - crop.minX) * output.width / crop.width,
+                y: (fraction.y * video.height - crop.minY) * output.height / crop.height)
     }
 
     // MARK: - While it shows

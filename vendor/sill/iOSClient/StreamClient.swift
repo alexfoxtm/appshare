@@ -702,12 +702,14 @@ final class StreamClient: ObservableObject {
         onFrame = { data, isKey in view.enqueue(data, isKeyframe: isKey) }
         onBlank = { view.blank() }
         onScopedPictureChange = { view.beginScopedPictureChange() }
+        onPiPSource = { view.setPiPSource($0) }
         return view
     }()
     /// On `queue`: the picture removed until the next keyframe (a locked Mac, docs/locked-mac-plan.md).
     /// Nil until the display view exists: then there is no picture to remove.
     var onBlank: (() -> Void)?
     private var onScopedPictureChange: (() -> Void)?
+    private var onPiPSource: ((StreamSource) -> Void)?
 
     var onParameterSets: ((ParameterSets, _ sameGrant: Bool) -> Void)? {
         didSet {
@@ -7427,6 +7429,7 @@ final class StreamClient: ObservableObject {
             let view = LockedMac.view(list)
             let wasOffConsole = offConsoleListed
             let covered = LockedMac.covers(why, view: view)
+            onPiPSource?(list.scopedWindow == true || covered ? .none : list.active)
             if covered, !wasOffConsole { onBlank?() }
             offConsoleListed = covered
             // The cover ends at the first keyframe after the Mac's picture comes back (LockedMac.shade): an

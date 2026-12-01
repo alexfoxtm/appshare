@@ -6,7 +6,7 @@ import SwiftUI
 import StreamProtocol
 
 /// A UIView with an AVSampleBufferDisplayLayer, which decodes HEVC in hardware itself.
-/// No VTDecompressionSession needed for the spike.
+/// A zoomed PiP session can feed this same layer composited pixel buffers.
 final class HEVCDisplayView: UIView {
     private let displayLayer = AVSampleBufferDisplayLayer()
     /// Applies the user's affine pinch/pan zoom above `picture` without cancelling or changing
@@ -16,7 +16,7 @@ final class HEVCDisplayView: UIView {
     private let picture = UIView()
     private var pictureLayer: CALayer { picture.layer }
     /// The video layer itself, for Picture in Picture's content source (PictureInPicture): the PiP window
-    /// shows what it decodes, never the sublayers above (the pointer sprite, the DEBUG readout).
+    /// shows its samples. Inline overlays are separate layers.
     var sampleBufferLayer: AVSampleBufferDisplayLayer { displayLayer }
 
     private var formatDescription: CMVideoFormatDescription?
@@ -41,6 +41,15 @@ final class HEVCDisplayView: UIView {
     /// Picture in Picture paused (PictureInPicturePolicy.frozen): no frame goes onto the layer, which keeps
     /// the last one it showed, until it plays again (`setFrozen`). On `renderQueue`.
     private var frozen = false
+    /// Render-queue state, retired together with the accepted grant and format.
+    private var pipFrame: PictureInPictureFrame?
+    private var pipSource: StreamSource = .none
+    private var pipSourceHasKeyframe = false
+    private var pipSourceRevision: UInt64 = 0    // published under generationLock
+    private var foregroundCrop: (generation: StreamFit.SampleGate<CMSampleBuffer>.Generation, sourceRevision: UInt64, rect: CGRect)?
+    /// Main-thread cursor subscription for the crop frozen at PiP entry.
+    private var pipGeneration: StreamFit.SampleGate<CMSampleBuffer>.Generation?
+    private var cursorShape: StreamClient.CursorShape?
 
     /// The streamed frame's pixel size, reported on main when the new format's first frame is enqueued.
     /// Input needs it: touches are normalized against the video, not against this view.
@@ -261,6 +270,9 @@ final class HEVCDisplayView: UIView {
             unzoomed = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
             nextZoomTransform = .identity
         }
+        if window?.windowScene?.activationState == .foregroundActive {
+            rememberPiPCrop(fitted: unzoomed)
+        }
         let contentSize = unzoomed.size
         let rect = unzoomed.isEmpty ? .zero : unzoomed.applying(nextZoomTransform)
         if oldDeadline != fitTransition.deadline {
@@ -473,8 +485,10 @@ final class HEVCDisplayView: UIView {
     /// or this device's own, whichever `StreamClient.renderPointer` says. Up to 120 times a second.
     /// Main thread.
     func setPointer(_ p: CGPoint?) {
+        let changed = pointer != p
         pointer = p
         placeCursor()
+        if changed { updatePiPCursor() }
     }
 
     #if DEBUG
@@ -501,6 +515,8 @@ final class HEVCDisplayView: UIView {
     /// the layer's anchor, or falls back to the built-in arrow when nil. Sizes are Mac points, drawn
     /// 1:1 in device points. Main thread, never animated.
     func setCursorShape(_ shape: StreamClient.CursorShape?) {
+        cursorShape = shape
+        defer { updatePiPCursor() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -612,7 +628,126 @@ final class HEVCDisplayView: UIView {
         return shape
     }
 
+    // MARK: - Zoomed Picture in Picture
+
+    /// Capture only the geometry that produced the accepted inline picture. Background layouts
+    /// and a subsequent source cannot change the crop belonging to this PiP transition.
+    private func rememberPiPCrop(fitted: CGRect) {
+        guard scopedPane == nil, zoom.isZoomed, bounds.size == zoom.pane,
+              let crop = PictureInPicturePolicy.pixelCrop(visible: zoom.visibleRect(in: bounds.size),
+                                                          fitted: fitted, video: pointerVideoSize), !crop.isEmpty else {
+            foregroundCrop = nil
+            return
+        }
+        foregroundCrop = generationLock.withLock {
+            guard reportedGeneration == latestGeneration else { return nil }
+            return (latestGeneration, pipSourceRevision, crop)
+        }
+    }
+
+    func beginPiPCrop(source: StreamSource) {
+        if window?.windowScene?.activationState == .foregroundActive { rememberPiPCrop(fitted: pictureUnzoomedTarget) }
+        guard pipGeneration == nil, let crop = foregroundCrop, let cursor = pipCursor else { return }
+        let generation = crop.generation
+        pipGeneration = generation
+        activeRenderQueue.async { [weak self] in
+            guard let self, source != .none, self.pipSource == source, self.pipSourceRevision == crop.sourceRevision, self.pipSourceHasKeyframe,
+                  self.sampleGate.generation == generation, !self.waitingForKeyframe,
+                  !self.frozen, let format = self.formatDescription,
+                  let frame = PictureInPictureFrame(format: format, crop: crop.rect, cursor: cursor) else { return }
+            self.pipFrame = frame
+            self.onNeedsKeyframe?()
+        }
+    }
+
+    func endPiPCrop(restoringInline: Bool = false) {
+        guard let generation = pipGeneration else { return }
+        pipGeneration = nil
+        activeRenderQueue.async { [weak self] in
+            guard let self, self.sampleGate.generation == generation else { return }
+            self.retirePiPCrop(restoringInline: restoringInline)
+        }
+    }
+
+    /// The incoming catalog is serialized with video. A same-format source switch, lock or
+    /// scoped grant retires the crop before its next packet, even while main is still catching up.
+    func setPiPSource(_ source: StreamSource) {
+        guard source != pipSource else { return }
+        pipSource = source
+        generationLock.withLock { pipSourceRevision &+= 1 }
+        pipSourceHasKeyframe = false
+        retirePiPCrop(restoringInline: false)
+    }
+
+    private func retirePiPCrop(restoringInline: Bool) {
+        guard let frame = pipFrame else { return }
+        pipFrame = nil
+        if restoringInline {
+            guard let image = frame.lastImage else {
+                // A failed start before the requested keyframe never replaced inline playback.
+                if !waitingForKeyframe { onPictureBack?() }
+                return
+            }
+            if let full = PictureInPictureFrame.immediateSample(image) { displayLayer.enqueue(full) }
+        } else {
+            displayLayer.flushAndRemoveImage()
+        }
+        waitingForKeyframe = true
+        if !frozen { onNeedsKeyframe?() }
+    }
+
+    private static let pipArrow: CGImage? = {
+        let size = CGSize(width: 14, height: 21)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.translateBy(x: 1, y: 1)
+            ctx.addPath(HEVCDisplayView.arrowPath)
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineJoin(.round)
+            ctx.drawPath(using: .fillStroke)
+        }.cgImage
+    }()
+
+    private var pipCursor: PictureInPictureFrame.Cursor? {
+        if let shape = cursorShape, let image = shape.image.cgImage, shape.size.width > 0, shape.size.height > 0 {
+            return .init(point: pointer, image: image, size: shape.size, hotspot: shape.hotspot)
+        }
+        guard let image = Self.pipArrow else { return nil }
+        return .init(point: pointer, image: image, size: CGSize(width: 14, height: 21), hotspot: CGPoint(x: 1, y: 1))
+    }
+
+    /// A cursor report can be the only change on a still Mac. Coalesce it on the same queue
+    /// as the pictures and recheck the owner and pause state before displaying anything.
+    private func updatePiPCursor() {
+        guard let generation = pipGeneration, let cursor = pipCursor else { return }
+        activeRenderQueue.async { [weak self] in
+            guard let self, self.sampleGate.generation == generation, let frame = self.pipFrame else { return }
+            frame.cursor = cursor
+            self.schedulePiPRedraw(frame)
+        }
+    }
+
+    /// Keep the newest decoded image and cursor. A burst of video or pointer updates costs
+    /// at most one composition per tick, including the final update on a still picture.
+    private func schedulePiPRedraw(_ frame: PictureInPictureFrame) {
+        guard !frozen, !waitingForKeyframe, !frame.redrawPending else { return }
+        frame.redrawPending = true
+        let delay = max(0, frame.nextDisplayTime - CACurrentMediaTime())
+        activeRenderQueue.asyncAfter(deadline: .now() + delay) { [weak self, weak frame] in
+            guard let self, let frame else { return }
+            frame.redrawPending = false
+            guard self.pipFrame === frame, !self.frozen, !self.waitingForKeyframe, frame.lastImage != nil else { return }
+            if let sample = frame.sample() {
+                self.displayLayer.enqueue(sample)
+            } else {
+                self.retirePiPCrop(restoringInline: true)
+            }
+        }
+    }
+
     private func publishGeneration(_ gen: StreamFit.SampleGate<CMSampleBuffer>.Generation) {
+        pipFrame = nil
         generationLock.lock()
         latestGeneration = gen
         generationLock.unlock()
@@ -769,6 +904,7 @@ final class HEVCDisplayView: UIView {
         replacementRecovery = nil
         waitingForKeyframe = true
         let gen = newGrant ? sampleGate.beginNewGrant() : sampleGate.beginNewFormat()
+        pipFrame = nil
         generationLock.lock()
         if !newGrant, reportedGeneration != latestGeneration, let desc = formatDescription {
             pendingFormatSize = Self.size(of: desc)
@@ -785,6 +921,8 @@ final class HEVCDisplayView: UIView {
     /// A new grant or session: drop the image and forget the format so the source starts clean.
     /// A frozen session is let go by the client on the render queue after any queued freeze.
     func clear() {
+        pipSource = .none
+        pipSourceHasKeyframe = false
         formatDescription = nil
         lastParameterSets = nil
         pendingFormatSize = nil
@@ -806,7 +944,8 @@ final class HEVCDisplayView: UIView {
     func enqueue(_ data: Data, isKeyframe: Bool) -> Bool {
         // Picture in Picture paused: nothing decoded, the last picture kept (`setFrozen`).
         guard let desc = formatDescription, !frozen, !data.isEmpty else { return false }
-        let resuming = waitingForKeyframe
+        let startsCrop = isKeyframe && pipFrame.map { $0.lastImage == nil } == true
+        let resuming = waitingForKeyframe || startsCrop
         guard !resuming || isKeyframe else { return false }
 
         let count = data.count
@@ -877,7 +1016,7 @@ final class HEVCDisplayView: UIView {
                 return false
             } else {
                 let gen = sampleGate.generation
-                guard enqueueSerialized(sample, bytes: count, formatDescription: desc) else { return false }
+                guard enqueueSerialized(sample, bytes: count, isKeyframe: isKeyframe, formatDescription: desc) else { return false }
                 lastEnqueuedSize = size
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.acceptSizeReport(for: gen) else { return }
@@ -889,7 +1028,7 @@ final class HEVCDisplayView: UIView {
                 }
             }
         } else {
-            guard enqueueSerialized(sample, bytes: count, formatDescription: desc) else { return false }
+            guard enqueueSerialized(sample, bytes: count, isKeyframe: isKeyframe, formatDescription: desc) else { return false }
             if resuming, lastEnqueuedSize == nil {
                 lastEnqueuedSize = Self.size(of: desc)
             }
@@ -961,10 +1100,36 @@ final class HEVCDisplayView: UIView {
 
     /// Runs exclusively on `activeRenderQueue`: preserves FIFO order behind any pending replacement
     /// batch and bounds retained samples with keyframe recovery if main stalls.
-    private func enqueueSerialized(_ sample: CMSampleBuffer, bytes: Int, formatDescription desc: CMVideoFormatDescription) -> Bool {
+    private func enqueueSerialized(_ sample: CMSampleBuffer, bytes: Int, isKeyframe: Bool, formatDescription desc: CMVideoFormatDescription) -> Bool {
         switch sampleGate.accept(sample, bytes: bytes) {
         case .enqueueNow:
+            if let frame = pipFrame {
+                // The playback layer still owns the compressed sequence until the crop gets
+                // its first keyframe. Older hosts can continue sending deltas in the meantime.
+                if !isKeyframe, frame.lastImage == nil {
+                    displayLayer.enqueue(sample)
+                    return true
+                }
+                if frame.decode(sample) {
+                    if !isKeyframe, frame.redrawPending || CACurrentMediaTime() < frame.nextDisplayTime {
+                        schedulePiPRedraw(frame)
+                        return false
+                    }
+                    if let cropped = frame.sample() {
+                        displayLayer.enqueue(cropped)
+                        return true
+                    }
+                }
+                // A decoder or output failure falls back to ordinary HEVC at a decodable boundary.
+                pipFrame = nil
+                if !isKeyframe {
+                    waitingForKeyframe = true
+                    onNeedsKeyframe?()
+                    return false
+                }
+            }
             displayLayer.enqueue(sample)
+            if isKeyframe { pipSourceHasKeyframe = true }
             return true
         case .buffered:
             return false
