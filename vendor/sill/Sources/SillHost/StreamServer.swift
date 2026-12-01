@@ -301,6 +301,14 @@ final class StreamServer {
         var scopedAudioSent: (stamp: ScopedAudioStamp, epoch: Int)?
         /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
         var fileReceive = 0
+        var fileSend = false
+        var lastRateReply = -Double.infinity
+        var uploadOffers = [TimeInterval]()
+        // One accept/ack authorizes framing one more chunk. Only the live grant permits delivery.
+        var uploadWindow: (id: String, offset: UInt64, bytes: Int, grant: UUID, foreground: UUID, lock: LockGate.Snapshot)?
+        let uploadSlots = DispatchSemaphore(value: 8)
+        let uploadOverflow = DispatchSemaphore(value: 1)
+
         var macTerminal = false
         var macTerminalResume = false
         var macTerminalPersistence = false
@@ -353,6 +361,48 @@ final class StreamServer {
     var onClientRouteChanged: ((NWConnection, ClientLink.Route?) -> Void)?
     /// A message from a client (selectSource, launchApp), with the lock's reading as it arrived (the
     /// gate's, LockPolicy.restrictive). Called on the network queue.
+    var onUpload: ((UploadWire.Frame, NWConnection, UUID, LockGate.Snapshot, UploadForeground, @escaping () -> Void) -> Void)?
+    var onUploadForegroundEnded: ((NWConnection, UUID) -> Void)?
+
+    // Main changes consent; the network queue admits frames and dispatches replies.
+    // nil permanently closes admission, including late advertisements during deferred Quit.
+    private let uploadGrants = OSAllocatedUnfairLock(initialState: Optional([ObjectIdentifier: UUID]()))
+    var uploadAdmissionOpen: Bool { uploadGrants.withLock { $0 != nil } }
+    func uploadGrant(_ id: ObjectIdentifier) -> UUID? { uploadGrants.withLock { $0?[id] } }
+    func setUploadGrant(_ grant: UUID?, for id: ObjectIdentifier) { uploadGrants.withLock { $0?[id] = grant } }
+    func closeUploadAdmission() { uploadGrants.withLock { $0 = nil } }
+
+    func replyUpload(_ frame: UploadWire.Frame, to connection: NWConnection, grant: UUID,
+                     lock: LockGate.Snapshot, foreground: UploadForeground, remaining: UInt64 = 0) {
+        guard let payload = frame.encoded() else { return }
+        let bytes = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: payload).serialized()
+        queue.async { [self] in
+            let id = ObjectIdentifier(connection)
+            guard let client = clients[id], client.connection === connection, client.fileSend,
+                  !client.revoked, !client.evicted, !client.backgroundPaused, !client.viewerDisconnected,
+                  client.viewerForeground.withLock({ $0 == foreground.stamp }) else { return }
+            // Foreground changes on this same queue. Do not hold its lock across send:
+            // pacing may evict the client and invalidate its foreground.
+            uploadGrants.withLock { grants in
+                guard grants?[id] == grant else { return }
+                _ = lockGate.whileUnlocked(at: lock) {
+                    if remaining > 0 {
+                        let offset: UInt64
+                        switch frame {
+                        case .accept: offset = 0
+                        case .ack(let ack): offset = ack.received
+                        default: return
+                        }
+                        client.uploadWindow = (frame.id, offset, Int(min(remaining, UInt64(FileTransfer.chunkSize))),
+                                               grant, foreground.stamp, lock)
+                    }
+                    send(bytes, to: client)
+                }
+            }
+        }
+    }
+
     var onMessage: ((StreamMessage, NWConnection, LockGate.Snapshot) -> Void)?
     var onScopedPicker: ((StreamMessage, NWConnection, LockGate.Snapshot, (@Sendable () -> Bool)?) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
@@ -1646,6 +1696,7 @@ final class StreamServer {
         // The Mac's sound goes only to a device that said it plays a codec this host makes.
         client.audioCodec = AudioCodec.choose(offered: hello.audio)
         client.scopedAudio = hello.scopedAudio ?? 0
+        client.fileSend = client.route.fingerprint != nil && client.route.encrypted && hello.fileSend == UploadWire.generation
         client.fileReceive = (client.route.fingerprint != nil && client.route.encrypted && hello.fileReceive == FileTransfer.generation)
             ? FileTransfer.generation : 0
         client.macTerminal = client.route.fingerprint != nil && client.route.encrypted
@@ -1789,6 +1840,7 @@ final class StreamServer {
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
+        setUploadGrant(nil, for: id)
         client.viewerForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
@@ -2257,13 +2309,15 @@ final class StreamServer {
             if self.clients[ObjectIdentifier(c)] === client { self.heard(ObjectIdentifier(c)) }
             // A header can announce up to 4 GiB and the read below would wait for all of it. No
             // client message comes near a megabyte, so a bigger one is a broken or hostile peer.
+            let uploadWindow = header.kind == .fileTransfer ? client.uploadWindow : nil
+            let headerGrant = header.kind == .fileTransfer ? self.uploadGrant(ObjectIdentifier(c)) : nil
             let limit = header.kind == .scopedFieldEdit ? ScopedFieldEdit.maxPayloadBytes
                 : header.kind == .inlineFieldEdit ? InlineFieldEdit.maxPayloadBytes
                 : header.kind == .windowPicker ? WindowPickerMessage.maxPayloadBytes
                 : header.kind == .scopedAudioListen ? ScopedAudioListen.maxPayloadBytes
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
-                : header.kind == .fileTransfer ? FileTransfer.maxDevicePayloadBytes
+                : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
@@ -2275,6 +2329,14 @@ final class StreamServer {
                 // more restrictive of this and the reading when it handles it.
                 let lockAtArrival = self.lockGate.snapshot
                 let arrived = lockAtArrival.reading
+                if header.kind == .fileTransfer {
+                    if payload.first == UploadWire.Op.chunk.rawValue {
+                        client.uploadWindow = nil
+                    } else if payload.count > FileTransfer.maxDevicePayloadBytes {
+                        c.cancel()
+                        return
+                    }
+                }
                 if client.revoked {
                     // The Mac no longer serves it (`closeSessions`): until its connection closes, only a
                     // key's or a button's up goes on, which the coordinator posts only if it lets go of
@@ -2289,25 +2351,66 @@ final class StreamServer {
                     return
                 }
                 if header.kind == .goodbye,
-                   (client.macTerminal || client.fileReceive == FileTransfer.generation
+                   (client.fileSend || client.macTerminal || client.fileReceive == FileTransfer.generation
                     || (self.scopedPublication != nil && client.route.encrypted && client.route.fingerprint != nil)),
                    payload.count <= 1024,
                    let goodbye = Wire.decode(Goodbye.self, from: payload) {
                     switch goodbye.reason {
-                    case "disconnect":
-                        if self.scopedPublication != nil, client.route.encrypted, client.route.fingerprint != nil,
-                           !client.evicted, self.clients[ObjectIdentifier(c)] === client {
-                            self.explicitDisconnects.withLock { _ = $0.insert(ObjectIdentifier(c)) }
+                    case "disconnect", "background":
+                        if goodbye.reason == "disconnect" {
+                            if self.scopedPublication != nil, client.route.encrypted, client.route.fingerprint != nil,
+                               !client.evicted, self.clients[ObjectIdentifier(c)] === client {
+                                self.explicitDisconnects.withLock { _ = $0.insert(ObjectIdentifier(c)) }
+                            }
+                            client.viewerDisconnected = true
                         }
-                        client.viewerDisconnected = true
-                        client.viewerForeground.withLock { $0 = nil }
-                    case "background":
-                        client.viewerForeground.withLock { $0 = nil }
+                        let ended = client.viewerForeground.withLock { stamp in
+                            let previous = stamp
+                            stamp = nil
+                            return previous
+                        }
+                        if client.fileSend, let ended { self.onUploadForegroundEnded?(c, ended) }
                     case "foreground" where !client.viewerDisconnected:
                         client.viewerForeground.withLock { if $0 == nil { $0 = UUID() } }
                     default:
                         break
                     }
+                }
+                if header.kind == .fileTransfer, let op = payload.first, op >= UploadWire.Op.offer.rawValue {
+                    defer { self.receiveLoop(client) }
+                    guard client.fileSend, let grant = headerGrant, self.uploadGrant(ObjectIdentifier(c)) == grant,
+                          !client.evicted, self.clients[ObjectIdentifier(c)] === client,
+                          arrived == .unlocked, !client.backgroundPaused, !client.viewerDisconnected,
+                          let foreground = UploadForeground(client.viewerForeground), let callback = self.onUpload,
+                          let frame = UploadWire.Frame.parse(payload, fromDevice: true) else { return }
+                    if case .chunk(let chunk) = frame {
+                        guard let window = uploadWindow, window.grant == grant, window.lock == lockAtArrival,
+                              window.foreground == foreground.stamp, chunk.id == window.id, chunk.offset == window.offset,
+                              chunk.data.count <= window.bytes else { return }
+                    }
+                    if case .offer = frame {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        client.uploadOffers.removeAll { $0 <= now - 1 }
+                        guard client.uploadOffers.count < 2 else {
+                            if now - client.lastRateReply >= 1 {
+                                client.lastRateReply = now
+                                self.replyUpload(.cancel(.init(id: frame.id, reason: "rateLimited")), to: c, grant: grant, lock: lockAtArrival, foreground: foreground)
+                            }
+                            return
+                        }
+                        client.uploadOffers.append(now)
+                    }
+                    let slots = client.uploadSlots
+                    if slots.wait(timeout: .now()) == .success {
+                        callback(frame, c, grant, lockAtArrival, foreground, { slots.signal() })
+                    } else if client.uploadOverflow.wait(timeout: .now()) == .success {
+                        callback(.cancel(.init(id: frame.id, reason: "busy")), c, grant, lockAtArrival, foreground,
+                                 { client.uploadOverflow.signal() })
+                    }
+                    return
+                }
+                if header.kind == .fileTransfer && payload.count > FileTransfer.maxDevicePayloadBytes {
+                    self.receiveLoop(client); return
                 }
                 if header.kind == .terminalSession {
                     guard self.terminalClientIsCurrent(client), !client.backgroundPaused,

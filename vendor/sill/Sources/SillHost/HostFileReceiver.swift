@@ -1,0 +1,174 @@
+import Foundation
+import Network
+import os
+import StreamProtocol
+
+/// Captured on the network queue for one uninterrupted foreground lifetime on one socket.
+struct UploadForeground: Sendable {
+    private let state: OSAllocatedUnfairLock<UUID?>
+    let stamp: UUID
+
+    init?(_ state: OSAllocatedUnfairLock<UUID?>) {
+        guard let stamp = state.withLock({ $0 }) else { return nil }
+        self.state = state
+        self.stamp = stamp
+    }
+
+    var current: Bool { state.withLock { $0 == stamp } }
+
+    func whileCurrent<T>(_ body: () -> T) -> T? {
+        state.withLock { $0 == stamp ? body() : nil }
+    }
+}
+
+package enum IncomingFileStatus: Equatable {
+    case idle
+    case receiving(UUID, name: String, received: UInt64, size: UInt64)
+    case saved(UUID, URL)
+}
+
+@MainActor
+final class HostFileReceiver {
+    private final class Transfer {
+        let token = UUID()
+        let grant: UUID
+        let store: HostFileStore
+        let connection: NWConnection
+        let lock: LockGate.Snapshot
+        let foreground: UploadForeground
+        var authorized: @MainActor () -> Bool = { false }
+        var writing = false
+        var timer: DispatchWorkItem?
+        init(_ store: HostFileStore, _ connection: NWConnection, _ grant: UUID, _ lock: LockGate.Snapshot, _ foreground: UploadForeground) {
+            self.store = store
+            self.connection = connection
+            self.grant = grant
+            self.lock = lock
+            self.foreground = foreground
+        }
+    }
+
+    private let server: StreamServer
+    private let gate: LockGate
+    private let io = DispatchQueue(label: "dev.appshare.upload.write", qos: .utility)
+    private var statusOwner: ObjectIdentifier?
+    private var statusForeground: UUID?
+    private(set) var status = IncomingFileStatus.idle
+    private var active: Transfer?
+
+    var canChangeFolder: Bool {
+        guard active == nil else { return false }
+        // Finish handing off a just-queued receipt or cancellation under its original grant.
+        server.queue.sync {}
+        return true
+    }
+
+    func dismiss(_ token: UUID) {
+        switch status {
+        case .receiving(let current, _, _, _) where token == current: interrupt()
+        case .saved(let current, _) where token == current:
+            status = .idle
+            statusOwner = nil
+            statusForeground = nil
+        default: break
+        }
+    }
+
+    init(server: StreamServer, gate: LockGate) { self.server = server; self.gate = gate }
+
+    func interrupt(_ connection: ObjectIdentifier? = nil, foreground: UUID? = nil, reason: String = "cancelled") {
+        if (connection == nil || statusOwner == connection), foreground == nil || statusForeground == foreground {
+            status = .idle
+            statusOwner = nil
+            statusForeground = nil
+        }
+        guard let t = active, connection == nil || ObjectIdentifier(t.connection) == connection,
+              foreground == nil || t.foreground.stamp == foreground else { return }
+        active = nil
+        t.timer?.cancel()
+        server.replyUpload(.cancel(.init(id: t.store.offer.id, reason: reason)), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground)
+    }
+
+    private func deadline(_ t: Transfer) {
+        t.timer?.cancel()
+        let timeout = DispatchWorkItem { [weak self, weak t] in
+            guard let self, let t, self.active === t else { return }
+            self.interrupt(reason: "timeout")
+        }
+        t.timer = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + FileTransfer.transferIdleTimeout, execute: timeout)
+    }
+
+    func receive(_ frame: UploadWire.Frame, connection: NWConnection, grant: UUID, folder: String, lock: LockGate.Snapshot,
+                 foreground: UploadForeground, authorized: @escaping @MainActor () -> Bool, done: @escaping () -> Void) {
+        func reject(_ reason: String) { server.replyUpload(.cancel(.init(id: frame.id, reason: reason)), to: connection, grant: grant, lock: lock, foreground: foreground) }
+        guard foreground.current, authorized(), gate.snapshot == lock, lock.reading == .unlocked else { done(); return }
+        if case .offer(let offer) = frame {
+            if let t = active {
+                if t.connection !== connection || t.store.offer.id != offer.id { reject("busy") }
+                done(); return
+            }
+            do {
+                let store = try HostFileStore(folder: folder, offer: offer)
+                let t = Transfer(store, connection, grant, lock, foreground)
+                t.authorized = authorized
+                active = t
+                statusOwner = ObjectIdentifier(connection)
+                statusForeground = foreground.stamp
+                status = .receiving(t.token, name: offer.name, received: 0, size: offer.size)
+                deadline(t)
+                server.replyUpload(.accept(.init(id: offer.id, window: UInt64(FileTransfer.chunkSize))), to: connection, grant: grant, lock: lock, foreground: foreground, remaining: offer.size)
+                if offer.size == 0 { write(nil, to: t, done: done); return }
+            } catch { reject((error as? HostFileStore.Failure)?.rawValue ?? "cantSave") }
+            done()
+            return
+        }
+        guard let t = active, t.connection === connection, t.grant == grant, frame.id == t.store.offer.id,
+              t.lock == lock, t.foreground.stamp == foreground.stamp, t.foreground.current, t.store.folder == folder else { done(); return }
+        switch frame {
+        case .cancel: interrupt(ObjectIdentifier(connection)); done()
+        case .chunk(let chunk):
+            guard !t.writing else { interrupt(reason: "invalid"); done(); return }
+            write(chunk, to: t, done: done)
+        default: done()
+        }
+    }
+
+    private func write(_ chunk: FileTransfer.Chunk?, to t: Transfer, done: @escaping () -> Void) {
+        t.writing = true
+        let store = t.store
+        io.async {
+            let result = Result { () -> UInt64 in
+                if let chunk { try store.write(chunk) }
+                if store.written == store.offer.size { try store.verify() }
+                return store.written
+            }
+            DispatchQueue.main.async { [weak self] in
+                defer { done() }
+                guard let self, self.active === t else { return }
+                t.writing = false
+                guard t.foreground.current, t.authorized(), t.connection.state == .ready, self.gate.snapshot == t.lock else {
+                    self.interrupt(reason: "cancelled"); return
+                }
+                do {
+                    let received = try result.get()
+                    if received == store.offer.size {
+                        let receipt = try store.commit { rename in
+                            // Main owns consent. Hold the foreground and lock revisions only
+                            // for the exclusive rename, after digest, fsync and name preparation.
+                            self.gate.whileUnlocked(at: t.lock) { t.foreground.whileCurrent(rename) } ?? nil
+                        }
+                        self.active = nil
+                        self.status = .saved(t.token, URL(fileURLWithPath: receipt.savedFolder).appendingPathComponent(receipt.savedName))
+                        t.timer?.cancel()
+                        self.server.replyUpload(.complete(receipt), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground)
+                    } else {
+                        self.status = .receiving(t.token, name: store.offer.name, received: received, size: store.offer.size)
+                        self.deadline(t)
+                        self.server.replyUpload(.ack(.init(id: store.offer.id, received: received)), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground, remaining: store.offer.size - received)
+                    }
+                } catch { self.interrupt(reason: (error as? HostFileStore.Failure)?.rawValue ?? "cantSave") }
+            }
+        }
+    }
+}

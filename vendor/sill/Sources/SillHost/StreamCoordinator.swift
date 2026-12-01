@@ -98,6 +98,8 @@ package final class StreamCoordinator {
     /// AppShare: the connections whose hello said they play a one-window share's app sound
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var fileSendHellos: [ObjectIdentifier: NWConnection] = [:]
+    private lazy var fileReceiver = HostFileReceiver(server: server, gate: lockGate)
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
     /// Host-approved Virtual Desktop. Off until Settings names one paired device. Not part of
     /// HostConfig, so a device cannot turn it on. `scopedWindowMode` stays on.
@@ -1040,6 +1042,18 @@ package final class StreamCoordinator {
         // The same devices, marked as the Mac decides (RemoteAccess, on the main actor): before any of
         // their messages already waiting here, which the server's mark above would only follow.
         remote?.onCutOff = { [weak self] matching in self?.cutOff(matching) }
+        remote?.canChangeFileFolder = { [weak self] in self?.fileReceiver.canChangeFolder == true }
+        remote?.onFilesChanged = { [weak self] key, invalidate in self?.refreshFilesConsent(for: key, invalidateGrant: invalidate) }
+        server.onUploadForegroundEnded = { [weak self] connection, stamp in
+            DispatchQueue.main.async { self?.fileReceiver.interrupt(ObjectIdentifier(connection), foreground: stamp) }
+        }
+        server.onUpload = { [weak self] frame, conn, grant, lock, foreground, done in
+            DispatchQueue.main.async {
+                guard let self, self.server.uploadGrant(ObjectIdentifier(conn)) == grant, let folder = self.uploadFolder(conn) else { done(); return }
+                self.fileReceiver.receive(frame, connection: conn, grant: grant, folder: folder, lock: lock, foreground: foreground,
+                    authorized: { [weak self] in self?.server.uploadGrant(ObjectIdentifier(conn)) == grant && self?.uploadFolder(conn) == folder }, done: done)
+            }
+        }
         remote?.onPairingInvalidated = { [weak self] key in self?.pairingInvalidated(key) }
         // Each device's link (LinkJudge): the report its kind 16 carries, the card's row, one line.
         server.onClientLinkChanged = { [weak self] connection, verdict in
@@ -1084,6 +1098,8 @@ package final class StreamCoordinator {
                 self.scopedMenuSubscribers.remove(id)
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
+                self.server.setUploadGrant(nil, for: id)
+                self.fileSendHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
                 if self.virtualDesktopOwned(by: id) {
                     self.stopVirtualDesktop(reason: .stopped, owner: self.virtualDesktopOwners[id])
@@ -1094,6 +1110,7 @@ package final class StreamCoordinator {
                 self.viewerUpdateChecks[id] = nil
                 self.appleUpdateOffers[id] = nil
                 self.fileTransfer.peerDisconnected(id)
+                self.fileReceiver.interrupt(id)
                 self.macTerminalHellos[id] = nil
                 self.macTerminalPairings[id] = nil
                 self.macTerminal.disconnect(id)
@@ -1351,6 +1368,13 @@ package final class StreamCoordinator {
                     self.macTerminalHellos[id] = (connection, resume,
                         resume && hello.macTerminalPersistence == MacTerminal.persistenceGeneration)
                     if self.allowsMacTerminal { self.publishPicker(id) }
+                }
+            }
+            if hello.fileSend == UploadWire.generation {
+                Task { @MainActor in
+                    guard let self, self.connections[id] === connection, !self.revoked.contains(id) else { return }
+                    self.fileSendHellos[id] = connection
+                    self.sendFilesList(connection)
                 }
             }
             if hello.fileReceive == FileTransfer.generation {
@@ -2519,6 +2543,7 @@ package final class StreamCoordinator {
             if now.locked || change?.to.locked == true {
                 stopVirtualDesktop(reason: now == .offConsole || change?.to == .offConsole ? .offConsole : .lock)
                 fileTransfer.macLocked()
+                fileReceiver.interrupt()
                 detachMacTerminals(reason: .locked)
                 let keepRecipient = now != .offConsole && change?.to != .offConsole
                 if !keepRecipient { closeScopedLockedRecipient() }
@@ -2556,6 +2581,7 @@ package final class StreamCoordinator {
         pointer.setGeometry(pointerGeometry(), fps: fps)     // nothing of the pointer read while locked
         if now.locked {
             fileTransfer.macLocked()
+            fileReceiver.interrupt()
             pendingLaunch = nil              // a launch asked for before the lock picks nothing now
             injector.stopRepeating()         // a held key repeats no more
         }
@@ -3936,6 +3962,8 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        server.setUploadGrant(nil, for: id)
+        fileSendHellos[id] = nil
         fileReceiveHellos[id] = nil
         if virtualDesktopOwned(by: id) {
             stopVirtualDesktop(reason: .revoke, owner: virtualDesktopOwners[id])
@@ -3945,6 +3973,7 @@ package final class StreamCoordinator {
         viewerUpdateChecks[id] = nil
         appleUpdateOffers[id] = nil
         fileTransfer.peerRevoked(id)
+        fileReceiver.interrupt(id)
         macTerminalHellos[id] = nil
         macTerminalPairings[id] = nil
         macTerminal.disconnect(id)
@@ -4619,7 +4648,9 @@ package final class StreamCoordinator {
     /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
     /// by liveness.
     package func shutdownForExit() {
+        server.closeUploadAdmission()
         fileTransfer.shutdown()
+        fileReceiver.interrupt()
         macTerminalEpoch.withLock { $0 &+= 1 }
         macTerminal.quit()
         stopVirtualDesktop(reason: .quit)
@@ -4656,7 +4687,9 @@ package final class StreamCoordinator {
     /// Sill.app's Quit began (applicationShouldTerminate, before an update's install step or a full-screen window
     /// makes it wait): Lock this Mac when the last device leaves locks nothing from here on, as at a signal.
     package func quitBegins() {
+        server.closeUploadAdmission()
         fileTransfer.shutdown()
+        fileReceiver.interrupt()
         privacy.quit()
         darken.quit()
         stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
@@ -5239,18 +5272,19 @@ package final class StreamCoordinator {
     /// The window list as each device is sent it (`broadcastList`, `sendCatalog`): in the off-console view
     /// (docs/off-console-plan.md) `view` is the view's list, with the windows and `offConsoleView`, for a device
     /// whose hello said it shows it, and `plain` the locked list for every other; else `view` is nil.
-    private func listMessages() -> (view: StreamMessage?, plain: StreamMessage) {
-        let plain = listMessage()
+    private func listMessages(for connection: NWConnection? = nil) -> (view: StreamMessage?, plain: StreamMessage) {
+        let plain = listMessage(for: connection)
         guard lockGate.offConsoleView, lockReading == .offConsole else { return (nil, plain) }
         return (listMessage(offConsoleView: true), plain)
     }
 
-    private func listMessage(offConsoleView: Bool = false) -> StreamMessage {
+    private func listMessage(for connection: NWConnection? = nil, offConsoleView: Bool = false) -> StreamMessage {
         var list = WindowList(macName: macName, windows: catalog.infos, active: active, launchID: launchID,
                               hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: TrackpadGesture.generation, clipboard: clipboard.advertised)
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
+        if let connection { list.hostFileReceive = advertiseUpload(connection) }
         list.keyRepeat = KeyRepeat.generation
         // The devices' microphones: 1 while this host takes them, 0 while its switch is off or Sill Microphone is
         // not set up, nothing from a host without a receiver (the CLI); never while locked (LockPolicy.list).
@@ -5274,8 +5308,52 @@ package final class StreamCoordinator {
 
     private func broadcastList() {
         if scopedWindowMode { sendScopedCatalog(); return }
-        let lists = listMessages()
-        if let view = lists.view { server.broadcastList(view: view, plain: lists.plain) } else { server.broadcast(lists.plain) }
+        if fileSendHellos.isEmpty {
+            let lists = listMessages()
+            if let view = lists.view { server.broadcastList(view: view, plain: lists.plain) } else { server.broadcast(lists.plain) }
+        } else {
+            for connection in connections.values { sendFilesList(connection) }
+        }
+    }
+
+    private func refreshFilesConsent(for fingerprint: Data?, invalidateGrant: Bool = true) {
+        for (id, connection) in fileSendHellos where connections[id] === connection
+            && (fingerprint == nil || routes[id]?.fingerprint == fingerprint) {
+            if invalidateGrant {
+                server.setUploadGrant(nil, for: id)
+                fileReceiver.interrupt(id, reason: "unconsented")
+            }
+            sendFilesList(connection)
+        }
+    }
+
+    private func sendFilesList(_ connection: NWConnection) {
+        if scopedWindowMode { publishPicker(ObjectIdentifier(connection)); return }
+        let lists = listMessages(for: connection)
+        if let view = lists.view { server.sendList(view: view, plain: lists.plain, to: connection) }
+        else { server.send(lists.plain, to: connection) }
+    }
+
+    private func uploadFolder(_ connection: NWConnection) -> String? {
+        let id = ObjectIdentifier(connection)
+        guard !synthetic, !shuttingDown, server.uploadAdmissionOpen, lockGate.established, lockGate.reading == .unlocked,
+              !revoked.contains(id), connections[id] === connection, connection.state == .ready,
+              fileSendHellos[id] === connection, routes[id]?.encrypted == true,
+              let pairing = macTerminalPairings[id], routes[id]?.fingerprint == pairing.fingerprint,
+              let device = remote?.pairedDevice(for: pairing.fingerprint), device.pairedAt == pairing.pairedAt,
+              device.allowFileReceive == true, let folder = remote?.fileFolder else { return nil }
+        return folder
+    }
+
+    private func advertiseUpload(_ connection: NWConnection) -> Int? {
+        let allowed = uploadFolder(connection).map { HostFileStore.validate($0) } == true
+        let id = ObjectIdentifier(connection)
+        let previous = server.uploadGrant(id)
+        let grant = allowed ? previous ?? UUID() : nil
+        if previous != grant {
+            server.setUploadGrant(grant, for: id)
+        }
+        return allowed ? UploadWire.generation : nil
     }
 
     private func sendCatalog(to connection: NWConnection) {
@@ -5297,7 +5375,7 @@ package final class StreamCoordinator {
         } else {
             print("Catalog → \(connection.endpoint): no windows, icons or apps (this Mac is locked)")
         }
-        let lists = listMessages()
+        let lists = listMessages(for: connection)
         if let view = lists.view { server.sendList(view: view, plain: lists.plain, to: connection) } else { server.send(lists.plain, to: connection) }
         // What the settings are, silently (the line above is the only one printed on connect). An
         // older device skips the kind. Recorded as what this connection was last sent, and only
@@ -5502,6 +5580,15 @@ extension StreamCoordinator {
             return ScopedRecipientChoice(connection: connection, fingerprint: fingerprint,
                                          label: "\(name) · \(address)")
         }.sorted { $0.label < $1.label }
+    }
+
+    package var incomingFileStatus: IncomingFileStatus {
+        lockGate.locked ? .idle : fileReceiver.status
+    }
+    package func dismissIncomingFile(_ token: UUID) { fileReceiver.dismiss(token) }
+    package func revealIncomingFile(_ token: UUID) {
+        guard case .saved(let current, let url) = incomingFileStatus, current == token else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     package var fileTransferStatus: FileTransferStatus { fileTransfer.status }
@@ -8124,6 +8211,7 @@ extension StreamCoordinator {
                               launchID: launchID, hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
+        if let connection = connections[id] { list.hostFileReceive = advertiseUpload(connection) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
@@ -9808,6 +9896,7 @@ extension StreamCoordinator {
             macTerminalPairings[id] = nil
             macTerminalHellos[id] = nil
         }
+        refreshFilesConsent(for: key)
         if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
         revokePickerKeys([key])
         let fingerprint = Base64URL.encode(key)

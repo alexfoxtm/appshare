@@ -196,6 +196,12 @@ else
 fi
 [[ -d "$products/AppShare.app" ]] || die "the build left no AppShare.app; the stored iPad app is kept"
 
+# Settings currently signs one executable with one profile. An extension-bearing package is a
+# valid Xcode product, but must not displace the last package this refresh engine can install.
+if [[ -e "$products/AppShare.app/PlugIns/AppShareShareExtension.appex" ]]; then
+    die "the Share extension needs a second provisioning profile; the stored IPA and stamp are kept. Use scripts/build-ipad-signed.sh for the complete product"
+fi
+
 mkdir -p "$work/ipa/Payload"
 ditto "$products/AppShare.app" "$work/ipa/Payload/AppShare.app"
 (cd "$work/ipa" && ditto -c -k --norsrc --keepParent Payload "$work/$ipa_name") || die "could not zip the IPA"

@@ -1,0 +1,176 @@
+import Foundation
+import Network
+import CoreImage
+import UniformTypeIdentifiers
+
+// A synthetic one-pixel backing for the extension's real ImageIO encoder.
+struct UIImage {
+    enum Orientation { case up, down, left, right, upMirrored, downMirrored, leftMirrored, rightMirrored }
+    let cgImage: CGImage?
+    let ciImage: CIImage? = nil
+    let imageOrientation = Orientation.up
+    let size = CGSize(width: 1, height: 1)
+    let scale: CGFloat = 1
+}
+
+class UIScene: NSObject {
+    static let didEnterBackgroundNotification = Notification.Name("fixture.scene.background")
+    static let didDisconnectNotification = Notification.Name("fixture.scene.disconnect")
+    static let didActivateNotification = Notification.Name("fixture.scene.activate")
+}
+final class UIWindowScene: UIScene {
+    enum Activation { case background, unattached, foregroundActive, foregroundInactive }
+    var activationState = Activation.foregroundActive
+}
+
+final class SceneLink {
+    var events: [(NWConnection, String)] = []
+    var relayed = [Data]()
+    var sent = [UploadWire.Frame]()
+    func sendOnCurrent(_ bytes: Data, connection: NWConnection) -> Bool {
+        let header = StreamMessage.parseHeader(Data(bytes.prefix(StreamMessage.headerLength)))
+        if header?.kind == .clipboard { relayed.append(bytes); return true }
+        guard header?.kind == .fileTransfer,
+              let frame = UploadWire.Frame.parse(Data(bytes.dropFirst(StreamMessage.headerLength)), fromDevice: true) else { return false }
+        sent.append(frame)
+        return true
+    }
+    func sendControl(_ bytes: Data, on owner: NWConnection) {
+        guard StreamMessage.parseHeader(Data(bytes.prefix(StreamMessage.headerLength)))?.kind == .goodbye,
+              let goodbye = Wire.decode(Goodbye.self, from: Data(bytes.dropFirst(StreamMessage.headerLength))) else {
+            fatalError("unexpected scene control")
+        }
+        events.append((owner, goodbye.reason))
+    }
+}
+
+// Only the pasteboard and network handoff are synthetic. The fixture compiles the
+// production Copy Path, receipt, paste scheduler and key chords in production-seams.py.
+final class UIPasteboard {
+    enum OptionsKey: Hashable { case localOnly, expirationDate }
+    static let general = UIPasteboard()
+    var text: String?
+    var changeCount = 0
+    func setItems(_ items: [[String: String]], options: [OptionsKey: Any]) {
+        require(options[.localOnly] as? Bool == true, "local copy must stay local")
+        text = items.first?[UTType.utf8PlainText.identifier]
+        changeCount += 1
+    }
+}
+
+// Evaluate the real devicePart view builder with row labels and no UIKit session.
+struct Rows {
+    var labels: [String] = []
+    func disabled(_ value: Bool) -> Self { self }
+}
+@resultBuilder enum RowBuilder {
+    static func buildBlock(_ rows: Rows...) -> Rows { Rows(labels: rows.flatMap(\.labels)) }
+    static func buildOptional(_ rows: Rows?) -> Rows { rows ?? Rows() }
+}
+struct SettingsRows {
+    struct Client {
+        var hostScopedWindow: Bool
+        var hostFileReceiveOffered: Bool
+        var hostClipboard: Int?
+        var fileSender: Self { self }
+        func pick() {}
+    }
+    let client: Client
+    func close() {}
+    let deviceAudio = Rows(), displaySettings = Rows(), inputSettings = Rows(), versionLine = Rows(), tour = Rows()
+    var deviceClipboard: Rows { Rows(labels: ClipboardPolicy.hostTakes(client.hostClipboard) ? ["Clipboard"] : []) }
+    let tourAvailable = false
+    func settingsHeading(_ text: String) -> Rows { Rows(labels: [text]) }
+    func Button(_ text: String, action: () -> Void) -> Rows { Rows(labels: [text]) }
+}
+
+func checkPicker() {
+    for files in [true, false] {
+        for clipboard: Int? in [nil, 0, 1] {
+            for scoped in [true, false] {
+                let view = SettingsRows(client: .init(hostScopedWindow: scoped, hostFileReceiveOffered: files, hostClipboard: clipboard))
+                require(view.devicePart.labels.contains("Send File to Mac…") == (files && !scoped), "picker eligibility")
+            }
+        }
+    }
+    print("PASS whole-Mac picker depends on Files alone across all 12 scope/clipboard/Files combinations")
+}
+
+func checkAppleStaging(_ root: URL) throws {
+    let file = root.appendingPathComponent("fixture-input")
+    try Data(repeating: 42, count: 3 * 65536).write(to: file)
+    let out = root.appendingPathComponent("fixture-output")
+    let cancel = FixtureStaging.CancelController()
+    var calls = 0
+    let size = FixtureStaging.copyFile(file, to: out, budget: .init(), cancelled: {
+        calls += 1
+        if calls == 4 { cancel.cancel() }
+        return cancel.isCancelled
+    })
+    let partial = try Data(contentsOf: out)
+    require(size == nil && partial.count == 65536, "cancelled writer continued past a chunk")
+    let sink = try FileHandle(forWritingTo: out)
+    let pngCancel = FixtureStaging.CancelController()
+    let png = FixtureStaging.PNGOutput(sink, .init(), pngCancel)
+    Data([42]).withUnsafeBytes { bytes in
+        require(png.append(bytes.baseAddress!, count: 1) == 1, "PNG consumer refused bytes")
+        pngCancel.cancel()
+        require(png.append(bytes.baseAddress!, count: 1) == 0 && png.count == 1, "PNG consumer ignored cancel")
+    }
+    try sink.close()
+    let capped = root.appendingPathComponent("too-large")
+    require(FixtureStaging.copyFile(file, to: capped, budget: .init(), cancelled: { false }, limit: 100) == nil
+            && !FileManager.default.fileExists(atPath: capped.path), "materialized oversized data fallback")
+
+    let batch = FixtureStaging.CancelController(), serial = DispatchQueue(label: "fixture.fallback")
+    let first = DispatchSemaphore(value: 0), second = DispatchSemaphore(value: 0)
+    var finish: (() -> Void)?
+    serial.async {
+        FixtureStaging.runFallback(cancel: batch, timedOut: { fatalError("unexpected timeout") }) { callback in
+            finish = callback
+            first.signal()
+            return Progress(totalUnitCount: 1)
+        }
+    }
+    require(first.wait(timeout: .now() + 2) == .success, "provider never started")
+    serial.async {
+        FixtureStaging.runFallback(cancel: batch, timedOut: { fatalError("unexpected timeout") }) { callback in
+            second.signal()
+            callback()
+            return Progress(totalUnitCount: 1)
+        }
+    }
+    require(second.wait(timeout: .now() + 0.03) == .timedOut, "overlapping fallback loads")
+    finish?()
+    require(second.wait(timeout: .now() + 2) == .success, "fallback failed to release")
+    let stalled = Progress(totalUnitCount: 1)
+    var timedOut = false
+    FixtureStaging.runFallback(cancel: batch, timedOut: { timedOut = true }, timeout: 0.02) { _ in stalled }
+    require(timedOut && batch.isCancelled && stalled.isCancelled, "stalled provider survived deadline")
+    batch.loadProvider { _ in fatalError("admitted after timeout") }
+    let between = FixtureStaging.CancelController(), lateProgress = Progress(totalUnitCount: 1)
+    between.loadProvider { _ in between.cancel(); return lateProgress }
+    require(lateProgress.isCancelled, "lost cancellation before provider returned Progress")
+    print("PASS file/PNG cancellation, pre-read size limit, one asynchronous fallback, deadline and Progress cancellation")
+}
+
+
+@MainActor
+final class ConsentFixture {
+    struct Route { let fingerprint: Data }
+    let server: StreamServer
+    let fileReceiver: HostFileReceiver
+    var connections: [ObjectIdentifier: NWConnection] = [:]
+    var fileSendHellos: [ObjectIdentifier: NWConnection] = [:]
+    var routes: [ObjectIdentifier: Route] = [:]
+    var scopedWindowMode = true
+    var pickers: [ObjectIdentifier] = []
+    init(server: StreamServer, fileReceiver: HostFileReceiver) { self.server = server; self.fileReceiver = fileReceiver }
+    func publishPicker(_ id: ObjectIdentifier) { pickers.append(id) }
+    var remote: FolderFixture?
+    func uploadFolder(_ connection: NWConnection) -> String? { remote?.fileFolder }
+    func listMessages(for connection: NWConnection) -> (view: Int?, plain: Int) {
+        _ = advertiseUpload(connection)
+        return (nil, 1)
+    }
+}

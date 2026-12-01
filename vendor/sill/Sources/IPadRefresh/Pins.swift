@@ -56,7 +56,9 @@ public enum IPadRefreshRules {
     public static let ipaName = "AppShare.ipa"
     public static let stampName = "AppShare.ipa.stamp"
     public static let appName = "AppShare.app"
-    /// The one nested bundle the iPad app has: resources only, sealed by the app's signature.
+    public static let shareExtension = "PlugIns/AppShareShareExtension.appex"
+    public static let shareExecutable = "AppShareShareExtension"
+    /// The one nested resource bundle the iPad app has: resources only, sealed by the app's signature.
     public static let networkBundle = "AppShare_AppShareNetwork.bundle"
     public static let networkBundleFiles: Set<String> = ["Info.plist", "NetworkNotices.txt"]
 }

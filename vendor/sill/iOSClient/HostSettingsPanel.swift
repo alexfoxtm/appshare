@@ -558,6 +558,12 @@ struct HostSettingsPanel: View {
     @ViewBuilder private var devicePart: some View {
         if !client.hostScopedWindow {
             deviceAudio
+            if client.hostFileReceiveOffered {
+                Button("Send File to Mac…") {
+                    close()
+                    client.fileSender.pick()
+                }
+            }
             deviceClipboard
         }
         displaySettings

@@ -201,6 +201,7 @@ private struct GeneralPane: View {
                 } footer: {
                     Footnote("Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
                 }
+                if let remote = model.remote { ReceivedFilesSection(remote: remote) }
                 VirtualDesktopSection(settings: settings, paired: model.coordinator?.status.snapshot.remote?.paired ?? [])
             }
             if let preview = previewUpdates {
@@ -875,5 +876,39 @@ private struct VirtualDesktopSection: View {
         } footer: {
             Footnote("Off until you turn it on here. The chosen device, when its app says it can, gets the apps you list on a display AppShare creates for that session. Your desktop is not used instead. Pointer and keyboard stay off unless you allow them. Stopping, disconnecting, locking, or removing the device ends the session immediately. The display itself can remain for the time you pick, with nothing shared, so its windows can move back. Another device keeps the usual one-window share.")
         }
+    }
+}
+
+private struct ReceivedFilesSection: View {
+    let remote: RemoteAccess
+    @State private var folder = ""
+    @State private var problem: String?
+
+    var body: some View {
+        Section("Received Files") {
+            Text(folder.isEmpty ? "Choose a destination" : folder).textSelection(.enabled)
+            HStack {
+                Button("Choose Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    panel.resolvesAliases = false
+                    if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
+                }
+                if folder != remote.defaultFileFolder { Button("Reset to Default") { choose(remote.defaultFileFolder) } }
+                if !folder.isEmpty {
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+                }
+            }
+            if let problem { Warning(problem) }
+            Footnote("Allow each paired device in Devices. Received files are marked as downloads.")
+        }
+        .onAppear { folder = remote.fileFolder ?? "" }
+    }
+
+    private func choose(_ path: String) {
+        problem = remote.setFileFolder(path)
+        folder = remote.fileFolder ?? ""
     }
 }

@@ -518,6 +518,7 @@ enum LockPolicy {
         l.macTerminalResume = nil
         l.macTerminalPersistence = nil
         l.clipboard = nil
+        l.hostFileReceive = nil
         l.microphone = nil
         l.desktopDisplays = nil
         l.desktopDisplay = nil
@@ -764,6 +765,13 @@ final class LockGate: @unchecked Sendable {
     var offConsoleView: Bool { state.withLock { $0.view } }
     /// What the devices may see and do now: the reading, with the off-console view (LockPolicy.allowed).
     var allowed: LockPolicy.Allowed { state.withLock { LockPolicy.allowed($0.reading, offConsoleView: $0.view) } }
+
+    func whileUnlocked<T>(at snapshot: Snapshot, _ body: () throws -> T) rethrows -> T? {
+        try state.withLock { value in
+            guard value.established, value.reading == .unlocked, value.revision == snapshot.revision else { return nil }
+            return try body()
+        }
+    }
 
     func set(_ reading: LockPolicy.Reading) {
         state.withLock {

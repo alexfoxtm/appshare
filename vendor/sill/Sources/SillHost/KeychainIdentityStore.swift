@@ -244,6 +244,9 @@ package final class KeychainIdentityStore: IdentityStore, Sendable {
 
     // MARK: Generic passwords
 
+    package func loadFileFolder() throws -> String? { try read("file-receive-folder").map { String(decoding: $0, as: UTF8.self) } }
+    package func saveFileFolder(_ path: String) throws { try write(Data(path.utf8), account: "file-receive-folder", label: "AppShare received files folder") }
+
     /// The item's bytes, or nil when it does not exist yet; anything else throws (see the type). In
     /// data-protection mode the query is pinned to the data-protection keychain (`scope()`), so a
     /// miss is a genuine miss — the login keychain is never consulted (no migration; see the type).

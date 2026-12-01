@@ -76,6 +76,44 @@ package final class RemoteAccess {
     /// app), "in memory", "in the test directory …".
     package let keyPlace: String
     private let store: IdentityStore?
+    package private(set) var fileFolder: String?
+    package var defaultFileFolder: String { HostFileStore.defaultPath }
+    var onFilesChanged: ((_ fingerprint: Data?, _ invalidateGrant: Bool) -> Void)?
+    var canChangeFileFolder: (() -> Bool)?
+
+    package func setFileFolder(_ path: String) -> String? {
+        if path == fileFolder, HostFileStore.validate(path) { return nil }
+        guard canChangeFileFolder?() != false else { return "Wait for the current file to finish or cancel it before changing the folder." }
+        guard let store, HostFileStore.validate(path, createDefault: true) else { return "Choose a writable folder outside system and Library folders." }
+        do { try store.saveFileFolder(path) } catch { return "AppShare couldn’t save the destination." }
+        let hadValidFolder = fileFolder.map { HostFileStore.validate($0) } == true
+        if let fileFolder { HostFileStore.sweep(fileFolder) }
+        fileFolder = path
+        // An offer already on the main queue takes its destination when the receiver admits it.
+        onFilesChanged?(nil, !hadValidFolder)
+        HostFileStore.sweep(path)
+        return nil
+    }
+
+    package func allowFiles(_ allowed: Bool, device: PairedDeviceSummary) -> String? {
+        guard let store, let index = paired.firstIndex(where: {
+            $0.fingerprint == device.id && Date(timeIntervalSince1970: $0.pairedAt) == device.pairedAt
+        }) else { return "The pairing changed. Select the current device." }
+        if allowed, fileFolder.map({ HostFileStore.validate($0, createDefault: true) }) != true {
+            return "Choose a writable destination in Received Files first."
+        }
+        guard let saved = try? store.readPaired(), saved == paired else {
+            return "AppShare couldn’t save this permission."
+        }
+        var next = paired
+        next[index].allowFileReceive = allowed
+        do { try store.savePaired(next, createIfMissing: false) } catch { return "AppShare couldn’t save this permission." }
+        paired = next
+        onFilesChanged?(next[index].fingerprintData, true)
+        publish()
+        return nil
+    }
+
     private let addressRoutingAllowed: Bool
     private(set) var paired: [PairedDevice] = []
 
@@ -191,6 +229,8 @@ package final class RemoteAccess {
             paired = value.paired
             launchRequirePairing = value.requirePairing
             self.store = store
+            do { fileFolder = try store.loadFileFolder() ?? HostFileStore.defaultPath } catch { fileFolder = nil }
+            if paired.contains(where: { $0.allowFileReceive == true }), let fileFolder { HostFileStore.sweep(fileFolder) }
         case .failure(let error):
             identity = nil
             identityProblem = String(describing: error)
@@ -1094,9 +1134,11 @@ package final class RemoteAccess {
         let summaries = paired.sorted { $0.pairedAt < $1.pairedAt }.map { d -> PairedDeviceSummary in
             let prefix = d.fingerprintData.map(RemoteIdentity.shortName) ?? "?"
             let seen = lastSeen[prefix]
-            return PairedDeviceSummary(id: d.fingerprint, keyPrefix: prefix,
+            var summary = PairedDeviceSummary(id: d.fingerprint, keyPrefix: prefix,
                                        name: d.displayName, model: d.model, pairedAt: Date(timeIntervalSince1970: d.pairedAt),
                                        method: d.method, lastSeen: seen?.at, lastRoute: seen?.route)
+            summary.fileReceiveAllowed = d.allowFileReceive == true
+            return summary
         }
         let input = reach.map(Reachability.input)
         let homeDoor: RemoteStatus.HomeDoor

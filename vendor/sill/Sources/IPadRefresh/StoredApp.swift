@@ -79,22 +79,27 @@ public enum IPAInventory {
         let r = try runner.run("/usr/bin/ditto", ["-x", "-k", stored.ipa.path, work.path], timeout: 120)
         guard r.status == 0 else { throw StoredAppError.invalid("it could not be unpacked") }
         let found = try check(work, pins: pins)
+        // This install path currently has one provisioning profile. Fail before signing either
+        // executable, while canonical Xcode builds sign the extension and containing app together.
+        guard !FileManager.default.fileExists(atPath: found.app.appendingPathComponent(IPadRefreshRules.shareExtension).path) else {
+            throw StoredAppError.invalid("this build includes the Share extension and needs both development profiles; use the signed Xcode build")
+        }
         guard found.version == stored.stamp.version else { throw StoredAppError.invalid("its version is not the stamp’s") }
         return found
     }
 
     /// The inventory: Payload/AppShare.app only; CFBundleIdentifier exactly the pinned bundle ID; a
-    /// version and a build; unsigned (no _CodeSignature, no embedded.mobileprovision anywhere); no
-    /// app extensions, frameworks or other nested code; the one nested bundle resources only.
+    /// version and a build; unsigned (no _CodeSignature, no embedded.mobileprovision anywhere); only
+    /// the exact AppShare Share extension and the network resource bundle may be nested.
     public static func check(_ root: URL, pins: IPadRefreshPins) throws -> (app: URL, version: String, build: String) {
         let fm = FileManager.default
         func entries(_ url: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0 != ".DS_Store" }.sorted() }
         guard entries(root) == ["Payload"] else { throw StoredAppError.invalid("it holds more than Payload") }
         let payload = root.appendingPathComponent("Payload")
-        guard entries(payload) == [IPadRefreshRules.appName] else { throw StoredAppError.invalid("Payload holds more than \(IPadRefreshRules.appName)") }
+        guard (try? fm.destinationOfSymbolicLink(atPath: payload.path)) == nil, entries(payload) == [IPadRefreshRules.appName] else { throw StoredAppError.invalid("Payload holds more than \(IPadRefreshRules.appName)") }
         let app = payload.appendingPathComponent(IPadRefreshRules.appName)
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: app.path, isDirectory: &isDir), isDir.boolValue else { throw StoredAppError.invalid("no app folder") }
+        guard (try? fm.destinationOfSymbolicLink(atPath: app.path)) == nil, fm.fileExists(atPath: app.path, isDirectory: &isDir), isDir.boolValue else { throw StoredAppError.invalid("no app folder") }
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")) as? [String: Any] else {
             throw StoredAppError.invalid("no Info.plist")
         }
@@ -102,20 +107,40 @@ public enum IPAInventory {
         guard let version = info["CFBundleShortVersionString"] as? String, !version.isEmpty,
               version.allSatisfy({ $0.isNumber || $0 == "." }) else { throw StoredAppError.invalid("no version") }
         let build = info["CFBundleVersion"] as? String ?? ""
-        guard let exe = info["CFBundleExecutable"] as? String, fm.isExecutableFile(atPath: app.appendingPathComponent(exe).path) else {
+        guard let exe = info["CFBundleExecutable"] as? String, exe == "AppShare", fm.isExecutableFile(atPath: app.appendingPathComponent(exe).path) else {
             throw StoredAppError.invalid("no executable")
         }
-        for nested in ["PlugIns", "Extensions", "Frameworks", "Watch", "AppClips", "SystemExtensions"]
+        let extensionPath = IPadRefreshRules.shareExtension
+        let plugins = app.appendingPathComponent("PlugIns")
+        let ext = app.appendingPathComponent(extensionPath)
+        if fm.fileExists(atPath: plugins.path) {
+            let expectedFiles: Set<String> = ["Info.plist", IPadRefreshRules.shareExecutable, "PrivacyInfo.xcprivacy"]
+            guard entries(plugins) == [ext.lastPathComponent], Set(entries(ext)) == expectedFiles,
+                  let e = NSDictionary(contentsOf: ext.appendingPathComponent("Info.plist")) as? [String: Any],
+                  e["CFBundleIdentifier"] as? String == pins.bundleID + ".share",
+                  e["CFBundlePackageType"] as? String == "XPC!", e["CFBundleDisplayName"] as? String == "AppShare",
+                  e["CFBundleExecutable"] as? String == IPadRefreshRules.shareExecutable,
+                  fm.isExecutableFile(atPath: ext.appendingPathComponent(IPadRefreshRules.shareExecutable).path),
+                  e["CFBundleShortVersionString"] as? String == version, e["CFBundleVersion"] as? String == build,
+                  let point = e["NSExtension"] as? [String: Any],
+                  point["NSExtensionPointIdentifier"] as? String == "com.apple.share-services" else {
+                throw StoredAppError.invalid("unexpected Share extension contents or identity")
+            }
+        }
+        for nested in ["Extensions", "Frameworks", "Watch", "AppClips", "SystemExtensions"]
         where fm.fileExists(atPath: app.appendingPathComponent(nested).path) {
             throw StoredAppError.invalid("it has \(nested)")
         }
         if let all = fm.enumerator(atPath: app.path) {
             for case let path as String in all {
+                if (try? fm.destinationOfSymbolicLink(atPath: app.appendingPathComponent(path).path)) != nil {
+                    throw StoredAppError.invalid("it contains a symbolic link")
+                }
                 let name = (path as NSString).lastPathComponent
                 if name == "_CodeSignature" || name == "embedded.mobileprovision" || name == "CodeResources" {
                     throw StoredAppError.invalid("it is signed (\(path))")
                 }
-                if path.hasSuffix(".app") || path.hasSuffix(".appex") || path.hasSuffix(".framework") || path.hasSuffix(".dylib") {
+                if path.hasSuffix(".app") || (path.hasSuffix(".appex") && path != extensionPath) || path.hasSuffix(".framework") || path.hasSuffix(".dylib") {
                     throw StoredAppError.invalid("it has nested code (\(path))")
                 }
                 if path.hasSuffix(".bundle"), path != IPadRefreshRules.networkBundle {

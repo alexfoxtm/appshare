@@ -2,6 +2,7 @@
 """Check public product identity and the presence of embedded networking in built artifacts."""
 import argparse
 import fcntl
+import datetime
 import hashlib
 import json
 import os
@@ -24,6 +25,68 @@ MAX_APK_BYTES = 100 * 1024 * 1024
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+def check_ios_profile(bundle_id, team, groups, entitlements, profile, leaf, device=None):
+    app_id = team + "." + bundle_id
+    allowed = profile.get("Entitlements", {})
+    permitted = allowed.get("keychain-access-groups", [])
+    require(entitlements == {"application-identifier": app_id, "com.apple.developer.team-identifier": team,
+                             "get-task-allow": True, "keychain-access-groups": groups},
+            f"Unexpected signed entitlements on {bundle_id}")
+    require(allowed.get("application-identifier") == app_id and allowed.get("com.apple.developer.team-identifier") == team
+            and allowed.get("get-task-allow") is True and profile.get("TeamIdentifier") == [team]
+            and team in profile.get("ApplicationIdentifierPrefix", []) and "iOS" in profile.get("Platform", [])
+            and leaf in profile.get("DeveloperCertificates", []) and profile.get("ProvisionedDevices")
+            and all(g in permitted or team + ".*" in permitted for g in groups),
+            f"Development profile does not authorize {bundle_id}")
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    require(profile.get("CreationDate", now) <= now < profile.get("ExpirationDate", now),
+            f"Development profile expired for {bundle_id}")
+    if device:
+        require(device.upper() in {d.upper() for d in profile["ProvisionedDevices"]},
+                f"Device is missing from the profile for {bundle_id}")
+
+
+def check_ios_extension(app, host):
+    ext = app / "PlugIns/AppShareShareExtension.appex"
+    require(list(app.rglob("*.appex")) == [ext] and ext.is_dir() and not ext.is_symlink()
+            and set(app.joinpath("PlugIns").iterdir()) == {ext}, "Unexpected embedded extension inventory")
+    info = plistlib.loads((ext / "Info.plist").read_bytes())
+    require(info.get("CFBundleIdentifier") == "dev.appshare.ipad.share"
+            and info.get("CFBundleDisplayName") == "AppShare"
+            and info.get("CFBundleExecutable") == "AppShareShareExtension"
+            and info.get("CFBundlePackageType") == "XPC!"
+            and all(info.get(k) == host[k] for k in ("CFBundleVersion", "CFBundleShortVersionString"))
+            and info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.share-services"
+            and (ext / "PrivacyInfo.xcprivacy").is_file(), "Unexpected Share extension identity or version")
+    profiles = [(b / "embedded.mobileprovision").is_file() for b in (app, ext)]
+    sealed = [(b / "_CodeSignature").exists() for b in (app, ext)]
+    if not any(profiles) and not any(sealed):
+        return
+    require(all(profiles) and all(sealed), "Incomplete app or extension signature/profile")
+    team = os.environ.get("APPSHARE_IOS_TEAM", "5H4D7574Z4")
+    base = team + ".dev.appshare.ipad"
+    device = os.environ.get("APPSHARE_IPAD_UDID")
+    signer = None
+    with tempfile.TemporaryDirectory() as tmp:
+        for bundle, bundle_info, groups in [(app, host, [base, base + ".handoff"]), (ext, info, [base + ".handoff"])]:
+            bundle_id = bundle_info["CFBundleIdentifier"]
+            prefix = str(Path(tmp) / "leaf")
+            display = subprocess.check_output(["codesign", "-d", "--verbose=4", "--extract-certificates", prefix, str(bundle)],
+                                              stderr=subprocess.STDOUT, text=True)
+            require("Authority=Apple Development: " in display and f"TeamIdentifier={team}" in display.splitlines()
+                    and f"Identifier={bundle_id}" in display.splitlines(), "Wrong Apple Development signer or identifier")
+            leaf = Path(prefix + "0").read_bytes()
+            require(signer is None or leaf == signer, "App and extension signer differ")
+            signer = leaf
+            ent = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)]))
+            profile = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(bundle / "embedded.mobileprovision")]))
+            check_ios_profile(bundle_id, team, groups, ent, profile, leaf, device)
+            require(bundle_info.get("AppShareHandoffKeychainGroup") == base + ".handoff", "Wrong handoff group in Info.plist")
+            if bundle == app:
+                require(host.get("AppShareDefaultKeychainGroup") == base, "Wrong private pairing group in Info.plist")
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+
 
 def apple(path, expected, expected_build):
     info = plistlib.loads((path / 'Contents/Info.plist' if (path / 'Contents').is_dir() else path / 'Info.plist').read_bytes())
@@ -74,7 +137,10 @@ def apple(path, expected, expected_build):
             resource = path / name
             require(resource.is_file() and resource.read_bytes() == (SIGN_IN_DIR / name).read_bytes(),
                     f'Incorrect or missing bundled sign-in resource: {name}')
-    require(not any(path.rglob('*.appex')), 'Unexpected extension; review for system VPN dependence')
+    if expected.endswith('.ipad'):
+        check_ios_extension(path, info)
+    else:
+        require(not any(path.rglob('*.appex')), 'Unexpected Mac extension')
     print(f'{expected}: AppShare {RELEASE_VERSION} ({build}), discovery configuration and embedded notices verified')
 
 def android(path, aapt, expected_build, expected_package=None):
@@ -181,44 +247,45 @@ def stage_galaxy(apk, aapt, expected_build):
                 (base / (previous + '.apk')).unlink(missing_ok=True)
     print(f"Staged AppShare {artifact['versionName']} ({artifact['build']}) for Galaxy updates")
 
-p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('--mac', type=Path); p.add_argument('--ipad', type=Path); p.add_argument('--apk', type=Path)
-p.add_argument('--mac-build')
-p.add_argument('--ipad-build')
-p.add_argument('--android-build')
-p.add_argument('--aapt2', default=shutil.which('aapt2'))
-p.add_argument('--write-verified-galaxy-apk', type=Path, help='save the verified Galaxy snapshot at a new path')
-galaxy = p.add_mutually_exclusive_group()
-galaxy.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
-galaxy.add_argument('--verify-signed-galaxy-apk', action='store_true', help='verify a signed Galaxy release input')
-galaxy.add_argument('--verify-bundled-galaxy-apk', action='store_true', help='verify the signed APK in --mac against --apk')
-a = p.parse_args()
-if a.write_verified_galaxy_apk is not None and not a.verify_signed_galaxy_apk:
-    p.error('--write-verified-galaxy-apk requires --verify-signed-galaxy-apk')
-if a.stage_galaxy_update and not a.apk: p.error('--stage-galaxy-update requires --apk')
-if (a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk) and not (a.apk and a.android_build):
-    p.error('signed Galaxy verification requires --apk and --android-build')
-if a.verify_bundled_galaxy_apk and not a.mac: p.error('--verify-bundled-galaxy-apk requires --mac')
-if not any([a.mac, a.ipad, a.apk]): p.error('supply at least one built artifact')
-if a.mac: apple(a.mac, 'dev.appshare.mac', a.mac_build)
-if a.ipad: apple(a.ipad, 'dev.appshare.ipad', a.ipad_build)
-if a.apk:
-    if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
-    if a.stage_galaxy_update:
-        stage_galaxy(a.apk, a.aapt2, a.android_build)
-    elif a.verify_signed_galaxy_apk:
-        verify_signed_galaxy(a.apk, a.aapt2, a.android_build, a.write_verified_galaxy_apk)
-    elif a.verify_bundled_galaxy_apk:
-        apk = a.mac / BUNDLED_GALAXY_APK
-        check_apk_size(apk)
-        require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
-        check_apk_size(a.apk)
-        with tempfile.TemporaryDirectory(prefix='appshare-bundled-apk-verify.') as work:
-            copy = Path(work) / 'AppShare.apk'
-            _, digest = copy_apk_snapshot(apk, copy)
-            require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
-            check_apk_signature(copy, apk_signer(a.aapt2))
-            android(copy, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
-        print(f'Bundled Galaxy APK SHA-256: {digest}')
-    else:
-        android(a.apk, a.aapt2, a.android_build)
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--mac', type=Path); p.add_argument('--ipad', type=Path); p.add_argument('--apk', type=Path)
+    p.add_argument('--mac-build')
+    p.add_argument('--ipad-build')
+    p.add_argument('--android-build')
+    p.add_argument('--aapt2', default=shutil.which('aapt2'))
+    p.add_argument('--write-verified-galaxy-apk', type=Path, help='save the verified Galaxy snapshot at a new path')
+    galaxy = p.add_mutually_exclusive_group()
+    galaxy.add_argument('--stage-galaxy-update', action='store_true', help='publish this verified APK for paired Galaxy viewers')
+    galaxy.add_argument('--verify-signed-galaxy-apk', action='store_true', help='verify a signed Galaxy release input')
+    galaxy.add_argument('--verify-bundled-galaxy-apk', action='store_true', help='verify the signed APK in --mac against --apk')
+    a = p.parse_args()
+    if a.write_verified_galaxy_apk is not None and not a.verify_signed_galaxy_apk:
+        p.error('--write-verified-galaxy-apk requires --verify-signed-galaxy-apk')
+    if a.stage_galaxy_update and not a.apk: p.error('--stage-galaxy-update requires --apk')
+    if (a.verify_signed_galaxy_apk or a.verify_bundled_galaxy_apk) and not (a.apk and a.android_build):
+        p.error('signed Galaxy verification requires --apk and --android-build')
+    if a.verify_bundled_galaxy_apk and not a.mac: p.error('--verify-bundled-galaxy-apk requires --mac')
+    if not any([a.mac, a.ipad, a.apk]): p.error('supply at least one built artifact')
+    if a.mac: apple(a.mac, 'dev.appshare.mac', a.mac_build)
+    if a.ipad: apple(a.ipad, 'dev.appshare.ipad', a.ipad_build)
+    if a.apk:
+        if not a.aapt2: p.error('set --aapt2 to the installed Android build-tools binary')
+        if a.stage_galaxy_update:
+            stage_galaxy(a.apk, a.aapt2, a.android_build)
+        elif a.verify_signed_galaxy_apk:
+            verify_signed_galaxy(a.apk, a.aapt2, a.android_build, a.write_verified_galaxy_apk)
+        elif a.verify_bundled_galaxy_apk:
+            apk = a.mac / BUNDLED_GALAXY_APK
+            check_apk_size(apk)
+            require(apk.resolve() == a.mac.resolve() / BUNDLED_GALAXY_APK, 'Bundled Galaxy APK must be a regular resource')
+            check_apk_size(a.apk)
+            with tempfile.TemporaryDirectory(prefix='appshare-bundled-apk-verify.') as work:
+                copy = Path(work) / 'AppShare.apk'
+                _, digest = copy_apk_snapshot(apk, copy)
+                require(digest == apk_sha256(a.apk), 'Bundled Galaxy APK SHA-256 differs from the supplied APK')
+                check_apk_signature(copy, apk_signer(a.aapt2))
+                android(copy, a.aapt2, a.android_build, expected_package=GALAXY_PACKAGE)
+            print(f'Bundled Galaxy APK SHA-256: {digest}')
+        else:
+            android(a.apk, a.aapt2, a.android_build)

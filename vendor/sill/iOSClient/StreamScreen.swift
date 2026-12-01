@@ -203,6 +203,7 @@ final class DeviceIdleTimer {
 
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
+    @ObservedObject private var fileSender: AppleFileSender
     @ObservedObject private var fileReceiver: AppleFileReceiver
     @State private var drawerOpen = false
     @State private var drawerSearchPending = false
@@ -367,6 +368,7 @@ struct StreamScreen: View {
          scaleOpen: Bool = false, textScale: Double? = nil, settingsOpen: Bool = false,
          pairingOverlay: Bool = false, scannerOverride: CodeScanner.Mode? = nil) {
         self.client = client
+        self.fileSender = client.fileSender
         self.fileReceiver = client.fileReceiver
         _drawerOpen = State(initialValue: drawerOpen)
         _keyboardShown = State(initialValue: keyboardShown)
@@ -393,12 +395,19 @@ struct StreamScreen: View {
     #else
     init(client: StreamClient) {
         self.client = client
+        self.fileSender = client.fileSender
         self.fileReceiver = client.fileReceiver
     }
     #endif
 
     var body: some View {
         streamBody
+            .fileImporter(isPresented: $fileSender.picking, allowedContentTypes: [.item]) { [generation = fileSender.generation] result in
+                fileSender.picked(result, generation: generation)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+                fileSender.restartReceiptClock()
+            }
             .tint(Palette.accent)
             .accessibilityHidden(client.hostScopedWindow && scenePhase != .active)
             .overlay {
@@ -658,7 +667,7 @@ struct StreamScreen: View {
                 // Paste button and Dismiss take their touches over the stream's UIKit input view, and
                 // nothing else does (the frame around it is empty). Near the bar, off the link's line,
                 // inside the stream panel's corner; never while something is open over the stream.
-                if clipboardChipAllowed, client.clipboardChip || client.clipboardNote != nil, let panel = tourTargets[.stream] {
+                if clipboardChipAllowed, client.clipboardChip || client.clipboardNote != nil || fileSender.status != nil, let panel = tourTargets[.stream] ?? (fileSender.status != nil ? room : nil) {
                     let corner = ClipboardPolicy.chipCorner(landscape: layout == .landscape, linkLineShown: streamLine != nil)
                     let pages = fold.verticalBand == nil ? nil : fold.pages(in: panel)
                     let trailingPage = pages.map { $0.trailing.width >= CGFloat(AppShareDesign.MinTarget.ios)
@@ -667,7 +676,11 @@ struct StreamScreen: View {
                     // Never over the Keyboard toggle in the pane's other bottom corner (#215).
                     let widest = corner == .bottomTrailing ? DuoPosture.clipboardChipMaxWidth(panel: chipPanel, toggle: keyboardToggleFrame)
                                                            : max(0, chipPanel.width - 16)
-                    ClipboardChip(client: client)
+                    Group {
+                        if fileSender.status != nil {
+                            AppleFileSendChip(sender: fileSender)
+                        } else { ClipboardChip(client: client) }
+                    }
                         .frame(maxWidth: widest, alignment: .trailing)
                         .padding(8)
                         .frame(width: chipPanel.width, height: chipPanel.height,
@@ -3304,6 +3317,9 @@ struct ScopedWindowHeader: View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
         let groups = Dictionary(grouping: slots, by: \.group)
         return Menu {
+            if client.hostFileReceiveOffered {
+                Button("Send File to Mac…", systemImage: "square.and.arrow.up") { client.fileSender.pick() }
+            }
             if client.virtualDesktopConnection === client.connection {
                 Button("Fit the panel", systemImage: "rectangle.arrowtriangle.2.inward") {
                     client.setVirtualDesktopCustom(width: nil, height: nil)

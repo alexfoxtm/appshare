@@ -173,6 +173,7 @@ public struct Hello: Codable, Sendable, Equatable {
     /// AppShare: 1 (`FileTransfer.generation`) from a paired device that can receive explicit Mac → device
     /// file transfers over kind 209 after explicit user acceptance. Nil from every other device.
     public var fileReceive: Int?
+    public var fileSend: Int?
     /// AppShare: 1 from a paired device that can be shown a host-approved Virtual Desktop.
     /// Nil from every earlier device, which keeps the one-window share. The device cannot turn the
     /// mode on by sending this. Set after the initializer.

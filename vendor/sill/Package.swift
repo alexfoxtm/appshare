@@ -48,6 +48,8 @@ let package = Package(
         .target(name: "ScopedKeyboardBridge", linkerSettings: [.linkedFramework("ApplicationServices", .when(platforms: [.macOS]))]),
         .target(name: "MacTerminalBridge"),
         .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge", "MacTerminalBridge"], path: "Sources/SillHost"),
+        .testTarget(name: "FileUploadTransportTests", dependencies: ["SillHostCore", "StreamProtocol"],
+                    path: "Tests/checks/file-upload/transport"),
         // The command-line host: flags, the run loop, the Terminal permission hint.
         .executableTarget(name: "SillHostCLI", dependencies: ["SillHostCore", "StreamProtocol"]),
         // Installing and refreshing AppShare for iPad from this Mac with the developer certificate

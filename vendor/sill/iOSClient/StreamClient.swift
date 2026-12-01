@@ -1901,6 +1901,132 @@ final class StreamClient: ObservableObject {
     private let macTerminalDeliverySlots = DispatchSemaphore(value: 256)
     private let macTerminalOverflowSlot = DispatchSemaphore(value: 1)
 
+    private(set) lazy var fileSender = AppleFileSender(self)
+    @Published private(set) var hostFileReceiveOffered = false
+    private var uploadWireOwner: ObjectIdentifier?
+    private var uploadWireRevision: UInt64 = 0
+
+    private var fileSceneInBackground = true
+    private var fileSceneLifetime = UUID()
+    private weak var backgroundUploadSocket: NWConnection?
+    private weak var fileViewerScene: UIWindowScene?
+    private var fileSceneObservers: [NSObjectProtocol] = []
+
+    func attachFileScene(_ scene: UIWindowScene?) {
+        // A picker or view replacement can detach this view while its scene stays foreground.
+        // Keep observing the scene until UIKit disconnects it or another scene takes its place.
+        guard let scene else { return }
+        if scene.activationState == .unattached {
+            if fileViewerScene === scene { detachFileScene() }
+            return
+        }
+        if fileViewerScene !== scene {
+            if !fileSceneObservers.isEmpty { detachFileScene() }
+            fileViewerScene = scene
+            for name in [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification, UIScene.didActivateNotification] {
+                let observer = NotificationCenter.default.addObserver(forName: name, object: scene, queue: .main) { [weak self, weak scene] _ in
+                    guard let self, let scene, self.fileViewerScene === scene else { return }
+                    if name == UIScene.didDisconnectNotification { self.detachFileScene() }
+                    else { self.setFileSceneBackground(name == UIScene.didEnterBackgroundNotification) }
+                }
+                fileSceneObservers.append(observer)
+            }
+        }
+        switch scene.activationState {
+        case .background: setFileSceneBackground(true)
+        case .foregroundActive: setFileSceneBackground(false)
+        default: break
+        }
+    }
+
+    private func endFileSceneLifetime() {
+        fileSender.clear()
+        fileSceneLifetime = UUID()
+    }
+
+    private func detachFileScene() {
+        endFileSceneLifetime()
+        fileSceneObservers.forEach(NotificationCenter.default.removeObserver)
+        fileSceneObservers.removeAll()
+        fileViewerScene = nil
+        fileSceneInBackground = true
+        syncWholeMacFileScene()
+    }
+
+    private func setFileSceneBackground(_ background: Bool) {
+        if background && !fileSceneInBackground { endFileSceneLifetime() }
+        fileSceneInBackground = background
+        syncWholeMacFileScene()
+    }
+
+    private func syncWholeMacFileScene() {
+        guard !hostScopedWindow, let socket = connection, pairedMacIsCurrent else { return }
+        if fileSceneInBackground {
+            guard hostFileReceiveOffered, backgroundUploadSocket !== socket else { return }
+            backgroundUploadSocket = socket
+        } else {
+            guard backgroundUploadSocket === socket else { return }
+            backgroundUploadSocket = nil
+        }
+        let goodbye = Goodbye(reason: fileSceneInBackground ? "background" : "foreground")
+        let message = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(goodbye))
+        link.sendControl(message.serialized(), on: socket)
+    }
+
+    func uploadOwner(_ requirement: AppleFileSender.SceneRequirement = .active) -> AppleFileSender.Owner? {
+        guard let scene = fileViewerScene, scene.activationState != .unattached else { return nil }
+        switch requirement {
+        case .active:
+            guard !fileSceneInBackground, !appInBackground, sceneInFront, scene.activationState == .foregroundActive else { return nil }
+        case .foreground:
+            guard !fileSceneInBackground, !appInBackground,
+                  scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive else { return nil }
+        case .attached: break
+        }
+        return pairedUploadOwner()
+    }
+
+    private func pairedUploadOwner() -> AppleFileSender.Owner? {
+        guard fileViewerScene != nil, hostFileReceiveOffered, freshPictureWait == nil, let socket = connection,
+              let pairing = currentMacTerminalPairing, let launch = sessionHost,
+              canReceiveFile(on: socket, requireForeground: false) else { return nil }
+        return fileWireLock.withLock {
+            guard uploadWireOwner == ObjectIdentifier(socket), fileWireOwner == uploadWireOwner else { return nil }
+            return .init(sceneLifetime: fileSceneLifetime, grant: uploadWireRevision, socket: socket, pairing: pairing, launch: launch)
+        }
+    }
+
+    func canUpload(_ owner: AppleFileSender.Owner, _ requirement: AppleFileSender.SceneRequirement = .active) -> Bool {
+        uploadOwner(requirement) == owner
+    }
+
+    func sendSavedPath(_ bytes: Data, to owner: AppleFileSender.Owner) -> Bool {
+        guard canUpload(owner) else { return false }
+        return fileWireLock.withLock {
+            guard uploadWireOwner == ObjectIdentifier(owner.socket), fileWireOwner == uploadWireOwner,
+                  uploadWireRevision == owner.grant else { return false }
+            return link.sendOnCurrent(bytes, connection: owner.socket)
+        }
+    }
+
+    func sendUpload(_ frame: UploadWire.Frame, _ owner: AppleFileSender.Owner) -> Bool {
+        guard connection === owner.socket, let data = frame.encoded() else { return false }
+        let bytes = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: data).serialized()
+        if case .cancel = frame {
+            // UIKit may already report .unattached while we retire the original scene's transfer.
+            guard pairedUploadOwner() == owner else { return false }
+        } else {
+            guard canUpload(owner, .foreground) else { return false }
+        }
+        return fileWireLock.withLock {
+            guard uploadWireOwner == ObjectIdentifier(owner.socket), fileWireOwner == uploadWireOwner,
+                  uploadWireRevision == owner.grant else { return false }
+            return link.sendOnCurrent(bytes, connection: owner.socket)
+        }
+    }
+
     private(set) lazy var fileReceiver = AppleFileReceiver(client: self)
     private let fileDeliverySlots = DispatchSemaphore(value: 16)
     private let fileOverflowSlot = DispatchSemaphore(value: 1)
@@ -1931,6 +2057,8 @@ final class StreamClient: ObservableObject {
         invalidateQuitSharedApp()
         clearScopedFrameRate()
         fileReceiver.interrupt()
+        fileSender.clear()
+        hostFileReceiveOffered = false
         if macTerminalOffered {
             macTerminalOffered = false
             closeMacTerminal()
@@ -2166,11 +2294,16 @@ final class StreamClient: ObservableObject {
             usedMacSignInTokens.removeAll()
             closeMacTerminal()
             fileReceiver.interrupt()
+            fileSender.clear()
+            hostFileReceiveOffered = false
             macTerminalOffered = false
             macTerminalResumeOffered = false
             macTerminalPersistenceOffered = false
             macTerminalNotice = nil
+            backgroundUploadSocket = nil
             removed = fileWireLock.withLock {
+                uploadWireOwner = nil
+                uploadWireRevision &+= 1
                 fileWireOwner = nil
                 fileWireEnded = nil
                 return macTerminalOfferLock.withLock {
@@ -2317,6 +2450,7 @@ final class StreamClient: ObservableObject {
             self?.invalidateQuitSharedApp()
             self?.closeMacTerminal()
             self?.fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
+            self?.fileSender.clear()
             self?.suspendMacSignIn()
             self?.revokeScopedVoice()
             self?.runningChanged()
@@ -2332,6 +2466,11 @@ final class StreamClient: ObservableObject {
         }
         // The clipboard's chip looks when Sill becomes active (StreamClient+Clipboard).
         observeClipboardActivation()
+        SharedInboxServer.shared.registerTarget(.init(object: self, isSceneVisible: { [weak self] in self?.sceneInFront == true },
+            takesImmediately: { [weak self] in self?.uploadOwner() != nil && self?.fileSender.busy == false },
+            lastUsedUptime: { [weak self] in self?.lastPersonInputAt ?? 0 },
+            deliver: { [weak self] files, immediate in self?.fileSender.take(files, immediately: immediate) == true }))
+
         sound.setMuted(soundMuted)
         sound.onRouteMuted = { [weak self] in self?.headphonesOut() }
         // The picture's window going away and coming back (KeyframeRecovery).
@@ -2555,6 +2694,7 @@ final class StreamClient: ObservableObject {
     }
 
     deinit {
+        fileSceneObservers.forEach(NotificationCenter.default.removeObserver)
         if let id = backgroundGrace?.id {
             DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(id) }
         }
@@ -3537,6 +3677,7 @@ final class StreamClient: ObservableObject {
             hello.macTerminal = MacTerminal.generation
             hello.macTerminalResume = MacTerminal.resumeGeneration
             hello.macTerminalPersistence = MacTerminal.persistenceGeneration
+            hello.fileSend = UploadWire.generation
             hello.fileReceive = FileTransfer.generation
             hello.virtualDesktop = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
@@ -4323,7 +4464,11 @@ final class StreamClient: ObservableObject {
         appleUpdateOffered = false
         if appleUpdateRequest != nil { endAppleUpdate("The update connection changed.") }
         fileReceiver.interrupt()
+        fileSender.clear()
+        hostFileReceiveOffered = false
         fileWireLock.withLock {
+            uploadWireOwner = nil
+            uploadWireRevision &+= 1
             fileWireOwner = nil
             fileWireEnded = nil
         }
@@ -5277,6 +5422,7 @@ final class StreamClient: ObservableObject {
     func enterScopedBackgroundHold() {
         closeMacTerminal()
         fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
+        fileSender.clear()
         guard hostScopedWindow, connected || connection != nil else { return }
         queue.async { [weak self] in self?.backgroundLivenessPaused = true }
         if connected {
@@ -5316,6 +5462,7 @@ final class StreamClient: ObservableObject {
     }
 
     func disconnect() {
+        fileSender.clear()
         pendingConnectionLink = nil
         scopedBackgroundHoldTimer?.cancel()
         scopedBackgroundHoldTimer = nil
@@ -5349,8 +5496,9 @@ final class StreamClient: ObservableObject {
         cancelRemoteDial()
         let c = connection
         let maySendGoodbye = session?.dialPairing.map { $0.matches(savedMac($0.macID)) } ?? true
+        let sendsGoodbye = hostScopedWindow || hostFileReceiveOffered || (c != nil && backgroundUploadSocket === c)
         let removed = replaceConnection(with: nil)
-        if let c, hostScopedWindow, maySendGoodbye, !removed {
+        if let c, sendsGoodbye, maySendGoodbye, !removed {
             let goodbye = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970,
                                         isKeyframe: false, payload: Wire.encode(Goodbye(reason: "disconnect")))
             c.send(content: goodbye.serialized(), completion: .contentProcessed { _ in
@@ -7073,6 +7221,16 @@ final class StreamClient: ObservableObject {
 
     /// On the network queue. Control frames from the host have only these three directions.
     private func deliverFileMessage(_ data: Data, on owner: NWConnection) {
+        if let op = data.first, op >= UploadWire.Op.offer.rawValue {
+            guard let frame = UploadWire.Frame.parse(data, fromDevice: false),
+                  fileDeliverySlots.wait(timeout: .now()) == .success else { return }
+            let slots = fileDeliverySlots
+            DispatchQueue.main.async { [weak self] in
+                defer { slots.signal() }
+                self?.fileSender.receive(frame, on: owner)
+            }
+            return
+        }
         guard let message = FileTransfer.Message.parse(data) else { return }
         let id: String
         switch message {
@@ -7233,9 +7391,20 @@ final class StreamClient: ObservableObject {
             // The off-console view (docs/off-console-plan.md): the Mac shows this session anyway, so its picture
             // stays and nothing covers it (LockedMac.covers).
             let why = LockedMac.why(list)
+            let uploadRevision: UInt64? = fileWireLock.withLock {
+                guard connection === from else { return nil }
+                guard why == nil, pairedConnection, list.hostFileReceive == UploadWire.generation else {
+                    uploadWireOwner = nil
+                    uploadWireRevision &+= 1
+                    return nil
+                }
+                return uploadWireRevision
+            }
             let fileUnlockRevision: UInt64? = fileWireLock.withLock {
                 guard connection === from else { return nil }
                 if why != nil {
+                    uploadWireOwner = nil
+                    uploadWireRevision &+= 1
                     fileWireOwner = nil
                     fileWireRevision &+= 1
                     return nil
@@ -7303,6 +7472,7 @@ final class StreamClient: ObservableObject {
                         let owner = ObjectIdentifier(from)
                         if self.fileWireRevision == fileUnlockRevision, self.fileWireEnded != owner {
                             self.fileWireOwner = owner
+                            if let uploadRevision, self.uploadWireRevision == uploadRevision { self.uploadWireOwner = owner }
                         }
                     }
                 }
@@ -7350,10 +7520,15 @@ final class StreamClient: ObservableObject {
                 self.homeSessionReady()
                 // The host this session runs on, which a move to the network must reach again
                 // (`moveProbed`); its first list is what lets a move start.
+                let upload = pairedConnection && why == nil && self.pairedMacIsCurrent && list.hostFileReceive == UploadWire.generation
+                if self.hostFileReceiveOffered && (!upload || self.sessionHost != list.launchID) { self.fileSender.clear() }
+                if upload && !self.hostFileReceiveOffered { SharedInboxServer.shared.ensureListening() }
+                self.hostFileReceiveOffered = upload
                 self.sessionHost = list.launchID
                 if self.hostVersion != list.hostVersion { self.hostVersion = list.hostVersion }
                 if self.hostProtocol != list.protocol { self.hostProtocol = list.protocol }
                 if list.scopedWindow == true, !self.hostScopedWindow { self.hostScopedWindow = true }
+                self.syncWholeMacFileScene()
                 let virtualDesktop = list.virtualDesktop == 1 && from === self.connection
                 if virtualDesktop {
                     let first = self.virtualDesktopConnection !== from
@@ -7627,6 +7802,8 @@ final class StreamClient: ObservableObject {
             let recordedRemoval = pairedConnection && goodbye.reason == Goodbye.removed && link.recordRemoval(on: from)
             fileWireLock.withLock {
                 guard connection === from else { return }
+                uploadWireOwner = nil
+                uploadWireRevision &+= 1
                 fileWireOwner = nil
                 fileWireEnded = ObjectIdentifier(from)
             }
@@ -7644,6 +7821,8 @@ final class StreamClient: ObservableObject {
                 self.appleUpdateOffered = false
                 if self.appleUpdateRequest != nil { self.endAppleUpdate("The update connection ended.") }
                 self.fileReceiver.interrupt()
+                self.fileSender.clear()
+                self.hostFileReceiveOffered = false
                 if self.linkMove?.owner === from {
                     self.endSession()
                     from.cancel()

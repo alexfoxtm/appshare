@@ -135,6 +135,9 @@ struct AppShareStatusPanel: View {
     let dismiss: () -> Void
     let showTools: () -> Void
     var checkAccess: () -> Void = {}
+    var incoming = IncomingFileStatus.idle
+    var dismissIncoming: (UUID) -> Void = { _ in }
+    var revealIncoming: (UUID) -> Void = { _ in }
     var dismissFileTransfer: () -> Void = {}
 
     private var idleReadiness: Readiness? {
@@ -173,6 +176,7 @@ struct AppShareStatusPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if fileTransfer.phase != .idle { fileTransferSection }
+            incomingFileSection
             if !noticesOutsideReadiness.isEmpty { notices(noticesOutsideReadiness) }
             AppShareAppearance.divider
             HStack(spacing: AppShareDesign.Space.sm) {
@@ -406,6 +410,25 @@ struct AppShareStatusPanel: View {
         .accessibilityLabel(label)
     }
 
+    @ViewBuilder private var incomingFileSection: some View {
+        switch incoming {
+        case .idle: EmptyView()
+        case let .receiving(token, name, received, size):
+            fileTransferCard(symbol: "arrow.down.doc", title: "Receiving " + name,
+                             detail: "\(Self.formatBytes(received)) of \(Self.formatBytes(size))") {
+                Button("Cancel") { dismissIncoming(token) }.buttonStyle(CompactPanelAction(primary: false))
+            }
+        case .saved(let token, let url):
+            fileTransferCard(symbol: "doc.badge.checkmark", title: "Saved " + url.lastPathComponent,
+                             detail: url.deletingLastPathComponent().path) {
+                HStack {
+                    Button("Reveal") { revealIncoming(token) }.buttonStyle(CompactPanelAction(primary: true))
+                    Button("Dismiss") { dismissIncoming(token) }.buttonStyle(CompactPanelAction(primary: false))
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var fileTransferSection: some View {
         switch fileTransfer.phase {
         case .idle:
@@ -548,6 +571,9 @@ struct LiveAppShareStatusPanel: View {
                                 terminalEndProblem: model.terminalEndProblem,
                                 perform: perform, dismiss: dismiss, showTools: showTools,
                                 checkAccess: model.permissions.checkCaptureAccess,
+                                incoming: model.coordinator?.incomingFileStatus ?? .idle,
+                                dismissIncoming: { model.coordinator?.dismissIncomingFile($0) },
+                                revealIncoming: { model.coordinator?.revealIncomingFile($0) },
                                 dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus() })
         }
     }

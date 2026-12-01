@@ -84,15 +84,15 @@ enum DeviceIdentity {
         #if DEBUG
         tags.append(secureEnclaveTag)
         #endif
-        return DeviceKeyPolicy.clearsSavedMacs(tags.map { answer(SecItemCopyMatching(keyQuery($0) as CFDictionary, nil)) })
+        return DeviceKeyPolicy.clearsSavedMacs(tags.map { answer(withKeyGroup(keyQuery($0)) { SecItemCopyMatching($0, nil) }) })
     }
 
     /// Forgets the key (`-SillForgetMacs 1`).
     static func forget() {
         lock.lock(); defer { lock.unlock() }
         cached = nil
-        let query: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: currentTag]
-        SecItemDelete(query as CFDictionary)
+        let query: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrAccessGroup as String: keyGroup, kSecAttrApplicationTag as String: currentTag]
+        _ = withKeyGroup(query) { SecItemDelete($0) }
     }
 
     struct IdentityError: Error, CustomStringConvertible {
@@ -100,10 +100,29 @@ enum DeviceIdentity {
         init(_ description: String) { self.description = description }
     }
 
+    private static var keyGroup: String {
+        // An unresolved group deliberately fails closed. Existing keys use the original app ID.
+        Bundle.main.object(forInfoDictionaryKey: "AppShareDefaultKeychainGroup") as? String ?? "unavailable"
+    }
+
+    // An unsigned simulator install may have no entitled group at all. Only retry an explicit
+    // missing-entitlement response there. Device builds always stay in the original private group.
+    private static func withKeyGroup(_ query: [String: Any], perform: (CFDictionary) -> OSStatus) -> OSStatus {
+        let result = perform(query as CFDictionary)
+        #if targetEnvironment(simulator)
+        if result == errSecMissingEntitlement {
+            var simulator = query
+            simulator.removeValue(forKey: kSecAttrAccessGroup as String)
+            return perform(simulator as CFDictionary)
+        }
+        #endif
+        return result
+    }
+
     private static func keyQuery(_ tag: Data) -> [String: Any] {
         [
             kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: tag,
+            kSecAttrAccessGroup as String: keyGroup, kSecAttrApplicationTag as String: tag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecMatchLimit as String: kSecMatchLimitOne,
@@ -124,7 +143,7 @@ enum DeviceIdentity {
         var query = keyQuery(tag)
         query[kSecReturnRef as String] = true
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = withKeyGroup(query) { SecItemCopyMatching($0, &item) }
         guard status == errSecSuccess else { return (nil, answer(status)) }
         guard let item, CFGetTypeID(item) == SecKeyGetTypeID() else { return (nil, .failed(errSecInvalidItemRef)) }
         return ((item as! SecKey), .found)      // the type was just checked
@@ -137,7 +156,7 @@ enum DeviceIdentity {
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnRef as String] = true
         var items: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &items)
+        let status = withKeyGroup(query) { SecItemCopyMatching($0, &items) }
         guard status == errSecSuccess else { return answer(status) }
         guard let want = SPKI.fingerprint(of: key) else { return .notFound }
         let keys = ((items as? [AnyObject]) ?? []).filter { CFGetTypeID($0) == SecKeyGetTypeID() }.map { $0 as! SecKey }
@@ -148,7 +167,7 @@ enum DeviceIdentity {
     private static func add(_ key: SecKey) -> OSStatus {
         var attributes: [String: Any] = [
             kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: currentTag,
+            kSecAttrAccessGroup as String: keyGroup, kSecAttrApplicationTag as String: currentTag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
@@ -157,7 +176,7 @@ enum DeviceIdentity {
         #if DEBUG
         if usesSecureEnclave { attributes.removeValue(forKey: kSecAttrAccessible as String) }   // its token holds its access control
         #endif
-        return SecItemAdd(attributes as CFDictionary, nil)
+        return withKeyGroup(attributes) { SecItemAdd($0, nil) }
     }
 
     /// A new key, kept in the Keychain and given back by it (DeviceKeyPolicy.made): one the next
@@ -166,7 +185,7 @@ enum DeviceIdentity {
     private static func makeKey() throws -> SecKey {
         var privateAttributes: [String: Any] = [
             kSecAttrIsPermanent as String: true,
-            kSecAttrApplicationTag as String: currentTag,
+            kSecAttrAccessGroup as String: keyGroup, kSecAttrApplicationTag as String: currentTag,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
         var attributes: [String: Any] = [
@@ -185,7 +204,19 @@ enum DeviceIdentity {
         #endif
         attributes[kSecPrivateKeyAttrs as String] = privateAttributes
         var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+        var created = SecKeyCreateRandomKey(attributes as CFDictionary, &error)
+        #if targetEnvironment(simulator)
+        if created == nil, let firstError = error?.takeRetainedValue() {
+            guard CFErrorGetCode(firstError) == Int(errSecMissingEntitlement) else {
+                throw IdentityError("The simulator could not create its pairing key (\(CFErrorGetCode(firstError))).")
+            }
+            privateAttributes.removeValue(forKey: kSecAttrAccessGroup as String)
+            attributes[kSecPrivateKeyAttrs as String] = privateAttributes
+            error = nil
+            created = SecKeyCreateRandomKey(attributes as CFDictionary, &error)
+        }
+        #endif
+        guard let key = created else {
             throw IdentityError("no key could be made (\(error.map { "\($0.takeRetainedValue())" } ?? "no reason given"))")
         }
         var added: Int32?

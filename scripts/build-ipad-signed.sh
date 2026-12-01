@@ -25,6 +25,7 @@ fresh=0
 dry=0
 backup=""
 restore_needed=0
+match_ids=()
 match_paths=()
 match_uuids=()
 match_expires=()
@@ -37,7 +38,7 @@ usage() {
     printf 'Build a signed Release iPad app for generic/platform=iOS.\n' >&2
     printf 'DEVELOPMENT_TEAM defaults to %s (APPSHARE_IOS_TEAM overrides it).\n' "$mac_team" >&2
     printf 'APPSHARE_IPAD_UDID, when set, must be listed in ProvisionedDevices.\n' >&2
-    printf -- '--fresh-profile parks profiles whose application-identifier is exactly %s.\n' "$expected_id" >&2
+    printf -- '--fresh-profile parks profiles with exact identifiers %s and %s.share.\n' "$expected_id" "$expected_id" >&2
     printf 'A successful fresh-profile build deletes those parked profiles. On failure it restores them.\n' >&2
     printf 'If the process is killed, restore them with: %s\n' "$restore_command" >&2
     printf -- '--dry-run lists those profiles and the xcodebuild command, then exits.\n' >&2
@@ -161,6 +162,7 @@ profile_lists_udid() {
 
 collect_matches() {
     local dir file plist app_id uuid expires
+    match_ids=()
     match_paths=()
     match_uuids=()
     match_expires=()
@@ -172,7 +174,7 @@ collect_matches() {
             [[ -n "$plist" ]] || continue
             app_id="$(field_raw "$plist" "Entitlements.application-identifier" || true)"
             # Exact team-and-bundle id only. A wildcard or a name match stays put.
-            if [[ "$app_id" != "$expected_id" || "$app_id" == *"*"* ]]; then
+            if [[ "$app_id" != "$expected_id" && "$app_id" != "$expected_id.share" ]]; then
                 rm -f "$plist"
                 continue
             fi
@@ -180,6 +182,7 @@ collect_matches() {
             expires="$(field_raw "$plist" ExpirationDate || true)"
             rm -f "$plist"
             [[ -n "$uuid" && -n "$expires" ]] || die "matched profile is missing UUID or ExpirationDate: $file"
+            match_ids+=("$app_id")
             match_paths+=("$file")
             match_uuids+=("$uuid")
             match_expires+=("$expires")
@@ -238,12 +241,13 @@ on_exit() {
 }
 trap on_exit EXIT
 
-collect_matches
+if [[ "$fresh" == 1 ]]; then collect_matches; fi
 
 if [[ "$dry" == 1 ]]; then
     build="$(python3 "$root/scripts/next-build-number.py" ipad --peek)"
     derived="$build_root/iphoneos-signed-$build.XXXXXX"
     configure_xcode_command
+    printf 'profile-identifiers: %s %s\n' "$expected_id" "$expected_id.share"
     printf 'dry-run: changes nothing\n'
     if [[ "$fresh" == 1 ]]; then
         if ((${#match_paths[@]} == 0)); then
@@ -252,7 +256,7 @@ if [[ "$dry" == 1 ]]; then
             i=0
             for ((i = 0; i < ${#match_paths[@]}; i++)); do
                 printf 'would-move: UUID=%s application-identifier=%s ExpirationDate=%s\n' \
-                    "${match_uuids[$i]}" "$expected_id" "${match_expires[$i]}"
+                    "${match_uuids[$i]}" "${match_ids[$i]}" "${match_expires[$i]}"
             done
             printf 'backup: %s\n' "$restore_command"
         fi
@@ -334,9 +338,14 @@ rm -f "$emb_plist"
 [[ -n "$emb_uuid" && -n "$emb_name" && -n "$emb_created" && -n "$emb_expires" ]] ||
     die "embedded profile is missing UUID, Name, CreationDate, or ExpirationDate."
 
+ext_profile="$app/PlugIns/AppShareShareExtension.appex/embedded.mobileprovision"
+ext_plist="$(decode_to_plist "$ext_profile" 0)" || die "could not decode Share extension profile."
+ext_uuid="$(field_raw "$ext_plist" UUID || true)"
+rm -f "$ext_plist"
+[[ -n "$ext_uuid" ]] || die "Share extension profile UUID is missing."
 if [[ "$fresh" == 1 && ${#match_uuids[@]} -gt 0 ]]; then
     for old in "${match_uuids[@]}"; do
-        if [[ "$old" == "$emb_uuid" ]]; then
+        if [[ "$old" == "$emb_uuid" || "$old" == "$ext_uuid" ]]; then
             die "Xcode reused profile $emb_uuid instead of issuing a new one."
         fi
     done
@@ -378,6 +387,25 @@ if [[ "$fresh" == 1 ]]; then
         done
     fi
     if [[ "$restore_needed" == 1 ]]; then
+        # Both fresh profiles may cover a subset of the previously provisioned devices. Keep
+        # their older exact profiles available to other devices if either profile lost coverage.
+        if ! python3 - "$app" "$backup/manifest.tsv" <<'PY_COVERAGE'
+import pathlib, plistlib, subprocess, sys
+def profile(path):
+    return plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(path)]))
+app = pathlib.Path(sys.argv[1])
+new = [profile(b / "embedded.mobileprovision") for b in (app, app / "PlugIns/AppShareShareExtension.appex")]
+covered = {p["Entitlements"]["application-identifier"]: set(p["ProvisionedDevices"]) for p in new}
+for line in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    p = profile(line.split("\t")[1])
+    if set(p.get("ProvisionedDevices", [])) - covered[p["Entitlements"]["application-identifier"]]:
+        sys.exit(1)
+PY_COVERAGE
+        then
+            restore_profiles || die "could not restore profiles covering other devices"
+            printf 'retained profiles covering other devices\n'
+            exit 0
+        fi
         restore_needed=0
         if ! rm -rf "$backup"; then
             printf 'backup-deleted: no\n'

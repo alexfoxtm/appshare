@@ -81,10 +81,12 @@ public enum FileTransfer {
             self.mimeType = mimeType
         }
 
-        public var isValid: Bool {
+        public var isValid: Bool { valid(upTo: FileTransfer.maxFileSize) }
+
+        fileprivate func valid(upTo limit: UInt64) -> Bool {
             FileTransfer.isValidToken(id)
                 && FileTransfer.isValidFileName(name)
-                && size <= FileTransfer.maxFileSize
+                && size <= limit
                 && FileTransfer.isValidSHA256(sha256)
                 && (mimeType == nil || FileTransfer.sanitizeMimeType(mimeType) == mimeType)
         }
@@ -499,8 +501,8 @@ public struct FileSendSession: Equatable, Sendable {
     public let startedAt: TimeInterval
     public private(set) var lastActivityAt: TimeInterval
 
-    public init?(offer: FileTransfer.Offer, now: TimeInterval) {
-        guard offer.isValid else { return nil }
+    public init?(offer: FileTransfer.Offer, now: TimeInterval, maximum: UInt64 = FileTransfer.maxFileSize) {
+        guard offer.valid(upTo: maximum) else { return nil }
         self.offer = offer
         self.startedAt = now
         self.lastActivityAt = now
@@ -550,7 +552,7 @@ public struct FileSendSession: Equatable, Sendable {
     }
 
     public mutating func onAck(_ ack: FileTransfer.Ack, now: TimeInterval) -> Bool {
-        guard phase == .sending, ack.isValid, ack.id == offer.id,
+        guard phase == .sending, ack.id == offer.id,
               ack.received >= ackedOffset, ack.received <= sentOffset, ack.received <= offer.size else { return false }
         if ack.received > ackedOffset {
             ackedOffset = ack.received

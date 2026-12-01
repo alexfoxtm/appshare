@@ -299,6 +299,7 @@ package struct PairedDeviceSummary: Equatable, Identifiable {
     /// The device's full fingerprint (base64url): what Remove and Rename name.
     package var id: String
     /// "5KD2Q7": the first characters of the fingerprint in Crockford form, for display.
+    package var fileReceiveAllowed = false
     package var keyPrefix: String
     package var name: String
     package var model: String?

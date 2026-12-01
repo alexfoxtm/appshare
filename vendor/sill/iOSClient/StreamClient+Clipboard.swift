@@ -212,6 +212,29 @@ extension StreamClient {
     }
 
     /// Offers the chip when ClipboardPolicy says; reads only the change count and whether there is text.
+    func copySavedPaths(_ value: String, owner: AppleFileSender.Owner) -> Bool {
+        guard canUpload(owner), clipboardReceipt?.late != false, clipboardPasteWork == nil else { return false }
+        let board = UIPasteboard.general
+        let payload = ClipboardPolicy.hostTakes(hostClipboard) && Self.clipboardOn ? ClipboardPolicy.payload(text: value) : nil
+        var options: [UIPasteboard.OptionsKey: Any] = [.expirationDate: Date().addingTimeInterval(ClipboardPolicy.deviceExpiry)]
+        // An unconsented Mac must not receive the local copy through Universal Clipboard either.
+        options[.localOnly] = true
+        board.setItems([[UTType.utf8PlainText.identifier: value]], options: options)
+        var relayed = false
+        if let payload {
+            let message = StreamMessage(kind: .clipboard, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
+            relayed = sendSavedPath(message.serialized(), to: owner)
+            if relayed { clipboardSent = .init(text: value, changeCount: board.changeCount) }
+        }
+        if relayed, !hostScopedWindow, Self.pasteRightAwayOn { lookAtClipboard(why: "copied saved path") }
+        else {
+            clipboardHandled = board.changeCount
+            let message = relayed ? "Path copied to the Mac" : "Path copied"
+            showClipboardNote(message, spoken: message, warning: false)
+        }
+        return true
+    }
+
     func lookAtClipboard(why: String) {
         #if DEBUG
         // The harness's mock Mac: the chip only by `-SillClipboardChip 1`, whatever the simulator's
@@ -378,9 +401,21 @@ extension StreamClient {
         clipboardPasteWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.clipboardPasteWork = nil
-            guard self.connected, self.pastesNow(late: false) else { self.receiptNoted(pasted: false); return }
+            guard self.connected, self.pastesNow(late: false) else {
+                self.clipboardPasteWork = nil
+                self.receiptNoted(pasted: false)
+                return
+            }
+            let pending = self.clipboardPasteWork
             KeyChord.paste.forEach(self.sendFromKeyRow)
+            // The key events run on the serial input queue. Copy Path sends directly on the
+            // current socket, so keep it pending until that queue has handed off the chord.
+            self.queue.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.clipboardPasteWork === pending else { return }
+                    self.clipboardPasteWork = nil
+                }
+            }
             #if DEBUG
             print("clipboard: ⌘V sent to the Mac")
             #endif

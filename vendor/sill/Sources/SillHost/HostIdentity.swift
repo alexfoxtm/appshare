@@ -22,6 +22,7 @@ package struct PairedDevice: Codable, Hashable, Sendable {
     /// same device then pairs only with the code; Remove frees the device. Nil for a key never seen
     /// on the cable. Optional, so a list from before it decodes, and left out of the JSON when nil.
     package var cableDevice: String?
+    package var allowFileReceive: Bool?
 
     package init(fingerprint: String, name: String, model: String?, pairedAt: Double, method: String, cableDevice: String? = nil) {
         self.fingerprint = fingerprint; self.name = name; self.model = model; self.pairedAt = pairedAt; self.method = method
@@ -56,6 +57,7 @@ package struct PairedDevice: Codable, Hashable, Sendable {
                                   store: IdentityStore?) throws -> [PairedDevice] {
         guard let store else { throw IdentityStoreError("The paired devices store is unavailable.") }
         var replacement = device
+        replacement.allowFileReceive = nil
         replacement.cableDevice = current.first { $0.fingerprint == device.fingerprint }?.cableDevice
         let next = current.filter { $0.fingerprint != device.fingerprint } + [replacement]
         try store.savePaired(next)
@@ -126,6 +128,8 @@ package protocol IdentityStore: AnyObject {
     func loadOrCreateKey() throws -> SecKey
     /// 32 random bytes, created on first use (the same rule).
     func loadOrCreateRecognitionKey() throws -> Data
+    func loadFileFolder() throws -> String?
+    func saveFileFolder(_ path: String) throws
     /// The trust list: empty only when none was ever saved. One that cannot be read throws, or the
     /// next save would replace it.
     func loadPaired() throws -> [PairedDevice]
@@ -149,6 +153,9 @@ extension IdentityStore {
     package func savePaired(_ devices: [PairedDevice]) throws {
         try savePaired(devices, createIfMissing: true)
     }
+
+    package func loadFileFolder() throws -> String? { nil }
+    package func saveFileFolder(_ path: String) throws { throw IdentityStoreError("Folder storage is unavailable.") }
 }
 
 package struct IdentityStoreError: Error, CustomStringConvertible {
@@ -158,6 +165,9 @@ package struct IdentityStoreError: Error, CustomStringConvertible {
 
 /// SillHost --remote: a new identity and an empty trust list every run.
 package final class MemoryIdentityStore: IdentityStore {
+    private var folder: String?
+    package func loadFileFolder() throws -> String? { folder }
+    package func saveFileFolder(_ path: String) throws { folder = path }
     private var key: SecKey?
     private var recognition: Data?
     private var paired: [PairedDevice] = []
@@ -204,6 +214,8 @@ package final class MemoryIdentityStore: IdentityStore {
 /// host holds for as long as it uses the directory: two hosts sharing it would each save their own
 /// list over the other's.
 package final class FileIdentityStore: IdentityStore {
+    package func loadFileFolder() throws -> String? { try Self.read(directory.appendingPathComponent("file-receive-folder")).map { String(decoding: $0, as: UTF8.self) } }
+    package func saveFileFolder(_ path: String) throws { try Self.writePrivate(Data(path.utf8), to: directory.appendingPathComponent("file-receive-folder")) }
     package let directory: URL
     /// The open `.lock`, flock'ed exclusively; closing it (or the process ending) lets it go.
     private let lock: Int32
