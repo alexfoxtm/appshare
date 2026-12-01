@@ -189,7 +189,7 @@ package enum VirtualDesktopMode {
         /// The device stopped or disconnected. The grant ends now. The display may remain for the
         /// host's 5 or 30 seconds, with no capture, input or wake.
         case stopped
-        case lock, revoke, offConsole, approval, provenance, quit
+        case lock, revoke, viewerDisconnect, offConsole, approval, provenance, quit
     }
 
     package enum Route: Equatable {

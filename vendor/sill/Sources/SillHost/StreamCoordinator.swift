@@ -1237,6 +1237,12 @@ package final class StreamCoordinator {
                 await self.handle(message, from: connection, arrived: arrived.reading)
             }
         }
+        server.onScopedPicker = { [weak self] message, connection, arrived, foreground in
+            Task { @MainActor in
+                guard let self, self.scopedWindowMode, self.lockGate.snapshot == arrived else { return }
+                self.handleScoped(message, from: connection, arrived: arrived.reading, pickerForeground: foreground)
+            }
+        }
         // Verified-surface input keeps the grant, recipient, capture and window the network queue admitted
         // it under. A retarget that runs before this task does not hand the event the new window.
         server.onVerifiedInput = { [weak self] message, connection, arrived, admission in
@@ -9432,7 +9438,8 @@ extension StreamCoordinator {
     }
 
     private func handleScoped(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
-                              admitted: VirtualDesktopMode.InputAdmission? = nil) {
+                              admitted: VirtualDesktopMode.InputAdmission? = nil,
+                              pickerForeground: (@Sendable () -> Bool)? = nil) {
         let id = ObjectIdentifier(connection)
         guard !arrived.locked, !lockReading.locked, !revoked.contains(id), sessionPaired(id),
               connections[id] === connection else { return }
@@ -9453,7 +9460,7 @@ extension StreamCoordinator {
                         cancelBackgroundHold(restore: true)
                     }
                     if virtualDesktopOwned(by: id) {
-                        stopVirtualDesktop(reason: .revoke, owner: virtualDesktopOwners[id])
+                        stopVirtualDesktop(reason: .viewerDisconnect, owner: virtualDesktopOwners[id])
                     }
                     if scopedShare?.publication.recipient == id {
                         stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
@@ -9484,7 +9491,7 @@ extension StreamCoordinator {
             return
         }
         if message.kind == .windowPicker {
-            handlePicker(message, from: connection)
+            handlePicker(message, from: connection, foreground: pickerForeground)
             return
         }
         if message.kind == .viewport {
@@ -9964,7 +9971,8 @@ extension StreamCoordinator {
                                     appAudio: target.sendAudio)
     }
 
-    private func handlePicker(_ message: StreamMessage, from connection: NWConnection) {
+    private func handlePicker(_ message: StreamMessage, from connection: NWConnection,
+                              foreground: (@Sendable () -> Bool)?) {
         let id = ObjectIdentifier(connection)
         guard scopedShare?.switchingSibling != true,
               pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
@@ -10023,15 +10031,22 @@ extension StreamCoordinator {
                 pickerChanged()   // a stale choose: `denied`
                 return
             }
+            let desktop = virtualDesktopHost.decide(virtualDesktopRequest(bundleID: source.bundleID, connection: connection))
+            guard desktop == .scoped || foreground?() == true else {
+                _ = pickerBroker.fail(ticket, note: "Choose again while the viewer is open.", now: pickerNow)
+                pickerChanged()
+                return
+            }
             if backgroundHold?.fingerprint == key {
                 cancelBackgroundHold(restore: true)
             }
             print("Choose App: selection accepted.")
             pickerChanged()       // the offer is spent: its titles go nowhere from here on
-            if virtualDesktopHost.decide(virtualDesktopRequest(bundleID: source.bundleID, connection: connection)) != .scoped {
+            if desktop != .scoped {
                 startPick(ticket) { [weak self] in
                     guard let self else { return }
-                    switch await self.consumeVirtualDesktop(source, connection: connection, ticket: ticket) {
+                    switch await self.consumeVirtualDesktop(source, connection: connection, ticket: ticket,
+                                                            foreground: foreground) {
                     case .granted:
                         self.pickerBroker.finish(ticket)
                     case .inherited:
@@ -10116,7 +10131,9 @@ extension StreamCoordinator {
                     self.pickerChanged()
                 }
             } else if scopedShare == nil {
-                startPick(ticket) { [weak self] in _ = await self?.grantPicked(source, ticket: ticket, to: connection) }
+                startPick(ticket) { [weak self] in
+                    _ = await self?.grantPicked(source, ticket: ticket, to: connection, foreground: foreground)
+                }
             } else {
                 pickerBroker.fail(ticket, now: pickerNow)
                 pickerChanged()
@@ -10786,8 +10803,10 @@ extension StreamCoordinator {
     /// settings (`pickerControls`); nothing is asked at the Mac. Any failure ends in `denied`, with the reason.
     private func grantPicked(_ source: WindowPickerBroker.Source, ticket: WindowPickerBroker.Ticket,
                              to connection: NWConnection, limit: WindowPickerControls? = nil,
-                             revealedWindow: WindowInfo? = nil) async -> Bool {
-        switch await consumeVirtualDesktop(source, connection: connection, ticket: ticket, revealed: revealedWindow) {
+                             revealedWindow: WindowInfo? = nil,
+                             foreground: (@Sendable () -> Bool)? = nil) async -> Bool {
+        switch await consumeVirtualDesktop(source, connection: connection, ticket: ticket, revealed: revealedWindow,
+                                           foreground: foreground) {
         case .scoped:
             break
         case .granted:
@@ -11099,8 +11118,10 @@ extension StreamCoordinator {
     /// one-window path. A refusal does not open that path and does not capture a physical display.
     private func consumeVirtualDesktop(_ source: WindowPickerBroker.Source, connection: NWConnection,
                                        ticket: WindowPickerBroker.Ticket?, open override: URL? = nil,
-                                       revealed: WindowInfo? = nil) async -> VirtualDesktopVerdict {
-        let verdict = await startVirtualDesktop(source, connection: connection, ticket: ticket, open: override, revealed: revealed)
+                                       revealed: WindowInfo? = nil,
+                                       foreground: (@Sendable () -> Bool)? = nil) async -> VirtualDesktopVerdict {
+        let verdict = await startVirtualDesktop(source, connection: connection, ticket: ticket, open: override,
+                                               revealed: revealed, foreground: foreground)
         // A viewport or a capture restart of the same owner replaced this start after its window was placed.
         // What this start returns is that it was replaced, which is not the pick's outcome.
         if let ticket, virtualDesktopPickHandedOff.remove(ticket.id) != nil { return .inherited }
@@ -11109,7 +11130,7 @@ extension StreamCoordinator {
 
     private func startVirtualDesktop(_ source: WindowPickerBroker.Source, connection: NWConnection,
                                      ticket: WindowPickerBroker.Ticket?, open override: URL?,
-                                     revealed: WindowInfo?) async -> VirtualDesktopVerdict {
+                                     revealed: WindowInfo?, foreground: (@Sendable () -> Bool)?) async -> VirtualDesktopVerdict {
         guard scopedWindowMode else { return .scoped }
         let revealedBundle = revealed?.bundleID ?? ""
         let bundleID = revealedBundle.isEmpty ? source.bundleID : revealedBundle
@@ -11131,7 +11152,7 @@ extension StreamCoordinator {
             retireVirtualDesktopAttempt(owner)
             return .denied(String(describing: reason))
         }
-        guard let foreground = server.verifiedViewerForeground(on: connection),
+        guard let foreground, foreground(), !Task.isCancelled,
               !sameGrant || virtualDesktopForeground?() == true else {
             retireVirtualDesktopAttempt(owner)
             return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
@@ -12020,8 +12041,11 @@ extension StreamCoordinator {
         let cause: String
         switch reason {
         case .lock, .offConsole: cause = "lock"
+        case .viewerDisconnect: cause = "viewer.disconnect"
         case .stopped: cause = "disconnect"
-        default: cause = recipientCurrent ? "virtualDesktop.ended" : "disconnect"
+        default:
+            let leaving = recipient.map { explicitDisconnects.contains($0) || server.hasExplicitDisconnect($0) } ?? false
+            cause = leaving ? "viewer.disconnect" : recipientCurrent ? "virtualDesktop.ended" : "disconnect"
         }
         noteDarkenShareEnded(reason: cause, windowSwitch: false)
     }

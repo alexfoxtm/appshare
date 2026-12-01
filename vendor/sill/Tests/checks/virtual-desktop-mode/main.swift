@@ -135,7 +135,7 @@ check("30 s has no grant", longer.session == nil && longer.resources.wakes == 0 
 _ = longer.tick(at: 30)
 check("30 s then zero", longer.resources == .init())
 
-for reason in [VirtualDesktopMode.EndReason.lock, .revoke, .offConsole, .approval, .provenance, .quit] {
+for reason in [VirtualDesktopMode.EndReason.lock, .revoke, .viewerDisconnect, .offConsole, .approval, .provenance, .quit] {
     var one = VirtualDesktopMode.Book()
     _ = one.begin(ask, claim: .dedicated(7), homes: [1: .zero], binding: binding(), grant: UUID())
     let ended = one.endAccess(1, at: 0, reason: reason)
@@ -739,8 +739,25 @@ check("a background viewer cannot use or publish a binding from its old lifetime
       opener.contains("foreground: foreground")
       && setter.contains("foreground?() == true")
       && sourceText("Sources/SillHost/StreamServer.swift").contains("guard verifiedForeground?() == true else { return 0 }")
-      && starting.contains("server.verifiedViewerForeground(on: connection)")
+      && starting.contains("guard let foreground, foreground(), !Task.isCancelled")
       && coordinator.contains("virtualDesktopOwned(by: id), virtualDesktopForeground?() != true"))
+let receive = sourceText("Sources/SillHost/StreamServer.swift")
+let picker = slice(coordinator, from: "private func handlePicker(", to: "private static func exactSource(")
+check("a choice keeps its network foreground witness through actor dispatch and any picker task",
+      receive.contains("onScopedPicker(message, c, lockAtArrival, client.pickerForeground())")
+      && coordinator.contains("arrived: arrived.reading, pickerForeground: foreground")
+      && picker.contains("guard desktop == .scoped || foreground?() == true")
+      && picker.contains("foreground: foreground")
+      && !starting.contains("server.verifiedViewerForeground"))
+let curtainEnd = slice(coordinator, from: "private func endVirtualDesktopCurtain(", to: "private func stopVirtualDesktop(")
+check("an explicit viewer disconnect preserves the curtain before the socket closes",
+      coordinator.contains("stopVirtualDesktop(reason: .viewerDisconnect, owner: virtualDesktopOwners[id])")
+      && curtainEnd.contains("case .viewerDisconnect: cause = \"viewer.disconnect\"")
+      && curtainEnd.contains("server.hasExplicitDisconnect"))
+let captureLoss = slice(captureSource, from: "func stream(_ stream: SCStream, didStopWithError", to: "print(\"Capture stream stopped")
+inOrder(captureLoss, ["stateLock.withLock", "guard stream === self.stream", "self.stream = nil",
+                      "self.onFrame = nil", "self.onAttachedFrame = nil", "scopedUnavailable?(loss)"],
+        "capture loss detaches callbacks under exact stream ownership before recovery runs")
 check("a start does not publish the catalog through the generic sender", !starting.contains("sendVirtualDesktopCatalog("))
 check("a start publishes the committed catalog once",
       starting.components(separatedBy: "publishCommittedVirtualDesktop(").count == 2)

@@ -304,6 +304,15 @@ final class StreamServer {
         var macTerminalPersistence = false
         let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
         var viewerDisconnected = false
+
+        /// Read on the network queue. The witness can be checked after any actor hop or await.
+        func pickerForeground() -> (@Sendable () -> Bool)? {
+            guard !backgroundPaused, !viewerDisconnected else { return nil }
+            let foreground = viewerForeground
+            guard let stamp = foreground.withLock({ $0 }) else { return nil }
+            return { foreground.withLock { $0 == stamp } }
+        }
+
         /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
         /// it is sent the view's window list (`broadcastList`), every other device the plain one.
         var viewsOffConsole = false
@@ -316,6 +325,10 @@ final class StreamServer {
     /// Connections that sent an explicit client `Goodbye("disconnect")` before closing, recorded
     /// synchronously on the network queue so disconnect handling never races `onMessage`.
     private let explicitDisconnects = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
+    func hasExplicitDisconnect(_ id: ObjectIdentifier) -> Bool {
+        explicitDisconnects.withLock { $0.contains(id) }
+    }
 
     func takeExplicitDisconnect(_ id: ObjectIdentifier) -> Bool {
         explicitDisconnects.withLock { $0.remove(id) != nil }
@@ -339,6 +352,7 @@ final class StreamServer {
     /// A message from a client (selectSource, launchApp), with the lock's reading as it arrived (the
     /// gate's, LockPolicy.restrictive). Called on the network queue.
     var onMessage: ((StreamMessage, NWConnection, LockGate.Snapshot) -> Void)?
+    var onScopedPicker: ((StreamMessage, NWConnection, LockGate.Snapshot, (@Sendable () -> Bool)?) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -1965,19 +1979,6 @@ final class StreamServer {
         }
     }
 
-    /// Captures this viewer's foreground lifetime. A quick background and foreground never renew it.
-    func verifiedViewerForeground(on connection: NWConnection) -> (@Sendable () -> Bool)? {
-        queue.sync {
-            let id = ObjectIdentifier(connection)
-            guard let client = clients[id], client.connection === connection, !client.revoked,
-                  !client.evicted, !client.backgroundPaused, !client.viewerDisconnected,
-                  client.route.encrypted, client.route.fingerprint != nil else { return nil }
-            let foreground = client.viewerForeground
-            guard let stamp = foreground.withLock({ $0 }) else { return nil }
-            return { foreground.withLock { $0 == stamp } }
-        }
-    }
-
     /// The Apple installer can start only for the live session that requested it.
     func viewerUpdateForeground(on connection: NWConnection) -> UUID? {
         queue.sync {
@@ -2288,6 +2289,10 @@ final class StreamServer {
                    let goodbye = Wire.decode(Goodbye.self, from: payload) {
                     switch goodbye.reason {
                     case "disconnect":
+                        if self.scopedPublication != nil, client.route.encrypted, client.route.fingerprint != nil,
+                           !client.evicted, self.clients[ObjectIdentifier(c)] === client {
+                            self.explicitDisconnects.withLock { _ = $0.insert(ObjectIdentifier(c)) }
+                        }
                         client.viewerDisconnected = true
                         client.viewerForeground.withLock { $0 = nil }
                     case "background":
@@ -2378,8 +2383,13 @@ final class StreamServer {
                         // (`Viewport.fitSharedWindow`, waiting or active): only a pinned session, never while
                         // locked; the coordinator checks pairing, the advertisement and the Mac's consent.
                         if client.route.fingerprint != nil, !arrived.locked {
-                            self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
-                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                            let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                        isKeyframe: header.isKeyframe, payload: payload)
+                            if header.kind == .windowPicker, let onScopedPicker = self.onScopedPicker {
+                                onScopedPicker(message, c, lockAtArrival, client.pickerForeground())
+                            } else {
+                                self.onMessage?(message, c, lockAtArrival)
+                            }
                         }
                     } else if header.kind == .screenSignIn {
                         // AppShare's screen sign-in (ScreenSignIn): only a pinned, encrypted session, only at this
@@ -2435,7 +2445,6 @@ final class StreamServer {
                         switch bye.reason {
                         case "disconnect":
                             client.viewerDisconnected = true
-                            self.explicitDisconnects.withLock { _ = $0.insert(id) }
                             self.setBackgroundPaused(true, for: client)
                         case "background" where !client.viewerDisconnected:
                             self.setBackgroundPaused(true, for: client)

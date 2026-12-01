@@ -125,6 +125,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let expected, self.stream === expected else { return (nil, false) }
             let scoped = scopedUnavailable != nil
             self.stream = nil
+            self.onFrame = nil
+            self.onAttachedFrame = nil
             adaptiveEncoder = nil
             scopedUnavailable = nil
             return (expected, scoped)
@@ -226,7 +228,13 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         } catch {
             stateLock.withLock {
-                if self.stream === stream { self.stream = nil; adaptiveEncoder = nil }
+                if self.stream === stream {
+                    self.stream = nil
+                    self.onFrame = nil
+                    self.onAttachedFrame = nil
+                    adaptiveEncoder = nil
+                    self.scopedUnavailable = nil
+                }
             }
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
             throw error
@@ -238,6 +246,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard !reservation.owns(ticket) else { return false }
             if self.stream === stream {
                 self.stream = nil
+                self.onFrame = nil
+                self.onAttachedFrame = nil
                 adaptiveEncoder = nil
                 self.scopedUnavailable = nil
             }
@@ -260,6 +270,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let (stream, scoped) = stateLock.withLock { () -> (SCStream?, Bool) in
             defer {
                 self.stream = nil
+                self.onFrame = nil
+                self.onAttachedFrame = nil
                 adaptiveEncoder = nil
                 scopedUnavailable = nil
             }
@@ -503,6 +515,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let (current, scoped) = stateLock.withLock { () -> (Bool, Bool) in
             guard stream === self.stream else { return (false, false) }
             self.stream = nil
+            self.onFrame = nil
+            self.onAttachedFrame = nil
             adaptiveEncoder = nil
             let ns = error as NSError
             let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
