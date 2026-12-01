@@ -915,6 +915,10 @@ enum DiscoveryPolicy {
             listed.id == window && (identity == nil || identity == listed)
         }
 
+        func resumeWindow(on owner: ObjectIdentifier, choices: Int) -> ManualWindow? {
+            applies(on: owner, choices: choices) ? identity : nil
+        }
+
         mutating func schedule(now: DispatchTime, spaceGrace: TimeInterval, sinceLastAuto: TimeInterval) -> DispatchTime? {
             guard deadline == nil else { return nil }
             let due = now + DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: spaceGrace, sinceLastAuto: sinceLastAuto)

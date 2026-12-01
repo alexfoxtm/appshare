@@ -946,7 +946,7 @@ final class StreamClient: ObservableObject {
     /// it again if nothing streams, the Desktop for a window that has gone. Nil otherwise.
     private enum MovedSource {
         case desktop
-        case window(WindowInfo)
+        case window(DiscoveryPolicy.ManualWindow)
     }
     private var resumeSource: (owner: NWConnection, source: MovedSource)?
     private var backgroundWindowToResume: (owner: NWConnection, previous: ReconnectSource)?
@@ -4346,10 +4346,13 @@ final class StreamClient: ObservableObject {
             if !manualSourceUnconfirmed {
                 switch active {
                 case .none:
-                    if let confirmedManualWindow { resumeSource = (c, .window(confirmedManualWindow)) }
+                    let expected = closedWindowDesktop?.resumeWindow(on: ObjectIdentifier(old), choices: choicesSent)
+                        ?? confirmedManualWindow.map(Self.manualIdentity)
+                    if let expected { resumeSource = (c, .window(expected)) }
                 case .desktop: resumeSource = (c, .desktop)
                 case .window(let id):
-                    resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
+                    let expected = windows.first { $0.id == id }.map(Self.manualIdentity)
+                    resumeSource = (c, expected.map(MovedSource.window) ?? .desktop)
                 }
             }
             #if DEBUG
@@ -6104,7 +6107,7 @@ final class StreamClient: ObservableObject {
         let identity: DiscoveryPolicy.ManualWindow?
         if let resume = resumeSource, resume.owner === owner, case .window(let window) = resume.source {
             watchedWindow = window.id
-            identity = Self.manualIdentity(window)
+            identity = window
         } else if let resume = backgroundWindowToResume, resume.owner === owner,
                   currentMacTerminalPairing == resume.previous.pairing {
             watchedWindow = resume.previous.window.id
@@ -6157,8 +6160,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func automaticSource(on owner: NWConnection) -> StreamSource? {
-        func listed(_ window: WindowInfo) -> Bool {
-            let expected = Self.manualIdentity(window)
+        func listed(_ expected: DiscoveryPolicy.ManualWindow) -> Bool {
             return windows.contains { Self.manualIdentity($0) == expected }
         }
         func desktop() -> StreamSource? {
@@ -6175,7 +6177,7 @@ final class StreamClient: ObservableObject {
             return .desktop
         }
         if let resume = backgroundWindowToResume, resume.owner === owner,
-           currentMacTerminalPairing == resume.previous.pairing, listed(resume.previous.window) {
+           currentMacTerminalPairing == resume.previous.pairing, listed(Self.manualIdentity(resume.previous.window)) {
             return .window(resume.previous.window.id)
         }
         if let resume = resumeSource, resume.owner === owner {

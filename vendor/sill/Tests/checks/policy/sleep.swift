@@ -260,6 +260,11 @@ func afterSleepPolicy() {
           && exactReplacement?.matches(reused) == false
           && exactReplacement?.permitsDesktop(on: replacement, choices: 4,
                 listed: exactReplacement?.matches(reused) == true, now: start + 3) == true)
+    let automaticResume = exactWindow.resumeWindow(on: original, choices: 4)
+    check("closed-window Desktop: an automatically watched window supplies one exact resume target on handover",
+          [retitled, expected, reused].filter { $0 == automaticResume } == [expected]
+          && exactWindow.resumeWindow(on: replacement, choices: 4) == nil
+          && exactWindow.resumeWindow(on: original, choices: 5) == nil)
     check("closed-window Desktop: repeated empty lists preserve the Space deadline and exact owner and choice",
           secondSchedule == nil && missing.deadline == originalDue
           && !missing.permitsDesktop(on: original, choices: 4, listed: false, now: pastSpacing)
