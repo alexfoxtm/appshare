@@ -183,6 +183,7 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     implementation("androidx.core:core:1.15.0")
     implementation(project(":protocol"))
     implementation("androidx.window:window:1.3.0")
