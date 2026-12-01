@@ -102,6 +102,7 @@ enum FramePacing {
         var sinceKeyframe: TimeInterval?
         var takenKeyframeBytes = 0
         var keyframeTook: TimeInterval = 0
+        var homeFollowerHold = HomeFollowerHold()
     }
 
     enum Decision: Equatable {
@@ -148,7 +149,8 @@ enum FramePacing {
                 : backlog.bytes > max(awayBudget, state.backlogFloor + awaySlack)
         } else {
             let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0 } ?? false
-            overBudget = late || (!keyframe && backlog.messages > 2 && !follows)
+            let held = backlog.homeFollowerHold.admits(deltaBytes: frameBytes, pendingBytes: backlog.bytes)
+            overBudget = late || (!keyframe && backlog.messages > 2 && !follows && !held)
         }
         guard overBudget else {
             if keyframe, !away { state.followable = true }
@@ -214,6 +216,31 @@ enum FramePacing {
         let limit: TimeInterval = awayOrBackground ? 30 : 10
         if let sinceDrain, sinceDrain >= limit { return .drain }
         return backlog.oldestWait >= limit ? .backlog : nil
+    }
+
+    /// Saffsanity/sill#443's extra legacy-home follower allowance. It follows the
+    /// pending byte floor after the last outstanding keyframe is taken.
+    struct HomeFollowerHold {
+        private var keyframeBytes = 0
+        private var floor = 0
+
+        mutating func sentKeyframe(bytes: Int) {
+            keyframeBytes += bytes
+        }
+
+        mutating func bytesTaken(pendingBytes: Int, keyframeBytes taken: Int = 0) {
+            floor = min(floor, max(0, pendingBytes))
+            guard taken > 0 else { return }
+            keyframeBytes -= taken
+            if keyframeBytes == 0 { floor = max(0, pendingBytes) }
+        }
+
+        func admits(deltaBytes: Int, pendingBytes: Int) -> Bool {
+            if keyframeBytes > 0 {
+                return pendingBytes - keyframeBytes + deltaBytes <= 512 << 10
+            }
+            return floor > 0 && pendingBytes + deltaBytes <= floor + (128 << 10)
+        }
     }
 
     /// A FIFO position for the newest legacy home keyframe, independent of its timestamp.

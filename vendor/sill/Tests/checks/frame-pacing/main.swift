@@ -835,4 +835,24 @@ check(runs(hiddenViewer.decisions[...]) == "PaWw119Ps240Ss116Ps239" && hidden.re
 check(![wake, slower, paused, sound, startup, hidden, slowKey, upstream].contains(where: \.evicted) && !beside.contains(where: \.evicted),
       "no modelled home viewer is evicted")
 
+do {
+    var hold = FramePacing.HomeFollowerHold()
+    hold.sentKeyframe(bytes: 150_000)
+    hold.sentKeyframe(bytes: 150_000)
+    let pending = 300_000 + (512 << 10) - 8_000
+    check(hold.admits(deltaBytes: 8_000, pendingBytes: pending)
+          && !hold.admits(deltaBytes: 8_001, pendingBytes: pending),
+          "the hold counts both outstanding keys and caps serialized followers")
+    hold.bytesTaken(pendingBytes: 250_000, keyframeBytes: 150_000)
+    hold.bytesTaken(pendingBytes: 100_000, keyframeBytes: 150_000)
+    hold.bytesTaken(pendingBytes: 5_000)
+    let backlog = FramePacing.Backlog(bytes: 5_000, messages: 3, homeFollowerHold: hold)
+    var viewing = FramePacing.State(needsKeyframe: false, awaitingFirst: false)
+    check(FramePacing.frame(away: false, keyframe: false, hasFormat: true, frameBytes: 8_000,
+                            backlog: backlog, now: 1, state: &viewing) == .send(parameterSets: false),
+          "the drained key's byte floor admits a bounded legacy-home follower")
+    hold.bytesTaken(pendingBytes: 0)
+    check(!hold.admits(deltaBytes: 8_000, pendingBytes: 0), "a drained queue clears its follower hold")
+}
+
 print("\(passed) frame-pacing checks passed")
