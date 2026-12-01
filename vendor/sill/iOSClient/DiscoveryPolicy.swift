@@ -769,6 +769,17 @@ enum DiscoveryPolicy {
         case window(listed: Bool)
     }
 
+    /// The accepted list and choice generation an automatic source request was based on.
+    struct AutomaticSourceContext: Equatable {
+        let owner: ObjectIdentifier
+        let listRevision: UInt64
+        let choices: Int
+
+        func stillAllows(_ current: Self, eligible: Bool) -> Bool {
+            eligible && self == current
+        }
+    }
+
     /// What the device does about a window list that says nothing streams.
     enum AutoDesktop: Equatable {
         /// Asks for the Desktop now.

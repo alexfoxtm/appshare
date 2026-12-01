@@ -924,6 +924,8 @@ final class StreamClient: ObservableObject {
     private var backgroundWindowToResume: (owner: NWConnection, previous: ReconnectSource)?
     /// The connection whose window list is reflected in `active` and `windows`. Main thread.
     private weak var sourceListOwner: NWConnection?
+    private var sourceListRevision: UInt64 = 0
+    private var queuedAutomaticSource: UUID?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
     private var lastKept: DiscoveryPolicy.Keep?
@@ -1873,6 +1875,7 @@ final class StreamClient: ObservableObject {
     private var pairedMacIsCurrent: Bool {
         guard let session, let id = session.macID, let mac = savedMac(id),
               mac.revoked != true, mac.newKey != true, let pin = mac.fingerprintData else { return false }
+        if let owner = connection, link.removalRecorded(on: owner) { return false }
         guard session.dialPairing?.matches(mac) != false else { return false }
         return session.route.isRemote ? session.remotePin == pin : session.home == .saved(pin: pin)
     }
@@ -2100,34 +2103,59 @@ final class StreamClient: ObservableObject {
     /// on main (connect, disconnect, loss, a move's hand-over), so it is locked there.
     var connection: NWConnection? {
         get { link.connection }
-        set {
-            let authorize = newValue == nil ? nil : session?.dialPairing.map(pairingAuthorization)
-            if link.connection !== newValue {
-                endBackgroundGrace()
-                invalidateQuitSharedApp()
-                appleUpdateOffered = false
-                if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
-                clearMacSignIn()
-                usedMacSignInTokens.removeAll()
-                closeMacTerminal()
-                fileReceiver.interrupt()
-                macTerminalOffered = false
-                macTerminalResumeOffered = false
-                macTerminalPersistenceOffered = false
-                macTerminalNotice = nil
-                fileWireLock.withLock {
-                    fileWireOwner = nil
-                    fileWireEnded = nil
-                    macTerminalOfferLock.withLock {
-                        macTerminalOfferOwner = nil
-                        link.setConnection(newValue, authorize: authorize)
-                    }
-                }
-            } else {
-                link.setConnection(newValue, authorize: authorize)
+        set { replaceConnection(with: newValue) }
+    }
+
+    @discardableResult
+    private func replaceConnection(with newValue: NWConnection?) -> Bool {
+        let origin = session?.dialPairing
+        let authorize = newValue == nil ? nil : origin.map(pairingAuthorization)
+        let revokeOwner: (() -> Void)? = newValue == nil ? nil : origin.map { origin in
+            { [weak self] in
+                guard let self, let next = SavedMacs.revoking(origin, in: self.savedMacs) else { return }
+                self.savedMacs = next
+                self.storeSavedMacs()
             }
         }
+        let removed: (() -> Void)?
+        if link.connection !== newValue {
+            endBackgroundGrace()
+            invalidateQuitSharedApp()
+            appleUpdateOffered = false
+            if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
+            clearMacSignIn()
+            usedMacSignInTokens.removeAll()
+            closeMacTerminal()
+            fileReceiver.interrupt()
+            macTerminalOffered = false
+            macTerminalResumeOffered = false
+            macTerminalPersistenceOffered = false
+            macTerminalNotice = nil
+            removed = fileWireLock.withLock {
+                fileWireOwner = nil
+                fileWireEnded = nil
+                return macTerminalOfferLock.withLock {
+                    macTerminalOfferOwner = nil
+                    return link.setConnection(newValue, authorize: authorize, revokeOwner: revokeOwner)
+                }
+            }
+        } else {
+            removed = link.setConnection(newValue, authorize: authorize, revokeOwner: revokeOwner)
+        }
+        // The retired socket supplied the exact pairing operation. Do not run it under any lock.
+        removed?()
+        return removed != nil
     }
+
+    private var removalStatus: String { DiscoveryPolicy.HomeCopy.removed(mac: hostName, device: Self.deviceWord) }
+
+    @discardableResult
+    private func finishIfOwnerRemoved(_ owner: NWConnection) -> Bool {
+        guard link.removalRecorded(on: owner) else { return false }
+        finishDisconnect(status: removalStatus)
+        return true
+    }
+
     /// Where every message to the Mac goes, in the order sent, also across a move's hand-over from
     /// the direct connection to the network one (SessionLink).
     private let link = SessionLink()
@@ -3189,6 +3217,7 @@ final class StreamClient: ObservableObject {
             connection = nil
             old.cancel()      // its .cancelled callback is ignored: connectionLost checks identity
         }
+        if let dialPairing, !dialPairing.matches(savedMac(dialPairing.macID)) { return false }
         cancelRemoteDial()
         abandonMove()         // a new session: an old one's move to the network is moot
         resetPath()           // …and so is what the old one knew of its path
@@ -3775,6 +3804,7 @@ final class StreamClient: ObservableObject {
     private func startNextLinkMove(_ token: UUID) {
         guard let move = linkMove, move.token == token, connection === move.owner,
               goodbye == nil, let target = session?.connectionLink else { return }
+        if finishIfOwnerRemoved(move.owner) { return }
         guard session?.dialPairing == move.pairing, move.pairing.matches(savedMac(move.pairing.macID)),
               target.matches(savedMac(target.macID)) else {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
@@ -3796,7 +3826,7 @@ final class StreamClient: ObservableObject {
 
     private func startMove(to endpoint: NWEndpoint, kind: MoveKind, fallback: NWEndpoint?,
                            checkedRoute: RemoteConnector.BonjourRoute? = nil, checkedDeadline: DispatchTime? = nil) {
-        guard let owner = connection else { return }
+        guard let owner = connection, !finishIfOwnerRemoved(owner) else { return }
         let pairing = session?.dialPairing
         if let pairing, !pairing.matches(savedMac(pairing.macID)) {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
@@ -3828,8 +3858,9 @@ final class StreamClient: ObservableObject {
         let authorize = pairing.map(pairingAuthorization)
         let checked: CheckedMoveAttempt?
         if let checkedDeadline {
-            guard let authorize, let linkMove, linkMove.owner === owner else { return }
-            checked = CheckedMoveAttempt(token: linkMove.token, receipt: .init(deadline: checkedDeadline), authorize: authorize)
+            guard authorize != nil, let linkMove, linkMove.owner === owner else { return }
+            checked = CheckedMoveAttempt(token: linkMove.token, receipt: .init(deadline: checkedDeadline),
+                                         authorize: { [link] action in link.withCurrentAuthority(on: owner, action) })
         } else {
             checked = nil
         }
@@ -3866,7 +3897,7 @@ final class StreamClient: ObservableObject {
             case .ready:
                 guard !wasReady else { self.sessionReadyAgain(c); return }   // as in `connect`
                 wasReady = true
-                if let pairing, let authorize {
+                if let pairing {
                     DispatchQueue.main.async {
                         let viewport = !self.appInBackground && self.sceneInFront ? homeViewport : nil
                         guard self.moving?.connection === c, self.moving?.owner === owner,
@@ -3875,7 +3906,7 @@ final class StreamClient: ObservableObject {
                               checkedDeadline.map({ DispatchTime.now() < $0 }) ?? true,
                               target == nil || RemoteConnector.matchesCheckedPath(c, endpoint: endpoint),
                               RemoteTLS.peerFingerprint(c) == pairing.pin,
-                              authorize({
+                              self.link.withCurrentAuthority(on: owner, {
                                   self.sendHello(on: c, paired: true)
                                   if let viewport { c.send(content: viewport, completion: .contentProcessed { _ in }) }
                               }) else {
@@ -3927,7 +3958,11 @@ final class StreamClient: ObservableObject {
             }
         }
         followRoute(of: c)   // from the hand-over on
-        c.start(queue: queue)
+        guard link.withCurrentAuthority(on: owner, { c.start(queue: queue) }) else {
+            c.cancel()
+            if !finishIfOwnerRemoved(owner) { finishDisconnect(status: ConnectionLink.Failure.needsPairing.message) }
+            return
+        }
         if let fallback {
             DispatchQueue.main.asyncAfter(deadline: .now() + DiscoveryPolicy.wiredWait) { [weak self] in
                 self?.moveUnconstrained(after: c, fallback, why: "did not connect in \(DiscoveryPolicy.wiredWait) s")
@@ -4197,6 +4232,7 @@ final class StreamClient: ObservableObject {
     private func settleLinkMoveRefusal(_ move: Move, candidate: CheckedMoveAttempt, goodbye candidateGoodbye: Goodbye,
                                        ownerEnding: Bool = false) {
         guard let checked = currentLinkMove(move, candidate: candidate) else { return }
+        if finishIfOwnerRemoved(move.owner) { return }
         linkMove = nil
         guard checked.pairing.matches(savedMac(checked.pairing.macID)) else {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
@@ -4225,6 +4261,7 @@ final class StreamClient: ObservableObject {
     /// Mac's settings come again on this connection (the ledger's rule 7), the Desktop rule starts
     /// over, and the panel gives the first state its two seconds. Main thread.
     private func finishMove(_ c: NWConnection, kind: MoveKind, kept: [(header: StreamHeader, payload: Data)]) {
+        if let owner = connection, finishIfOwnerRemoved(owner) { return }
         if let move = moving, let candidate = move.checked, let goodbye = candidate.receipt.seal() {
             moving = nil
             c.cancel()
@@ -4261,7 +4298,7 @@ final class StreamClient: ObservableObject {
                 return
             }
         } else {
-            let released = link.adopt(c)
+            let released = link.adopt(c, from: old)
             guard connection === c else {
                 c.cancel()
                 finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
@@ -4270,7 +4307,7 @@ final class StreamClient: ObservableObject {
             old.forceCancel()
             closeSoon(released?.close ?? [])
             switch active {
-            case .none: resumeSource = nil
+            case .none: break
             case .desktop: resumeSource = (c, .desktop)
             case .window(let id):
                 resumeSource = (c, windows.first { $0.id == id }.map(MovedSource.window) ?? .desktop)
@@ -4280,6 +4317,12 @@ final class StreamClient: ObservableObject {
             print("path: no fence (the old connection\(reconnected ? " is gone" : "'s path is gone")): \(released?.held ?? 0) held messages went out on the new connection\(waiting)")
             #endif
         }
+        if let previous = resumeSource, previous.owner === old { resumeSource = (c, previous.source) }
+        if let previous = backgroundWindowToResume, previous.owner === old {
+            backgroundWindowToResume = (c, previous.previous)
+        }
+        queuedAutomaticSource = nil
+        deferredAutomaticDesktopOwner = nil
         sound.sessionMoved(to: ObjectIdentifier(c), sendListen: soundSender(for: c))
         // The microphone's offer, with the recording's epoch, goes again on the new connection (behind the fence).
         microphoneMoved()
@@ -4401,7 +4444,12 @@ final class StreamClient: ObservableObject {
         print("discovery: fence down (\(why)) after \(Int((released.seconds * 1000).rounded())) ms; \(released.held) held messages went out over the network\(waiting)")
         #endif
         closeSoon(released.close)
-        if released.clear { DispatchQueue.main.async { [weak self] in self?.retryScopedViewport() } }
+        if released.clear {
+            DispatchQueue.main.async { [weak self] in
+                self?.retryScopedViewport()
+                self?.resumeDeferredSource()
+            }
+        }
     }
 
     /// Old connections whose fences are down, now that what waited has gone out on the session's
@@ -4420,6 +4468,7 @@ final class StreamClient: ObservableObject {
     /// complete ends the session. Main thread.
     private func moveEnded(_ c: NWConnection) {
         guard let move = moving, move.connection === c else { return }
+        if finishIfOwnerRemoved(move.owner) { return }
         let refusal = move.checked?.receipt.seal()
         moving = nil
         if move.checked != nil { c.cancel() }
@@ -4441,7 +4490,7 @@ final class StreamClient: ObservableObject {
 
     private func settleFailedMove(owner: NWConnection, kind: MoveKind, refusal: Goodbye? = nil,
                                   ownerEnding: Bool = false) {
-        guard connection === owner else { return }
+        guard connection === owner, !finishIfOwnerRemoved(owner) else { return }
         let requiresCable = kind == .toWifi && session?.connectionLink != nil
         let settlement = GoodbyePolicy.MoveFailure(sessionDead: sessionDead || ownerEnding,
             rollbackAvailable: !requiresCable || cableCanReplay(on: owner), refusal: refusal)
@@ -4490,7 +4539,9 @@ final class StreamClient: ObservableObject {
         case .toWifi:
             let released = connection.flatMap { link.unhold($0) }
             closeSoon(released?.close ?? [])
+            if finishIfOwnerRemoved(owner) { return }
             retryScopedViewport()
+            resumeDeferredSource()
             #if DEBUG
             print("path: the move to Wi\u{2011}Fi did not complete; the session stays on the cable (\(released?.held ?? 0) held messages went out on it)")
             #endif
@@ -4530,6 +4581,7 @@ final class StreamClient: ObservableObject {
 
     private func followBestPath() {
         guard !hostScopedWindow else { return }
+        if let owner = connection, finishIfOwnerRemoved(owner) { return }
         if let pairing = session?.dialPairing, !pairing.matches(savedMac(pairing.macID)) {
             finishDisconnect(status: ConnectionLink.Failure.needsPairing.message)
             return
@@ -4546,6 +4598,8 @@ final class StreamClient: ObservableObject {
             }
             linkMove = nil
             closeSoon(link.unhold(pending.owner)?.close ?? [])
+            if finishIfOwnerRemoved(pending.owner) { return }
+            resumeDeferredSource()
             status = "Connected to \(hostName)"
             return
         }
@@ -4563,6 +4617,8 @@ final class StreamClient: ObservableObject {
             move.connection.cancel()
             let released = connection.flatMap { link.unhold($0) }
             closeSoon(released?.close ?? [])
+            if finishIfOwnerRemoved(move.owner) { return }
+            resumeDeferredSource()
             #if DEBUG
             print("path: the cable's path came back: the move to Wi\u{2011}Fi is called off (\(released?.held ?? 0) held messages went out on the cable)")
             #endif
@@ -4751,6 +4807,7 @@ final class StreamClient: ObservableObject {
             print("path: the session's connection is ready again: its path is back")
             #endif
             self.followBestPath()
+            self.resumeDeferredSource()
         }
     }
 
@@ -4812,7 +4869,7 @@ final class StreamClient: ObservableObject {
         resumeSource = nil
         backgroundWindowToResume = nil
         sourceListOwner = nil
-        deferredAutomaticDesktopOwner = nil
+        clearAutomaticSources()
         #if DEBUG
         lastKept = nil
         #endif
@@ -5077,6 +5134,7 @@ final class StreamClient: ObservableObject {
             connection = nil
             old.cancel()
         }
+        if let pairing = s.dialPairing, !pairing.matches(savedMac(pairing.macID)) { c.cancel(); return }
         abandonMove()
         resetPath()      // a new session: what an old one knew of its path is moot
         sessionListed = false
@@ -5231,8 +5289,8 @@ final class StreamClient: ObservableObject {
         cancelRemoteDial()
         let c = connection
         let maySendGoodbye = session?.dialPairing.map { $0.matches(savedMac($0.macID)) } ?? true
-        connection = nil
-        if let c, hostScopedWindow, maySendGoodbye {
+        let removed = replaceConnection(with: nil)
+        if let c, hostScopedWindow, maySendGoodbye, !removed {
             let goodbye = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970,
                                         isKeyframe: false, payload: Wire.encode(Goodbye(reason: "disconnect")))
             c.send(content: goodbye.serialized(), completion: .contentProcessed { _ in
@@ -5241,7 +5299,7 @@ final class StreamClient: ObservableObject {
         } else {
             c?.cancel()
         }
-        tearDown(status: status)
+        tearDown(status: removed ? removalStatus : status)
         updateDiscovery()
     }
 
@@ -5404,6 +5462,7 @@ final class StreamClient: ObservableObject {
     /// that was to carry a session whose connection had gone on did not (`moveEnded`,
     /// `followBestPath`). Main thread.
     private func endSession(error: NWError? = nil, end: RemoteDialPolicy.End? = nil) {
+        if let owner = connection, finishIfOwnerRemoved(owner) { return }
         if freshPictureWait != nil { finishDisconnect(); return }    // a Disconnect waiting for its keyframe stands
         if let move = moving, let candidate = move.checked,
            currentLinkMove(move, candidate: candidate) != nil, let refusal = candidate.receipt.seal() {
@@ -5423,7 +5482,13 @@ final class StreamClient: ObservableObject {
         } else {
             backgroundSource = nil
         }
-        connection = nil
+        if replaceConnection(with: nil) {
+            c?.cancel()
+            reconnect = nil
+            tearDown(status: removalStatus)
+            updateDiscovery()
+            return
+        }
         if waitsForForeground {
             // Fence the close callback and keep the normal goodbye and trust checks below.
             c?.cancel()
@@ -5626,10 +5691,12 @@ final class StreamClient: ObservableObject {
         #endif
         lockShadeExpiry?.cancel()
         lockShadeExpiry = nil
+        if next == nil { resumeDeferredSource() }
         guard next == .unlocking else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.lockShade == .unlocking else { return }
             self.lockShade = nil
+            self.resumeDeferredSource()
             #if DEBUG
             print("lock: cover none (Unlocking… timed out after \(LockedMac.unlockingTimeout) s)")
             #endif
@@ -5660,6 +5727,7 @@ final class StreamClient: ObservableObject {
             return
         }
         noteAction()
+        clearAutomaticSources()
         choicesSent += 1
         desktopStepSentFrom = (hostDesktopDisplay, Date())
         sendAfterInput(.nextDisplay, Data())
@@ -5686,73 +5754,95 @@ final class StreamClient: ObservableObject {
                              argument: DesktopDisplays.value(shown, of: count, names: list.desktopDisplayNames))
     }
 
-    /// Asks the host to stream this source: the person's pick (`select`), or this device's own
-    /// request (the Desktop on a connection's first list, a pick made again after a move), which
-    /// is not the person's doing.
+    private func clearAutomaticSources() {
+        queuedAutomaticSource = nil
+        deferredAutomaticDesktopOwner = nil
+        backgroundWindowToResume = nil
+        resumeSource = nil
+    }
+
+    /// The person's source pick keeps its existing input ordering.
     private func request(_ source: StreamSource) {
         guard !hostScopedWindow, !appInBackground, sceneInFront else { return }
-        deferredAutomaticDesktopOwner = nil
+        clearAutomaticSources()
         choicesSent += 1
-        onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
+        onCaretMayMove?()
         sendAfterInput(.selectSource, Wire.encode(source))
         #if DEBUG
-        // Layout harness (mock, no connection): show the pick locally so taps can be checked.
         if connection == nil { DispatchQueue.main.async { self.active = source } }
         #endif
     }
 
-    /// The Desktop on this device's own initiative (DiscoveryPolicy.autoDesktop): a connection's first
-    /// list, a Desktop the Mac stopped, a closed window, a re-check. Its spacing starts here, and a
-    /// re-check of the spacing before is over.
     private func askForDesktopByItself() {
-        guard !hostScopedWindow, let owner = connection, sourceListOwner === owner else { return }
-        guard !appInBackground, sceneInFront else {
-            deferredAutomaticDesktopOwner = owner
-            return
-        }
-        desktopRecheck?.cancel()
-        desktopRecheck = nil
-        lastAutoDesktop = Date()
-        request(.desktop)
-        choicesAtLastAuto = choicesSent
+        guard !hostScopedWindow, !Self.noAutoDesktop, let owner = connection, sourceListOwner === owner else { return }
+        deferredAutomaticDesktopOwner = owner
+        resumeDeferredSource()
     }
 
-    /// Revalidate the current list and pairing when this viewer can choose a source again.
+    private func automaticSource(on owner: NWConnection) -> (source: StreamSource, desktopAsk: Bool)? {
+        func listed(_ window: WindowInfo) -> Bool {
+            windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
+        }
+        if let resume = backgroundWindowToResume, resume.owner === owner,
+           currentMacTerminalPairing == resume.previous.pairing, listed(resume.previous.window) {
+            return (.window(resume.previous.window.id), false)
+        }
+        if let resume = resumeSource, resume.owner === owner {
+            if case .window(let window) = resume.source, listed(window) { return (.window(window.id), false) }
+            return (.desktop, false)
+        }
+        return deferredAutomaticDesktopOwner === owner && !Self.noAutoDesktop ? (.desktop, true) : nil
+    }
+
+    private var automaticSourceEligible: Bool {
+        !appInBackground && UIApplication.shared.applicationState == .active && sceneInFront
+            && lockWhy == nil && lockShade == nil && goodbye == nil
+            && !hostScopedWindow && !switchingWindow && active == .none
+            && session?.dialPairing.map({ $0.matches(savedMac($0.macID)) }) != false
+    }
+
+    private func automaticSourceContext(on owner: NWConnection) -> DiscoveryPolicy.AutomaticSourceContext {
+        .init(owner: ObjectIdentifier(owner), listRevision: sourceListRevision, choices: choicesSent)
+    }
+
+    /// Keep an unsent selection as intent on main. The network queue only orders prior input.
+    /// After that barrier, the current scene, pairing, list and socket decide whether bytes go out.
     @discardableResult
     private func resumeDeferredSource() -> Bool {
         guard connected, sessionListed, let owner = connection, sourceListOwner === owner else { return false }
         if active != .none || hostScopedWindow || lockWhy != nil || goodbye != nil {
-            backgroundWindowToResume = nil
-            resumeSource = nil
-            deferredAutomaticDesktopOwner = nil
+            clearAutomaticSources()
             return false
         }
-        guard !appInBackground, sceneInFront,
-              session?.dialPairing.map({ $0.matches(savedMac($0.macID)) }) != false else { return false }
-        let previous = backgroundWindowToResume.flatMap { $0.owner === owner ? $0.previous : nil }
-        backgroundWindowToResume = nil
-        let source = resumeSource.flatMap { $0.owner === owner ? $0.source : nil }
-        resumeSource = nil
-        func listed(_ window: WindowInfo) -> Bool {
-            windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
-        }
-        if let previous, currentMacTerminalPairing == previous.pairing, listed(previous.window) {
-            request(.window(previous.window.id))
-            return true
-        }
-        if let source {
-            if case .window(let window) = source, listed(window) {
-                request(.window(window.id))
-            } else {
-                request(.desktop)
+        guard automaticSource(on: owner) != nil else { return false }
+        guard automaticSourceEligible, queuedAutomaticSource == nil else { return true }
+        let token = UUID()
+        let captured = automaticSourceContext(on: owner)
+        queuedAutomaticSource = token
+        onCaretMayMove?()
+        queue.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.queuedAutomaticSource == token else { return }
+                self.queuedAutomaticSource = nil
+                guard self.connected, self.sessionListed, let current = self.connection, self.sourceListOwner === current,
+                      captured.stillAllows(self.automaticSourceContext(on: current), eligible: self.automaticSourceEligible),
+                      let choice = self.automaticSource(on: owner) else {
+                    self.resumeDeferredSource()
+                    return
+                }
+                let packet = StreamMessage(kind: .selectSource, timestamp: Date().timeIntervalSince1970,
+                                           isKeyframe: false, payload: Wire.encode(choice.source)).serialized()
+                guard self.link.sendOnCurrent(packet, connection: owner) else { return }
+                self.clearAutomaticSources()
+                self.choicesSent += 1
+                if choice.desktopAsk {
+                    self.desktopRecheck?.cancel()
+                    self.desktopRecheck = nil
+                    self.lastAutoDesktop = Date()
+                    self.choicesAtLastAuto = self.choicesSent
+                }
             }
-            return true
         }
-        guard deferredAutomaticDesktopOwner === owner else {
-            deferredAutomaticDesktopOwner = nil
-            return false
-        }
-        askForDesktopByItself()
         return true
     }
 
@@ -5831,6 +5921,7 @@ final class StreamClient: ObservableObject {
     func launch(bundleID: String) {
         guard !hostScopedWindow else { return }
         noteAction()
+        clearAutomaticSources()
         choicesSent += 1   // the host picks the launched app's window: a choice, like a pick
         onCaretMayMove?()
         sendAfterInput(.launchApp, Wire.encode(LaunchApp(bundleID: bundleID)))
@@ -6988,6 +7079,7 @@ final class StreamClient: ObservableObject {
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
                 self.sourceListOwner = from
+                self.sourceListRevision &+= 1
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
@@ -7111,6 +7203,7 @@ final class StreamClient: ObservableObject {
             // build does not know: its own words, and no reconnect.
             let goodbye = Wire.decode(Goodbye.self, from: data) ?? Goodbye(reason: "")
             let from = receivedOn
+            let recordedRemoval = pairedConnection && goodbye.reason == Goodbye.removed && link.recordRemoval(on: from)
             fileWireLock.withLock {
                 guard connection === from else { return }
                 fileWireOwner = nil
@@ -7121,6 +7214,7 @@ final class StreamClient: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard self.connection === from else { return }
+                if recordedRemoval, self.finishIfOwnerRemoved(from) { return }
                 self.macTerminalOffered = false
                 self.macTerminalResumeOffered = false
                 self.macTerminalPersistenceOffered = false

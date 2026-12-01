@@ -170,6 +170,7 @@ final class Stub {
     var finished: Set<Int> = []                   // read to their end, through their line
     var arrived: [UInt32] = []
     var inputsOn: [Int: Int] = [:]                // the inputs (kind 8) read on each connection
+    var selectionsOn: [Int: Int] = [:]
     var micOn: [Int: [UInt8]] = [:]               // each kind 48's type byte read on each connection, in order
     var ready = DispatchSemaphore(value: 0)
     /// The remote door's stand-in (remotehome, remotedead): TLS 1.3 with the remote door's own
@@ -245,6 +246,8 @@ final class Stub {
         case .input:
             arrived.append(payload.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
             inputsOn[i, default: 0] += 1
+        case .selectSource:
+            selectionsOn[i, default: 0] += 1
         case .microphone:
             micOn[i, default: []].append(payload.first ?? 0)
         default: break
@@ -463,16 +466,51 @@ func countMode(_ c0: NWConnection) -> Never {
     paired = false
     if link.fenceReturned(n11, on: c10)?.held != 0 { bad += 1 }
     expect("a fence pong after revocation drops its held writes", 0)
+    let c12 = connect()
+    let c13 = connect()
+    let authorize: SessionLink.Authorization = { action in action(); return true }
+    var revokedOwner = false
+    link.setConnection(c12, authorize: authorize, revokeOwner: { revokedOwner = link.connection == nil })
+    _ = link.hold(c12)
+    inputs(1)
+    // The candidate settlement is queued first. The owner reader accepts removal before
+    // settlement gets to adopt, release or start another candidate.
+    let settleCandidate = {
+        let released = link.unhold(c12)
+        let fallbackStarted = link.withCurrentAuthority(on: c12) {}
+        let adopted = link.handOver(from: c12, to: c13, fencePing: message(.ping, Data()), nonce: Data())
+        _ = link.adopt(c13, from: c12)
+        return released?.held == 0 && !fallbackStarted && !adopted && link.connection === c12
+    }
+    if !link.recordRemoval(on: c12) || !settleCandidate() { bad += 1 }
+    link.setConnection(nil, authorize: nil)?()
+    if !revokedOwner { bad += 1 }
+    print("count: owning removal wins over queued candidate settlement")
+    let c14 = connect()
+    let c15 = connect()
+    link.setConnection(c14, authorize: authorize)
+    _ = link.hold(c14)
+    let automaticChoice = message(.selectSource, Wire.encode(StreamSource.desktop))
+    if link.sendOnCurrent(automaticChoice, connection: c14) { bad += 1 }
+    _ = link.adopt(c15, from: c14)
+    if link.recordRemoval(on: c14) || link.sendOnCurrent(automaticChoice, connection: c14)
+        || !link.sendOnCurrent(automaticChoice, connection: c15) { bad += 1 }
     // Every connection closed after what it carries, and read by the stand-in to its end, as the modes do.
-    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11]
+    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15]
     clientQueue.sync {
         for c in script { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in }) }
     }
     require("the stand-in reading every connection to its end") { stub.queue.sync { stub.finished.count >= connections.count } }
-    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 2, 0]
+    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 2, 0, 0, 0, 0, 0]
     let got = script.map { c in stubIndex(of: c).map { i in stub.queue.sync { stub.inputsOn[i] ?? 0 } } ?? -1 }
     print("count: the stand-in read \(got) inputs, want \(want)")
     if got != want { bad += 1 }
+    if let index = stubIndex(of: c15),
+       stub.queue.sync(execute: { stub.selectionsOn }) == [index: 1] {
+        print("count: only the fresh selection reached the replacement socket")
+    } else {
+        bad += 1
+    }
     print(bad == 0 ? "PASS" : "FAIL")
     exit(bad == 0 ? 0 : 1)
 }

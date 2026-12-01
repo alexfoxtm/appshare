@@ -72,6 +72,9 @@ final class SessionLink {
     private let lock = NSLock()
     private var current: NWConnection?
     private var authorize: Authorization?
+    /// Terminal for the current socket, under the same lock as handover and replay.
+    private var ownerRemoved = false
+    private var revokeOwner: (() -> Void)?
     private var awaitingHello: NWConnection?
     /// Hand-overs whose fence is still up, oldest first.
     private var fences: [Fence] = []
@@ -113,12 +116,44 @@ final class SessionLink {
         set { setConnection(newValue, authorize: nil) }
     }
 
-    func setConnection(_ connection: NWConnection?, authorize: Authorization?) {
+    @discardableResult
+    func setConnection(_ connection: NWConnection?, authorize: Authorization?,
+                       revokeOwner: (() -> Void)? = nil) -> (() -> Void)? {
         lock.withLock {
+            if current === connection, ownerRemoved { return nil }
+            let removed: (() -> Void)? = ownerRemoved ? self.revokeOwner ?? {} : nil
+            if current !== connection { ownerRemoved = false }
             current = connection
             if awaitingHello !== connection { awaitingHello = nil }
             self.authorize = authorize
+            self.revokeOwner = revokeOwner
             inputs = waitingInputs
+            return removed
+        }
+    }
+
+    /// Called synchronously by the authenticated socket's reader. Revocation on main can be
+    /// delayed, but no send or replacement may cross this receipt.
+    func recordRemoval(on owner: NWConnection) -> Bool {
+        lock.withLock {
+            guard current === owner, awaitingHello !== owner, let authorize else { return false }
+            if ownerRemoved { return true }
+            return authorize {
+                ownerRemoved = true
+                discardWaiting()
+            }
+        }
+    }
+
+    func removalRecorded(on owner: NWConnection) -> Bool {
+        lock.withLock { current === owner && ownerRemoved }
+    }
+
+    /// Short socket actions only. The action must not reenter the link or pairing authority.
+    func withCurrentAuthority(on owner: NWConnection, _ action: () -> Void) -> Bool {
+        lock.withLock {
+            guard current === owner else { return false }
+            return withAuthority(action)
         }
     }
 
@@ -138,11 +173,16 @@ final class SessionLink {
     // Under the link lock. A failed authorization retires queued writes immediately, even if
     // the scene has not yet received the pairing-change notification.
     private func withAuthority(_ action: () -> Void) -> Bool {
+        guard !ownerRemoved else { return false }
         guard let authorize else { action(); return true }
         if authorize(action) { return true }
+        discardWaiting()
+        return false
+    }
+
+    private func discardWaiting() {
         inputs -= waitingInputs
         waiting.removeAll()
-        return false
     }
 
     /// Pings and credit belong to the current socket. They bypass input holds and still require
@@ -256,7 +296,7 @@ final class SessionLink {
     @discardableResult
     func hold(_ c: NWConnection) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard current === c else { return false }
+        guard current === c, !ownerRemoved else { return false }
         if holding == nil { holding = Hold(connection: c) }
         return true
     }
@@ -266,8 +306,9 @@ final class SessionLink {
     /// first, in order, unless a fence from an earlier hand-over is still up: `adopt` leaves that
     /// fence up (its old connection may still be delivering), and what waits goes out on `new` once
     /// it is down. Nil when nothing was held.
-    func adopt(_ new: NWConnection) -> Released? {
+    func adopt(_ new: NWConnection, from expected: NWConnection? = nil) -> Released? {
         lock.lock(); defer { lock.unlock() }
+        if let expected, current !== expected { return nil }
         guard withAuthority({ current = new; inputs = waitingInputs }) else { return nil }
         guard let h = holding else { return nil }
         holding = nil
@@ -312,10 +353,9 @@ final class SessionLink {
     func dropHandOver() -> [NWConnection] {
         lock.lock(); defer { lock.unlock() }
         let connections = fences.map(\.old) + (holding.map { [$0.connection] } ?? []) + fencedOff
-        inputs -= waitingInputs
         fences = []
         holding = nil
-        waiting = []
+        discardWaiting()
         fencedOff = []
         return connections
     }

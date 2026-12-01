@@ -457,5 +457,18 @@ check("a live but nonviable cable preserves the candidate's notice and reconnect
       moveEndOutcome(failedWifi)?.text == "Update the viewer" && moveEndOutcome(failedWifi)?.reconnect == false
       && moveEndOutcome(canReconnectAfterNotice)?.reconnect == true && viableCable == .rollback)
 
+let beforeMove = NSObject()
+let afterMove = NSObject()
+let oldSource = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(beforeMove), listRevision: 1, choices: 4)
+let readySource = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(afterMove), listRevision: 2, choices: 4)
+let laterList = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(afterMove), listRevision: 3, choices: 4)
+let manualPick = DiscoveryPolicy.AutomaticSourceContext(owner: ObjectIdentifier(afterMove), listRevision: 2, choices: 5)
+check("a queued automatic source needs the owning foreground, accepted catalog and unchanged choice",
+      !oldSource.stillAllows(readySource, eligible: true)
+      && !readySource.stillAllows(readySource, eligible: false)
+      && !readySource.stillAllows(laterList, eligible: true)
+      && !readySource.stillAllows(manualPick, eligible: true)
+      && laterList.stillAllows(laterList, eligible: true))
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
