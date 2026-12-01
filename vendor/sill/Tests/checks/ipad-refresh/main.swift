@@ -1124,23 +1124,69 @@ for sibling in [false, true] {
     check(e.renewer().recoverIfIdle() && w.backups().isEmpty, "cleanup retries after the sentinel owner moves it away")
 }
 
-do {
+for changed in [Data("changed after parking".utf8), profile("different-valid-profile", days: 3)] {
     let (w, e, _) = attemptWorld("changed-parked")
-    _ = put(profile("original", days: 2), w.xcodeProfiles, "new")
-    let changed = Data("changed after parking".utf8)
+    let old = profile("original", days: 2)
+    let original = put(old, w.xcodeProfiles, "new")
+    let hash = try! IPAInventory.sha256(of: original)
+    let replacement = profileData(uuid: "new", created: clock, expires: week)
     var parked: URL?
     w.fake.xcodebuild = { args in
         let backup = w.userData.appendingPathComponent(w.backups()[0])
         if let name = w.files(backup).first(where: { $0.hasSuffix(".mobileprovision") }) {
             let file = backup.appendingPathComponent(name)
+            let manifest = try? String(contentsOf: backup.appendingPathComponent(ProfileRenewer.manifestName), encoding: .utf8)
+            check(manifest == "\(original.path)\t\(file.path)\t\(hash)\n", "new manifest records the original profile digest before Xcode runs")
             try! changed.write(to: file)
             parked = file
         }
-        return issues(w, profileData(uuid: "new", created: clock, expires: week))(args)
+        return issues(w, replacement)(args)
     }
     check(e.refreshNow(device: udid).renewal == "failed" && parked.flatMap { try? Data(contentsOf: $0) } == changed,
           "successful Xcode output cannot retire changed manifest-listed bytes")
-    check(!e.renewer().recoverIfIdle() && parked.flatMap { try? Data(contentsOf: $0) } == changed, "retry preserves the changed foreign bytes")
+    let restarted = w.engine()
+    check(!restarted.renewer().recoverIfIdle() && parked.flatMap { try? Data(contentsOf: $0) } == changed &&
+          (try? Data(contentsOf: original)) == replacement, "retry preserves the changed foreign bytes even when valid and superseded")
+    try? fm.removeItem(at: original)
+    check(!restarted.renewer().recoverIfIdle() && parked.flatMap { try? Data(contentsOf: $0) } == changed &&
+          !fm.fileExists(atPath: original.path), "restart cannot move changed parked bytes into a vacant profile path")
+    if let parked, fm.fileExists(atPath: parked.path) { try! old.write(to: parked) }
+    check(restarted.renewer().recoverIfIdle() && w.backups().isEmpty && (try? Data(contentsOf: original)) == old,
+          "recovery resumes when the original recorded bytes return")
+}
+
+do {
+    let (w, app, device) = attemptWorld("shared-profile-root")
+    var alternateEnv = app.env
+    alternateEnv.store = StateStore(dir: w.root.appendingPathComponent("alternate-state"))
+    let cli = RefreshEngine(alternateEnv)
+    try! cli.configure(device: duo, name: "Fixture Duo", type: "iPhone", on: true, auto: false)
+    for name in [IPadRefreshRules.ipaName, IPadRefreshRules.stampName] {
+        try! fm.copyItem(at: w.state.appendingPathComponent(name), to: cli.store.dir.appendingPathComponent(name))
+    }
+    device.listing = managementListing()
+    let old = profile("ipad-only", days: 4)
+    let original = put(old, w.xcodeProfiles, "new")
+    let phone = profileData(uuid: "renewed-duo", devices: [duo], created: clock, expires: week)
+    w.fake.xcodebuild = { args in
+        put(profile("shorter-ipad", days: 2), w.deviceProfiles, "shorter")
+        put(profileData(uuid: "unusable-ipad", certs: [otherDER], expires: week), w.deviceProfiles, "wrong-cert")
+        return issues(w, phone)(args)
+    }
+    let renewed = cli.refreshNow(device: duo)
+    check(renewed.ok && renewed.renewal == "renewed" && cli.store.receipt(duo)?.profileUUID == "renewed-duo" &&
+          app.store.settings().devices.map(\.udid) == [udid] && cli.store.settings().devices.map(\.udid) == [duo],
+          "separate state directories renew the Duo while the app manages only the iPad")
+    check((try? Data(contentsOf: original)) == phone && w.backups().isEmpty &&
+          ProfileSelection.choose(app.profiles(), udid: udid, pins: pins, now: clock)?.raw == old,
+          "shared-root success preserves the other store's longer usable iPad profile")
+    let interruptedOld = profile("interrupted-ipad", days: 5)
+    let b = interrupted(w, old: interruptedOld, active: phone, prefix: udid + "--")
+    let relaunchedCLI = RefreshEngine(alternateEnv)
+    relaunchedCLI.recoverInterruptedRenewal()
+    check((try? Data(contentsOf: b.original)) == phone && w.backups().isEmpty &&
+          ProfileSelection.choose(app.profiles(), udid: udid, pins: pins, now: clock)?.raw == interruptedOld,
+          "shared-root recovery under the Duo store restores the other store's longer usable iPad profile")
 }
 
 do {

@@ -193,7 +193,7 @@ package final class KeychainIdentityStore: IdentityStore, Sendable {
         return []
     }
 
-    private func readPaired() throws -> [PairedDevice]? {
+    package func readPaired() throws -> [PairedDevice]? {
         guard let data = try read(Self.pairedAccount) else { return nil }
         guard let list = try? JSONDecoder().decode([PairedDevice].self, from: data) else {
             throw IdentityStoreError("the paired devices in the keychain are damaged")
@@ -228,10 +228,10 @@ package final class KeychainIdentityStore: IdentityStore, Sendable {
         return HostIdentityStartup.snapshot(identity, paired: paired ?? [], record: record)
     }
 
-    package func savePaired(_ devices: [PairedDevice]) throws {
+    package func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try write(try encoder.encode(devices), account: Self.pairedAccount, label: "\(label) (paired devices)")
+        try write(try encoder.encode(devices), account: Self.pairedAccount, label: "\(label) (paired devices)", createIfMissing: createIfMissing)
     }
 
     package func loadRequirePairing() throws -> Data? {
@@ -268,10 +268,11 @@ package final class KeychainIdentityStore: IdentityStore, Sendable {
         return query
     }
 
-    private func write(_ data: Data, account: String, label: String) throws {
+    private func write(_ data: Data, account: String, label: String, createIfMissing: Bool = true) throws {
         let query = passwordQuery(account)
         let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if try Self.missing(account, updated) {
+            guard createIfMissing else { throw KeychainAccessError(account, updated) }
             try add(data, query: query, account: account, label: label)
         }
     }

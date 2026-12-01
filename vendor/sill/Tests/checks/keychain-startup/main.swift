@@ -142,7 +142,8 @@ final class FixtureStore: IdentityStore, @unchecked Sendable {
     func loadOrCreateKey() throws -> SecKey { key }
     func loadOrCreateRecognitionKey() throws -> Data { fixtureBytes }
     func loadPaired() throws -> [PairedDevice] { paired }
-    func savePaired(_ devices: [PairedDevice]) throws { fatalError("unexpected pairing write") }
+    func readPaired() throws -> [PairedDevice]? { paired }
+    func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws { fatalError("unexpected pairing write") }
     func loadRequirePairing() throws -> Data? {
         requirePairingLoads += 1
         if requirePairingLoads == 1 { throw KeychainAccessError("require-pairing", blocked) }

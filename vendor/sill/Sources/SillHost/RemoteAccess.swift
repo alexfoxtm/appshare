@@ -525,7 +525,7 @@ package final class RemoteAccess {
     /// A removal may rewrite the whole trust list. Confirm that the loaded host still has an
     /// authoritative list, including when there are zero cable grants for this UDID.
     package func linkedPairings(matchingAppleUDID udid: String) -> LinkedPairings? {
-        guard let identity, let store, let saved = try? store.loadPaired(), saved == paired else { return nil }
+        guard let identity, let store, let saved = try? store.readPaired(), saved == paired else { return nil }
         var grants: [String: Double] = [:]
         for device in saved {
             guard let cable = device.cableDevice, CableLink.matchesAppleUDID(udid, cableDevice: cable) else { continue }
@@ -546,7 +546,7 @@ package final class RemoteAccess {
         guard let i = paired.firstIndex(where: { $0.fingerprint == fingerprint }) else { return nil }
         var rest = paired
         let device = rest.remove(at: i)
-        do { try store?.savePaired(rest) } catch {
+        do { try store?.savePaired(rest, createIfMissing: false) } catch {
             print("Remote access: \(device.displayName) is still paired: the paired devices could not be saved (\(error)).")
             return "\(error)"
         }

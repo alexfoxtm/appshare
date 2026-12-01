@@ -129,7 +129,9 @@ package protocol IdentityStore: AnyObject {
     /// The trust list: empty only when none was ever saved. One that cannot be read throws, or the
     /// next save would replace it.
     func loadPaired() throws -> [PairedDevice]
-    func savePaired(_ devices: [PairedDevice]) throws
+    /// A removal needs the existing record. A missing record and a saved empty list are distinct.
+    func readPaired() throws -> [PairedDevice]?
+    func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws
     /// Require pairing (docs/home-pairing-plan.md §4.8), kept beside the trust list and never in
     /// UserDefaults, as the record RemoteAccess writes and judges (RequirePairingValue: off only
     /// with the Mac's own signature): nil when none was ever saved, which reads as on, so a missing
@@ -141,6 +143,12 @@ package protocol IdentityStore: AnyObject {
     /// TEST ONLY: a directory where a test hook may leave the current pairing link and code (the
     /// file store's own, 0700); nil for every other store.
     var testDirectory: URL? { get }
+}
+
+extension IdentityStore {
+    package func savePaired(_ devices: [PairedDevice]) throws {
+        try savePaired(devices, createIfMissing: true)
+    }
 }
 
 package struct IdentityStoreError: Error, CustomStringConvertible {
@@ -174,7 +182,8 @@ package final class MemoryIdentityStore: IdentityStore {
     }
 
     package func loadPaired() throws -> [PairedDevice] { paired }
-    package func savePaired(_ devices: [PairedDevice]) throws { paired = devices }
+    package func readPaired() throws -> [PairedDevice]? { paired }
+    package func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws { paired = devices }
 
     private var requirePairing: Data?
     package func loadRequirePairing() throws -> Data? { requirePairing }
@@ -241,9 +250,11 @@ package final class FileIdentityStore: IdentityStore {
         return data
     }
 
-    package func loadPaired() throws -> [PairedDevice] {
+    package func loadPaired() throws -> [PairedDevice] { try readPaired() ?? [] }
+
+    package func readPaired() throws -> [PairedDevice]? {
         let url = directory.appendingPathComponent("paired.json")
-        guard let data = try Self.read(url) else { return [] }
+        guard let data = try Self.read(url) else { return nil }
         guard let list = try? JSONDecoder().decode([PairedDevice].self, from: data) else { throw IdentityStoreError("\(url.path) is damaged") }
         return list
     }
@@ -261,10 +272,10 @@ package final class FileIdentityStore: IdentityStore {
         }
     }
 
-    package func savePaired(_ devices: [PairedDevice]) throws {
+    package func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try Self.writePrivate(try encoder.encode(devices), to: directory.appendingPathComponent("paired.json"))
+        try Self.writePrivate(try encoder.encode(devices), to: directory.appendingPathComponent("paired.json"), createIfMissing: createIfMissing)
     }
 
     package func loadRequirePairing() throws -> Data? {
@@ -277,13 +288,22 @@ package final class FileIdentityStore: IdentityStore {
 
     /// Writes `data` with mode 0600 from its creation, replacing the file atomically. Also the
     /// app's -SillPairAfter hook, for the pairing link and code a test reads (never printed).
-    package static func writePrivate(_ data: Data, to url: URL) throws {
+    package static func writePrivate(_ data: Data, to url: URL, createIfMissing: Bool = true) throws {
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(getpid()).tmp")
         try? FileManager.default.removeItem(at: tmp)
         guard FileManager.default.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw IdentityStoreError("could not write \(tmp.path)")
         }
-        guard rename(tmp.path, url.path) == 0 else { throw IdentityStoreError("could not replace \(url.path)") }
+        if createIfMissing {
+            guard rename(tmp.path, url.path) == 0 else { throw IdentityStoreError("could not replace \(url.path)") }
+        } else {
+            defer { unlink(tmp.path) }
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  renamex_np(tmp.path, url.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw IdentityStoreError("could not replace existing \(url.path)")
+            }
+        }
     }
 }
 

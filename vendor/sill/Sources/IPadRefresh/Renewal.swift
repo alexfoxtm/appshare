@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A renewal's result, as the page and the log say it.
@@ -74,8 +75,8 @@ public enum XcodebuildOutput {
 ///   - the stub project (StubProject), never -allowProvisioningDeviceRegistration;
 ///   - after: the SHA-1 set unchanged (a new identity fails the run, unused and unrevoked), and the
 ///     newest AppShare profile lists the device and the pinned certificate, is unexpired and is not
-///     one moved aside. Preserve profiles still needed by managed devices. A rollback or recovery
-///     retires a superseded profile only after verifying its replacement, without replacing any file.
+///     one moved aside. Preserve usable coverage for every device listed by a parked profile.
+///     Rollback and recovery verify the replacement before retiring a superseded profile.
 public final class ProfileRenewer {
     public struct Paths {
         public var profileDirs: [URL]
@@ -161,6 +162,22 @@ public final class ProfileRenewer {
         hasType(url, S_IFREG) && (try? Data(contentsOf: url)) == bytes
     }
 
+    private func digest(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Xcode's profile directories are shared by runners with separate enrollment stores.
+    private func needsRestoration(_ old: ProfileFacts, among active: [ProfileFacts], at instant: Date) -> Bool {
+        old.devices.contains { device in
+            guard ProfileSelection.judge(old, udid: device, pins: pins, now: instant) == nil else { return false }
+            return !active.contains { replacement in
+                replacement.expiration >= old.expiration &&
+                ProfileSelection.judge(replacement, udid: device, pins: pins, now: instant) == nil &&
+                matches(URL(fileURLWithPath: replacement.path), replacement.raw)
+            }
+        }
+    }
+
     /// Released writers used NNN-basename. Multi-device writers prefix that with the target UDID.
     private func validEntry(original: URL, parked: URL, in backup: URL) -> Bool {
         let filename = original.lastPathComponent
@@ -195,7 +212,12 @@ public final class ProfileRenewer {
         var ok = true
         for line in text.split(separator: "\n").reversed() {
             let parts = line.components(separatedBy: "\t")
-            guard parts.count == 2, parts.allSatisfy({ $0.hasPrefix("/") }) else { ok = false; continue }
+            guard (2...3).contains(parts.count), parts[0].hasPrefix("/"), parts[1].hasPrefix("/") else { ok = false; continue }
+            let expected = parts.count == 3 ? parts[2] : nil
+            if let expected, expected.range(of: #"^[0-9a-f]{64}\z"#, options: .regularExpression) == nil {
+                ok = false
+                continue
+            }
             let original = URL(fileURLWithPath: parts[0]), parked = URL(fileURLWithPath: parts[1])
             guard validEntry(original: original, parked: parked, in: backup) else { ok = false; continue }
             var info = stat()
@@ -203,13 +225,15 @@ public final class ProfileRenewer {
                 if errno != ENOENT { ok = false }
                 continue // restored already, or the writer died before parking it
             }
-            guard info.st_mode & S_IFMT == S_IFREG else { ok = false; continue }
+            guard info.st_mode & S_IFMT == S_IFREG, let bytes = try? Data(contentsOf: parked),
+                  expected.map({ digest(bytes) == $0 }) ?? true else { ok = false; continue }
             do {
                 try FileManager.default.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard matches(parked, bytes) else { ok = false; continue }
                 try Files.renameExclusive(parked, original)
                 log("[ipad-refresh] restored \(original.lastPathComponent)")
             } catch let error as POSIXError where error.code == .EEXIST {
-                if !recoverCollision(parked, original: original) {
+                if !recoverCollision(parked, original: original, bytes: bytes) {
                     log("[ipad-refresh] could not resolve \(original.lastPathComponent); kept in \(backup.path)")
                     ok = false
                 }
@@ -230,8 +254,7 @@ public final class ProfileRenewer {
         return rmdir(backup.path) == 0
     }
 
-    private func recoverCollision(_ parked: URL, original: URL) -> Bool {
-        guard let bytes = try? Data(contentsOf: parked) else { return false }
+    private func recoverCollision(_ parked: URL, original: URL, bytes: Data) -> Bool {
         if matches(original, bytes) {
             return (try? store.withStateLock {
                 _ = try store.settingsForUpdate()
@@ -242,19 +265,14 @@ public final class ProfileRenewer {
         defer { try? FileManager.default.removeItem(at: dir) }
         // Decode outside the management lock, even if the interrupted target was cancelled.
         let reader = ProfileReader(runner: runner is ProcessRunner ? ProcessRunner() : runner, dirs: paths.profileDirs)
-        guard let old = reader.read(parked, scratch: dir), ProfileSelection.isAppShares(old, pins: pins) else { return false }
+        guard let old = reader.read(parked, scratch: dir), old.raw == bytes, ProfileSelection.isAppShares(old, pins: pins) else { return false }
         let active = reader.all(scratch: dir)
         return (try? store.withStateLock {
-            let members = try store.settingsForUpdate().devices
-            let instant = now()
-            let current = active.filter { matches(URL(fileURLWithPath: $0.path), $0.raw) }
-            for member in members where ProfileSelection.judge(old, udid: member.udid, pins: pins, now: instant) == nil {
-                let replacement = ProfileSelection.choose(current, udid: member.udid, pins: pins, now: instant)
-                if old.expiration > (replacement?.expiration ?? .distantPast) {
-                    return restoreAlongside(parked, original: original, verified: old.raw)
-                }
+            _ = try store.settingsForUpdate()
+            if needsRestoration(old, among: active, at: now()) {
+                return restoreAlongside(parked, original: original, verified: bytes)
             }
-            guard let occupant = current.first(where: { $0.path == original.path }), ProfileSelection.isAppShares(occupant, pins: pins),
+            guard let occupant = active.first(where: { $0.path == original.path }), ProfileSelection.isAppShares(occupant, pins: pins),
                   matches(original, occupant.raw), matches(parked, old.raw) else { return false }
             return unlink(parked.path) == 0
         }) == true
@@ -262,14 +280,13 @@ public final class ProfileRenewer {
 
     private func restoreAlongside(_ parked: URL, original: URL, verified: Data) -> Bool {
         let directory = original.deletingLastPathComponent().standardizedFileURL
-        guard paths.profileDirs.contains(where: { $0.standardizedFileURL.path == directory.path }),
-              matches(parked, verified),
-              let hash = try? IPAInventory.sha256(of: parked) else { return false }
-        let base = "AppShare-preserved-" + hash
+        guard paths.profileDirs.contains(where: { $0.standardizedFileURL.path == directory.path }) else { return false }
+        let base = "AppShare-preserved-" + digest(verified)
         var filename = base
         while true {
             let destination = directory.appendingPathComponent(filename + ".mobileprovision")
             do {
+                guard matches(parked, verified) else { return false }
                 try Files.renameExclusive(parked, destination)
                 break
             } catch let error as POSIXError where error.code == .EEXIST {
@@ -339,7 +356,7 @@ public final class ProfileRenewer {
                       matches(original, p.raw) else { throw CommandError.launch("invalid profile backup entry") }
                 // The manifest first: a kill between the two leaves a line whose parked file is
                 // missing, which restore skips.
-                lines += "\(original.path)\t\(parked.path)\n"
+                lines += "\(original.path)\t\(parked.path)\t\(digest(p.raw))\n"
                 try Files.writeAtomically(Data(lines.utf8), to: manifest, stagingIn: paths.backupRoot)
                 try Files.renameExclusive(original, parked)   // same volume: a rename, never a copy
                 entries.append((p, parked))
@@ -386,17 +403,10 @@ public final class ProfileRenewer {
                 return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": the new profile does not list this device and certificate")
             }
             try store.withStateLock {
-                let members = try store.settingsForUpdate().devices
+                _ = try store.settingsForUpdate()
                 try checkTarget()
                 try cancellation?.check()
                 guard matches(URL(fileURLWithPath: newest.path), newest.raw) else { throw CommandError.launch("replacement changed") }
-                let active = fresh.filter { matches(URL(fileURLWithPath: $0.path), $0.raw) }
-                var needed = Set<String>()
-                for other in members.map(\.udid) where other != udid {
-                    guard let old = ProfileSelection.choose(current, udid: other, pins: pins, now: now()) else { continue }
-                    let replacement = ProfileSelection.choose(active, udid: other, pins: pins, now: now())
-                    if old.expiration > (replacement?.expiration ?? .distantPast) { needed.insert(old.path) }
-                }
                 // From here on, leave any incomplete cleanup for recovery. A rollback must never
                 // reinterpret a changed or unlisted file as one of this run's verified originals.
                 restoreNeeded = false
@@ -405,11 +415,12 @@ public final class ProfileRenewer {
                 var drained = true
                 for (profile, parked) in entries {
                     let original = URL(fileURLWithPath: profile.path)
+                    let needed = needsRestoration(profile, among: fresh, at: now())
                     guard matches(parked, profile.raw) else {
                         drained = false
                         continue
                     }
-                    if needed.contains(profile.path) {
+                    if needed {
                         do { try Files.renameExclusive(parked, original) }
                         catch let error as POSIXError where error.code == .EEXIST {
                             if !restoreAlongside(parked, original: original, verified: profile.raw) { drained = false }
