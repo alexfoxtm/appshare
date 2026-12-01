@@ -8,12 +8,12 @@ os.makedirs(OUT, exist_ok=True)
 SRC = os.path.join(ROOT, "iOSClient/MessageReader.swift")
 orig = open(SRC).read()
 PIECE_READ = "connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, Self.piece))"
-PIECE_CLOSURE = "maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in\n            guard stillReads() else { return }\n"
+PIECE_CLOSURE = "maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in\n            let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0\n            guard stillReads() else { return }\n"
 MUTANTS = {
     # The plan's five (docs/remote-bundle-plan.md §11, H5)
     "R1 the stamp only at the message's end": [
         ("                onBytes(data.count)\n                if buffer.isEmpty,", "                if buffer.isEmpty,"),
-        ("                    onMessage(header, payload)\n", "                    onBytes(payload.count)\n                    onMessage(header, payload)\n")],
+        ("                    onMessage(ReceivedHostPacket(header, payload, clock: { receivedAt }))\n", "                    onBytes(payload.count)\n                    onMessage(ReceivedHostPacket(header, payload, clock: { receivedAt }))\n")],
     "R2 minimumIncompleteLength = remaining": [
         (PIECE_READ, "connection.receive(minimumIncompleteLength: remaining, maximumLength: min(remaining, Self.piece))")],
     "R3 no piece cap": [(PIECE_READ, "connection.receive(minimumIncompleteLength: 1, maximumLength: remaining)")],
@@ -28,9 +28,9 @@ MUTANTS = {
     "R8 the other cap for every kind": [
         ("let cap = header.kind == .frame ? StreamMessage.maxFramePayload\n                : header.kind == .fileTransfer ? StreamMessage.maxHostFilePayload : StreamMessage.maxOtherHostPayload", "let cap = StreamMessage.maxOtherHostPayload")],
     "R9 a message cut short delivered at the end": [
-        ("            if ended {\n                self.header = nil", "            if ended {\n                if !buffer.isEmpty { onMessage(header, buffer) }\n                self.header = nil")],
+        ("            if ended {\n                self.header = nil", "            if ended {\n                if !buffer.isEmpty { onMessage(ReceivedHostPacket(header, buffer, clock: { receivedAt })) }\n                self.header = nil")],
     "R10 no stillReads before a read": [("    private func readHeader() {\n        guard stillReads() else { return }\n", "    private func readHeader() {\n")],
-    "R11 no stillReads in a piece's callback": [(PIECE_CLOSURE, "maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in\n")],
+    "R11 no stillReads in a piece's callback": [(PIECE_CLOSURE, "maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in\n            let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0\n")],
     "R12 a header's read not reported": [("            onBytes(data.count)\n            // Nothing a Sill host sends", "            // Nothing a Sill host sends")],
     "R13 a piece replaces the buffer": [("                    buffer.append(data)\n", "                    buffer = data\n")],
     "R14 the reading stops after an empty payload": [

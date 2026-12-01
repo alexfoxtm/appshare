@@ -160,6 +160,11 @@ final class Line {
     }
 }
 
+enum SourceOrderEvent: Equatable {
+    case input(InputEvent)
+    case choice(StreamSource)
+}
+
 final class Stub {
     let queue = DispatchQueue(label: "stub")      // StreamServer's one network queue
     let listener: NWListener
@@ -171,6 +176,7 @@ final class Stub {
     var arrived: [UInt32] = []
     var inputsOn: [Int: Int] = [:]                // the inputs (kind 8) read on each connection
     var selectionsOn: [Int: Int] = [:]
+    var sourceOrderOn: [Int: [SourceOrderEvent]] = [:]
     var micOn: [Int: [UInt8]] = [:]               // each kind 48's type byte read on each connection, in order
     var ready = DispatchSemaphore(value: 0)
     /// The remote door's stand-in (remotehome, remotedead): TLS 1.3 with the remote door's own
@@ -244,10 +250,17 @@ final class Stub {
         switch h.kind {
         case .ping: c.send(content: message(.pong, payload), completion: .contentProcessed { _ in })
         case .input:
-            arrived.append(payload.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
+            if let event = Wire.decode(InputEvent.self, from: payload) {
+                sourceOrderOn[i, default: []].append(.input(event))
+            } else {
+                arrived.append(payload.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
+            }
             inputsOn[i, default: 0] += 1
         case .selectSource:
             selectionsOn[i, default: 0] += 1
+            if let source = Wire.decode(StreamSource.self, from: payload) {
+                sourceOrderOn[i, default: []].append(.choice(source))
+            }
         case .microphone:
             micOn[i, default: []].append(payload.first ?? 0)
         default: break
@@ -496,21 +509,90 @@ func countMode(_ c0: NWConnection) -> Never {
     if link.recordRemoval(on: c14) || link.sendOnCurrent(automaticChoice, connection: c14)
         || link.sendOnCurrent(automaticChoice, connection: c15, beforeSend: { false })
         || !link.sendOnCurrent(automaticChoice, connection: c15) { bad += 1 }
+    let press = InputEvent.key(hidUsage: 8, down: true, modifiers: 0)
+    let release = InputEvent.key(hidUsage: 8, down: false, modifiers: 0)
+    let typing = InputEvent.text("after B")
+    let newPress = InputEvent.key(hidUsage: 9, down: true, modifiers: 0)
+    let newRelease = InputEvent.key(hidUsage: 9, down: false, modifiers: 0)
+    var cancelledInput = ManualSourceInputBuffer()
+    cancelledInput.beginChoice()
+    if cancelledInput.forwards(newPress, mayDefer: true) { bad += 1 }
+    cancelledInput.discard()
+    if !cancelledInput.packets.isEmpty || cancelledInput.forwards(newRelease, mayDefer: false) { bad += 1 }
+    let expectedOrder: [SourceOrderEvent] = [.input(press), .input(release), .choice(.window(2)),
+                                            .input(typing), .input(newPress), .input(newRelease)]
+
+    func manualChoice(adopting: Bool) -> (sockets: [NWConnection], owner: NWConnection) {
+        let previous = connect()
+        let owner = adopting ? connect() : previous
+        link.setConnection(previous, authorize: authorize)
+        var input = ManualSourceInputBuffer()
+        _ = link.hold(previous)
+        if input.forwards(press, mayDefer: false) { link.send(message(.input, Wire.encode(press))) }
+        input.beginChoice()
+        if input.forwards(release, mayDefer: true) { link.send(message(.input, Wire.encode(release))) }
+        if input.forwards(typing, mayDefer: true) { bad += 1; link.send(message(.input, Wire.encode(typing))) }
+        if input.forwards(newPress, mayDefer: true) || input.forwards(newRelease, mayDefer: true) { bad += 1 }
+        let oldClick = InputEvent.pointer(.leftDown, x: 0.1, y: 0.1)
+        let oldClickRelease = InputEvent.pointer(.leftUp, x: 0.1, y: 0.1)
+        if input.forwards(oldClick, mayDefer: true) || input.forwards(oldClickRelease, mayDefer: true) { bad += 1 }
+
+        // The replacement observed B before the later pick of B. Keep that exact
+        // receipt when applying the kept bytes after adoption.
+        let packet = message(.windowList, Data())
+        let header = StreamMessage.parseHeader(Data(packet.prefix(StreamMessage.headerLength)))!
+        let buffered = [ReceivedHostPacket(header, Data(), clock: { 1 })]
+        if adopting {
+            if link.adopt(owner, from: previous)?.held != 2 { bad += 1 }
+        } else if link.unhold(previous)?.held != 2 { bad += 1 }
+
+        let chosenWindow = DiscoveryPolicy.ManualWindow(id: 2, bundleID: "B", title: "B")
+        var pending = DiscoveryPolicy.ManualSourceIntent(choice: .window(chosenWindow), owner: ObjectIdentifier(previous),
+                                                         now: 2, missingWindowWait: 2)
+        if !link.sendOnCurrent(message(.selectSource, Wire.encode(StreamSource.window(2))), connection: owner) { bad += 1 }
+        pending.markSent(on: ObjectIdentifier(owner), at: 2)
+        let replayed = buffered[0].windowList!
+        let catalog = { (receipt: ViewerWindowListReceipt) in
+            DiscoveryPolicy.ManualSourceCatalog(owner: ObjectIdentifier(owner), activeWindow: 2, desktopActive: false,
+                                                 windows: [chosenWindow], display: nil, receivedAt: receipt.receivedAt)
+        }
+        if replayed.receivedAt != 1 || pending.hasAcceptedResult(catalog(replayed)) { bad += 1 }
+        link.noteWindowList(replayed, on: owner)
+        let fresh = ReceivedHostPacket(header, Data(), clock: { 3 }).windowList!
+        link.noteWindowList(fresh, on: owner)
+        let batch = input.packets.map { message($0.kind, $0.payload) }
+        if link.sendManualInput(batch, on: owner, list: replayed) { bad += 1 }
+        if !pending.hasAcceptedResult(catalog(fresh)) || !link.sendManualInput(batch, on: owner, list: fresh) { bad += 1 }
+        input.delivered()
+        if link.inputsOnSession != 5 || input.waitingForSource { bad += 1 }
+        return (adopting ? [previous, owner] : [owner], owner)
+    }
+
+    let rollback = manualChoice(adopting: false)
+    let moved = manualChoice(adopting: true)
     // Every connection closed after what it carries, and read by the stand-in to its end, as the modes do.
-    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15]
+    let script = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15] + rollback.sockets + moved.sockets
     clientQueue.sync {
         for c in script { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in }) }
     }
     require("the stand-in reading every connection to its end") { stub.queue.sync { stub.finished.count >= connections.count } }
-    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 2, 0, 0, 0, 0, 0]
+    let want = [3, 3, 5, 0, 0, 5, 0, 2, 0, 2, 2, 0, 0, 0, 0, 0, 5, 0, 5]
     let got = script.map { c in stubIndex(of: c).map { i in stub.queue.sync { stub.inputsOn[i] ?? 0 } } ?? -1 }
     print("count: the stand-in read \(got) inputs, want \(want)")
     if got != want { bad += 1 }
     if let index = stubIndex(of: c15),
-       stub.queue.sync(execute: { stub.selectionsOn }) == [index: 1] {
+       stub.queue.sync(execute: { stub.selectionsOn[index] }) == 1 {
         print("count: only the fresh selection reached the replacement socket")
     } else {
         bad += 1
+    }
+    for fixture in [rollback, moved] {
+        if let index = stubIndex(of: fixture.owner),
+           stub.queue.sync(execute: { stub.sourceOrderOn[index] }) == expectedOrder {
+            print("count: cleanup, selection and confirmed typing arrived in order")
+        } else {
+            bad += 1
+        }
     }
     print(bad == 0 ? "PASS" : "FAIL")
     exit(bad == 0 ? 0 : 1)

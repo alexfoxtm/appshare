@@ -145,10 +145,10 @@ final class Rig {
                               seen.reads.append((now(), n))
                               seen.readsInMessage += 1
                           },
-                          onMessage: { [device] header, payload in
+                          onMessage: { [device] packet in
                               dispatchPrecondition(condition: .onQueue(device))
                               if !seen.reading { seen.callbacksAfterStop += 1 }
-                              seen.messages.append((header, payload, seen.readsInMessage))
+                              seen.messages.append((packet.header, packet.payload, seen.readsInMessage))
                               seen.readsInMessage = 0
                               self.onMessage?(seen)
                           },
@@ -412,7 +412,7 @@ func stop() {
     var next: (header: StreamHeader, payload: Data)?
     rig.device.async {
         MessageReader(connection: rig.client, stillReads: { next == nil }, onBytes: { _ in },
-                      onMessage: { header, payload in next = (header, payload); found.signal() },
+                      onMessage: { packet in next = (packet.header, packet.payload); found.signal() },
                       onEnd: { _ in found.signal() }).start()
     }
     _ = found.wait(timeout: .now() + 5)

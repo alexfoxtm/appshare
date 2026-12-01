@@ -77,7 +77,7 @@ for name, (old, new) in MUTANTS.items():
     assert orig.count(old) == 1, f"{name}: pattern found {orig.count(old)} times"
     path = os.path.join(OUT, "SessionLink-mutant.swift")
     open(path, "w").write(orig.replace(old, new))
-    b = subprocess.run(["swiftc", "-O", path, *sorted(glob.glob(WT + "/Sources/StreamProtocol/*.swift")), os.path.join(SP, "main.swift"),
+    b = subprocess.run(["swiftc", "-O", path, WT + "/iOSClient/MessageReader.swift", WT + "/iOSClient/DiscoveryPolicy.swift", *sorted(glob.glob(WT + "/Sources/StreamProtocol/*.swift")), os.path.join(SP, "main.swift"),
                         "-o", os.path.join(OUT, "mutant")], capture_output=True, text=True)
     if b.returncode != 0:
         print(f"{name}: DOES NOT COMPILE\n{b.stderr[:800]}"); continue

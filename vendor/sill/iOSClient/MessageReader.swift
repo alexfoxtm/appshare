@@ -6,6 +6,25 @@ import Network
 import StreamProtocol
 #endif
 
+/// A local receipt for a window list, including when it arrived before a handover.
+struct ViewerWindowListReceipt: Equatable {
+    let id = UUID()
+    let receivedAt: TimeInterval
+}
+
+/// A complete packet at its network read. Replay keeps the original catalog receipt.
+struct ReceivedHostPacket {
+    let header: StreamHeader
+    let payload: Data
+    let windowList: ViewerWindowListReceipt?
+
+    init(_ header: StreamHeader, _ payload: Data, clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.header = header
+        self.payload = payload
+        windowList = header.kind == .windowList ? ViewerWindowListReceipt(receivedAt: clock()) : nil
+    }
+}
+
 /// Reads the Mac's messages from one connection: each 14-byte header, then its payload in pieces of
 /// at most `piece` bytes, reporting every read (`onBytes`), so that the session's liveness counts
 /// bytes rather than whole messages (docs/remote-bundle-plan.md §3.4). Asked for whole, a payload
@@ -43,7 +62,7 @@ final class MessageReader {
     private let connection: NWConnection
     private let stillReads: () -> Bool
     private let onBytes: (Int) -> Void
-    private let onMessage: (StreamHeader, Data) -> Void
+    private let onMessage: (ReceivedHostPacket) -> Void
     private let onEnd: (End) -> Void
     /// The message whose payload is being read, and what has come of it so far. On the queue.
     private var header: StreamHeader?
@@ -56,7 +75,7 @@ final class MessageReader {
     /// - `onMessage`: each complete message, in order.
     /// - `onEnd`: once, when the reading ends by itself (never after `stillReads` said false).
     init(connection: NWConnection, stillReads: @escaping () -> Bool, onBytes: @escaping (Int) -> Void,
-         onMessage: @escaping (StreamHeader, Data) -> Void, onEnd: @escaping (End) -> Void) {
+         onMessage: @escaping (ReceivedHostPacket) -> Void, onEnd: @escaping (End) -> Void) {
         self.connection = connection
         self.stillReads = stillReads
         self.onBytes = onBytes
@@ -73,6 +92,8 @@ final class MessageReader {
     private func readHeader() {
         guard stillReads() else { return }
         connection.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { [self] data, _, isComplete, error in
+            let receivedAt = data?.first == StreamMessageKind.windowList.rawValue
+                ? ProcessInfo.processInfo.systemUptime : 0
             guard stillReads() else { return }
             guard let data, let header = StreamMessage.parseHeader(data) else {
                 // EOF (the Mac closed cleanly) or a read error, between messages.
@@ -92,7 +113,7 @@ final class MessageReader {
             let ended = isComplete || error != nil
             // A zero-length payload is legal (an empty window list, say); receive() rejects length 0.
             guard header.payloadLength > 0 else {
-                onMessage(header, Data())
+                onMessage(ReceivedHostPacket(header, Data(), clock: { receivedAt }))
                 // The message may have stopped the reading (a move's fence came back): then the
                 // end is not this reader's to report.
                 if ended { if stillReads() { onEnd(.closed(error)) } } else { readHeader() }
@@ -115,6 +136,7 @@ final class MessageReader {
         guard stillReads(), let header else { return }
         let remaining = header.payloadLength - buffer.count
         connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, Self.piece)) { [self] data, _, isComplete, error in
+            let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0
             guard stillReads() else { return }
             let ended = isComplete || error != nil
             if let data, !data.isEmpty {
@@ -129,7 +151,7 @@ final class MessageReader {
                     let payload = buffer
                     self.header = nil
                     buffer = Data()
-                    onMessage(header, payload)
+                    onMessage(ReceivedHostPacket(header, payload, clock: { receivedAt }))
                     // The end can come with the last bytes: then it is the end now. (A read after it
                     // would only fail, with ENODATA, "No message available on STREAM".) Unless the
                     // message stopped the reading, as above.

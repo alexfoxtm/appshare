@@ -1,5 +1,8 @@
 import Foundation
 import Network
+#if canImport(StreamProtocol)
+import StreamProtocol
+#endif
 
 /// The session's connection to the Mac as StreamClient uses it: the connection it reads, and the
 /// one door every message to the Mac goes out of (pings and the hello aside: each connection sends
@@ -76,6 +79,7 @@ final class SessionLink {
     private var ownerRemoved = false
     private var revokeOwner: (() -> Void)?
     private var awaitingHello: NWConnection?
+    private var latestWindowList: ViewerWindowListReceipt?
     /// Hand-overs whose fence is still up, oldest first.
     private var fences: [Fence] = []
     /// The session's connection has lost its path, and a move to another is under way.
@@ -122,7 +126,7 @@ final class SessionLink {
         lock.withLock {
             if current === connection, ownerRemoved { return nil }
             let removed: (() -> Void)? = ownerRemoved ? self.revokeOwner ?? {} : nil
-            if current !== connection { ownerRemoved = false }
+            if current !== connection { ownerRemoved = false; latestWindowList = nil }
             current = connection
             if awaitingHello !== connection { awaitingHello = nil }
             self.authorize = authorize
@@ -226,6 +230,28 @@ final class SessionLink {
         return handed
     }
 
+    func noteWindowList(_ receipt: ViewerWindowListReceipt, on owner: NWConnection) {
+        lock.withLock {
+            guard current === owner else { return }
+            latestWindowList = receipt
+        }
+    }
+
+    /// A confirmed choice's input stays on that exact owner and catalog. No portion of the
+    /// batch is sent while a hold or fence stands, or when a newer list awaits main.
+    func sendManualInput(_ packets: [Data], on owner: NWConnection, list: ViewerWindowListReceipt) -> Bool {
+        lock.withLock {
+            guard current === owner, latestWindowList == list, fences.isEmpty, holding == nil,
+                  awaitingHello !== owner, owner.state == .ready else { return false }
+            return withAuthority {
+                for data in packets {
+                    owner.send(content: data, completion: .contentProcessed { _ in })
+                    if Self.isInput(data) { inputs += 1 }
+                }
+            }
+        }
+    }
+
     /// What became of a microphone's packets message (`sendMicrophone`).
     enum MicrophoneSend: Equatable { case sent, fenced, behind, noConnection }
 
@@ -266,6 +292,7 @@ final class SessionLink {
         guard current === old else { return false }
         return withAuthority {
             current = new
+            latestWindowList = nil
             inputs = waitingInputs
             fences.append(Fence(old: old, nonce: nonce))
             old.send(content: fencePing, completion: .contentProcessed { _ in })
@@ -317,7 +344,7 @@ final class SessionLink {
     func adopt(_ new: NWConnection, from expected: NWConnection? = nil) -> Released? {
         lock.lock(); defer { lock.unlock() }
         if let expected, current !== expected { return nil }
-        guard withAuthority({ current = new; inputs = waitingInputs }) else { return nil }
+        guard withAuthority({ current = new; latestWindowList = nil; inputs = waitingInputs }) else { return nil }
         guard let h = holding else { return nil }
         holding = nil
         return endedLocked(since: h.since)
@@ -366,5 +393,114 @@ final class SessionLink {
         discardWaiting()
         fencedOff = []
         return connections
+    }
+}
+
+/// Main-thread staging for input admitted after a whole-Mac manual choice. Keyboard input can
+/// follow the confirmed source. Coordinates and old window grants cannot follow a different image.
+struct ManualSourceInputBuffer {
+    private enum Press: Hashable {
+        case key(UInt16)
+        case leftButton, rightButton, scroll, momentum
+    }
+    private enum Edge { case down(Press), up(Press) }
+
+    struct Packet {
+        let kind: StreamMessageKind
+        let payload: Data
+        var keyboard: InputEvent? = nil
+    }
+
+    private(set) var waitingForSource = false
+    private(set) var packets: [Packet] = []
+    private var bytes = 0
+    private var overflowed = false
+    private var forwarded = Set<Press>()
+    private var deferred = Set<Press>()
+    private var suppressed = Set<Press>()
+
+    mutating func beginChoice() {
+        discard()
+        waitingForSource = true
+    }
+
+    mutating func discard(keepWaiting: Bool = false) {
+        suppressed.formUnion(deferred)
+        deferred.removeAll()
+        packets.removeAll()
+        bytes = 0
+        overflowed = false
+        waitingForSource = keepWaiting
+    }
+
+    mutating func delivered() {
+        forwarded.formUnion(deferred)
+        deferred.removeAll()
+        discard()
+    }
+
+    /// True when input may use the ordinary transport. Cleanup for presses admitted before
+    /// the choice stays on that path. No press held only here can release on that path.
+    mutating func forwards(_ event: InputEvent, mayDefer: Bool) -> Bool {
+        let edge = Self.edge(event)
+        if case .up(let press)? = edge {
+            if forwarded.remove(press) != nil { return true }
+            if suppressed.remove(press) != nil { return false }
+        }
+        guard waitingForSource else {
+            if case .down(let press)? = edge {
+                suppressed.remove(press)
+                forwarded.insert(press)
+            }
+            return true
+        }
+
+        switch event {
+        case .key, .text:
+            if case .down(let press)? = edge, forwarded.contains(press) || suppressed.contains(press) { return false }
+            if case .up(let press)? = edge, !deferred.contains(press) { return false }
+            if mayDefer, !overflowed, append(Packet(kind: .input, payload: Wire.encode(event), keyboard: event)) {
+                switch edge {
+                case .down(let press)?: deferred.insert(press)
+                case .up(let press)?: deferred.remove(press)
+                case nil: break
+                }
+                return false
+            }
+        default:
+            break
+        }
+        if case .down(let press)? = edge, !forwarded.contains(press) { suppressed.insert(press) }
+        return false
+    }
+
+    mutating func deferGesture(_ payload: Data) -> Bool {
+        waitingForSource && !overflowed && append(Packet(kind: .gesture, payload: payload))
+    }
+
+    private mutating func append(_ packet: Packet) -> Bool {
+        guard packets.count < 64, packet.payload.count <= 32_768 - bytes else {
+            discard(keepWaiting: true)
+            overflowed = true
+            return false
+        }
+        packets.append(packet)
+        bytes += packet.payload.count
+        return true
+    }
+
+    private static func edge(_ event: InputEvent) -> Edge? {
+        switch event {
+        case .key(let usage, let down, _): return down ? .down(.key(usage)) : .up(.key(usage))
+        case .pointer(.leftDown, _, _): return .down(.leftButton)
+        case .pointer(.leftUp, _, _): return .up(.leftButton)
+        case .pointer(.rightDown, _, _): return .down(.rightButton)
+        case .pointer(.rightUp, _, _): return .up(.rightButton)
+        case .scrollGesture(.began, _, _): return .down(.scroll)
+        case .scrollGesture(.ended, _, _): return .up(.scroll)
+        case .scrollGesture(.momentumBegan, _, _): return .down(.momentum)
+        case .scrollGesture(.momentumEnded, _, _): return .up(.momentum)
+        default: return nil
+        }
     }
 }

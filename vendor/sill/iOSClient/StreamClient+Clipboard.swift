@@ -354,7 +354,7 @@ extension StreamClient {
     /// streaming, the Mac still sharing its clipboard, and never while the tour shows, which keeps
     /// every input from the Mac).
     private func pastesNow(late: Bool) -> Bool {
-        guard clipboardInForeground else { return false }
+        guard clipboardInForeground, !manualInputWaiting else { return false }
         let pastes = ClipboardPolicy.pastesOnReceipt(rightAway: !hostScopedWindow && Self.pasteRightAwayOn, late: late, streaming: active != .none,
                                                      hostClipboard: hostClipboard, tourShows: inputPaused)
         #if DEBUG

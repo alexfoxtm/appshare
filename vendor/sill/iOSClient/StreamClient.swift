@@ -318,6 +318,19 @@ final class StreamClient: ObservableObject {
         var intent: DiscoveryPolicy.ManualSourceIntent
     }
     private var pendingManualSource: PendingManualSource?
+    private struct ConfirmedManualInput {
+        let owner: NWConnection
+        let pairing: SavedMacPairing?
+        let choice: Int
+        let source: StreamSource
+        let window: DiscoveryPolicy.ManualWindow?
+        let display: Int?
+        let deadline: TimeInterval
+    }
+    private var manualInput = ManualSourceInputBuffer()
+    private var confirmedManualInput: ConfirmedManualInput?
+    private var queuedManualInput: UUID?
+    var manualInputWaiting: Bool { manualInput.waitingForSource }
     private var queuedManualSource: UUID?
     private var manualSourceWake: (at: TimeInterval, work: DispatchWorkItem)?
     /// An unresolved or expired choice must not restore the source the user left.
@@ -936,7 +949,7 @@ final class StreamClient: ObservableObject {
     /// The connection whose window list is reflected in `active` and `windows`. Main thread.
     private weak var sourceListOwner: NWConnection?
     private var sourceListRevision: UInt64 = 0
-    private var sourceListReceivedAt: TimeInterval = 0
+    private var sourceListReceipt: ViewerWindowListReceipt?
     private var queuedAutomaticSource: UUID?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
@@ -1739,6 +1752,7 @@ final class StreamClient: ObservableObject {
     @Published var lockWhy: LockedMac.Why? {
         didSet {
             if lockWhy != nil {
+                retireManualInput()
                 endBackgroundGrace()
                 invalidateQuitSharedApp()
             }
@@ -1799,7 +1813,7 @@ final class StreamClient: ObservableObject {
     /// the session. While one shows the picture is not offered to Picture in Picture (#291).
     @Published var lockShade: LockedMac.Shade? {
         didSet {
-            if lockShade != nil { endBackgroundGrace() }
+            if lockShade != nil { retireManualInput(); endBackgroundGrace() }
             if (lockShade == nil) != (oldValue == nil) { PictureInPictureHub.shared.update() }
         }
     }
@@ -1900,6 +1914,7 @@ final class StreamClient: ObservableObject {
             closeMacTerminal()
         }
         guard !pairedMacIsCurrent else { return }
+        retireManualInput()
         appleUpdateOffered = false
         if appleUpdateRequest != nil { endAppleUpdate("The update connection ended.") }
         invalidateQuitSharedApp()
@@ -2286,6 +2301,7 @@ final class StreamClient: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.retireManualInput()
             self?.dismissAppleUpdate()
             self?.invalidateQuitSharedApp()
             self?.closeMacTerminal()
@@ -2341,6 +2357,7 @@ final class StreamClient: ObservableObject {
         for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                self.retireManualInput()
                 self.invalidateQuitSharedApp()
                 self.cancelScopedDivider()
                 self.suspendMacSignIn()
@@ -2365,7 +2382,7 @@ final class StreamClient: ObservableObject {
     private var recordedViewerSceneActive = false
     func viewerSceneChanged(isActive: Bool) {
         recordedViewerSceneActive = isActive
-        if isActive { pictureBackInSill() }
+        if isActive { pictureBackInSill() } else { retireManualInput() }
     }
 
     var sceneInFront: Bool {
@@ -4035,13 +4052,15 @@ final class StreamClient: ObservableObject {
     /// home (`untilMacInfo`) hands that list to `homeListProbed`, which reads on (`listed`: its launch
     /// ID) to the kind 18 that follows it when it comes from this session's launch (the catalog's
     /// order is 2, 16, 18: a millisecond more), and `moveProbed` checks that against the saved Mac.
-    private func probeMove(_ c: NWConnection, kept: [(header: StreamHeader, payload: Data)] = [], untilMacInfo: Bool = false,
+    private func probeMove(_ c: NWConnection, kept: [ReceivedHostPacket] = [], untilMacInfo: Bool = false,
                            listed: String?? = nil, checked: CheckedMoveAttempt? = nil) {
         let stop = {
             checked?.receipt.stopReceiving()
             c.cancel()
         }
         c.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { [weak self] data, _, isComplete, error in
+            let headerReceivedAt = data?.first == StreamMessageKind.windowList.rawValue
+                ? ProcessInfo.processInfo.systemUptime : 0
             guard let self else { return }
             guard let data, let header = StreamMessage.parseHeader(data) else {
                 if isComplete || error != nil { stop() }
@@ -4061,12 +4080,13 @@ final class StreamClient: ObservableObject {
                 stop()
                 return
             }
-            let next = { (payload: Data) in
+            let next = { (packet: ReceivedHostPacket) in
+                let payload = packet.payload
                 if header.kind == .fileTransfer {
                     self.probeMove(c, kept: kept, untilMacInfo: untilMacInfo, listed: listed, checked: checked)
                     return
                 }
-                let kept = kept + [(header, payload)]
+                let kept = kept + [packet]
                 if header.kind == .goodbye {
                     if let checked {
                         // Record the authenticated refusal before dispatching to main. The timeout
@@ -4096,15 +4116,16 @@ final class StreamClient: ObservableObject {
                 if untilMacInfo { DispatchQueue.main.async { self.homeListProbed(c, kept: kept, host: list.launchID) }; return }
                 DispatchQueue.main.async { self.moveProbed(c, kept: kept, host: list.launchID) }
             }
-            if header.payloadLength == 0 { next(Data()); return }
+            if header.payloadLength == 0 { next(ReceivedHostPacket(header, Data(), clock: { headerReceivedAt })); return }
             c.receive(minimumIncompleteLength: header.payloadLength, maximumLength: header.payloadLength) { data, _, isComplete, error in
+                let receivedAt = header.kind == .windowList ? ProcessInfo.processInfo.systemUptime : 0
                 // As in MessageReader: fewer bytes than announced is the connection ending
                 // mid-message, never a message to keep.
                 guard let data, data.count == header.payloadLength else {
                     if isComplete || error != nil || data != nil { stop() }
                     return
                 }
-                next(data)
+                next(ReceivedHostPacket(header, data, clock: { receivedAt }))
             }
         }
     }
@@ -4112,7 +4133,7 @@ final class StreamClient: ObservableObject {
     /// The move home's first window list is in: another launch of Sill, or another Mac, is refused at
     /// once (a host without an identity sends no kind 18 to wait for); the same launch is read on
     /// to its kind 18 (`probeMove`, then `moveProbed`). Main thread.
-    private func homeListProbed(_ c: NWConnection, kept: [(header: StreamHeader, payload: Data)], host: String?) {
+    private func homeListProbed(_ c: NWConnection, kept: [ReceivedHostPacket], host: String?) {
         guard let move = moving, move.connection === c else {
             if connection !== c { c.cancel() }
             return
@@ -4136,7 +4157,7 @@ final class StreamClient: ObservableObject {
 
     /// The move's connection's first window list is in: the session goes over if the list comes
     /// from the host this session runs on (DiscoveryPolicy.sameHost). Main thread.
-    private func moveProbed(_ c: NWConnection, kept: [(header: StreamHeader, payload: Data)], host: String?,
+    private func moveProbed(_ c: NWConnection, kept: [ReceivedHostPacket], host: String?,
                             macInfo: SignedMacInfo? = nil) {
         guard let move = moving, move.connection === c else {
             if connection !== c { c.cancel() }
@@ -4273,7 +4294,7 @@ final class StreamClient: ObservableObject {
     /// back. What any new connection starts afresh starts afresh here too, the screen aside: the
     /// Mac's settings come again on this connection (the ledger's rule 7), the Desktop rule starts
     /// over, and the panel gives the first state its two seconds. Main thread.
-    private func finishMove(_ c: NWConnection, kind: MoveKind, kept: [(header: StreamHeader, payload: Data)]) {
+    private func finishMove(_ c: NWConnection, kind: MoveKind, kept: [ReceivedHostPacket]) {
         if let owner = connection, finishIfOwnerRemoved(owner) { return }
         if let move = moving, let candidate = move.checked, let goodbye = candidate.receipt.seal() {
             moving = nil
@@ -4339,6 +4360,7 @@ final class StreamClient: ObservableObject {
         }
         queuedAutomaticSource = nil
         queuedManualSource = nil
+        if confirmedManualInput?.owner === old { retireManualInput() }
         deferredAutomaticDesktopOwner = nil
         sound.sessionMoved(to: ObjectIdentifier(c), sendListen: soundSender(for: c))
         // The microphone's offer, with the recording's epoch, goes again on the new connection (behind the fence).
@@ -4415,7 +4437,7 @@ final class StreamClient: ObservableObject {
         queue.async {
             self.startMeasuring(c, remote: false)
             for m in kept {
-                self.deliver(m.header, m.payload, from: c, paired: paired, replaying: true)
+                self.deliver(m, from: c, paired: paired, replaying: true)
             }
             if self.connection === c, self.creditConnection === c {
                 self.sendViewerCredit(on: c, now: CACurrentMediaTime(), force: true)
@@ -4886,7 +4908,9 @@ final class StreamClient: ObservableObject {
         resumeSource = nil
         backgroundWindowToResume = nil
         sourceListOwner = nil
+        sourceListReceipt = nil
         clearPendingManualSource()
+        manualInput = ManualSourceInputBuffer()
         manualSourceUnconfirmed = false
         confirmedManualWindow = nil
         lastUnconfirmedManualSource = nil
@@ -5805,8 +5829,11 @@ final class StreamClient: ObservableObject {
 
     private func beginManualSource(_ choice: DiscoveryPolicy.ManualSourceChoice) {
         guard let owner = connection, manualSourceEligible(on: owner) else { return }
+        onCaretMayMove?()
+        guard connection === owner, manualSourceEligible(on: owner) else { return }
         clearAutomaticSources()
         clearPendingManualSource()
+        manualInput.beginChoice()
         desktopRecheck?.cancel()
         desktopRecheck = nil
         choicesSent += 1
@@ -5839,10 +5866,10 @@ final class StreamClient: ObservableObject {
     }
 
     private func manualSourceCatalog(on owner: NWConnection) -> DiscoveryPolicy.ManualSourceCatalog? {
-        guard sourceListOwner === owner, sessionListed else { return nil }
+        guard sourceListOwner === owner, sessionListed, let sourceListReceipt else { return nil }
         return .init(owner: ObjectIdentifier(owner), activeWindow: manualActiveWindow, desktopActive: active == .desktop,
                      windows: windows.map(Self.manualIdentity),
-                     display: hostDesktopDisplay, receivedAt: sourceListReceivedAt)
+                     display: hostDesktopDisplay, receivedAt: sourceListReceipt.receivedAt)
     }
 
     private func manualSourceCanContinue(_ pending: PendingManualSource, on owner: NWConnection) -> Bool {
@@ -5850,11 +5877,68 @@ final class StreamClient: ObservableObject {
             ?? (pending.intent.originalOwner == ObjectIdentifier(owner))
     }
 
-    private func clearPendingManualSource() {
+    private func retireManualInput() {
+        manualInput.discard(keepWaiting: pendingManualSource != nil)
+        confirmedManualInput = nil
+        queuedManualInput = nil
+    }
+
+    private func clearPendingManualSource(keepingConfirmedInput: Bool = false) {
         pendingManualSource = nil
         queuedManualSource = nil
         manualSourceWake?.work.cancel()
         manualSourceWake = nil
+        if !keepingConfirmedInput { retireManualInput() }
+    }
+
+    private func drainManualInput() {
+        guard let target = confirmedManualInput else { return }
+        guard stillAllowsManualInput(target) else { retireManualInput(); return }
+        guard !manualInput.packets.isEmpty else {
+            retireManualInput()
+            return
+        }
+        guard queuedManualInput == nil else { return }
+        let token = UUID()
+        queuedManualInput = token
+        // Cleanup releases admitted on the network queue must go ahead of this batch.
+        queue.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.queuedManualInput == token else { return }
+                self.queuedManualInput = nil
+                guard self.stillAllowsManualInput(target), let receipt = self.sourceListReceipt else {
+                    self.retireManualInput()
+                    return
+                }
+                let packets = self.manualInput.packets.map {
+                    StreamMessage(kind: $0.kind, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: $0.payload).serialized()
+                }
+                // A newer network list or a hold can still beat main's checks. Keep the
+                // batch here until that owner's accepted list or release revalidates it.
+                guard self.link.sendManualInput(packets, on: target.owner, list: receipt) else { return }
+                let keyboard = self.manualInput.packets.last(where: { $0.keyboard != nil })?.keyboard
+                self.manualInput.delivered()
+                self.confirmedManualInput = nil
+                if let keyboard {
+                    self.queue.async {
+                        guard self.connection === target.owner else { return }
+                        self.pointerNoteSent(keyboard)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stillAllowsManualInput(_ target: ConfirmedManualInput) -> Bool {
+        guard connection === target.owner, sourceListOwner === target.owner,
+              choicesSent == target.choice, session?.dialPairing == target.pairing,
+              manualSourceEligible(on: target.owner), !inputPaused, fileReceiver.export == nil,
+              macTerminal == nil, active == target.source,
+              ProcessInfo.processInfo.systemUptime < target.deadline else { return false }
+        if target.source == .desktop { return hostDesktopDisplay == target.display }
+        guard let window = target.window else { return false }
+        return windows.contains { Self.manualIdentity($0) == window }
     }
 
     private func wakeManualSource(at time: TimeInterval) {
@@ -5878,7 +5962,21 @@ final class StreamClient: ObservableObject {
             confirmedManualWindow = nil
         }
         lastUnconfirmedManualSource = nil
-        clearPendingManualSource()
+        if manualInput.waitingForSource, let pending = pendingManualSource, let owner = connection,
+           sourceListOwner === owner, manualSourceEligible(on: owner), active != .none {
+            let target = ConfirmedManualInput(owner: owner, pairing: session?.dialPairing, choice: choicesSent,
+                source: active, window: confirmedManualWindow.map(Self.manualIdentity),
+                display: hostDesktopDisplay, deadline: pending.intent.deadline)
+            confirmedManualInput = target
+            clearPendingManualSource(keepingConfirmedInput: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, target.deadline - ProcessInfo.processInfo.systemUptime)) { [weak self] in
+                guard let self, self.confirmedManualInput?.choice == target.choice else { return }
+                self.retireManualInput()
+            }
+            drainManualInput()
+        } else {
+            clearPendingManualSource()
+        }
     }
 
     /// Returns true while a manual choice owns source recovery.
@@ -5927,8 +6025,8 @@ final class StreamClient: ObservableObject {
         let token = UUID()
         let captured = automaticSourceContext(on: owner)
         queuedManualSource = token
-        onCaretMayMove?()
         queue.async { [weak self] in
+            self?.flushPendingMove()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.queuedManualSource == token else { return }
                 self.queuedManualSource = nil
@@ -6013,6 +6111,7 @@ final class StreamClient: ObservableObject {
     /// After that barrier, the current scene, pairing, list and socket decide whether bytes go out.
     @discardableResult
     private func resumeDeferredSource() -> Bool {
+        drainManualInput()
         if serviceManualSource() { return true }
         guard connected, sessionListed, let owner = connection, sourceListOwner === owner else { return false }
         guard pendingManualSource == nil else { return false }
@@ -6083,7 +6182,7 @@ final class StreamClient: ObservableObject {
 
     /// The bar's long-press menu: close, minimize or full-screen a window on the Mac.
     func command(_ action: WindowCommand.Action, window id: UInt32) {
-        guard !hostScopedWindow else { return }
+        guard !hostScopedWindow, !manualInputWaiting else { return }
         noteAction()
         onCaretMayMove?()
         sendAfterInput(.windowCommand, Wire.encode(WindowCommand(id: id, action: action)))
@@ -6452,6 +6551,12 @@ final class StreamClient: ObservableObject {
         }
         // A click or a key from any view: what the input view remembers of what was typed goes (#138).
         if TextInputRules.movesCaret(event) { onCaretMayMove?() }
+        let mayDefer = byPerson && manualInput.waitingForSource
+            && connection.map({ manualSourceEligible(on: $0) }) == true
+        guard manualInput.forwards(event, mayDefer: mayDefer) else {
+            drainManualInput()
+            return
+        }
         queue.async { [weak self] in
             guard let self else { return }
             if let scopedScrollOwner, self.connection !== scopedScrollOwner { return }
@@ -6523,15 +6628,18 @@ final class StreamClient: ObservableObject {
     /// pointer, no scroll, and a latched modifier stays latched. Main thread. True when it went.
     @discardableResult
     func sendGesture(_ gesture: TrackpadGestures.Gesture, fingers: Int) -> Bool {
-        guard !hostScopedWindow, !appInBackground, sceneInFront else { return false }
+        guard !hostScopedWindow, !appInBackground, sceneInFront, !manualInputWaiting else { return false }
         var windowStreams = false
         if case .window = active { windowStreams = true }
         let plan = TrackpadGestures.sending(switchOn: Self.gesturesOn, connected: connected, hostGestures: hostGestures,
                                             generation: TrackpadGesture.generation, windowStreams: windowStreams)
         guard plan.send else { return false }
-        if plan.desktopFirst { select(.desktop) }
-        onCaretMayMove?()
         let payload = Wire.encode(TrackpadGesture(gesture: gesture.rawValue, fingers: fingers))
+        if plan.desktopFirst {
+            select(.desktop)
+            return manualInput.deferGesture(payload)
+        }
+        onCaretMayMove?()
         queue.async { [weak self] in
             guard let self else { return }
             self.flushPendingMove()
@@ -6806,7 +6914,7 @@ final class StreamClient: ObservableObject {
                               self.sendViewerCredit(on: c, now: now)
                           }
                       },
-                      onMessage: { [weak self] header, data in self?.deliver(header, data, from: c, paired: paired) },
+                      onMessage: { [weak self] packet in self?.deliver(packet, from: c, paired: paired) },
                       onEnd: { [weak self] end in self?.readingEnded(c, end) }).start()
     }
 
@@ -6830,8 +6938,9 @@ final class StreamClient: ObservableObject {
     /// On the network queue. A message from the session's connection is handled. One from the
     /// direct connection a move is leaving only matters if it is the fence's pong, which says the
     /// Mac has read everything sent there; the network connection brings all the rest.
-    private func deliver(_ header: StreamHeader, _ data: Data, from c: NWConnection, paired: Bool,
-                         replaying: Bool = false) {
+    private func deliver(_ packet: ReceivedHostPacket, from c: NWConnection, paired: Bool, replaying: Bool = false) {
+        let header = packet.header
+        let data = packet.payload
         if c === connection {
             if creditConnection !== c {
                 creditConnection = c
@@ -6853,7 +6962,7 @@ final class StreamClient: ObservableObject {
                 sendViewerCredit(on: c, now: now, force: keyframe)
                 if header.kind == .frame, viewerCredit?.allowsFrame(header, now: now) == false { return }
             }
-            handle(header, data, from: c, paired: paired)
+            handle(header, data, from: c, paired: paired, listReceipt: packet.windowList)
         } else if header.kind == .pong, let released = link.fenceReturned(data, on: c) {
             fenceEnded(c, released, why: "the Mac has read all the direct connection carried")
         }
@@ -6894,7 +7003,8 @@ final class StreamClient: ObservableObject {
     }
 
     /// On the network queue.
-    private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool) {
+    private func handle(_ header: StreamHeader, _ data: Data, from receivedOn: NWConnection, paired pairedConnection: Bool,
+                        listReceipt: ViewerWindowListReceipt?) {
         switch header.kind {
         case .fileTransfer:
             if pairedConnection { deliverFileMessage(data, on: receivedOn) }
@@ -6977,9 +7087,9 @@ final class StreamClient: ObservableObject {
                 }
             }
         case .windowList:
-            let listReceivedAt = ProcessInfo.processInfo.systemUptime
-            guard let list = Wire.decode(WindowList.self, from: data) else { return }
+            guard let listReceipt, let list = Wire.decode(WindowList.self, from: data) else { return }
             let from = receivedOn
+            link.noteWindowList(listReceipt, on: from)
             let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
             if switchScope != listedPictureScope {
                 if listedPictureScope != nil, switchScope != nil { onScopedPictureChange?() }
@@ -7285,7 +7395,7 @@ final class StreamClient: ObservableObject {
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
                 self.sourceListOwner = from
-                self.sourceListReceivedAt = listReceivedAt
+                self.sourceListReceipt = listReceipt
                 self.sourceListRevision &+= 1
                 if let confirmed = self.confirmedManualWindow, list.active != .none,
                    list.active != .window(confirmed.id)
@@ -7900,6 +8010,7 @@ extension StreamClient {
     /// An item chosen in a menu: a kind 25 with the version its row came in and the title shown, or
     /// a refusal told at once (the app not answering on the Mac). Main thread.
     func pressMenuItem(_ row: MacMenuState.Row) {
+        guard !manualInputWaiting else { return }
         if row.action != nil {
             guard quitSharedAppConfirmation == nil, canRequestQuitSharedApp(row),
                   let owner = connection, let scope = quitSharedAppScope else { return }
