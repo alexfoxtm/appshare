@@ -916,7 +916,8 @@ enum DiscoveryPolicy {
         }
 
         func resumeWindow(on owner: ObjectIdentifier, choices: Int) -> ManualWindow? {
-            applies(on: owner, choices: choices) ? identity : nil
+            guard deadline != nil, applies(on: owner, choices: choices) else { return nil }
+            return identity
         }
 
         mutating func schedule(now: DispatchTime, spaceGrace: TimeInterval, sinceLastAuto: TimeInterval) -> DispatchTime? {
