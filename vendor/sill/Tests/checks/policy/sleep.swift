@@ -241,6 +241,13 @@ func afterSleepPolicy() {
     missing.observe(listed: false)
     let pastSpacing = start + 0.3
     let secondSchedule = missing.schedule(now: pastSpacing, spaceGrace: 2, sinceLastAuto: 10.1)
+    let carried = missing.moved(from: original, to: replacement, choices: 4)
+    check("closed-window Desktop: adoption preserves the original due time and rejects the old socket and newer choice",
+          carried?.deadline == originalDue
+          && carried?.permitsDesktop(on: replacement, choices: 4, listed: false, now: pastSpacing) == false
+          && carried?.permitsDesktop(on: replacement, choices: 4, listed: false, now: start + 3) == true
+          && carried?.permitsDesktop(on: original, choices: 4, listed: false, now: start + 3) == false
+          && missing.moved(from: original, to: replacement, choices: 5) == nil)
     check("closed-window Desktop: repeated empty lists preserve the Space deadline and exact owner and choice",
           secondSchedule == nil && missing.deadline == originalDue
           && !missing.permitsDesktop(on: original, choices: 4, listed: false, now: pastSpacing)
@@ -258,6 +265,8 @@ func afterSleepPolicy() {
     // spacing: nothing asked again, and the panel stayed black for the 7.4 s until Noah left. Now each
     // sets one re-check when the spacing ends, unless the person chose something since the request.
     func close(_ a: P.AutoDesktop, _ wait: Double) -> Bool { if case .askIn(let w) = a { return abs(w - wait) < 1e-9 }; return false }
+    check("autoDesktop: an empty catalog right after a successful fallback waits out the new spacing",
+          close(auto(.nothing, 0.1), 9.9))
     check("autoDesktop (2026-10-28): the list 0.18 s after the device's request, nothing streaming: again in 9.82 s", close(auto(.nothing, 0.18), 9.82))
     check("autoDesktop (2026-10-28): the fresh look's list at 0.25 s: again in 9.75 s", close(auto(.nothing, 0.25), 9.75))
     check("autoDesktop: the Desktop the Mac stopped within the spacing (issue #69's, 3 s after the request): again in 7 s", close(auto(.desktop, 3), 7))

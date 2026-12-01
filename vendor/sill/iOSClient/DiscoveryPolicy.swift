@@ -894,7 +894,7 @@ enum DiscoveryPolicy {
         case leave
     }
 
-    /// A vanished window's wait survives empty catalogs until it returns or the owner changes.
+    /// A vanished window's wait survives empty catalogs and handovers within the same choice.
     struct ClosedWindowDesktop {
         let owner: ObjectIdentifier
         let window: UInt32
@@ -903,6 +903,11 @@ enum DiscoveryPolicy {
 
         func applies(on owner: ObjectIdentifier, choices: Int) -> Bool {
             self.owner == owner && self.choices == choices
+        }
+
+        func moved(from owner: ObjectIdentifier, to replacement: ObjectIdentifier, choices: Int) -> Self? {
+            guard applies(on: owner, choices: choices) else { return nil }
+            return Self(owner: replacement, window: window, choices: choices, deadline: deadline)
         }
 
         mutating func schedule(now: DispatchTime, spaceGrace: TimeInterval, sinceLastAuto: TimeInterval) -> DispatchTime? {
