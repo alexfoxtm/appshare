@@ -248,6 +248,18 @@ func afterSleepPolicy() {
           && carried?.permitsDesktop(on: replacement, choices: 4, listed: false, now: start + 3) == true
           && carried?.permitsDesktop(on: original, choices: 4, listed: false, now: start + 3) == false
           && missing.moved(from: original, to: replacement, choices: 5) == nil)
+    let expected = P.ManualWindow(id: 3, bundleID: "fixture.original", title: "Original")
+    let retitled = P.ManualWindow(id: 3, bundleID: "fixture.original", title: "Other document")
+    let reused = P.ManualWindow(id: 3, bundleID: "fixture.other", title: "Original")
+    var exactWindow = P.ClosedWindowDesktop(owner: original, window: 3, choices: 4, identity: expected)
+    _ = exactWindow.schedule(now: start, spaceGrace: 2, sinceLastAuto: 9.8)
+    let exactReplacement = exactWindow.moved(from: original, to: replacement, choices: 4)
+    check("closed-window Desktop: the expected identity survives adoption, so a reused ID cannot block fallback",
+          exactReplacement?.matches(expected) == true
+          && exactReplacement?.matches(retitled) == false
+          && exactReplacement?.matches(reused) == false
+          && exactReplacement?.permitsDesktop(on: replacement, choices: 4,
+                listed: exactReplacement?.matches(reused) == true, now: start + 3) == true)
     check("closed-window Desktop: repeated empty lists preserve the Space deadline and exact owner and choice",
           secondSchedule == nil && missing.deadline == originalDue
           && !missing.permitsDesktop(on: original, choices: 4, listed: false, now: pastSpacing)
@@ -267,6 +279,10 @@ func afterSleepPolicy() {
     func close(_ a: P.AutoDesktop, _ wait: Double) -> Bool { if case .askIn(let w) = a { return abs(w - wait) < 1e-9 }; return false }
     check("autoDesktop: an empty catalog right after a successful fallback waits out the new spacing",
           close(auto(.nothing, 0.1), 9.9))
+    check("autoDesktop: handover restore waits the unexpired part of the same Desktop spacing",
+          P.remainingAutoDesktopSpacing(sinceLastAuto: 1) == 9
+          && P.remainingAutoDesktopSpacing(sinceLastAuto: 10) == 0
+          && P.remainingAutoDesktopSpacing(sinceLastAuto: 11) == 0)
     check("autoDesktop (2026-10-28): the list 0.18 s after the device's request, nothing streaming: again in 9.82 s", close(auto(.nothing, 0.18), 9.82))
     check("autoDesktop (2026-10-28): the fresh look's list at 0.25 s: again in 9.75 s", close(auto(.nothing, 0.25), 9.75))
     check("autoDesktop: the Desktop the Mac stopped within the spacing (issue #69's, 3 s after the request): again in 7 s", close(auto(.desktop, 3), 7))

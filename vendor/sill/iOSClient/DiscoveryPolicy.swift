@@ -899,6 +899,7 @@ enum DiscoveryPolicy {
         let owner: ObjectIdentifier
         let window: UInt32
         let choices: Int
+        var identity: ManualWindow?
         private(set) var deadline: DispatchTime?
 
         func applies(on owner: ObjectIdentifier, choices: Int) -> Bool {
@@ -907,7 +908,11 @@ enum DiscoveryPolicy {
 
         func moved(from owner: ObjectIdentifier, to replacement: ObjectIdentifier, choices: Int) -> Self? {
             guard applies(on: owner, choices: choices) else { return nil }
-            return Self(owner: replacement, window: window, choices: choices, deadline: deadline)
+            return Self(owner: replacement, window: window, choices: choices, identity: identity, deadline: deadline)
+        }
+
+        func matches(_ listed: ManualWindow) -> Bool {
+            listed.id == window && (identity == nil || identity == listed)
         }
 
         mutating func schedule(now: DispatchTime, spaceGrace: TimeInterval, sinceLastAuto: TimeInterval) -> DispatchTime? {
@@ -960,7 +965,11 @@ enum DiscoveryPolicy {
     }
 
     static func closedWindowDesktopWait(spaceGrace: Double, sinceLastAuto: Double) -> Double {
-        max(spaceGrace, min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))
+        max(spaceGrace, remainingAutoDesktopSpacing(sinceLastAuto: sinceLastAuto))
+    }
+
+    static func remainingAutoDesktopSpacing(sinceLastAuto: Double) -> Double {
+        max(0, min(autoDesktopSpacing, autoDesktopSpacing - sinceLastAuto))
     }
 
     /// The re-check `askIn` set, come due: the Desktop again only while nothing streams still, the

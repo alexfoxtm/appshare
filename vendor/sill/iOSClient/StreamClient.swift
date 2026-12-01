@@ -292,7 +292,10 @@ final class StreamClient: ObservableObject {
     /// the user has not arranged follow in the host's order.
     @Published private(set) var windowOrder: [UInt32] = []
     /// When the Desktop was last picked on the device's own initiative (see the window list).
-    private var lastAutoDesktop: Date = .distantPast
+    private var lastAutoDesktop: TimeInterval?
+    private var sinceLastAutoDesktop: TimeInterval {
+        lastAutoDesktop.map { ProcessInfo.processInfo.systemUptime - $0 } ?? .infinity
+    }
     /// `choicesSent` right after that request: a pick, a launch or a pick made again after a move moves
     /// it on, and then the re-check stands down (DiscoveryPolicy.autoDesktop's `choseSinceLastAuto`).
     private var choicesAtLastAuto = 0
@@ -5688,7 +5691,7 @@ final class StreamClient: ObservableObject {
             searchingSince = ProcessInfo.processInfo.systemUptime
             askedNearby = false
         }
-        lastAutoDesktop = .distantPast     // the next connection starts on the Desktop again
+        lastAutoDesktop = nil            // the next connection starts on the Desktop again
         desktopRecheck?.cancel()           // and its re-check, if one waited, is this session's
         desktopRecheck = nil
         self.status = status
@@ -6009,7 +6012,7 @@ final class StreamClient: ObservableObject {
             // can remember this fallback, but only its owning foreground scene can send it.
             if catalog != nil, active == .none, !Self.noAutoDesktop {
                 switch DiscoveryPolicy.autoDesktop(watched: .nothing,
-                    sinceLastAuto: Date().timeIntervalSince(lastAutoDesktop), choseSinceLastAuto: false) {
+                    sinceLastAuto: sinceLastAutoDesktop, choseSinceLastAuto: false) {
                 case .ask: deferredAutomaticDesktopOwner = owner
                 case .askIn(let wait): recheckDesktop(in: wait)
                 default: break
@@ -6087,32 +6090,45 @@ final class StreamClient: ObservableObject {
         resumeDeferredSource()
     }
 
-    private func updateClosedWindowDesktop(on owner: NWConnection, previous: StreamSource) {
+    private func closedWindowIsListed(_ recovery: DiscoveryPolicy.ClosedWindowDesktop) -> Bool {
+        windows.contains { recovery.matches(Self.manualIdentity($0)) }
+    }
+
+    private func updateClosedWindowDesktop(on owner: NWConnection, previous: StreamSource, previousWindow: WindowInfo?) {
         guard active == .none, !hostScopedWindow, pendingManualSource == nil else {
             closedWindowDesktop = nil
             return
         }
         let ownerID = ObjectIdentifier(owner)
         let watchedWindow: UInt32?
+        let identity: DiscoveryPolicy.ManualWindow?
         if let resume = resumeSource, resume.owner === owner, case .window(let window) = resume.source {
             watchedWindow = window.id
+            identity = Self.manualIdentity(window)
         } else if let resume = backgroundWindowToResume, resume.owner === owner,
                   currentMacTerminalPairing == resume.previous.pairing {
             watchedWindow = resume.previous.window.id
+            identity = Self.manualIdentity(resume.previous.window)
         } else if case .window(let id) = previous {
             watchedWindow = id
+            identity = previousWindow.map(Self.manualIdentity)
         } else {
             watchedWindow = nil
+            identity = nil
         }
-        if let watchedWindow, closedWindowDesktop?.window != watchedWindow
-            || closedWindowDesktop?.applies(on: ownerID, choices: choicesSent) != true {
-            closedWindowDesktop = .init(owner: ownerID, window: watchedWindow, choices: choicesSent)
+        if let watchedWindow {
+            if closedWindowDesktop?.window != watchedWindow
+                || closedWindowDesktop?.applies(on: ownerID, choices: choicesSent) != true {
+                closedWindowDesktop = .init(owner: ownerID, window: watchedWindow, choices: choicesSent, identity: identity)
+            } else if closedWindowDesktop?.identity == nil {
+                closedWindowDesktop?.identity = identity
+            }
         }
         guard let recovery = closedWindowDesktop, recovery.applies(on: ownerID, choices: choicesSent) else {
             closedWindowDesktop = nil
             return
         }
-        if closedWindowDesktop?.observe(listed: windows.contains { $0.id == recovery.window }) == true {
+        if closedWindowDesktop?.observe(listed: closedWindowIsListed(recovery)) == true {
             deferredAutomaticDesktopOwner = nil
             queuedAutomaticSource = nil
         }
@@ -6122,7 +6138,7 @@ final class StreamClient: ObservableObject {
         guard let owner = connection, let recovery = closedWindowDesktop,
               recovery.applies(on: ObjectIdentifier(owner), choices: choicesSent) else { return }
         if recovery.permitsDesktop(on: ObjectIdentifier(owner), choices: choicesSent,
-                                   listed: windows.contains { $0.id == recovery.window }, now: .now()) {
+                                   listed: closedWindowIsListed(recovery), now: .now()) {
             askForDesktopByItself()
         } else if let deadline = closedWindowDesktop?.schedule(now: .now(), spaceGrace: missingWindowWait,
                                                                 sinceLastAuto: sinceLastAuto) {
@@ -6135,19 +6151,25 @@ final class StreamClient: ObservableObject {
             guard let self, let current = self.closedWindowDesktop, current.deadline == deadline,
                   self.connection === owner, self.sourceListOwner === owner, self.connected, self.active == .none,
                   current.permitsDesktop(on: ObjectIdentifier(owner), choices: self.choicesSent,
-                    listed: self.windows.contains { $0.id == current.window }, now: .now()) else { return }
+                    listed: self.closedWindowIsListed(current), now: .now()) else { return }
             self.askForDesktopByItself()
         }
     }
 
     private func automaticSource(on owner: NWConnection) -> StreamSource? {
         func listed(_ window: WindowInfo) -> Bool {
-            windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
+            let expected = Self.manualIdentity(window)
+            return windows.contains { Self.manualIdentity($0) == expected }
         }
         func desktop() -> StreamSource? {
             if let recovery = closedWindowDesktop,
                !recovery.permitsDesktop(on: ObjectIdentifier(owner), choices: choicesSent,
-                                        listed: windows.contains { $0.id == recovery.window }, now: .now()) {
+                                        listed: closedWindowIsListed(recovery), now: .now()) {
+                return nil
+            }
+            let remaining = DiscoveryPolicy.remainingAutoDesktopSpacing(sinceLastAuto: sinceLastAutoDesktop)
+            if remaining > 0 {
+                recheckDesktop(in: remaining)
                 return nil
             }
             return .desktop
@@ -6215,7 +6237,7 @@ final class StreamClient: ObservableObject {
                 if choice == .desktop {
                     self.desktopRecheck?.cancel()
                     self.desktopRecheck = nil
-                    self.lastAutoDesktop = Date()
+                    self.lastAutoDesktop = ProcessInfo.processInfo.systemUptime
                     self.choicesAtLastAuto = self.choicesSent
                 }
             }
@@ -7395,6 +7417,9 @@ final class StreamClient: ObservableObject {
                     self.windowPickerProblem = "Couldn’t switch to that window."
                 }
                 let previous = self.active
+                let previousWindow: WindowInfo?
+                if case .window(let id) = previous { previousWindow = self.windows.first { $0.id == id } }
+                else { previousWindow = nil }
                 if let pending = self.pendingScopedSwitch,
                    !ScopedWindowSwitch.isPending(target: pending.target, scope: self.scopedWindowSwitch,
                                                  nextScope: switchScope, list: list) {
@@ -7476,7 +7501,7 @@ final class StreamClient: ObservableObject {
                    let catalog = self.manualSourceCatalog(on: from), late.intent.hasAcceptedResult(catalog) {
                     self.confirmManualSource()
                 }
-                self.updateClosedWindowDesktop(on: from, previous: previous)
+                self.updateClosedWindowDesktop(on: from, previous: previous, previousWindow: previousWindow)
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
@@ -7488,11 +7513,11 @@ final class StreamClient: ObservableObject {
                 if list.active == .none, !Self.noAutoDesktop, !self.hostScopedWindow, self.pendingManualSource == nil {
                     let watched: DiscoveryPolicy.Watched
                     if let recovery = self.closedWindowDesktop {
-                        watched = .window(listed: list.windows.contains { $0.id == recovery.window })
+                        watched = .window(listed: self.closedWindowIsListed(recovery))
                     } else {
                         watched = previous == .desktop ? .desktop : .nothing
                     }
-                    let sinceLastAuto = Date().timeIntervalSince(self.lastAutoDesktop)
+                    let sinceLastAuto = self.sinceLastAutoDesktop
                     switch DiscoveryPolicy.autoDesktop(watched: watched, sinceLastAuto: sinceLastAuto,
                                                        choseSinceLastAuto: self.choicesSent != self.choicesAtLastAuto) {
                     case .ask:
