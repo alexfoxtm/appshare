@@ -2532,8 +2532,13 @@ class StreamView(
         return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
     }
 
-    private fun terminalWorkspace(): PixelRect {
+    private fun modalWorkspace(preferTabletopPicture: Boolean = false): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
+        if (preferTabletopPicture && terminalFoldLayout.pose == FoldPose.TABLETOP) {
+            // Terminal's header, transcript and key row share the upper page, above the IME.
+            terminalFoldLayout.clearPanes(safe)
+                .firstOrNull { it.bottom <= terminalFoldLayout.picture.bottom }?.let { return it }
+        }
         return terminalFoldLayout.largestPane(safe)
     }
 
@@ -2604,7 +2609,7 @@ class StreamView(
         positionFoldChrome()
         val slot = pictureSlot()
         macTerminalPane?.let { pane ->
-            val workspace = terminalWorkspace()
+            val workspace = modalWorkspace(preferTabletopPicture = true)
             pane.setPadding(workspace.left, workspace.top, width - workspace.right, height - workspace.bottom)
             pane.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
@@ -2640,7 +2645,7 @@ class StreamView(
         positionTransferBanner()
         invalidate()
         if (signInSlot.visibility == VISIBLE) {
-            val pane = terminalWorkspace()
+            val pane = modalWorkspace()
             signInSlot.setPadding(pane.left, pane.top, width - pane.right, height - pane.bottom)
             signInSlot.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
