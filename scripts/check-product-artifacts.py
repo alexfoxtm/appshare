@@ -21,6 +21,9 @@ SIGN_IN_FILES = ('index.html', 'THIRD_PARTY_NOTICES.txt')
 GALAXY_PACKAGE = 'dev.appshare.android.debug'
 BUNDLED_GALAXY_APK = Path('Contents/Resources/Galaxy/AppShare.apk')
 MAX_APK_BYTES = 100 * 1024 * 1024
+IOS_TEAM = "5H4D7574Z4"
+IOS_LEAF_SHA1 = "80F731EE19E02914C4634D57E8F7B1ADDDD63FD2"
+IOS_CERT_ID = "86RNYWFF97"
 
 def require(condition, message):
     if not condition:
@@ -64,7 +67,7 @@ def check_ios_extension(app, host):
     if not any(profiles) and not any(sealed):
         return
     require(all(profiles) and all(sealed), "Incomplete app or extension signature/profile")
-    team = os.environ.get("APPSHARE_IOS_TEAM", "5H4D7574Z4")
+    team = IOS_TEAM
     base = team + ".dev.appshare.ipad"
     device = os.environ.get("APPSHARE_IPAD_UDID")
     signer = None
@@ -72,11 +75,15 @@ def check_ios_extension(app, host):
         for bundle, bundle_info, groups in [(app, host, [base, base + ".handoff"]), (ext, info, [base + ".handoff"])]:
             bundle_id = bundle_info["CFBundleIdentifier"]
             prefix = str(Path(tmp) / "leaf")
-            display = subprocess.check_output(["codesign", "-d", "--verbose=4", "--extract-certificates", prefix, str(bundle)],
+            display = subprocess.check_output(["codesign", "-d", "--verbose=4", f"--extract-certificates={prefix}", str(bundle.resolve())],
                                               stderr=subprocess.STDOUT, text=True)
-            require("Authority=Apple Development: " in display and f"TeamIdentifier={team}" in display.splitlines()
-                    and f"Identifier={bundle_id}" in display.splitlines(), "Wrong Apple Development signer or identifier")
+            lines = display.splitlines()
+            authority = next((line for line in lines if line.startswith("Authority=")), "")
+            require(authority.startswith("Authority=Apple Development: ") and authority.endswith(f" ({IOS_CERT_ID})")
+                    and f"TeamIdentifier={team}" in lines and f"Identifier={bundle_id}" in lines,
+                    "Wrong Apple Development signer or identifier")
             leaf = Path(prefix + "0").read_bytes()
+            require(hashlib.sha1(leaf).hexdigest().upper() == IOS_LEAF_SHA1, "Wrong Apple Development leaf")
             require(signer is None or leaf == signer, "App and extension signer differ")
             signer = leaf
             ent = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)]))

@@ -147,11 +147,27 @@ check(XcodebuildOutput.classify("error: Signing for \"AppShareProvision\" requir
 
 /// An unsigned AppShare.app as the stage script stores it, at <root>/Payload/AppShare.app.
 @discardableResult
-func makeApp(in root: URL) -> URL {
+func makeApp(in root: URL, includesShare: Bool = false) -> URL {
     let a = root.appendingPathComponent("Payload/AppShare.app")
     try! fm.createDirectory(at: a.appendingPathComponent("AppShare_AppShareNetwork.bundle"), withIntermediateDirectories: true)
-    try! plist(["CFBundleIdentifier": "dev.appshare.ipad", "CFBundleShortVersionString": "0.0.1", "CFBundleVersion": "18",
-                "CFBundleExecutable": "AppShare"]).write(to: a.appendingPathComponent("Info.plist"))
+    var info = ["CFBundleIdentifier": "dev.appshare.ipad", "CFBundleShortVersionString": "0.0.1",
+                "CFBundleVersion": "18", "CFBundleExecutable": "AppShare"]
+    if includesShare {
+        // Xcode's unsigned device build drops AppIdentifierPrefix in the processed Info.plist.
+        info["AppShareDefaultKeychainGroup"] = pins.bundleID
+        info["AppShareHandoffKeychainGroup"] = pins.bundleID + ".handoff"
+        let ext = a.appendingPathComponent(IPadRefreshRules.shareExtension)
+        try! fm.createDirectory(at: ext, withIntermediateDirectories: true)
+        fm.createFile(atPath: ext.appendingPathComponent(IPadRefreshRules.shareExecutable).path,
+                      contents: Data("x".utf8), attributes: [.posixPermissions: 0o755])
+        try! Data().write(to: ext.appendingPathComponent("PrivacyInfo.xcprivacy"))
+        try! plist(["CFBundleIdentifier": pins.bundleID(for: .shareExtension), "CFBundleShortVersionString": "0.0.1",
+                    "CFBundleVersion": "18", "CFBundleExecutable": IPadRefreshRules.shareExecutable,
+                    "CFBundleDisplayName": "AppShare", "CFBundlePackageType": "XPC!", "AppShareHandoffKeychainGroup": pins.bundleID + ".handoff",
+                    "NSExtension": ["NSExtensionPointIdentifier": "com.apple.share-services"]])
+            .write(to: ext.appendingPathComponent("Info.plist"))
+    }
+    try! plist(info).write(to: a.appendingPathComponent("Info.plist"))
     fm.createFile(atPath: a.appendingPathComponent("AppShare").path, contents: Data("x".utf8), attributes: [.posixPermissions: 0o755])
     for f in ["Info.plist", "NetworkNotices.txt"] { try! Data().write(to: a.appendingPathComponent("AppShare_AppShareNetwork.bundle/\(f)")) }
     return a
@@ -177,6 +193,9 @@ final class Fake: CommandRunner, @unchecked Sendable {
     var verifyStatus: Int32 = 0
     var display = checkDisplay
     var entitlements = checkEntitlements
+    var includesShare = false
+    var signBundle: ((URL, Data) -> Void)?
+    var returnedEntitlements: [String: Data] = [:]
     var codesignCalls: [[String]] { calls.filter { $0.first == "/usr/bin/codesign" }.map { Array($0.dropFirst()) } }
     init(identities: String, certificatePEM: String) { self.identities = identities; self.certificatePEM = certificatePEM }
     func count(_ word: String) -> Int { calls.filter { $0.contains(word) }.count }
@@ -192,16 +211,25 @@ final class Fake: CommandRunner, @unchecked Sendable {
             return ok(String(decoding: (try? Data(contentsOf: URL(fileURLWithPath: arguments[3]))) ?? Data(), as: UTF8.self))
         case ("/usr/bin/xcrun", "xcodebuild"): return xcodebuild?(arguments) ?? ok("** BUILD SUCCEEDED **")
         case ("/usr/bin/ditto", "-x"):   // ditto -x -k IPA DIR: the stored build's app
-            makeApp(in: URL(fileURLWithPath: arguments[3]))
+            makeApp(in: URL(fileURLWithPath: arguments[3]), includesShare: includesShare)
             return ok()
         case ("/usr/bin/codesign", "--force"):
+            if let app = arguments.last, let index = arguments.firstIndex(of: "--entitlements"),
+               let ent = try? Data(contentsOf: URL(fileURLWithPath: arguments[index + 1])) {
+                returnedEntitlements[app] = ent
+                signBundle?(URL(fileURLWithPath: app), ent)
+            }
             return CommandResult(status: signStatus, stdout: Data(), stderr: Data((signStatus == 0 ? "" : "error: signing failed").utf8))
         case ("/usr/bin/codesign", "--verify"):
             return CommandResult(status: verifyStatus, stdout: Data(), stderr: Data((verifyStatus == 0 ? "" : "test-requirement: code failed to satisfy specified code requirement(s)").utf8))
         case ("/usr/bin/codesign", "--display") where arguments.contains("--entitlements"):
-            return CommandResult(status: 0, stdout: entitlements, stderr: Data())
+            let signed = includesShare ? returnedEntitlements[arguments.last ?? ""] ?? entitlements : entitlements
+            return CommandResult(status: 0, stdout: signed, stderr: Data())
         case ("/usr/bin/codesign", "--display"):
-            return CommandResult(status: 0, stdout: Data(), stderr: Data(display.utf8))
+            let shown = arguments.last?.hasSuffix(".appex") == true
+                ? display.replacingOccurrences(of: "Identifier=dev.appshare.ipad", with: "Identifier=dev.appshare.ipad.share")
+                : display
+            return CommandResult(status: 0, stdout: Data(), stderr: Data(shown.utf8))
         case ("/usr/bin/xcrun", "devicectl"):
             let (status, json) = devicectl?(arguments) ?? (1, "{}")
             if let i = arguments.firstIndex(of: "--json-output") { try? Data(json.utf8).write(to: URL(fileURLWithPath: arguments[i + 1])) }
@@ -242,13 +270,14 @@ struct World {
 }
 
 func profileData(uuid: String, app: String? = nil, team: String? = nil, devices: [String] = [udid], certs: [Data]? = nil,
-                 created: Date? = nil, expires: Date) -> Data {
+                 created: Date? = nil, expires: Date, groups: [String] = []) -> Data {
     let t = team ?? pins.team
-    return plist(["UUID": uuid, "TeamIdentifier": [t], "Platform": ["iOS"], "ProvisionedDevices": devices,
+    return plist(["UUID": uuid, "TeamIdentifier": [t], "ApplicationIdentifierPrefix": [t],
+                  "Platform": ["iOS"], "ProvisionedDevices": devices,
                   "DeveloperCertificates": certs ?? [der], "CreationDate": created ?? clock.addingTimeInterval(-day),
                   "ExpirationDate": expires,
                   "Entitlements": ["application-identifier": app ?? pins.applicationIdentifier,
-                                   "com.apple.developer.team-identifier": t, "get-task-allow": true]])
+                                   "com.apple.developer.team-identifier": t, "get-task-allow": true, "keychain-access-groups": groups]])
 }
 @discardableResult
 func put(_ data: Data, _ dir: URL, _ name: String) -> URL {
@@ -360,7 +389,8 @@ for (name, bad) in [("missingudid", profileData(uuid: "fresh", devices: [otherUD
     let p = populate(w)
     w.fake.xcodebuild = issues(w, bad)
     let r = w.renewer().renew(udid: udid)
-    check(r.state == .failed, "\(name) → failed, got \(r.state)")
+    check(r.state == .failed && r.message.contains("does not list this device and certificate"),
+          "\(name) → rejected before commit with the profile mismatch reason: \(r.message)")
     check(intact(p.ours) && intact(p.others) && w.backups().isEmpty, "\(name) → restored, backup gone")
 }
 do {  // No Accounts from xcodebuild itself: Sign in to Xcode, restored.
@@ -556,11 +586,13 @@ check(RefreshScheduler.newer(expiry.addingTimeInterval(1), than: expiry) && !Ref
 // MARK: The engine: configure, the floor, the retry persisted, no automatic run without the app
 
 /// The stored build and its stamp; the stamp's sha256 is the fake IPA's unless `matching` is false.
-func storeIPA(_ w: World, matching: Bool = true) {
+func storeIPA(_ w: World, matching: Bool = true, includesShare: Bool? = nil) {
     let ipa = w.state.appendingPathComponent("AppShare.ipa")
     try! Data("not really an ipa".utf8).write(to: ipa)
     let sha = matching ? try! IPAInventory.sha256(of: ipa) : String(repeating: "c", count: 64)
-    try! Data("inputs=x\nhead=y\nsha256=\(sha)\nversion=0.0.1\nbuild=18\nstored=2026-11-26T12:00:00Z\n".utf8)
+    w.fake.includesShare = includesShare == true
+    let share = includesShare.map { "shareExtension=\($0)\n" } ?? ""
+    try! Data("inputs=x\nhead=y\nsha256=\(sha)\nversion=0.0.1\nbuild=18\n\(share)stored=2026-11-26T12:00:00Z\n".utf8)
         .write(to: w.state.appendingPathComponent("AppShare.ipa.stamp"))
 }
 do {
@@ -629,7 +661,7 @@ do {  // A run already holding the lock (the CLI's): busy, nothing persisted as 
 
 // MARK: The attempt path: renew, unpack, sign, verify, install, inventory, receipt (all faked)
 
-let appsExactJSON = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","url":"file:///private/var/containers/Bundle/Application/C/AppShare.app/"}]}}"#
+let appsExactJSON = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","bundleVersion":"18","url":"file:///private/var/containers/Bundle/Application/C/AppShare.app/"}]}}"#
 let lockedJSON = #"{"result":{"passcodeRequired":true}}"#
 /// A switched-on world for the iPad with a stored build: devicectl lists it with Developer Mode on,
 /// lists AppShare on it once, and installs (each answer replaceable per check).
@@ -786,7 +818,10 @@ for (name, change) in [("verify", { (f: Fake) in f.verifyStatus = 1 }),
 do {  // (e) The post-install inventory lists a suffixed bundle ID: failed.
     let (w, e, d) = attemptWorld("suffixed")
     w.fake.xcodebuild = issues(w, profile("fresh-e", days: 7))
-    d.apps = appsJSON
+    w.fake.devicectl = { args in
+        if args.contains("install") { d.apps = appsJSON }
+        return d.answer(args)
+    }
     let r = e.refreshNow()
     check(!r.ok && r.message.hasPrefix("Installed, but") && r.message.contains("1 suffixed"), "(e) a suffixed ID fails the attempt: \(r.message)")
     check(w.fake.count("install") == 1, "(e) installed once")
@@ -796,7 +831,10 @@ do {  // The inventory after a confirmed install cannot be read: the receipt sti
     let (w, e, d) = attemptWorld("inventoryfails")
     let start = clock
     w.fake.xcodebuild = issues(w, profile("fresh-l4", days: 7))
-    d.apps = "{}"
+    w.fake.devicectl = { args in
+        if args.contains("install") { d.apps = "{}" }
+        return d.answer(args)
+    }
     let r = e.refreshNow()
     check(!r.ok && r.message.hasPrefix("Installed, but"), "the unread inventory fails the attempt: \(r.message)")
     check(StateStore(dir: w.state).receipt(udid)?.profileUUID == "fresh-l4", "the receipt names the installed profile")
@@ -875,6 +913,101 @@ func managementListing(padState: String = "connected", duoMode: Any? = ["enabled
     let pad = item(udid, "iPad", padState, "localNetwork", ["enabled": [:] as [String: Any]])
     return String(decoding: try! JSONSerialization.data(withJSONObject: ["info": ["jsonVersion": 5],
                                  "result": ["devices": [pad, phone, simulator, sameMac, simUUID]]]), as: UTF8.self)
+}
+
+func nestedProfile(_ uuid: String, component: ProfileComponent = .app, days: Double,
+                   devices: [String]? = nil, certs: [Data]? = nil, groups: [String]? = nil) -> Data {
+    profileData(uuid: uuid, app: pins.applicationIdentifier(for: component), devices: devices ?? [udid, duo],
+                certs: certs, created: clock, expires: clock.addingTimeInterval(days * day),
+                groups: groups ?? [pins.team + ".*"])
+}
+
+do { // Complete package: readiness, renewal, signing order, receipt, and independent sibling coverage.
+    let (w, e, d) = attemptWorld("nested-refresh")
+    storeIPA(w, includesShare: true)
+    d.listing = managementListing()
+    let app = nestedProfile("old-app", days: 6)
+    let ext = nestedProfile("old-ext", component: .shareExtension, days: 2)
+    put(app, w.xcodeProfiles, "old-app")
+    try! e.configure(device: duo, on: true, auto: true)
+    check(e.page().managedDevices.allSatisfy { $0.stagedProfileExpiry == nil && $0.profile == nil },
+          "an app profile alone qualifies neither device for the extension package")
+    let sibling = put(ext, w.deviceProfiles, "old-ext")
+    try! e.configure(device: nil, on: true, auto: true)
+    check(e.page().managedDevices.allSatisfy {
+        $0.profile?.uuid == "old-ext" && $0.stagedProfileExpiry?.iso == IPadRefreshTime.iso(clock.addingTimeInterval(2 * day), timeZone: ny)
+            && $0.armed?.due.iso == IPadRefreshTime.iso(clock.addingTimeInterval(-day), timeZone: ny)
+    }, "both devices arm and qualify from the profile that expires first")
+    let renewedApp = nestedProfile("fresh-app", days: 7)
+    let renewedExt = nestedProfile("fresh-ext", component: .shareExtension, days: 7.5, devices: [udid])
+    w.fake.xcodebuild = { args in
+        let project = URL(fileURLWithPath: args[args.firstIndex(of: "-project")! + 1])
+        let spec = try! String(contentsOf: project.appendingPathComponent("project.pbxproj"), encoding: .utf8)
+        check(spec.contains("PRODUCT_BUNDLE_IDENTIFIER = dev.appshare.ipad;") &&
+              spec.contains("PRODUCT_BUNDLE_IDENTIFIER = dev.appshare.ipad.share;") &&
+              spec.contains("com.apple.product-type.app-extension") && spec.contains("dstSubfolderSpec = 13"),
+              "the renewal's app scheme depends on and embeds the Share extension target")
+        check(!fm.fileExists(atPath: sibling.path), "both exact profiles are parked before provisioning")
+        put(renewedApp, w.xcodeProfiles, "fresh-app")
+        put(renewedExt, w.xcodeProfiles, "fresh-ext")
+        return w.fake.ok()
+    }
+    var signed: [String] = []
+    w.fake.signBundle = { bundle, entitlements in
+        let share = bundle.pathExtension == "appex"
+        signed.append(bundle.lastPathComponent)
+        let actual = try! Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision"))
+        let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist"))
+        let decoded = try! PropertyListSerialization.propertyList(from: entitlements, format: nil) as! [String: Any]
+        check(actual == (share ? renewedExt : renewedApp) &&
+              info?["AppShareHandoffKeychainGroup"] as? String == pins.handoffGroup &&
+              info?["AppShareDefaultKeychainGroup"] as? String == (share ? nil : pins.applicationIdentifier) &&
+              decoded["keychain-access-groups"] as? [String] == (share ? [pins.handoffGroup] : [pins.applicationIdentifier, pins.handoffGroup]),
+              "each component embeds its own profile and receives only its intended groups")
+    }
+    let r = e.refreshNow(device: udid)
+    let installed = e.store.receipt(udid)
+    check(r.ok && r.renewal == "renewed" && signed == ["AppShareShareExtension.appex", "AppShare.app"] &&
+          w.fake.codesignCalls.filter { $0.first == "--verify" && $0.contains("--deep") && $0.contains("--strict") && $0.contains("-R") }.count == 2,
+          "signs inside out and verifies both components with the pinned restriction: \(r.message)")
+    check(installed?.profileUUID == "fresh-app" && installed?.profileExpiry == clock.addingTimeInterval(7 * day) &&
+          installed?.componentProfiles?[pins.bundleID(for: .shareExtension)]?.expiry == clock.addingTimeInterval(7.5 * day) &&
+          installed?.componentProfiles?[pins.bundleID]?.uuid == "fresh-app" &&
+          (try? Data(contentsOf: sibling)) == ext && w.backups().isEmpty,
+          "receipt records independent expiries; renewing one device preserves the other device's extension coverage")
+    check(e.page().managedDevices.first { $0.device.udid == duo }?.profile?.uuid == "old-ext",
+          "Duo still has a complete signing pair with its earlier expiry")
+}
+
+do { // Incomplete, untrusted, or expired pairs cannot publish a sign-copy or qualify a renewal.
+    let (w, e, d) = attemptWorld("nested-incomplete")
+    storeIPA(w, includesShare: true)
+    let app = nestedProfile("original-app", days: 6)
+    let original = put(app, w.xcodeProfiles, "app")
+    for ext in [nestedProfile("expired", component: .shareExtension, days: -1),
+                nestedProfile("wrong-device", component: .shareExtension, days: 7, devices: [duo]),
+                nestedProfile("wrong-cert", component: .shareExtension, days: 7, certs: [otherDER]),
+                nestedProfile("wrong-groups", component: .shareExtension, days: 7, groups: [pins.applicationIdentifier]),
+                nestedProfile("wrong-id", days: 7)] {
+        put(ext, w.deviceProfiles, "unusable")
+        let copy = w.scratch.appendingPathComponent("signed-copy")
+        check((try? e.signCopy(device: udid, into: copy)) == nil && w.files(copy).isEmpty && w.fake.codesignCalls.isEmpty,
+              "an invalid second profile cannot sign or publish either component")
+    }
+    try! fm.removeItem(at: w.deviceProfiles.appendingPathComponent("unusable.mobileprovision"))
+    w.fake.xcodebuild = { _ in
+        put(nestedProfile("partial-renewal", days: 8), w.xcodeProfiles, "app")
+        return w.fake.ok()
+    }
+    let r = e.refreshNow(device: udid)
+    check(!r.ok && r.renewal == "failed" && w.fake.count("install") == 0 && w.fake.codesignCalls.isEmpty &&
+          e.store.receipt(udid) == nil && w.backups().isEmpty &&
+          w.files(w.xcodeProfiles).contains { $0.hasPrefix("AppShare-preserved-") } &&
+          (try? Data(contentsOf: original)) != app, "one new profile cannot commit the renewal or discard an original on collision")
+    d.apps = #"{"result":{"apps":[{"bundleIdentifier":"dev.appshare.ipad","bundleVersion":"118"}]}}"#
+    let downgrade = e.refreshNow(device: udid)
+    check(!downgrade.ok && downgrade.renewal == nil && w.fake.count("xcodebuild") == 1 && w.fake.count("install") == 0,
+          "refresh will not replace build 118 with an older staged package")
 }
 
 do {

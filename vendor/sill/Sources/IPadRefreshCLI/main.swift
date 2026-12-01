@@ -26,7 +26,7 @@ usage: appshare-ipad-refresh [--state-dir DIR] [--log-file FILE] COMMAND
   refresh-now [--device UDID | --all]
   verify FILE.ipa
   sign-copy [--device UDID] DIR
-  stub-project DIR
+  stub-project [--share-extension] DIR
 """
 
 func fail(_ text: String, code: Int32 = 2) -> Never {
@@ -159,7 +159,7 @@ case "refresh-now":
     exit(result.ok ? 0 : 1)
 
 case "verify":
-    guard let file = args.first else { fail(usage) }
+    guard args.count == 1, let file = args.first else { fail(usage) }
     let work = FileManager.default.temporaryDirectory.appendingPathComponent("appshare-ipad-verify-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: work) }
     do {
@@ -168,7 +168,9 @@ case "verify":
         guard r.status == 0 else { fail("verify: could not unpack \(file)", code: 1) }
         let found = try IPAInventory.check(work, pins: .appShare)
         let sha = try IPAInventory.sha256(of: URL(fileURLWithPath: file))
-        print("{\"bundleId\":\"\(IPadRefreshPins.appShare.bundleID)\",\"version\":\"\(found.version)\",\"build\":\"\(found.build)\",\"sha256\":\"\(sha)\"}")
+        let facts: [String: Any] = ["bundleId": IPadRefreshPins.appShare.bundleID, "version": found.version,
+                                    "build": found.build, "sha256": sha, "shareExtension": found.shareExtension != nil]
+        print(String(decoding: try JSONSerialization.data(withJSONObject: facts, options: .sortedKeys), as: UTF8.self))
     } catch {
         fail("verify: \(error)", code: 1)
     }
@@ -182,14 +184,24 @@ case "sign-copy":
     guard args.count == 1, let dir = args.first else { fail(usage) }
     do {
         let signed = try engine.signCopy(device: device, into: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
-        print("{\"app\":\"\(signed.app.path)\",\"profileUUID\":\"\(signed.profileUUID)\",\"profileExpiry\":\"\(IPadRefreshTime.iso(signed.profileExpiry))\"}")
+        let limiting = signed.profiles.limiting
+        var facts: [String: Any] = ["app": signed.app.path, "profileUUID": limiting.uuid,
+                                    "profileExpiry": IPadRefreshTime.iso(limiting.expiration)]
+        if let components = signed.profiles.receiptComponents(pins: .appShare) {
+            facts["componentProfiles"] = components.mapValues { ["uuid": $0.uuid, "expiry": IPadRefreshTime.iso($0.expiry)] }
+        }
+        print(String(decoding: try JSONSerialization.data(withJSONObject: facts, options: .sortedKeys), as: UTF8.self))
     } catch {
         fail("sign-copy: \(error)", code: 1)
     }
 
 case "stub-project":
-    guard let dir = args.first else { fail(usage) }
-    do { print(try StubProject.write(to: URL(fileURLWithPath: dir, isDirectory: true), pins: .appShare).path) } catch { fail("\(error)", code: 1) }
+    let includesShare = args.first == "--share-extension"
+    if includesShare { args.removeFirst() }
+    guard args.count == 1, let dir = args.first else { fail(usage) }
+    do {
+        print(try StubProject.write(to: URL(fileURLWithPath: dir, isDirectory: true), pins: .appShare, includesShare: includesShare).path)
+    } catch { fail("\(error)", code: 1) }
 
 default:
     fail(usage)

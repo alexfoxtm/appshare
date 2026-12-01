@@ -83,6 +83,11 @@ public struct RefreshSettings: Codable, Equatable, Sendable {
 }
 
 /// An install made from this Mac, per device: receipt-<UDID>.json.
+public struct InstalledProfile: Codable, Equatable, Sendable {
+    public var uuid: String
+    public var expiry: Date
+}
+
 public struct InstallReceipt: Codable, Equatable, Sendable {
     public var udid: String
     public var bundleID: String
@@ -95,6 +100,8 @@ public struct InstallReceipt: Codable, Equatable, Sendable {
     public var installURL: String?
     public var version: String?
     public var build: String?
+    /// The independent profile facts for a nested install, keyed by bundle identifier.
+    public var componentProfiles: [String: InstalledProfile]? = nil
 }
 
 /// One attempt's result, as the page says it.
@@ -109,6 +116,7 @@ public struct AttemptResult: Codable, Equatable, Sendable {
     public var renewal: String?
     public var renewalMessage: String?
     public var renewedProfileUUID: String?
+    public var renewedProfileUUIDs: [String]?
     public var profileUUID: String?
     public var profileExpiry: Date?
     public var installURL: String?

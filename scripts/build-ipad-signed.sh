@@ -36,7 +36,7 @@ restore_command='while IFS=$'"'"'\t'"'"' read -r src dest; do mkdir -p "$(dirnam
 usage() {
     printf 'Usage: %s [--fresh-profile] [--dry-run]\n' "$0" >&2
     printf 'Build a signed Release iPad app for generic/platform=iOS.\n' >&2
-    printf 'DEVELOPMENT_TEAM defaults to %s (APPSHARE_IOS_TEAM overrides it).\n' "$mac_team" >&2
+    printf 'DEVELOPMENT_TEAM is pinned to %s.\n' "$mac_team" >&2
     printf 'APPSHARE_IPAD_UDID, when set, must be listed in ProvisionedDevices.\n' >&2
     printf -- '--fresh-profile parks profiles with exact identifiers %s and %s.share.\n' "$expected_id" "$expected_id" >&2
     printf 'A successful fresh-profile build deletes those parked profiles. On failure it restores them.\n' >&2
@@ -68,7 +68,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-[[ "$team" =~ ^[A-Z0-9]{10}$ ]] || die "APPSHARE_IOS_TEAM must be a 10-character Apple team id."
+[[ "$team" == "$mac_team" ]] || die "APPSHARE_IOS_TEAM must match the pinned team $mac_team."
 if [[ -n "$udid" && ! "$udid" =~ ^[0-9A-Fa-f-]+$ ]]; then
     die "APPSHARE_IPAD_UDID must contain only hexadecimal digits and dashes."
 fi

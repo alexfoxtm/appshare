@@ -61,13 +61,22 @@ public final class RefreshEngine: @unchecked Sendable {
         return ProfileReader(runner: env.runner, dirs: env.renewal.profileDirs).all(scratch: dir)
     }
 
+    private var stagedIncludesShare: Bool {
+        guard case .success(let stored) = IPAInventory.stored(in: store.dir) else { return false }
+        return stored.stamp.hasShareExtension == true
+    }
+
+    private func cachedProfiles(_ known: [ProfileFacts], udid: String, includesShare: Bool) -> InstallProfiles? {
+        ProfileSelection.installSet(known, udid: udid, pins: pins, now: env.now(), includesShare: includesShare)
+    }
+
     // MARK: Arming
 
     public func arming(settings: RefreshSettings? = nil, profiles known: [ProfileFacts]? = nil)
         -> (arming: RefreshScheduler.Arming?, floor: Date?, cached: ProfileFacts?) {
         let settings = settings ?? store.settings()
         guard let udid = settings.device else { return (nil, nil, nil) }
-        let cached = ProfileSelection.choose(known ?? profiles(), udid: udid, pins: pins, now: env.now())
+        let cached = cachedProfiles(known ?? profiles(), udid: udid, includesShare: stagedIncludesShare)?.limiting
         let a = RefreshScheduler.arm(udid: udid, on: settings.on, receipt: store.receipt(udid),
                                      cachedExpiry: cached?.expiration, floor: store.schedule().devices[udid]?.floor)
         return (a.arming, a.floor, cached)
@@ -75,6 +84,7 @@ public final class RefreshEngine: @unchecked Sendable {
 
     /// Keep independent cached-expiry floors, also when profiles change outside the app.
     private func persistFloors(settings previously: RefreshSettings, known: [ProfileFacts]) {
+        let includesShare = stagedIncludesShare
         try? store.withStateLock {
             let settings = try store.settingsForUpdate()
             guard previously == settings else { return }
@@ -82,7 +92,7 @@ public final class RefreshEngine: @unchecked Sendable {
             let before = schedule
             for member in settings.devices {
                 let udid = member.udid
-                let cached = ProfileSelection.choose(known, udid: udid, pins: pins, now: env.now())
+                let cached = cachedProfiles(known, udid: udid, includesShare: includesShare)?.limiting
                 var entry = schedule.devices[udid] ?? .init()
                 let a = RefreshScheduler.arm(udid: udid, on: settings.on, receipt: store.receipt(udid),
                                              cachedExpiry: cached?.expiration, floor: entry.floor)
@@ -109,20 +119,27 @@ public final class RefreshEngine: @unchecked Sendable {
         model.on = s.on
         model.auto = s.auto
         model.lastScannedAt = scannedAt.map { .init($0, timeZone: tz) }
+        var includesShare = false
         switch IPAInventory.stored(in: store.dir) {
         case .success(let app):
+            includesShare = app.stamp.hasShareExtension == true
             model.stored = .init(version: app.stamp.version, build: app.stamp.build, sha256: app.stamp.sha256,
                                  stored: app.stamp.stored.map { .init($0, timeZone: tz) },
                                  inputs: app.stamp.inputs, head: app.stamp.head)
         case .failure(let why):
             model.storedProblem = why.description
         }
-        model.cachedProfiles = all.filter { ProfileSelection.isAppShares($0, pins: pins) }
+        model.cachedProfiles = all.filter {
+            ProfileSelection.isAppShares($0, pins: pins) || ProfileSelection.isAppShares($0, pins: pins, component: .shareExtension)
+        }
             .sorted { $0.expiration > $1.expiration }
             .map { p in
-                var why = ProfileSelection.judge(p, udid: s.device ?? "", pins: pins, now: env.now())
+                let component: ProfileComponent = ProfileSelection.isAppShares(p, pins: pins) ? .app : .shareExtension
+                var why = ProfileSelection.judge(p, udid: s.device ?? "", pins: pins, now: env.now(),
+                                                 component: component, includesShare: includesShare)
                 if s.device == nil, why == .deviceMissing {
-                    why = ProfileSelection.judge(p, udid: p.devices.first ?? "", pins: pins, now: env.now())
+                    why = ProfileSelection.judge(p, udid: p.devices.first ?? "", pins: pins, now: env.now(),
+                                                 component: component, includesShare: includesShare)
                 }
                 return .init(uuid: p.uuid, expiry: .init(p.expiration, timeZone: tz), devices: p.devices.count,
                              listsConfigured: s.device.map { p.devices.contains($0) }, problem: why?.rawValue)
@@ -134,7 +151,10 @@ public final class RefreshEngine: @unchecked Sendable {
                 .init(udid: udid, name: member.name, type: member.type, developerMode: nil, connection: listed == nil ? .unknown : .unavailable)
             var row = PageModel.ManagedRow(device: device, enrollment: member.enrollment)
             let receipt = store.receipt(udid)
-            let cached = ProfileSelection.choose(all, udid: udid, pins: pins, now: env.now())
+            let cached = cachedProfiles(all, udid: udid, includesShare: includesShare)?.limiting
+            if model.stored != nil {
+                row.stagedProfileExpiry = cached.map { .init($0.expiration, timeZone: tz) }
+            }
             if let r = receipt {
                 row.profile = .init(uuid: r.profileUUID, expiry: .init(r.profileExpiry, timeZone: tz), source: "install receipt")
                 row.installed = .init(installed: true, version: r.version, build: r.build, checkedAt: .init(r.installed, timeZone: tz), source: "last install")
@@ -278,21 +298,21 @@ public final class RefreshEngine: @unchecked Sendable {
     }
 
     /// Captures membership generations, so removing and re-adding a queued UDID cannot grant an
-    /// old batch permission to install it. Reuse only a profile actually renewed by this batch.
+    /// old batch permission to install it. Reuse the complete set actually renewed by this batch.
     public func refreshAll(_ targets: [ManagedDevice]? = nil, automatic: Bool = false,
                            progress: (ManagedDevice, [ManagedDevice]) -> Void = { _, _ in }) -> BatchResult {
         let targets = targets ?? store.settings().devices
         var batch = BatchResult()
-        var renewedUUID: String?
+        var renewedUUIDs: [String]?
         for (i, member) in targets.enumerated() {
             guard env.cancellation?.isCancelled != true else { break }
             guard member.matches(store.settings().member(member.udid)) else { continue }
             progress(member, Array(targets.dropFirst(i + 1)))
-            let result = attempt(member: member, automatic: automatic, reusedUUID: renewedUUID)
+            let result = attempt(member: member, automatic: automatic, reusedUUIDs: renewedUUIDs)
             if automatic && result.message == Self.noLongerDue { continue }
             batch.results.append(result)
             if result.message == Self.busyMessage { break }
-            if result.renewal == RenewalOutcome.State.renewed.rawValue { renewedUUID = result.renewedProfileUUID }
+            if result.renewal == RenewalOutcome.State.renewed.rawValue { renewedUUIDs = result.renewedProfileUUIDs }
         }
         return batch
     }
@@ -327,7 +347,7 @@ public final class RefreshEngine: @unchecked Sendable {
     /// The stored build signed for the configured device into `dir` (empty or missing), exactly as an
     /// install signs it, with the cached profile an install would use; nothing renewed or installed.
     /// The CLI's `sign-copy`, the signing path's evidence.
-    public func signCopy(device: String? = nil, into dir: URL) throws -> (app: URL, profileUUID: String, profileExpiry: Date) {
+    public func signCopy(device: String? = nil, into dir: URL) throws -> (app: URL, profiles: InstallProfiles) {
         let s = store.settings()
         guard let target = device ?? (s.devices.count == 1 ? s.device : nil), let udid = s.member(target)?.udid else {
             throw Stop(message: "Choose a managed device with --device UDID")
@@ -337,16 +357,28 @@ public final class RefreshEngine: @unchecked Sendable {
         case .success(let app): stored = app
         case .failure(let why): throw Stop(message: why.description)
         }
-        guard let profile = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now()) else {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard try fm.contentsOfDirectory(atPath: dir.path).isEmpty else {
+            throw Stop(message: "Choose an empty directory for the signed copy")
+        }
+        // Publish a payload only after both signatures are verified.
+        let work = try Files.makeTempDirectory(in: dir, prefix: ".sign-copy-")
+        defer { try? fm.removeItem(at: work) }
+        let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
+        try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        let found = try IPAInventory.unpack(stored, into: unpacked, runner: env.runner, pins: pins)
+        guard let chosen = cachedProfiles(profiles(), udid: udid, includesShare: found.shareExtension != nil) else {
             throw Stop(message: "No valid cached profile for \(udid)")
         }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let found = try IPAInventory.unpack(stored, into: dir, runner: env.runner, pins: pins)
-        try AppSigner(runner: env.runner, pins: pins).sign(app: found.app, profile: profile, work: dir)
-        return (found.app, profile.uuid, profile.expiration)
+        try AppSigner(runner: env.runner, pins: pins).sign(found, profiles: chosen, udid: udid, now: env.now(), work: work)
+        guard chosen.limiting.expiration > env.now() else { throw AppSigner.Failure.profileNotAllowed }
+        let payload = dir.appendingPathComponent("Payload", isDirectory: true)
+        try Files.renameExclusive(unpacked.appendingPathComponent("Payload"), payload)
+        return (payload.appendingPathComponent(found.app.lastPathComponent), chosen)
     }
 
-    private func attempt(member: ManagedDevice, automatic: Bool, reusedUUID: String? = nil, update: ViewerUpdate? = nil) -> AttemptResult {
+    private func attempt(member: ManagedDevice, automatic: Bool, reusedUUIDs: [String]? = nil, update: ViewerUpdate? = nil) -> AttemptResult {
         let udid = member.udid
         let started = env.now()
         func result(_ ok: Bool, _ message: String) -> AttemptResult {
@@ -370,7 +402,7 @@ public final class RefreshEngine: @unchecked Sendable {
         var armedExpiry: Date?
         if automatic {
             let state = store.schedule().devices[udid]
-            let cached = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now())
+            let cached = cachedProfiles(profiles(), udid: udid, includesShare: stagedIncludesShare)?.limiting
             let a = RefreshScheduler.arm(udid: udid, on: true, receipt: store.receipt(udid), cachedExpiry: cached?.expiration, floor: state?.floor)
             guard RefreshScheduler.isDue(settings: store.settings(), arming: a.arming, retryNotBefore: state?.retryNotBefore, now: env.now()) else {
                 return result(false, Self.noLongerDue)
@@ -407,7 +439,7 @@ public final class RefreshEngine: @unchecked Sendable {
         // run() fills the result as it goes, so a failure still reports the renewal that ran.
         var outcome = result(false, "")
         do {
-            try worker.run(member: member, automatic: automatic, armedExpiry: armedExpiry, reusedUUID: reusedUUID,
+            try worker.run(member: member, automatic: automatic, armedExpiry: armedExpiry, reusedUUIDs: reusedUUIDs,
                            update: update, allowed: allowed, out: &outcome)
         } catch let stop as Stop {
             outcome.message = stop.message
@@ -432,7 +464,7 @@ public final class RefreshEngine: @unchecked Sendable {
         return outcome
     }
 
-    private func run(member: ManagedDevice, automatic: Bool, armedExpiry: Date?, reusedUUID: String?,
+    private func run(member: ManagedDevice, automatic: Bool, armedExpiry: Date?, reusedUUIDs: [String]?,
                      update: ViewerUpdate?, allowed: () -> Bool, out: inout AttemptResult) throws {
         let udid = member.udid, type = member.type
         guard allowed() else { throw DeviceControl.Failure.cancelled }
@@ -451,47 +483,74 @@ public final class RefreshEngine: @unchecked Sendable {
         // absent iPad never costs a renewal (which makes a new profile and deletes the old ones).
         let listed: PairedDevice
         do { listed = try control.target(udid, type: type) } catch { throw Stop(message: "\(error)") }
-        // An automatic run also needs AppShare already on it: it never adds the app where the user
-        // removed it.
-        if automatic || update != nil {
-            let apps: DeviceList.Apps
-            do { apps = try control.apps(listed, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
-            if let update {
-                guard apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
-                      installed > 0, installed < update.build else {
-                    throw Stop(message: "The configured device does not have an older AppShare build to update.")
-                }
-            }
-            guard apps.exact >= 1 else {
-                throw Stop(message: "AppShare is not on the \(listed.type); an automatic refresh never adds it. Use Refresh now")
-            }
-        }
         let work = try scratchDir("appshare-ipad-sign-")
         defer { try? FileManager.default.removeItem(at: work) }
+        let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
+        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        let found: IPAInventory.Contents
+        do {
+            found = try IPAInventory.unpack(stored, into: unpacked, runner: env.runner, pins: pins)
+        } catch StoredAppError.invalid(let why) where update != nil && why == "its build is not the stamp’s" {
+            throw Stop(message: "The AppShare build inside the IPA does not match the approved update.")
+        } catch { throw Stop(message: "\(error)") }
+        guard let build = Int(found.build) else { throw Stop(message: "The staged AppShare build number is invalid.") }
+        let includesShare = found.shareExtension != nil
+        let priorReceipt = store.receipt(udid)
+        guard build >= (priorReceipt?.build.flatMap(Int.init) ?? 0),
+              priorReceipt?.componentProfiles == nil || includesShare else {
+            throw Stop(message: "The staged AppShare package would downgrade this device.")
+        }
+
+        func allowsBuild(_ apps: DeviceList.Apps) -> Bool {
+            if update != nil {
+                return apps.exact == 1 && apps.suffixed.isEmpty && apps.build.map { $0 > 0 && $0 < build } == true
+            }
+            if apps.exact == 0 { return !automatic }
+            return apps.exact == 1 && apps.build.map { $0 > 0 && $0 <= build } == true
+        }
+        let installed: DeviceList.Apps
+        do { installed = try control.apps(listed, bundleID: pins.bundleID) } catch { throw Stop(message: "\(error)") }
+        guard allowsBuild(installed) else {
+            if update != nil { throw Stop(message: "The configured device does not have an older AppShare build to update.") }
+            if automatic && installed.exact == 0 {
+                throw Stop(message: "AppShare is not on the \(listed.type); an automatic refresh never adds it. Use Refresh now")
+            }
+            throw Stop(message: "The installed AppShare build could not be confirmed or is newer than the staged build.")
+        }
 
         // Renew: Refresh now always; an automatic run because less than 3 days remain.
         let known = profiles()
-        let reused = known.first { $0.uuid == reusedUUID && ProfileSelection.judge($0, udid: udid, pins: pins, now: env.now()) == nil }
-        var chosen = reused ?? ProfileSelection.choose(known, udid: udid, pins: pins, now: env.now())
+        let reused = reusedUUIDs.flatMap { ids in
+            cachedProfiles(known.filter { ids.contains($0.uuid) }, udid: udid, includesShare: includesShare)
+        }
+        var chosen = reused ?? cachedProfiles(known, udid: udid, includesShare: includesShare)
         let renew = reused == nil && update == nil && (!automatic || (chosen.map {
-            $0.expiration.timeIntervalSince(env.now()) < IPadRefreshRules.renewBefore
+            $0.limiting.expiration.timeIntervalSince(env.now()) <= IPadRefreshRules.renewBefore
         } ?? true))
         if renew {
             guard allowed() else { throw DeviceControl.Failure.cancelled }
-            let r = renewer().renew(udid: udid) {
+            let r = renewer().renew(udid: udid, includesShare: includesShare) {
                 guard allowed() else { throw CommandError.cancelled }
             }
             out.renewedProfileUUID = r.profileUUID
+            out.renewedProfileUUIDs = r.profileUUIDs
             out.renewal = r.state.rawValue
             out.renewalMessage = r.message
             try env.cancellation?.check()
-            chosen = ProfileSelection.choose(profiles(), udid: udid, pins: pins, now: env.now())
+            let active = profiles()
+            // A failed renewal can leave one newly issued profile in Xcode's cache. Use only
+            // the verified pre-transaction profiles for this attempt's fallback.
+            let usable = !includesShare || r.state == .renewed ? active : active.filter { candidate in
+                known.contains { $0.uuid == candidate.uuid && $0.raw == candidate.raw }
+            }
+            chosen = cachedProfiles(usable, udid: udid, includesShare: includesShare)
         }
         // A failed renewal never blocks an install with a still-valid cached profile.
-        guard let profile = chosen else {
+        guard let chosen else {
             throw Stop(message: out.renewalMessage.flatMap { $0.isEmpty ? nil : $0 + "; no valid cached profile for this device either" }
                        ?? "No valid profile for this device; Refresh now with Xcode signed in")
         }
+        let profile = chosen.limiting
         if automatic {
             let basis = store.receipt(udid)?.profileExpiry ?? armedExpiry
             guard RefreshScheduler.newer(profile.expiration, than: basis) else {
@@ -499,26 +558,8 @@ public final class RefreshEngine: @unchecked Sendable {
             }
         }
         guard allowed() else { throw DeviceControl.Failure.cancelled }
-        let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
-        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        var source = stored
-        if update != nil {
-            // The stager can replace the public path at any moment. Hash and unpack the same
-            // private copy once it is inside this attempt’s working directory.
-            let snapshot = work.appendingPathComponent("update.ipa")
-            try FileManager.default.copyItem(at: stored.ipa, to: snapshot)
-            let values = try snapshot.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true else {
-                throw Stop(message: "The staged AppShare update is not a regular IPA file.")
-            }
-            source.ipa = snapshot
-        }
-        let found: (app: URL, version: String, build: String)
-        do { found = try IPAInventory.unpack(source, into: unpacked, runner: env.runner, pins: pins) } catch { throw Stop(message: "\(error)") }
-        if let update, Int(found.build) != update.build {
-            throw Stop(message: "The AppShare build inside the IPA does not match the approved update.")
-        }
-        do { try AppSigner(runner: env.runner, pins: pins).sign(app: found.app, profile: profile, work: work) } catch { throw Stop(message: "\(error)") }
+        do { try AppSigner(runner: env.runner, pins: pins).sign(found, profiles: chosen, udid: udid, now: env.now(), work: work) }
+        catch { throw Stop(message: "\(error)") }
         try env.cancellation?.check()
 
         // Again right before installing: the renewal and the signing take a while.
@@ -528,19 +569,18 @@ public final class RefreshEngine: @unchecked Sendable {
         do {
             url = try control.install(found.app, on: device, bundleID: pins.bundleID) {
                 guard allowed() else { return false }
-                guard let update else { return true }
                 // Recheck the real installed build before each attempt, including CoreDevice retries.
                 guard let apps = try? control.apps(device, bundleID: self.pins.bundleID),
-                      apps.exact == 1, apps.suffixed.isEmpty, let installed = apps.build,
-                      installed > 0, installed < update.build else { return false }
-                return allowed() && update.canInstall()
+                      allowsBuild(apps), profile.expiration > self.env.now() else { return false }
+                return allowed() && (update?.canInstall() ?? true)
             }
         } catch { throw Stop(message: "\(error)") }
         // Preserve the local refresh receipt timing. A viewer update records a receipt only
         // after inventory confirms the actual replacement build.
         let receipt = InstallReceipt(udid: udid, bundleID: pins.bundleID, profileUUID: profile.uuid, profileExpiry: profile.expiration,
                                      installed: env.now(), identity: pins.identity, team: pins.team, ipaSHA256: stored.stamp.sha256,
-                                     installURL: url, version: found.version, build: found.build)
+                                     installURL: url, version: found.version, build: found.build,
+                                     componentProfiles: chosen.receiptComponents(pins: pins))
         func saveReceipt() throws {
             try store.withStateLock {
                 guard allowed() else { throw DeviceControl.Failure.cancelled }

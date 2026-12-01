@@ -196,12 +196,6 @@ else
 fi
 [[ -d "$products/AppShare.app" ]] || die "the build left no AppShare.app; the stored iPad app is kept"
 
-# Settings currently signs one executable with one profile. An extension-bearing package is a
-# valid Xcode product, but must not displace the last package this refresh engine can install.
-if [[ -e "$products/AppShare.app/PlugIns/AppShareShareExtension.appex" ]]; then
-    die "the Share extension needs a second provisioning profile; the stored IPA and stamp are kept. Use scripts/build-ipad-signed.sh for the complete product"
-fi
-
 mkdir -p "$work/ipa/Payload"
 ditto "$products/AppShare.app" "$work/ipa/Payload/AppShare.app"
 (cd "$work/ipa" && ditto -c -k --norsrc --keepParent Payload "$work/$ipa_name") || die "could not zip the IPA"
@@ -220,8 +214,13 @@ json_value() { printf '%s' "$verified" | /usr/bin/plutil -extract "$1" raw -o - 
 [[ "$(json_value bundleId)" == "$bundle_id" ]] || die "the IPA is not $bundle_id"
 version="$(json_value version)"
 build="$(json_value build)"
+share="$(json_value shareExtension)"
 [[ -n "$version" && -n "$build" ]] || die "the IPA has no version or build"
 [[ "$build" == "$reserved_build" ]] || die "the IPA build is $build, expected $reserved_build; the stored iPad app is kept"
+[[ "$share" == true || "$share" == false ]] || die "the IPA did not report its Share extension inventory"
+if [[ "$share" == false && -f "$stamp" && "$(stamp_value shareExtension "$stamp")" == true ]]; then
+    die "the staged iPad app would lose its Share extension; the stored iPad app is kept"
+fi
 sha="$(shasum -a 256 "$work/$ipa_name" | awk '{print $1}')"
 
 # The IPA first, then its stamp, each by a rename on the same volume.
@@ -233,6 +232,7 @@ mv -f "$out/.$ipa_name.new.$$" "$ipa"
     printf 'sha256=%s\n' "$sha"
     printf 'version=%s\n' "$version"
     printf 'build=%s\n' "$build"
+    printf 'shareExtension=%s\n' "$share"
     printf 'toolchain=%s\n' "$toolchain"
     printf 'go=%s\n' "$go_version"
     printf 'stored=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"

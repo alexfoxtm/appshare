@@ -135,6 +135,8 @@ public struct PageModel: Codable, Equatable, Sendable {
         public var enrollment: UUID?
         public var installed: InstalledApp?
         public var profile: Profile?
+        /// Expiry of the complete cached signing set for the staged build.
+        public var stagedProfileExpiry: Moment?
         public var newerCachedProfileExpiry: Moment?
         public var armed: Armed?
         public var retryNotBefore: Moment?

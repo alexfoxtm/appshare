@@ -22,17 +22,20 @@ public struct RenewalOutcome: Equatable, Sendable {
 
     public var state: State
     public var message: String
-    /// The new profile's UUID and expiry (renewed only).
+    /// The limiting profile's UUID and expiry (renewed only).
     public var profileUUID: String?
     public var profileExpiry: Date?
+    public var profileUUIDs: [String]?
     /// The SHA-1s that appeared (newIdentity only).
     public var addedIdentities: [String]
 
-    public init(_ state: State, _ message: String, profileUUID: String? = nil, profileExpiry: Date? = nil, addedIdentities: [String] = []) {
+    public init(_ state: State, _ message: String, profileUUID: String? = nil, profileExpiry: Date? = nil,
+                profileUUIDs: [String]? = nil, addedIdentities: [String] = []) {
         self.state = state
         self.message = message
         self.profileUUID = profileUUID
         self.profileExpiry = profileExpiry
+        self.profileUUIDs = profileUUIDs
         self.addedIdentities = addedIdentities
     }
 
@@ -69,13 +72,13 @@ public enum XcodebuildOutput {
 ///     valid and of the team, the full codesigning SHA-1 set recorded; otherwise nothing runs;
 ///   - one renewal at a time on this Mac (a lock whose owner died is taken over), and a backup left
 ///     by an interrupted run restored first;
-///   - only profiles whose application-identifier is exactly "<team>.<bundle ID>", from both
+///   - only profiles for the exact app ID and, when required, the exact Share extension ID, from both
 ///     profile folders, are moved aside (a rename on the same volume, into a backup with a
 ///     manifest), so Xcode issues a new one rather than reusing them;
 ///   - the stub project (StubProject), never -allowProvisioningDeviceRegistration;
 ///   - after: the SHA-1 set unchanged (a new identity fails the run, unused and unrevoked), and the
-///     newest AppShare profile lists the device and the pinned certificate, is unexpired and is not
-///     one moved aside. Preserve usable coverage for every device listed by a parked profile.
+///     newest profile for each component lists the device and pinned certificate, is usable and was
+///     not parked. Preserve usable coverage for every device listed by a parked profile.
 ///     Rollback and recovery verify the replacement before retiring a superseded profile.
 public final class ProfileRenewer {
     public struct Paths {
@@ -100,6 +103,7 @@ public final class ProfileRenewer {
     }
 
     public static let backupPrefix = ".appshare-ipad-profile-backup-"
+    private static let pairBackupPrefix = backupPrefix + "pair-"
     public static let lockName = ".appshare-ipad-profile-renew.lock"
     public static let manifestName = "manifest.tsv"
 
@@ -168,11 +172,16 @@ public final class ProfileRenewer {
 
     /// Xcode's profile directories are shared by runners with separate enrollment stores.
     private func needsRestoration(_ old: ProfileFacts, among active: [ProfileFacts], at instant: Date) -> Bool {
-        old.devices.contains { device in
-            guard ProfileSelection.judge(old, udid: device, pins: pins, now: instant) == nil else { return false }
+        let component: ProfileComponent = ProfileSelection.isAppShares(old, pins: pins, component: .shareExtension) ? .shareExtension : .app
+        return old.devices.contains { device in
+            guard ProfileSelection.judge(old, udid: device, pins: pins, now: instant,
+                                         component: component) == nil else { return false }
+            let includesShare = ProfileSelection.judge(old, udid: device, pins: pins, now: instant,
+                                                      component: component, includesShare: true) == nil
             return !active.contains { replacement in
                 replacement.expiration >= old.expiration &&
-                ProfileSelection.judge(replacement, udid: device, pins: pins, now: instant) == nil &&
+                ProfileSelection.judge(replacement, udid: device, pins: pins, now: instant,
+                                       component: component, includesShare: includesShare) == nil &&
                 matches(URL(fileURLWithPath: replacement.path), replacement.raw)
             }
         }
@@ -265,14 +274,19 @@ public final class ProfileRenewer {
         defer { try? FileManager.default.removeItem(at: dir) }
         // Decode outside the management lock, even if the interrupted target was cancelled.
         let reader = ProfileReader(runner: runner is ProcessRunner ? ProcessRunner() : runner, dirs: paths.profileDirs)
-        guard let old = reader.read(parked, scratch: dir), old.raw == bytes, ProfileSelection.isAppShares(old, pins: pins) else { return false }
+        let paired = parked.deletingLastPathComponent().lastPathComponent.hasPrefix(Self.pairBackupPrefix)
+        func owns(_ profile: ProfileFacts) -> Bool {
+            ProfileSelection.isAppShares(profile, pins: pins) ||
+                (paired && ProfileSelection.isAppShares(profile, pins: pins, component: .shareExtension))
+        }
+        guard let old = reader.read(parked, scratch: dir), old.raw == bytes, owns(old) else { return false }
         let active = reader.all(scratch: dir)
         return (try? store.withStateLock {
             _ = try store.settingsForUpdate()
-            if needsRestoration(old, among: active, at: now()) {
+            if paired || needsRestoration(old, among: active, at: now()) {
                 return restoreAlongside(parked, original: original, verified: bytes)
             }
-            guard let occupant = active.first(where: { $0.path == original.path }), ProfileSelection.isAppShares(occupant, pins: pins),
+            guard let occupant = active.first(where: { $0.path == original.path }), owns(occupant),
                   matches(original, occupant.raw), matches(parked, old.raw) else { return false }
             return unlink(parked.path) == 0
         }) == true
@@ -303,7 +317,7 @@ public final class ProfileRenewer {
         return true
     }
 
-    public func renew(udid: String, checkTarget: () throws -> Void = {}) -> RenewalOutcome {
+    public func renew(udid: String, includesShare: Bool = false, checkTarget: () throws -> Void = {}) -> RenewalOutcome {
         let udid = udid.uppercased()
         // An interrupted run's backup goes back first, whatever this run then finds (signed out, no
         // Xcode, no identity).
@@ -338,10 +352,13 @@ public final class ProfileRenewer {
         do {
             let dir = try Files.makeTempDirectory(in: paths.scratch, prefix: "appshare-ipad-provision-")
             work = dir
-            let project = try StubProject.write(to: dir.appendingPathComponent("project", isDirectory: true), pins: pins)
+            let project = try StubProject.write(to: dir.appendingPathComponent("project", isDirectory: true), pins: pins, includesShare: includesShare)
             let reader = ProfileReader(runner: runner, dirs: paths.profileDirs)
-            let current = reader.all(scratch: dir).filter { ProfileSelection.isAppShares($0, pins: pins) }
-            let parkedDir = try Files.makeTempDirectory(in: paths.backupRoot, prefix: Self.backupPrefix)
+            let components: [ProfileComponent] = includesShare ? [.app, .shareExtension] : [.app]
+            let current = reader.all(scratch: dir).filter { profile in
+                components.contains { ProfileSelection.isAppShares(profile, pins: pins, component: $0) }
+            }
+            let parkedDir = try Files.makeTempDirectory(in: paths.backupRoot, prefix: includesShare ? Self.pairBackupPrefix : Self.backupPrefix)
             backup = parkedDir
             restoreNeeded = true
             let manifest = parkedDir.appendingPathComponent(Self.manifestName)
@@ -397,16 +414,29 @@ public final class ProfileRenewer {
             case .succeeded: break
             }
             let fresh = reader.all(scratch: dir)
-            guard let newest = ProfileSelection.newest(fresh, pins: pins), !moved.contains(newest.uuid),
-                  ProfileSelection.judge(newest, udid: udid, pins: pins, now: now()) == nil else {
-                log("[ipad-refresh] the new profile does not list \(udid) with the pinned certificate, or is not new")
-                return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": the new profile does not list this device and certificate")
+            var replacements: [(component: ProfileComponent, profile: ProfileFacts)] = []
+            for component in components {
+                guard let newest = ProfileSelection.newest(fresh, pins: pins, component: component), !moved.contains(newest.uuid),
+                      ProfileSelection.judge(newest, udid: udid, pins: pins, now: now(),
+                                             component: component, includesShare: includesShare) == nil else {
+                    log("[ipad-refresh] no new development profile for \(pins.bundleID(for: component)) with device \(udid) and the pinned certificate")
+                    return RenewalOutcome(.failed, RenewalOutcome.failedMessage + ": the new profile does not list this device and certificate")
+                }
+                replacements.append((component, newest))
             }
+            let renewed = InstallProfiles(app: replacements[0].profile, shareExtension: includesShare ? replacements[1].profile : nil)
             try store.withStateLock {
                 _ = try store.settingsForUpdate()
                 try checkTarget()
                 try cancellation?.check()
-                guard matches(URL(fileURLWithPath: newest.path), newest.raw) else { throw CommandError.launch("replacement changed") }
+                let instant = now()
+                guard replacements.allSatisfy({ component, profile in
+                    matches(URL(fileURLWithPath: profile.path), profile.raw) &&
+                        ProfileSelection.judge(profile, udid: udid, pins: pins, now: instant,
+                                               component: component, includesShare: includesShare) == nil
+                }) else {
+                    throw CommandError.launch("replacement changed or expired")
+                }
                 // From here on, leave any incomplete cleanup for recovery. A rollback must never
                 // reinterpret a changed or unlisted file as one of this run's verified originals.
                 restoreNeeded = false
@@ -430,8 +460,11 @@ public final class ProfileRenewer {
                 }
                 guard drained, removeDrainedBackup(parkedDir, manifestBytes: written) else { throw CommandError.launch("backup not empty") }
             }
-            log("[ipad-refresh] renewed: profile \(newest.uuid) until \(IPadRefreshTime.iso(newest.expiration))")
-            return RenewalOutcome(.renewed, "", profileUUID: newest.uuid, profileExpiry: newest.expiration)
+            for (_, profile) in replacements {
+                log("[ipad-refresh] renewed: profile \(profile.uuid) until \(IPadRefreshTime.iso(profile.expiration))")
+            }
+            return RenewalOutcome(.renewed, "", profileUUID: renewed.limiting.uuid, profileExpiry: renewed.limiting.expiration,
+                                  profileUUIDs: replacements.map(\.profile.uuid))
         } catch CommandError.cancelled {
             return RenewalOutcome(.failed, "Stopped")
         } catch {

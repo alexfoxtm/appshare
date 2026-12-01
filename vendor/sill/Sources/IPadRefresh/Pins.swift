@@ -30,6 +30,32 @@ public struct IPadRefreshPins: Equatable, Sendable {
 
     /// The profile's and the signature's application-identifier: exactly "<team>.<bundle ID>".
     public var applicationIdentifier: String { "\(team).\(bundleID)" }
+    public var handoffGroup: String { applicationIdentifier + ".handoff" }
+
+    public func bundleID(for component: ProfileComponent) -> String {
+        component == .app ? bundleID : bundleID + ".share"
+    }
+
+    public func applicationIdentifier(for component: ProfileComponent) -> String {
+        "\(team).\(bundleID(for: component))"
+    }
+
+    func keychainGroups(for component: ProfileComponent) -> [String] {
+        component == .app ? [applicationIdentifier, handoffGroup] : [handoffGroup]
+    }
+
+    func keychainInfo(for component: ProfileComponent) -> [String: String] {
+        var values = ["AppShareHandoffKeychainGroup": handoffGroup]
+        if component == .app { values["AppShareDefaultKeychainGroup"] = applicationIdentifier }
+        return values
+    }
+
+    func entitlements(for component: ProfileComponent, includesShare: Bool) -> [String: Any] {
+        var result = entitlements
+        result["application-identifier"] = applicationIdentifier(for: component)
+        if includesShare { result["keychain-access-groups"] = keychainGroups(for: component) }
+        return result
+    }
 
     /// The pinned code requirement every signed copy must meet before it is installed.
     public var requirement: String {

@@ -15,6 +15,8 @@ public struct Stamp: Equatable, Sendable {
     public var version: String
     public var build: String
     public var stored: Date?
+    /// Absent on releases that only staged single-app builds.
+    public var hasShareExtension: Bool? = nil
 
     public static func parse(_ text: String) -> Stamp? {
         var f: [String: String] = [:]
@@ -25,8 +27,11 @@ public struct Stamp: Equatable, Sendable {
         }
         guard let sha = f["sha256"], sha.count == 64, sha.allSatisfy(\.isHexDigit),
               let version = f["version"], !version.isEmpty else { return nil }
+        let share = f["shareExtension"].flatMap(Bool.init)
+        guard f["shareExtension"] == nil || share != nil else { return nil }
         return Stamp(inputs: f["inputs"] ?? "", head: f["head"] ?? "", sha256: sha.lowercased(), version: version,
-                     build: f["build"] ?? "", stored: f["stored"].flatMap { ISO8601DateFormatter().date(from: $0) })
+                     build: f["build"] ?? "", stored: f["stored"].flatMap { ISO8601DateFormatter().date(from: $0) },
+                     hasShareExtension: share)
     }
 }
 
@@ -53,12 +58,28 @@ public enum StoredAppError: Error, Equatable, CustomStringConvertible {
 }
 
 public enum IPAInventory {
+    public struct Contents {
+        public let app: URL
+        public let shareExtension: URL?
+        public let version: String
+        public let build: String
+    }
+
     public static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
         while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// With signing disabled, Xcode can omit AppIdentifierPrefix when it processes Info.plist.
+    /// Accept only the exact group names in either unsigned form.
+    static func checkKeychainInfo(_ info: [String: Any], pins: IPadRefreshPins, component: ProfileComponent) -> Bool {
+        pins.keychainInfo(for: component).allSatisfy { key, group in
+            let value = info[key] as? String
+            return value == group || value == String(group.dropFirst(pins.team.count + 1))
+        }
     }
 
     /// The stamp beside the IPA, read without unpacking anything (the page and `status`).
@@ -73,25 +94,34 @@ public enum IPAInventory {
     }
 
     /// The stored IPA, its bytes checked against the stamp, unpacked into `work` and inventoried.
-    /// Returns the app's folder and its version and build.
-    public static func unpack(_ stored: StoredApp, into work: URL, runner: CommandRunner, pins: IPadRefreshPins) throws -> (app: URL, version: String, build: String) {
-        guard try sha256(of: stored.ipa) == stored.stamp.sha256 else { throw StoredAppError.shaMismatch }
-        let r = try runner.run("/usr/bin/ditto", ["-x", "-k", stored.ipa.path, work.path], timeout: 120)
-        guard r.status == 0 else { throw StoredAppError.invalid("it could not be unpacked") }
-        let found = try check(work, pins: pins)
-        // This install path currently has one provisioning profile. Fail before signing either
-        // executable, while canonical Xcode builds sign the extension and containing app together.
-        guard !FileManager.default.fileExists(atPath: found.app.appendingPathComponent(IPadRefreshRules.shareExtension).path) else {
-            throw StoredAppError.invalid("this build includes the Share extension and needs both development profiles; use the signed Xcode build")
+    public static func unpack(_ stored: StoredApp, into work: URL, runner: CommandRunner, pins: IPadRefreshPins) throws -> Contents {
+        // The public IPA can be replaced by the stager. Check and unpack the same private bytes.
+        let snapshot = work.appendingPathComponent(".appshare-\(UUID().uuidString).ipa")
+        defer { try? FileManager.default.removeItem(at: snapshot) }
+        try FileManager.default.copyItem(at: stored.ipa, to: snapshot)
+        let values = try snapshot.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw StoredAppError.invalid("it is not a regular IPA file")
         }
+        guard try sha256(of: snapshot) == stored.stamp.sha256 else { throw StoredAppError.shaMismatch }
+        let r = try runner.run("/usr/bin/ditto", ["-x", "-k", snapshot.path, work.path], timeout: 120)
+        guard r.status == 0 else { throw StoredAppError.invalid("it could not be unpacked") }
+        try FileManager.default.removeItem(at: snapshot)
+        let found = try check(work, pins: pins)
         guard found.version == stored.stamp.version else { throw StoredAppError.invalid("its version is not the stamp’s") }
+        guard stored.stamp.build.isEmpty || found.build == stored.stamp.build else {
+            throw StoredAppError.invalid("its build is not the stamp’s")
+        }
+        if let hasShare = stored.stamp.hasShareExtension, hasShare != (found.shareExtension != nil) {
+            throw StoredAppError.invalid("the stamp does not match its Share extension inventory")
+        }
         return found
     }
 
     /// The inventory: Payload/AppShare.app only; CFBundleIdentifier exactly the pinned bundle ID; a
     /// version and a build; unsigned (no _CodeSignature, no embedded.mobileprovision anywhere); only
     /// the exact AppShare Share extension and the network resource bundle may be nested.
-    public static func check(_ root: URL, pins: IPadRefreshPins) throws -> (app: URL, version: String, build: String) {
+    public static func check(_ root: URL, pins: IPadRefreshPins) throws -> Contents {
         let fm = FileManager.default
         func entries(_ url: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0 != ".DS_Store" }.sorted() }
         guard entries(root) == ["Payload"] else { throw StoredAppError.invalid("it holds more than Payload") }
@@ -107,17 +137,23 @@ public enum IPAInventory {
         guard let version = info["CFBundleShortVersionString"] as? String, !version.isEmpty,
               version.allSatisfy({ $0.isNumber || $0 == "." }) else { throw StoredAppError.invalid("no version") }
         let build = info["CFBundleVersion"] as? String ?? ""
+        guard let buildNumber = Int(build), (1...999_999_999).contains(buildNumber), String(buildNumber) == build else {
+            throw StoredAppError.invalid("no valid build number")
+        }
         guard let exe = info["CFBundleExecutable"] as? String, exe == "AppShare", fm.isExecutableFile(atPath: app.appendingPathComponent(exe).path) else {
             throw StoredAppError.invalid("no executable")
         }
         let extensionPath = IPadRefreshRules.shareExtension
         let plugins = app.appendingPathComponent("PlugIns")
         let ext = app.appendingPathComponent(extensionPath)
-        if fm.fileExists(atPath: plugins.path) {
+        let hasShare = fm.fileExists(atPath: plugins.path)
+        if hasShare {
             let expectedFiles: Set<String> = ["Info.plist", IPadRefreshRules.shareExecutable, "PrivacyInfo.xcprivacy"]
             guard entries(plugins) == [ext.lastPathComponent], Set(entries(ext)) == expectedFiles,
+                  checkKeychainInfo(info, pins: pins, component: .app),
                   let e = NSDictionary(contentsOf: ext.appendingPathComponent("Info.plist")) as? [String: Any],
                   e["CFBundleIdentifier"] as? String == pins.bundleID + ".share",
+                  checkKeychainInfo(e, pins: pins, component: .shareExtension),
                   e["CFBundlePackageType"] as? String == "XPC!", e["CFBundleDisplayName"] as? String == "AppShare",
                   e["CFBundleExecutable"] as? String == IPadRefreshRules.shareExecutable,
                   fm.isExecutableFile(atPath: ext.appendingPathComponent(IPadRefreshRules.shareExecutable).path),
@@ -152,6 +188,6 @@ public enum IPAInventory {
         if fm.fileExists(atPath: bundle.path), Set(entries(bundle)) != IPadRefreshRules.networkBundleFiles {
             throw StoredAppError.invalid("\(IPadRefreshRules.networkBundle) holds more than its resources")
         }
-        return (app, version, build)
+        return Contents(app: app, shareExtension: hasShare ? ext : nil, version: version, build: build)
     }
 }

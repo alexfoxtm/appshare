@@ -54,6 +54,11 @@ n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
 mkdir -p "$2/AppShare.app"; echo "build $n $(cat "$1/VERSION")" > "$2/AppShare.app/AppShare"
 printf '%s\n' "$3" > "$2/AppShare.app/build"
 cat "$1/VERSION" > "$2/AppShare.app/version"
+if [ "${FAKE_SHARE:-}" = complete ]; then
+    ext="$2/AppShare.app/PlugIns/AppShareShareExtension.appex"
+    mkdir -p "$ext"
+    printf 'share extension\n' > "$ext/AppShareShareExtension"
+fi
 B
 cat > "$t/verify" <<'V'
 #!/bin/bash
@@ -62,7 +67,9 @@ cat > "$t/verify" <<'V'
 build="$(/usr/bin/unzip -p "$2" Payload/AppShare.app/build)"
 version="$(/usr/bin/unzip -p "$2" Payload/AppShare.app/version)"
 [ "${FAKE_FAIL:-}" = mismatch ] && build=$((build + 1))
-printf '{"bundleId":"dev.appshare.ipad","version":"%s","build":"%s","sha256":"x"}\n' "$version" "$build"
+share=false
+if /usr/bin/unzip -p "$2" Payload/AppShare.app/PlugIns/AppShareShareExtension.appex/AppShareShareExtension >/dev/null 2>&1; then share=true; fi
+printf '{"bundleId":"dev.appshare.ipad","version":"%s","build":"%s","sha256":"x","shareExtension":%s}\n' "$version" "$build" "$share"
 V
 chmod +x "$t/build" "$t/verify"
 export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check" APPSHARE_STAGE_GO="go check"
@@ -144,6 +151,14 @@ check "  without building" runs "$built"
 check "another Go rebuilds" env APPSHARE_STAGE_GO="go other" "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"
 check "  once more" runs $((built + 1))
 check "  naming it in the stamp" [ "$(value go)" = "go other" ]
+
+check "a complete package passes pre-promotion verification" env FAKE_SHARE=complete "$repo/scripts/stage-ipad-app.sh" --out "$store" --force 2>"$log"
+check "  the staged extension is present" /usr/bin/unzip -p "$store/AppShare.ipa" Payload/AppShare.app/PlugIns/AppShareShareExtension.appex/AppShareShareExtension >/dev/null
+check "  the stamp declares the extension" [ "$(value shareExtension)" = true ]
+check "  the stamp binds the full IPA" sha_ok
+kept_ipa="$(shasum -a 256 < "$store/AppShare.ipa")" kept_stamp="$(shasum -a 256 < "$store/AppShare.ipa.stamp")"
+check "a later app-only build cannot displace the complete package" fails env FAKE_SHARE=absent "$repo/scripts/stage-ipad-app.sh" --out "$store" --force 2>"$log"
+check "  the complete IPA and stamp are retained" kept
 
 git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
 check "a missing input fails" fails stage

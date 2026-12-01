@@ -2,6 +2,10 @@ import CryptoKit
 import Foundation
 import Security
 
+public enum ProfileComponent {
+    case app, shareExtension
+}
+
 /// One provisioning profile's facts, as `security cms -D` decodes it. Read only: nothing here writes
 /// or moves a profile.
 public struct ProfileFacts: Equatable, Sendable {
@@ -18,12 +22,15 @@ public struct ProfileFacts: Equatable, Sendable {
     public var certificates: [String: [String]]
     public var creation: Date?
     public var expiration: Date
+    public var applicationIdentifierPrefixes: [String]
+    public var keychainGroups: [String]
     /// The bytes decoded, kept so the copy embedded is the copy judged.
     public var raw: Data
 
     public init(path: String, uuid: String, applicationIdentifier: String?, teamIdentifiers: [String],
                 entitlementTeam: String?, getTaskAllow: Bool, platforms: [String], devices: [String],
-                certificates: [String: [String]], creation: Date?, expiration: Date, raw: Data) {
+                certificates: [String: [String]], creation: Date?, expiration: Date, raw: Data,
+                applicationIdentifierPrefixes: [String] = [], keychainGroups: [String] = []) {
         self.path = path
         self.uuid = uuid
         self.applicationIdentifier = applicationIdentifier
@@ -36,6 +43,8 @@ public struct ProfileFacts: Equatable, Sendable {
         self.creation = creation
         self.expiration = expiration
         self.raw = raw
+        self.applicationIdentifierPrefixes = applicationIdentifierPrefixes
+        self.keychainGroups = keychainGroups
     }
 
     /// From a decoded profile plist; nil when it is not one (no UUID or ExpirationDate).
@@ -54,7 +63,30 @@ public struct ProfileFacts: Equatable, Sendable {
                             platforms: dict["Platform"] as? [String] ?? [],
                             devices: (dict["ProvisionedDevices"] as? [Any] ?? []).compactMap { $0 as? String },
                             certificates: certs, creation: dict["CreationDate"] as? Date,
-                            expiration: expiration, raw: raw)
+                            expiration: expiration, raw: raw,
+                            applicationIdentifierPrefixes: dict["ApplicationIdentifierPrefix"] as? [String] ?? [],
+                            keychainGroups: ent["keychain-access-groups"] as? [String] ?? [])
+    }
+}
+
+/// The device's profiles for the package. Its usable lifetime ends when either one expires.
+public struct InstallProfiles: Equatable, Sendable {
+    public let app: ProfileFacts
+    public let shareExtension: ProfileFacts?
+
+    public var limiting: ProfileFacts {
+        if let shareExtension, shareExtension.expiration < app.expiration { return shareExtension }
+        return app
+    }
+
+    var all: [ProfileFacts] { [app] + (shareExtension.map { [$0] } ?? []) }
+
+    public func receiptComponents(pins: IPadRefreshPins) -> [String: InstalledProfile]? {
+        guard let shareExtension else { return nil }
+        return [
+            pins.bundleID: InstalledProfile(uuid: app.uuid, expiry: app.expiration),
+            pins.bundleID(for: .shareExtension): InstalledProfile(uuid: shareExtension.uuid, expiry: shareExtension.expiration)
+        ]
     }
 }
 
@@ -62,21 +94,26 @@ public struct ProfileFacts: Equatable, Sendable {
 public enum ProfileSelection {
     public enum Rejection: String, Equatable, Sendable {
         case otherApp, wildcard, otherTeam, noGetTaskAllow, notIOS, deviceMissing, certificateMissing,
-             certificateTeam, expired
+             certificateTeam, expired, keychainGroups, notYetValid
     }
 
     /// AppShare's profile, by the one rule a renewal moves profiles aside by: its
     /// Entitlements.application-identifier is exactly "<team>.<bundle ID>". A wildcard, another app's
     /// (TwinDesk's com.twindesk.ios… among them) or another team's never is.
-    public static func isAppShares(_ p: ProfileFacts, pins: IPadRefreshPins) -> Bool {
-        guard let id = p.applicationIdentifier, !id.contains("*") else { return false }
-        return id == pins.applicationIdentifier
+    public static func isAppShares(_ p: ProfileFacts, pins: IPadRefreshPins, component: ProfileComponent = .app) -> Bool {
+        p.applicationIdentifier == pins.applicationIdentifier(for: component)
+    }
+
+    static func allowsKeychainGroups(_ p: ProfileFacts, pins: IPadRefreshPins, component: ProfileComponent) -> Bool {
+        p.applicationIdentifierPrefixes.contains(pins.team) &&
+            pins.keychainGroups(for: component).allSatisfy { p.keychainGroups.contains($0) || p.keychainGroups.contains(pins.team + ".*") }
     }
 
     /// Why an install for `udid` must not use this profile; nil when it may.
-    public static func judge(_ p: ProfileFacts, udid: String, pins: IPadRefreshPins, now: Date) -> Rejection? {
+    public static func judge(_ p: ProfileFacts, udid: String, pins: IPadRefreshPins, now: Date,
+                             component: ProfileComponent = .app, includesShare: Bool = false) -> Rejection? {
         if p.applicationIdentifier?.contains("*") == true { return .wildcard }
-        guard isAppShares(p, pins: pins) else { return .otherApp }
+        guard isAppShares(p, pins: pins, component: component) else { return .otherApp }
         guard p.teamIdentifiers.contains(pins.team), p.entitlementTeam == pins.team else { return .otherTeam }
         guard p.getTaskAllow else { return .noGetTaskAllow }
         guard p.platforms.contains("iOS") else { return .notIOS }
@@ -84,13 +121,19 @@ public enum ProfileSelection {
         guard let ous = p.certificates[pins.identity] else { return .certificateMissing }
         guard ous.contains(pins.team) else { return .certificateTeam }
         guard p.expiration > now else { return .expired }
+        if includesShare || component == .shareExtension {
+            guard p.teamIdentifiers == [pins.team] else { return .otherTeam }
+            guard allowsKeychainGroups(p, pins: pins, component: component) else { return .keychainGroups }
+            guard let created = p.creation, created <= now else { return .notYetValid }
+        }
         return nil
     }
 
     /// The profile an install for `udid` uses: of those that pass every check, the one that lasts
     /// longest (then the newest, then by UUID, so the choice never depends on file order).
-    public static func choose(_ profiles: [ProfileFacts], udid: String, pins: IPadRefreshPins, now: Date) -> ProfileFacts? {
-        profiles.filter { judge($0, udid: udid, pins: pins, now: now) == nil }.max { a, b in
+    public static func choose(_ profiles: [ProfileFacts], udid: String, pins: IPadRefreshPins, now: Date,
+                              component: ProfileComponent = .app, includesShare: Bool = false) -> ProfileFacts? {
+        profiles.filter { judge($0, udid: udid, pins: pins, now: now, component: component, includesShare: includesShare) == nil }.max { a, b in
             if a.expiration != b.expiration { return a.expiration < b.expiration }
             let ca = a.creation ?? .distantPast, cb = b.creation ?? .distantPast
             if ca != cb { return ca < cb }
@@ -98,12 +141,21 @@ public enum ProfileSelection {
         }
     }
 
+    public static func installSet(_ profiles: [ProfileFacts], udid: String, pins: IPadRefreshPins, now: Date,
+                                  includesShare: Bool) -> InstallProfiles? {
+        guard let app = choose(profiles, udid: udid, pins: pins, now: now, includesShare: includesShare) else { return nil }
+        let share = includesShare ? choose(profiles, udid: udid, pins: pins, now: now, component: .shareExtension) : nil
+        guard !includesShare || share != nil else { return nil }
+        return InstallProfiles(app: app, shareExtension: share)
+    }
+
     /// The newest of AppShare's profiles (by CreationDate, then expiry): what a renewal just made.
-    public static func newest(_ profiles: [ProfileFacts], pins: IPadRefreshPins) -> ProfileFacts? {
-        profiles.filter { isAppShares($0, pins: pins) }.max { a, b in
+    public static func newest(_ profiles: [ProfileFacts], pins: IPadRefreshPins, component: ProfileComponent = .app) -> ProfileFacts? {
+        profiles.filter { isAppShares($0, pins: pins, component: component) }.max { a, b in
             let ca = a.creation ?? .distantPast, cb = b.creation ?? .distantPast
             if ca != cb { return ca < cb }
-            return a.expiration < b.expiration
+            if a.expiration != b.expiration { return a.expiration < b.expiration }
+            return a.uuid < b.uuid
         }
     }
 }
