@@ -470,6 +470,7 @@ final class StreamClient: ObservableObject {
     /// reconnect made it: the tour's decision and the device's auto-lock hold both carry the session
     /// before it then, and start afresh for a session the person started. Main thread.
     func sessionConnected(reconnected: Bool) {
+        backgroundWindowToResume = reconnected ? reconnect?.backgroundSource : nil
         startTourSession(reconnected: reconnected)
         personSessionAt = DeviceIdlePolicy.sessionStart(previous: personSessionAt, reconnected: reconnected,
                                                         now: ProcessInfo.processInfo.systemUptime)
@@ -716,6 +717,7 @@ final class StreamClient: ObservableObject {
     /// stay in the background that Picture in Picture covered throughout is no return from the background:
     /// iOS never suspended the app, so no browser is made again (`cameForward`). Main thread.
     private(set) var appInForeground = UIApplication.shared.applicationState != .background
+    private var backgroundGrace: (id: UIBackgroundTaskIdentifier, visit: UUID)?
     #if DEBUG
     /// `-SillBrowserFail N`: each of the first N network browsers is reported failed with
     /// kDNSServiceErr_DefunctConnection (-65569) half a second after it starts, as iOS reports a
@@ -849,6 +851,7 @@ final class StreamClient: ObservableObject {
     /// it stops the stream (a staged window goes home). The new connection's first window list picks
     /// it again if nothing streams, the Desktop for a window that has gone. Nil otherwise.
     private var resumeSource: StreamSource?
+    private var backgroundWindowToResume: WindowInfo?
     #if DEBUG
     /// The reason last printed as "path: kept: …", so that each prints once.
     private var lastKept: DiscoveryPolicy.Keep?
@@ -981,6 +984,7 @@ final class StreamClient: ObservableObject {
         var embeddedPeerID: String? = nil
         /// The reconnect after PiP ends in the background starts when the app returns.
         var waitsForForeground = false
+        var backgroundSource: WindowInfo? = nil
     }
     var reconnect: Reconnect?
     /// The key the last session at home under each Bonjour name saw on an open door (`p=0`), in
@@ -2120,6 +2124,7 @@ final class StreamClient: ObservableObject {
         // and the browsers, whose connection to mDNSResponder iOS may have made defunct meanwhile, are
         // made again (`cameForward`, issue #69).
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.endBackgroundGrace()
             self?.resetLiveness()
             self?.cameForward()
         }
@@ -2132,6 +2137,13 @@ final class StreamClient: ObservableObject {
             self?.suspendMacSignIn()
             self?.revokeScopedVoice()
             self?.runningChanged()
+            self?.beginBackgroundGrace()
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.appInBackground, self.backgroundGrace != nil else { return }
+            if !self.pictureInPictureState.active, self.pictureInPictureEnd == nil { self.endSession() }
+            self.endBackgroundGrace()
         }
         // The clipboard's chip looks when Sill becomes active (StreamClient+Clipboard).
         observeClipboardActivation()
@@ -2203,6 +2215,7 @@ final class StreamClient: ObservableObject {
     /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (off) unless set. The device's
     /// own preference, never sent to the Mac; PictureInPictureHub reads it at each look.
     static let pictureInPictureKey = "Sill.pictureInPicture"
+    static let keepInBackgroundKey = "Sill.keepInBackground"
     static var pictureInPictureOn: Bool {
         // `bool(forKey:)`, not `as? Bool`: a launch argument's "1" is a string, which it reads as @AppStorage
         // does, so the switch and the rule always agree.
@@ -2309,7 +2322,41 @@ final class StreamClient: ObservableObject {
 
     /// The device's own input waits: the tour shows, or the picture shows only in Picture in Picture
     /// (`shownOnlyInPictureInPicture`). Main thread.
-    private var deviceInputHeld: Bool { inputPaused || shownOnlyInPictureInPicture }
+    private var deviceInputHeld: Bool { inputPaused || backgroundGraceActive || shownOnlyInPictureInPicture }
+
+    var backgroundGraceActive: Bool { appInBackground && backgroundGrace != nil }
+
+    private func beginBackgroundGrace() {
+        guard UserDefaults.standard.bool(forKey: Self.keepInBackgroundKey),
+              connected, !hostScopedWindow, pairedMacIsCurrent, connection?.state == .ready,
+              lockWhy == nil, lockShade == nil, macSignIn == nil,
+              appInBackground, !pictureInPictureState.active, pictureInPictureEnd == nil,
+              UIApplication.shared.isProtectedDataAvailable, backgroundGrace == nil else { return }
+        let visit = UUID()
+        let id = UIApplication.shared.beginBackgroundTask(withName: "Keep the Mac session") { [weak self] in
+            guard let self, self.backgroundGrace?.visit == visit else { return }
+            // PiP may have started after the app left. Its existing stop settles and closes its own session.
+            if self.appInBackground, !self.pictureInPictureState.active, self.pictureInPictureEnd == nil {
+                self.endSession()
+            }
+            self.endBackgroundGrace()
+        }
+        guard id != .invalid else { return }
+        backgroundGrace = (id, visit)
+        queue.async { [weak self] in self?.pendingMove = nil }
+    }
+
+    private func endBackgroundGrace() {
+        guard let grace = backgroundGrace else { return }
+        backgroundGrace = nil
+        UIApplication.shared.endBackgroundTask(grace.id)
+    }
+
+    deinit {
+        if let id = backgroundGrace?.id {
+            DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(id) }
+        }
+    }
 
     /// Asks the Mac for one keyframe (kind 44) when KeyframeRecovery says one is owed and due, and looks
     /// again when an ask the spacing holds back is due, or when the keyframe of an ask that is out is
@@ -4317,6 +4364,7 @@ final class StreamClient: ObservableObject {
         refusedCable = nil
         failedUps = nil
         resumeSource = nil
+        backgroundWindowToResume = nil
         #if DEBUG
         lastKept = nil
         #endif
@@ -4575,6 +4623,7 @@ final class StreamClient: ObservableObject {
     /// A remote dial's winner, already `.ready` and pinned (StreamClient+Remote): the session
     /// connection from now on. `connected` waits for its first window list. Main thread.
     func adopt(_ c: NWConnection, session s: Session) {
+        endBackgroundGrace()
         if let old = connection {
             connection = nil
             old.cancel()
@@ -4894,8 +4943,15 @@ final class StreamClient: ObservableObject {
     private func endSession(error: NWError? = nil, end: RemoteDialPolicy.End? = nil) {
         if freshPictureWait != nil { finishDisconnect(); return }    // a Disconnect waiting for its keyframe stands
         let c = connection
-        let waitsForForeground = appInBackground && !hostScopedWindow
-            && c.map { $0 === pictureInPictureEnd?.connection } == true
+        let closingPiP = !hostScopedWindow && c.map { $0 === pictureInPictureEnd?.connection } == true
+        let waitsForForeground = appInBackground && (closingPiP || backgroundGrace != nil)
+        let backgroundSource: WindowInfo?
+        if waitsForForeground, backgroundGrace != nil, !closingPiP, !hostScopedWindow,
+           lockWhy == nil, goodbye == nil, case .window(let id) = active {
+            backgroundSource = windows.first { $0.id == id }
+        } else {
+            backgroundSource = nil
+        }
         connection = nil
         if waitsForForeground {
             // Fence the close callback and keep the normal goodbye and trust checks below.
@@ -4905,7 +4961,7 @@ final class StreamClient: ObservableObject {
         #if DEBUG
         if connected { print("session: over; back to the connect screen") }
         #endif
-        sessionEnded(error: error, end: end, waitsForForeground: waitsForForeground)
+        sessionEnded(error: error, end: end, waitsForForeground: waitsForForeground, backgroundSource: backgroundSource)
     }
 
     /// The browse-results handlers reconnect when the Mac's Bonjour record comes back, and the
@@ -4932,6 +4988,7 @@ final class StreamClient: ObservableObject {
     /// never delivered its window list: the connect screen never left, and its Remote rows must not
     /// vanish for another 3 s. Main thread.
     func tearDown(status: String, restartSearch: Bool = true, preserveWindowSelection: Bool = false) {
+        endBackgroundGrace()
         sessionOwnsPictureInPicture = false
         pictureInPictureEnd?.work.cancel()
         pictureInPictureEnd = nil
@@ -5162,7 +5219,7 @@ final class StreamClient: ObservableObject {
     /// request (the Desktop on a connection's first list, a pick made again after a move), which
     /// is not the person's doing.
     private func request(_ source: StreamSource) {
-        guard !hostScopedWindow else { return }
+        guard !hostScopedWindow, !backgroundGraceActive else { return }
         choicesSent += 1
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
         sendAfterInput(.selectSource, Wire.encode(source))
@@ -5553,6 +5610,14 @@ final class StreamClient: ObservableObject {
     /// the device's auto-lock hold does not count as the person's use.
     private func sendInput(_ event: InputEvent, byPerson: Bool, scopedScrollOwner: NWConnection? = nil) {
         guard !inputPaused, fileReceiver.export == nil else { return }
+        if backgroundGraceActive {
+            // A view leaving the foreground may still owe a release for an already-held input.
+            switch event {
+            case .pointer(.leftUp, _, _), .pointer(.rightUp, _, _), .key(_, false, _),
+                 .scrollGesture(.ended, _, _), .scrollGesture(.momentumEnded, _, _): break
+            default: return
+            }
+        }
         if macTerminal != nil {
             switch event {
             case .key, .text, .terminalShortcut: return
@@ -5646,7 +5711,7 @@ final class StreamClient: ObservableObject {
     /// pointer, no scroll, and a latched modifier stays latched. Main thread. True when it went.
     @discardableResult
     func sendGesture(_ gesture: TrackpadGestures.Gesture, fingers: Int) -> Bool {
-        guard !hostScopedWindow else { return false }
+        guard !hostScopedWindow, !backgroundGraceActive else { return false }
         var windowStreams = false
         if case .window = active { windowStreams = true }
         let plan = TrackpadGestures.sending(switchOn: Self.gesturesOn, connected: connected, hostGestures: hostGestures,
@@ -6391,6 +6456,16 @@ final class StreamClient: ObservableObject {
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
+                if let previous = self.backgroundWindowToResume {
+                    self.backgroundWindowToResume = nil
+                    if list.active == .none, !self.hostScopedWindow, why == nil,
+                       list.windows.contains(where: {
+                           $0.id == previous.id && $0.bundleID == previous.bundleID && $0.title == previous.title
+                       }) {
+                        self.request(.window(previous.id))
+                        return
+                    }
+                }
                 // The first list after a move without a fence: if the Mac stopped the stream meanwhile,
                 // what this device was watching is picked again (`resumeSource`).
                 if let resume = self.resumeSource {

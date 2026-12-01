@@ -38,7 +38,7 @@ extension StreamClient {
                 outgoing.virtualDesktopCustom = true
             }
             lastViewport = panel
-            if shownOnlyInPictureInPicture {
+            if backgroundGraceActive || shownOnlyInPictureInPicture {
                 viewportHeld = panel
                 return
             }
@@ -51,14 +51,10 @@ extension StreamClient {
         var v = measured
         v.virtualDesktopTurn = nil
         v.virtualDesktopCustom = nil
-        // While the picture shows only in Picture in Picture (#291), a layout iOS makes for its snapshots
-        // must not resize the Mac's window or restart its stream: the viewport waits for Sill's window
-        // (`pictureBackInSill`), the last one sent standing meanwhile.
-        if shownOnlyInPictureInPicture {
+        // Geometry from an offscreen layout waits until AppShare's window is back in front
+        // (`pictureBackInSill`).
+        if backgroundGraceActive || shownOnlyInPictureInPicture {
             viewportHeld = v
-            #if DEBUG
-            print("viewport: held while the picture shows only in Picture in Picture")
-            #endif
             return
         }
         lastViewport = v

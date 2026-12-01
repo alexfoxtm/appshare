@@ -53,6 +53,7 @@ struct HostSettingsPanel: View {
     /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
     /// on (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent.
     @AppStorage(StreamClient.pictureInPictureKey) private var pictureInPicture = PictureInPicturePolicy.defaultOn
+    @AppStorage(StreamClient.keepInBackgroundKey) private var keepInBackground = false
     /// This device's switch for Larger Picture (docs/larger-picture-plan.md): off unless turned on,
     /// read by the stream screen, never sent.
     @AppStorage(StreamClient.largerPictureKey) private var largerPicture = false
@@ -958,10 +959,7 @@ struct HostSettingsPanel: View {
     }
 
     @ViewBuilder private var displaySettings: some View {
-        if !client.hostScopedWindow && PictureInPicture.supported
-            || fullScreenPlace == .thisDevice && fullScreen != nil
-            || offersLargerPicture
-            || !client.hostScopedWindow && PhoneKeyboardLift.offered(phoneArrangement: DuoLayout.phoneArrangement) {
+        if !client.hostScopedWindow || fullScreenPlace == .thisDevice && fullScreen != nil || offersLargerPicture {
             settingsHeading("Display")
         }
         // Picture in Picture (#291, docs/picture-in-picture-plan.md): where iOS has it. The group's first row:
@@ -982,6 +980,19 @@ struct HostSettingsPanel: View {
             }
             .id(Self.pictureInPictureRowID)
             Footnote(text: PictureInPicturePolicy.Copy.footnote(mac: mac))
+        }
+        if !client.hostScopedWindow {
+            Rows {
+                Toggle(isOn: $keepInBackground) {
+                    Text("Stay Connected in the Background")
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, AppShareDesign.Space.xs)
+                }
+                .rowFrame()
+                .onChange(of: keepInBackground) { _, _ in client.noteAction() }
+            }
+            Footnote(text: "\(mac) can keep streaming briefly when you leave AppShare. iOS decides how long the session can stay connected.")
         }
         // Full Screen and Shake to Show Controls here only while the Mac's settings do not show (loading, or a
         // Mac without them): FullScreenPolicy.rowsPlace.

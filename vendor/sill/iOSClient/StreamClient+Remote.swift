@@ -785,7 +785,7 @@ extension StreamClient {
     /// one. Otherwise a remote dial whose winner never delivered its window list failed as a dial;
     /// a session that ran goes back to the connect screen with the words its end deserves, and a
     /// reconnect: the network row, the Direct row, then (a saved Mac) its saved addresses (§7.4).
-    func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?, waitsForForeground: Bool) {
+    func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?, waitsForForeground: Bool, backgroundSource: WindowInfo?) {
         let s = session
         let goodbye = self.goodbye
         firstListDeadline?.cancel()
@@ -841,6 +841,7 @@ extension StreamClient {
         tearDown(status: outcome.text)
         reconnect = shouldReconnect ? lostReconnect(session: s, saved: saved, name: name, remoteAllowed: outcome.remoteAllowed,
                                                       waitsForForeground: waitsForForeground, afterQuit: goodbye?.reason == Goodbye.quit) : nil
+        reconnect?.backgroundSource = backgroundSource
         updateDiscovery()
         if shouldReconnect, !waitsForForeground {
             scheduleReconnectRetry()

@@ -178,9 +178,9 @@ extension StreamClient {
         // While the picture shows only in Picture in Picture (#291), the person is in another app: the Mac's copy
         // would replace what they copy there. Dropped, as before Picture in Picture, when Sill was suspended
         // in the background and none came (PictureInPicturePolicy.onlyInPictureInPicture).
-        if shownOnlyInPictureInPicture {
+        if backgroundGraceActive || shownOnlyInPictureInPicture {
             #if DEBUG
-            print("clipboard: a copy from the Mac not written: the picture shows only in Picture in Picture")
+            print("clipboard: a copy from the Mac not written while AppShare is away")
             #endif
             return
         }
@@ -302,6 +302,7 @@ extension StreamClient {
     /// What the system's Paste control read on the person's tap (the chip's, or the Settings group's):
     /// sent to the Mac, with its receipt to wait for, or "too long".
     func sendClipboard(_ strings: [String]) {
+        guard !backgroundGraceActive else { return }
         let mac = macName.isEmpty ? "the Mac" : macName
         switch ClipboardPolicy.deviceSends(strings, connected: connected, hostClipboard: hostClipboard, switchOn: Self.clipboardOn) {
         case .send(let payload):
@@ -352,6 +353,7 @@ extension StreamClient {
     /// streaming, the Mac still sharing its clipboard, and never while the tour shows, which keeps
     /// every input from the Mac).
     private func pastesNow(late: Bool) -> Bool {
+        guard !backgroundGraceActive else { return false }
         let pastes = ClipboardPolicy.pastesOnReceipt(rightAway: !hostScopedWindow && Self.pasteRightAwayOn, late: late, streaming: active != .none,
                                                      hostClipboard: hostClipboard, tourShows: inputPaused)
         #if DEBUG
