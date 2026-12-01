@@ -519,6 +519,11 @@ func countMode(_ c0: NWConnection) -> Never {
     if cancelledInput.forwards(newPress, mayDefer: true) { bad += 1 }
     cancelledInput.discard()
     if !cancelledInput.packets.isEmpty || cancelledInput.forwards(newRelease, mayDefer: false) { bad += 1 }
+    var mixedInput = ManualSourceInputBuffer()
+    mixedInput.beginChoice()
+    if !mixedInput.deferGesture(Data([1])) || mixedInput.forwards(typing, mayDefer: true) { bad += 1 }
+    if mixedInput.packetsForRelease(gesturesAllowed: true).map(\.kind) != [.gesture, .input]
+        || mixedInput.packetsForRelease(gesturesAllowed: false).map(\.kind) != [.input] { bad += 1 }
     let expectedOrder: [SourceOrderEvent] = [.input(press), .input(release), .choice(.window(2)),
                                             .input(typing), .input(newPress), .input(newRelease)]
 

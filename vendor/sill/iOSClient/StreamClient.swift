@@ -301,6 +301,14 @@ final class StreamClient: ObservableObject {
     /// Cancelled by the next automatic request (its spacing is over) and at a session's end or move.
     private var desktopRecheck: DispatchWorkItem?
     private weak var deferredAutomaticDesktopOwner: NWConnection?
+    /// Keep the vanished source and its wait even after empty lists replace `active`.
+    private struct ClosedWindowDesktop {
+        let owner: NWConnection
+        let window: UInt32
+        let choices: Int
+        var deadline: DispatchTime?
+    }
+    private var closedWindowDesktop: ClosedWindowDesktop?
     /// DEBUG `-SillNoAutoDesktop 1`: the device never picks the Desktop by itself, so a live gate's
     /// session streams nothing and no host encodes (a test host's software encoder included) while
     /// it runs. Always false in a Release build.
@@ -4423,6 +4431,7 @@ final class StreamClient: ObservableObject {
         pickerLastRequest.removeAll()
         windowSelection = nil
         lastAutoDesktop = .distantPast
+        closedWindowDesktop = nil
         desktopRecheck?.cancel()           // the new connection's first list decides afresh
         desktopRecheck = nil
         #if DEBUG
@@ -5806,6 +5815,7 @@ final class StreamClient: ObservableObject {
         deferredAutomaticDesktopOwner = nil
         backgroundWindowToResume = nil
         resumeSource = nil
+        closedWindowDesktop = nil
     }
 
     private func request(_ source: StreamSource) {
@@ -5910,10 +5920,13 @@ final class StreamClient: ObservableObject {
                     self.retireManualInput()
                     return
                 }
-                let packets = self.manualInput.packets.map {
+                let gestures = TrackpadGestures.sending(switchOn: Self.gesturesOn, connected: self.connected,
+                    hostGestures: self.hostGestures, generation: TrackpadGesture.generation, windowStreams: false)
+                let packets = self.manualInput.packetsForRelease(gesturesAllowed: self.active == .desktop && gestures.send).map {
                     StreamMessage(kind: $0.kind, timestamp: Date().timeIntervalSince1970,
                                   isKeyframe: false, payload: $0.payload).serialized()
                 }
+                guard !packets.isEmpty else { self.retireManualInput(); return }
                 // A newer network list or a hold can still beat main's checks. Keep the
                 // batch here until that owner's accepted list or release revalidates it.
                 guard self.link.sendManualInput(packets, on: target.owner, list: receipt) else { return }
@@ -6080,6 +6093,39 @@ final class StreamClient: ObservableObject {
         resumeDeferredSource()
     }
 
+    private func updateClosedWindowDesktop(on owner: NWConnection, previous: StreamSource) {
+        guard active == .none, !hostScopedWindow, pendingManualSource == nil else {
+            closedWindowDesktop = nil
+            return
+        }
+        if case .window(let id) = previous {
+            closedWindowDesktop = ClosedWindowDesktop(owner: owner, window: id, choices: choicesSent)
+        }
+        guard let recovery = closedWindowDesktop, recovery.owner === owner, recovery.choices == choicesSent else {
+            closedWindowDesktop = nil
+            return
+        }
+        if recovery.deadline != nil, windows.contains(where: { $0.id == recovery.window }) {
+            closedWindowDesktop?.deadline = nil
+            deferredAutomaticDesktopOwner = nil
+            queuedAutomaticSource = nil
+        }
+    }
+
+    private func recheckClosedWindowDesktop(sinceLastAuto: TimeInterval) {
+        guard let recovery = closedWindowDesktop, recovery.deadline == nil else { return }
+        let wait = DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: missingWindowWait, sinceLastAuto: sinceLastAuto)
+        let deadline = DispatchTime.now() + wait
+        closedWindowDesktop?.deadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, let current = self.closedWindowDesktop, current.deadline == deadline,
+                  current.owner === recovery.owner, self.connection === current.owner,
+                  self.connected, self.active == .none, self.choicesSent == current.choices,
+                  !self.windows.contains(where: { $0.id == current.window }) else { return }
+            self.askForDesktopByItself()
+        }
+    }
+
     private func automaticSource(on owner: NWConnection) -> (source: StreamSource, desktopAsk: Bool)? {
         func listed(_ window: WindowInfo) -> Bool {
             windows.contains { $0.id == window.id && $0.bundleID == window.bundleID && $0.title == window.title }
@@ -6092,7 +6138,12 @@ final class StreamClient: ObservableObject {
             if case .window(let window) = resume.source, listed(window) { return (.window(window.id), false) }
             return (.desktop, false)
         }
-        return deferredAutomaticDesktopOwner === owner && !Self.noAutoDesktop ? (.desktop, true) : nil
+        guard deferredAutomaticDesktopOwner === owner, !Self.noAutoDesktop else { return nil }
+        if let recovery = closedWindowDesktop, recovery.owner === owner {
+            guard let deadline = recovery.deadline, DispatchTime.now() >= deadline,
+                  !windows.contains(where: { $0.id == recovery.window }) else { return nil }
+        }
+        return (.desktop, true)
     }
 
     private var automaticSourceEligible: Bool {
@@ -7407,6 +7458,7 @@ final class StreamClient: ObservableObject {
                    let catalog = self.manualSourceCatalog(on: from), late.intent.hasAcceptedResult(catalog) {
                     self.confirmManualSource()
                 }
+                self.updateClosedWindowDesktop(on: from, previous: previous)
                 if self.resumeDeferredSource() { return }
                 // The device starts on the Desktop, never on an empty panel (DiscoveryPolicy.autoDesktop):
                 // on the first list of a connection, again when the Mac stopped the Desktop it streamed
@@ -7417,10 +7469,10 @@ final class StreamClient: ObservableObject {
                 // 2026-10-28 the Mac could not start it, and the panel stayed black).
                 if list.active == .none, !Self.noAutoDesktop, !self.hostScopedWindow, self.pendingManualSource == nil {
                     let watched: DiscoveryPolicy.Watched
-                    switch previous {
-                    case .none: watched = .nothing
-                    case .desktop: watched = .desktop
-                    case .window(let id): watched = .window(listed: list.windows.contains { $0.id == id })
+                    if let recovery = self.closedWindowDesktop {
+                        watched = .window(listed: list.windows.contains { $0.id == recovery.window })
+                    } else {
+                        watched = previous == .desktop ? .desktop : .nothing
                     }
                     let sinceLastAuto = Date().timeIntervalSince(self.lastAutoDesktop)
                     switch DiscoveryPolicy.autoDesktop(watched: watched, sinceLastAuto: sinceLastAuto,
@@ -7433,22 +7485,7 @@ final class StreamClient: ObservableObject {
                     case .askIn(let wait):
                         self.recheckDesktop(in: wait)
                     case .askAfterWait:
-                        guard case .window(let id) = previous else { break }
-                        // A window can drop off the list for a second or two (a Space change,
-                        // full screen): only a window still gone after that has really closed.
-                        // Not if the user picked or launched something meanwhile: this request
-                        // could reach the host after that choice has started and replace it.
-                        // Two seconds plus the worst recent round trip: from afar the host's next
-                        // list, which would bring the window back, takes that much longer.
-                        let choices = self.choicesSent
-                        let wait = DiscoveryPolicy.closedWindowDesktopWait(spaceGrace: self.missingWindowWait,
-                                                                           sinceLastAuto: sinceLastAuto)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                            guard let self, self.connection === from, self.connected,
-                                  self.active == .none, self.choicesSent == choices,
-                                  !self.windows.contains(where: { $0.id == id }) else { return }
-                            self.askForDesktopByItself()
-                        }
+                        self.recheckClosedWindowDesktop(sinceLastAuto: sinceLastAuto)
                     case .leave:
                         break
                     }

@@ -478,6 +478,10 @@ struct ManualSourceInputBuffer {
         waitingForSource && !overflowed && append(Packet(kind: .gesture, payload: payload))
     }
 
+    func packetsForRelease(gesturesAllowed: Bool) -> [Packet] {
+        gesturesAllowed ? packets : packets.filter { $0.kind != .gesture }
+    }
+
     private mutating func append(_ packet: Packet) -> Bool {
         guard packets.count < 64, packet.payload.count <= 32_768 - bytes else {
             discard(keepWaiting: true)
