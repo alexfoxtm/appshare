@@ -270,16 +270,17 @@ struct HiddenPictureElement: View {
     let show: () -> Void
 
     var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityElement()
-            .accessibilityLabel(FullScreenPolicy.Copy.pictureLabel(mac: mac))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityInputLabels(FullScreenPolicy.Copy.inputLabels)
-            .accessibilityAction { show() }
-            .accessibilityAction(named: FullScreenPolicy.Copy.action) { show() }
-            .accessibilityAction(.escape) { show() }
-            .accessibilityHidden(!hidden)
+        if hidden {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityLabel(FullScreenPolicy.Copy.pictureLabel(mac: mac))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityInputLabels(FullScreenPolicy.Copy.inputLabels)
+                .accessibilityAction { show() }
+                .accessibilityAction(named: FullScreenPolicy.Copy.action) { show() }
+                .accessibilityAction(.escape) { show() }
+        }
     }
 }
 

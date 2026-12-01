@@ -111,6 +111,21 @@ struct DuoPosture: Equatable {
 
     static let unknown = DuoPosture()
 
+    /// The overlay keeps its full backdrop and confines interactive content to one clear page.
+    func overlayPage(in size: CGSize) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: size)
+        let fold = info(in: size)
+        guard let pages = fold.pages(in: bounds) else { return clearOfOcclusions(bounds) }
+        let leading = clearOfOcclusions(pages.leading)
+        let trailing = clearOfOcclusions(pages.trailing)
+        let leadingArea = leading.width * leading.height
+        let trailingArea = trailing.width * trailing.height
+        if leadingArea == trailingArea {
+            return fold.horizontalBand == nil ? leading : trailing
+        }
+        return leadingArea > trailingArea ? leading : trailing
+    }
+
     /// Fixtures without an SDK region use their simulated hinge state.
     var foldActive: Bool { fold != nil && (divisionActive ?? (hinge == .partiallyOpen)) }
 

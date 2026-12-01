@@ -364,13 +364,13 @@ private struct EmbeddedPairingForm: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button("Cancel", systemImage: "xmark") {
                         client.cancelPairing()
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Pair", action: pair)
+                    Button("Pair", systemImage: "link", action: pair)
                         .disabled(working || (scannedLink == nil && (scanning || code.isEmpty)))
                 }
             }

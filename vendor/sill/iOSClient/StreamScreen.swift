@@ -2857,6 +2857,28 @@ struct LinkLineView: View {
 
 // MARK: - A locked Mac's cover
 
+private struct StreamOverlayPage<Content: View>: View {
+    @Environment(\.duoEnvironment) private var duoEnvironment
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        GeometryReader { proxy in
+            let page = DuoPosture.read(proxy, duoEnvironment).overlayPage(in: proxy.size)
+            if !page.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    content.fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        content.frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(width: page.width, height: page.height)
+                .clipped()
+                .position(x: page.midX, y: page.midY)
+            }
+        }
+    }
+}
+
 /// What covers the stream while the Mac shows nothing of itself (`StreamClient.lockShade`, LockedMac,
 /// docs/locked-mac-plan.md): an opaque panel with why, then after the unlock "Unlocking…" until its
 /// picture's first keyframe. The picture under it was removed at the lock (HEVCDisplayView.blank), and the
@@ -2870,63 +2892,70 @@ struct LockedMacShade: View {
             if let shade = client.lockShade {
                 let signIn = client.macSignInAction
                 Palette.panel.allowsHitTesting(false)
-                VStack(spacing: AppShareDesign.Space.md) {
-                    VStack(spacing: AppShareDesign.Space.sm) {
-                        if shade == .unlocking {
-                            ProgressView().tint(Palette.muted)
-                        } else {
-                            Image(systemName: shade == .locked(.otherUser) ? "person.2.fill" : "lock.fill")
-                                .font(.system(size: 28))
-                                .foregroundStyle(Palette.muted)
-                                .accessibilityHidden(true)
-                        }
-                        Text(LockedMac.title(mac: client.macName, shade: shade))
-                            .font(.headline)
-                            .foregroundStyle(Palette.text)
-                        if let issue = client.macSignInIssue, shade == .locked(.screenLocked) {
-                            Text(issue)
-                                .font(.subheadline)
-                                .foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
-                        } else if signIn == nil,
-                                  let detail = LockedMac.detail(shade: shade, paired: !client.hostScopedWindow && client.settings.host?.sessionPaired == true) {
-                            Text(detail)
-                                .font(.subheadline)
-                                .foregroundStyle(Palette.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .multilineTextAlignment(.center)
-                    .accessibilityElement(children: .combine)
-                    .allowsHitTesting(false)
-
-                    if let signIn {
-                        if signIn.scope.interactive {
-                            Text(signIn.scope.handoff
-                                 ? "View and control the Lock Screen until unlock. Apple Screen Sharing stays connected while you choose or use one app in AppShare."
-                                 : "Temporarily view and control the Mac screen. The desktop may appear briefly after unlock.")
-                                .font(.subheadline)
-                                .foregroundStyle(Palette.muted)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Button { client.beginMacSignIn(signIn) } label: {
-                            Text(signIn.scope.interactive ? "Open Mac Lock Screen…" : "Unlock Mac…")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Palette.panel)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, AppShareDesign.Space.lg)
-                                .frame(minHeight: AppShareDesign.MinTarget.ios)
-                                .background(Palette.accent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                StreamOverlayPage {
+                    explanation(shade, signIn: signIn)
                 }
-                .padding(AppShareDesign.Space.xl)
-                .frame(maxWidth: 440)
                 .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.2), value: client.lockShade)
+    }
+
+    private func explanation(_ shade: LockedMac.Shade, signIn: MacSignInOffer?) -> some View {
+        VStack(spacing: AppShareDesign.Space.md) {
+            VStack(spacing: AppShareDesign.Space.sm) {
+                if shade == .unlocking {
+                    ProgressView().tint(Palette.muted)
+                } else {
+                    Image(systemName: shade == .locked(.otherUser) ? "person.2.fill" : "lock.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Palette.muted)
+                        .accessibilityHidden(true)
+                }
+                Text(LockedMac.title(mac: client.macName, shade: shade))
+                    .font(.headline)
+                    .foregroundStyle(Palette.text)
+                if let issue = client.macSignInIssue, shade == .locked(.screenLocked) {
+                    Text(issue)
+                        .font(.subheadline)
+                        .foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+                } else if signIn == nil,
+                          let detail = LockedMac.detail(shade: shade, paired: !client.hostScopedWindow && client.settings.host?.sessionPaired == true) {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
+            .allowsHitTesting(false)
+
+            if let signIn {
+                if signIn.scope.interactive {
+                    Text(signIn.scope.handoff
+                         ? "View and control the Lock Screen until unlock. Apple Screen Sharing stays connected while you choose or use one app in AppShare."
+                         : "Temporarily view and control the Mac screen. The desktop may appear briefly after unlock.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button { client.beginMacSignIn(signIn) } label: {
+                    Text(signIn.scope.interactive ? "Open Mac Lock Screen…" : "Unlock Mac…")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.panel)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, AppShareDesign.Space.lg)
+                        .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                        .background(Palette.accent, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(AppShareDesign.Space.xl)
+        .frame(maxWidth: 440)
     }
 }
 
@@ -2992,7 +3021,7 @@ private struct AppleViewerUpdateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                 }
             }
             .onAppear(perform: client.checkAppleUpdate)
@@ -3426,7 +3455,7 @@ private struct ScopedWindowPicker: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if !inline {
-                        Button("Cancel") {
+                        Button("Cancel", systemImage: "xmark") {
                             close()
                         }
                     }
@@ -3813,14 +3842,22 @@ struct WindowSwitchProgress: View {
     let cancel: () -> Void
 
     var body: some View {
-        VStack(spacing: AppShareDesign.Space.md) {
-            ProgressView()
-            Text("Switching window…").font(.headline)
-            Button("Cancel", action: cancel)
+        StreamOverlayPage {
+            VStack(spacing: AppShareDesign.Space.md) {
+                ProgressView()
+                Text("Switching window…")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                Button(action: cancel) {
+                    Text("Cancel")
+                        .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                        .contentShape(Rectangle())
+                }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
+            }
+            .padding(AppShareDesign.Space.xl)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
         .tint(Palette.accent)
@@ -4525,7 +4562,9 @@ struct WindowLightsMenu: View {
                     .foregroundStyle(Palette.barLabel)
                     .lineLimit(1)
             }
+            .frame(minHeight: AppShareDesign.MinTarget.ios)
             .frame(width: 60)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(label) window")
@@ -4986,12 +5025,14 @@ private struct DraftComposer: View {
                             HStack { textButton; returnButton }
                             VStack(alignment: .leading) { textButton; returnButton }
                         }
-                        HStack(spacing: 12) {
-                            keyButton("Escape", symbol: "escape", usage: HIDKey.escape)
-                            keyButton("Left arrow", symbol: "arrow.left", usage: HIDKey.leftArrow)
-                            keyButton("Down arrow", symbol: "arrow.down", usage: HIDKey.downArrow)
-                            keyButton("Up arrow", symbol: "arrow.up", usage: HIDKey.upArrow)
-                            keyButton("Right arrow", symbol: "arrow.right", usage: HIDKey.rightArrow)
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                keyButton("Escape", symbol: "escape", usage: HIDKey.escape)
+                                keyButton("Left arrow", symbol: "arrow.left", usage: HIDKey.leftArrow)
+                                keyButton("Down arrow", symbol: "arrow.down", usage: HIDKey.downArrow)
+                                keyButton("Up arrow", symbol: "arrow.up", usage: HIDKey.upArrow)
+                                keyButton("Right arrow", symbol: "arrow.right", usage: HIDKey.rightArrow)
+                            }
                         }
                         Button("Send Control-C") {
                             if let c = HIDKey.usage(for: "c") { sendKey(c, .control) }
@@ -5046,7 +5087,8 @@ private struct DraftComposer: View {
         Button { sendKey?(usage, []) } label: {
             Label(name, systemImage: symbol)
                 .labelStyle(.iconOnly)
-                .frame(minWidth: 30, minHeight: 32)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.bordered)
         .accessibilityLabel(name)

@@ -39,6 +39,25 @@ for (p, s, pose, info) in postures {
     check(p.info(in: s) == info, "\(pose): \(p.info(in: s)), expected \(info)")
 }
 
+// Switching and lock actions share this policy. The reconnect reader below starts below the status bar.
+let reconnectSize = size(669, 869)
+let overlayFixtures: [(DuoPosture, CGSize, CGRect)] = [
+    (DuoPosture(hinge: .fullyOpen, fold: bookFold, divisionActive: true), book,
+     rect(0, 0, bookFold.minX, book.height)),
+    (DuoPosture(hinge: .partiallyOpen, fold: laptopFold), upright,
+     rect(0, laptopFold.maxY, upright.width, upright.height - laptopFold.maxY)),
+    (DuoPosture(hinge: .partiallyOpen, fold: laptopFold.offsetBy(dx: 0, dy: -82)), reconnectSize,
+     rect(0, laptopFold.maxY - 82, reconnectSize.width, upright.height - laptopFold.maxY)),
+    (.unknown, cover, rect(0, 0, cover.width, cover.height))
+]
+check(overlayFixtures.allSatisfy { posture, size, expected in
+    posture.overlayPage(in: size) == expected
+}, "switch and lock overlays reserve one clear page in local book, laptop and reconnect coordinates")
+let blockedBookPage = rect(0, 0, bookFold.minX, book.height)
+let obstructedOverlay = DuoPosture(hinge: .partiallyOpen, fold: bookFold, occlusions: [blockedBookPage])
+check(obstructedOverlay.overlayPage(in: book) == rect(bookFold.maxX, 0, book.width - bookFold.maxX, book.height),
+      "overlay switches pages when the leading book page is occluded")
+
 // The Terminal workspace fills an uninterrupted display and keeps interactive content clear of a fold.
 let flatTerminal = rect(0, 0, 951, 669)
 check(FoldInfo.known(nil).preferredPage(in: flatTerminal, minimumLeadingExtent: 200) == flatTerminal,

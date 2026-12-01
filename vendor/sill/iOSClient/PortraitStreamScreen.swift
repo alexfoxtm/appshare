@@ -983,10 +983,13 @@ struct ScopedPointerPanel: View {
             HStack {
                 Text("Trackpad").font(.subheadline.weight(.semibold))
                 Spacer()
-                Button("Hide Trackpad", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .buttonStyle(.borderless)
+                Button(action: close) {
+                    Label("Hide Trackpad", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
             if client.terminalInputAvailable {
                 KeyRow(metrics: width < 640 ? .compact : .regular, keys: .full, latched: $latched,
