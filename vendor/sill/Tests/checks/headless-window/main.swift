@@ -1601,6 +1601,19 @@ check(holdCleanup?.contains("restoreFits(") == false && claim?.contains("restore
                            "self.scopedShare == nil", "self.stage.placement?.windowID != id", "self.fits.entries[id] == nil",
                            "let live = share.liveBounds()", "CFEqual(exact, fit.placement.element)", "self.sizer.restore(fit.placement)"]),
       "only the exact paired reconnect can inherit its effective controls and fitted window home, with the old retry fenced")
+let stoppedStyle = body(of: coordinator, from: "private func restoreStoppedITermStyle(", to: "private func refitScopedShare(")
+check(ordered(claim, ["$0.generation == hold.generation ? $0.task : nil", "await restore.value",
+                      "guard current(), ProcessInfo.processInfo.systemUptime < hold.expiresAt",
+                      "await self.lookupPickerContent", "await self.performScopedGrant"])
+        && ordered(stoppedStyle, ["await self.confirmITermRestore", "stoppedITermRestore = (generation, task)"]),
+      "a fast iTerm reconnect waits for the departing grant's bounded style retry before reading the frame for the new fit")
+check(ordered(stoppedStyle, ["replacement == nil && self.lastScopedGeneration == generation",
+                            "!Task.isCancelled && (stillDeparted || sameSwitch)", "self.lockGate.snapshot == restoreLock",
+                            "self.requestITermRestore(share, element: element, allowed: current)"])
+        && ordered(claim, ["self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation",
+                           "self.lockGate.snapshot == claimLock", "self.scopedRecipientIsCurrent(recipient)",
+                           "await restore.value", "guard current(), ProcessInfo.processInfo.systemUptime < hold.expiresAt"]),
+      "a lock change or superseding grant fences the departing retry and invalidates a reconnect waiting on it")
 let pauseBody = body(of: coordinator, from: "private func pauseScopedShareForBackground(", to: "private func resumeScopedShareFromBackground(")
 check(pauseBody?.contains("if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }") == true
         && pauseBody?.contains("headlessWithdrawal = nil") == false && pauseBody?.contains("headlessResumeOwed = nil") == false

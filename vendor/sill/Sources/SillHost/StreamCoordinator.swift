@@ -273,7 +273,7 @@ package final class StreamCoordinator {
             }
         }
     }
-    private var stoppedITermRestore: Task<Void, Never>?
+    private var stoppedITermRestore: (generation: UUID, task: Task<Void, Never>)?
     private let publication = ScopedPublication()
     /// AppShare device-side window choice (kind 202): pure state and its expiry tick. Pairing authorizes it
     /// (Alex, 2026-11-21): no approval at the Mac per pick. Advertised only while `windowPickerPolicy` is set
@@ -6973,7 +6973,7 @@ extension StreamCoordinator {
         guard validateReplacement() else { return abort() }
         let preparationFailure = controlFailure()
         let prepared = preflight.commit(if: preparationFailure == nil) {
-            stoppedITermRestore?.cancel()
+            stoppedITermRestore?.task.cancel()
             stoppedITermRestore = nil
             if let previous {
                 share.follow = previous.follow
@@ -7571,13 +7571,24 @@ extension StreamCoordinator {
         let recipient = ScopedRecipientChoice(connection: connection, fingerprint: fp,
                                               label: route.pairedName ?? deviceName(connection))
         let epoch = grantEpoch
+        let claimLock = lockGate.snapshot
+        let restore = stoppedITermRestore.flatMap { $0.generation == hold.generation ? $0.task : nil }
         Task { @MainActor [weak self] in
-            guard let self, self.scopedShare == nil, !self.sharingOneWindow,
-                  self.grantEpoch == epoch, self.scopedRecipientIsCurrent(recipient) else { return }
-            let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: {
-                self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation && self.scopedRecipientIsCurrent(recipient)
-            })
-            guard self.lastScopedGeneration == hold.generation,
+            guard let self else { return }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && !self.sharingOneWindow && !self.shuttingDown
+                    && self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation
+                    && self.lockGate.snapshot == claimLock && claimLock.reading == .unlocked
+                    && !self.explicitDisconnects.contains(id) && self.scopedRecipientIsCurrent(recipient)
+            }
+            guard current() else { return }
+            if let restore {
+                // Finish the departing window's bounded Maximized restore before proving the new fit frame.
+                await restore.value
+                guard current(), ProcessInfo.processInfo.systemUptime < hold.expiresAt else { return }
+            }
+            let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+            guard current(),
                   let liveWindow = content?.windows.first(where: {
                 $0.windowID == hold.windowID && $0.owningApplication?.processID == liveApp.processIdentifier
             }) else {
@@ -9155,20 +9166,25 @@ extension StreamCoordinator {
     }
 
     private func restoreStoppedITermStyle(_ share: ScopedWindowShare, replacingWith sibling: UInt32?) {
-        guard lockGate.established, lockReading == .unlocked,
+        let restoreLock = lockGate.snapshot
+        guard lockGate.established, restoreLock.reading == .unlocked, !virtualDesktopActive,
               let owned = share.iTermFitFrame, let element = share.fitElement,
               share.iTermRestorePress != nil || share.refitting || share.liveBounds() == owned else { return }
-        let sent = requestITermRestore(share, element: element, allowed: { lockGate.established && lockReading == .unlocked })
-        stoppedITermRestore?.cancel()
-        stoppedITermRestore = Task { @MainActor [weak self] in
+        let generation = share.publication.generation
+        let sent = requestITermRestore(share, element: element, allowed: {
+            lockGate.established && lockGate.snapshot == restoreLock && !virtualDesktopActive
+        })
+        stoppedITermRestore?.task.cancel()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             @MainActor func current() -> Bool {
                 let replacement = self.scopedShare
                 let sameSwitch = sibling != nil && replacement?.window.windowID == sibling
                     && replacement?.connection === share.connection && replacement?.launched == share.launched
                     && replacement?.backgroundPaused == false
-                return !Task.isCancelled && (replacement == nil || sameSwitch) && self.lockGate.established
-                    && self.lockReading == .unlocked && !self.shuttingDown && !self.virtualDesktopActive
+                let stillDeparted = replacement == nil && self.lastScopedGeneration == generation
+                return !Task.isCancelled && (stillDeparted || sameSwitch) && self.lockGate.established
+                    && self.lockGate.snapshot == restoreLock && !self.shuttingDown && !self.virtualDesktopActive
             }
             if !sent {
                 guard await self.waitForITermStyle(.normal, in: share, element: element, at: owned, allowed: current) != nil,
@@ -9176,6 +9192,7 @@ extension StreamCoordinator {
             }
             _ = await self.confirmITermRestore(share, element: element, allowed: current)
         }
+        stoppedITermRestore = (generation, task)
     }
 
     /// A new viewport from the live share's recipient (a rotation, a fold, a split, the fit turned off): one refit at
