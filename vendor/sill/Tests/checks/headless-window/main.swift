@@ -1560,6 +1560,28 @@ check(ordered(start, ["while true {", "placeApprovedWindowIfHeadless(window, sha
 let startTail = body(of: start ?? "", from: "server.resetForNewStream()\n        }\n        // The hello may have landed", to: "controlFailure()")
 check(startTail != nil && startTail?.contains("await ") == false,
       "nothing waits between a start's last look at the withdrawal and its activation")
+let departed = body(of: coordinator, from: "server.onClientDisconnected =", to: "server.onClientCountChanged =")
+let heldDrop = body(of: departed ?? "", from: "if !manualDisconnect,", to: "} else {")
+let stopScoped = body(of: coordinator, from: "private func stopScopedShare(reason:", to: "private func finishScopedCapture(")
+check(ordered(departed, ["share.connection === connection, share.publication.recipient == id",
+                         "let remoteDropHold = route?.isRemote == true && supportsExplicitDisconnect"])
+        && ordered(heldDrop, ["(share.backgroundPaused || remoteDropHold)", "self.backgroundHold?.expiresAt",
+                              "ProcessInfo.processInfo.systemUptime + 60", "preserveExpiry: remaining)",
+                              #"self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false)"#])
+        && ordered(stopScoped, ["publication.revoke(share.publication.generation)", "releaseOwnedStageAfterStop()",
+                                "restoreStoppedITermStyle(share, replacingWith: sibling)", "scopedShare = nil",
+                                "fits.updateSettled(share.window.windowID, to: live)", "restoreFits(keeping: sibling)"]),
+      "a dropped scoped socket keeps its reconnect deadline and sends its window home at teardown")
+let holdCleanup = body(of: coordinator, from: "private func cancelBackgroundHold(", to: "private func closeScopedLockedRecipient(")
+let holdExpiry = body(of: coordinator, from: "private func startBackgroundHold(", to: "private func pauseScopedShareForBackground(")
+let fitRestore = body(of: coordinator, from: "private func restoreFits(", to: "private func stageHome(")
+check(holdCleanup?.contains("restoreFits(") == false
+        && ordered(holdExpiry, ["guard !Task.isCancelled", "self.cancelBackgroundHold()",
+                                "live.publication.generation == generation", "self.stopScopedShare("])
+        && ordered(fitRestore, ["scopedEpoch == nil || self.streamCallbackEpoch == scopedEpoch",
+                                "self.scopedShare == nil, !self.virtualDesktopActive",
+                                "self.stage.placement?.windowID != id", "self.fits.entries[id] == nil", "self.sizer.restore(placement)"]),
+      "an expired hold, failed reconnect or delayed fit retry cannot restore a replacement share's window")
 let pauseBody = body(of: coordinator, from: "private func pauseScopedShareForBackground(", to: "private func resumeScopedShareFromBackground(")
 check(pauseBody?.contains("if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }") == true
         && pauseBody?.contains("headlessWithdrawal = nil") == false && pauseBody?.contains("headlessResumeOwed = nil") == false
