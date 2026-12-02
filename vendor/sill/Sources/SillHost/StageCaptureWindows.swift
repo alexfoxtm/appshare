@@ -15,6 +15,10 @@ enum StageCaptureWindows: Equatable {
     case application
     case windows(Set<UInt32>)
 
+    static func keepsWindowDuringRefresh(pid: Int32, ownerPID: Int32?, returningHome: Bool) -> Bool {
+        pid == ownerPID && !returningHome
+    }
+
     init(selectedID: UInt32, owner: Application, applications: [Application], windows: [Window]) {
         let duplicate = !owner.bundleID.isEmpty && (applications + windows.map(\.owner)).contains {
             $0.pid != owner.pid && $0.bundleID.lowercased() == owner.bundleID.lowercased()

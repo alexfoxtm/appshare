@@ -18,6 +18,21 @@ precondition(plan == .windows([20, 21]) && closed == .windows([20]),
              "The second instance keeps only its selected window and current on-stage popover.")
 print("Duplicate fixture: second window and popover only, then just the second window.")
 
+// Three movable layer-zero windows already overlap the stage: a modal, the other instance,
+// and a previously selected window of the same owner still listed while it goes home.
+let modal = Window(id: 23, owner: second, onStage: true)
+let returningHome = Window(id: 24, owner: second, onStage: true)
+let retained = [modal, firstInstance, returningHome].filter {
+    StageCaptureWindows.keepsWindowDuringRefresh(pid: $0.owner.pid, ownerPID: second.pid,
+                                                  returningHome: $0.id == returningHome.id)
+}
+let modalPlan = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second],
+                                    windows: [selected, firstInstance] + retained)
+precondition(retained.map(\.id) == [modal.id] && modalPlan == .windows([selected.id, modal.id])
+             && !StageCaptureWindows.keepsWindowDuringRefresh(pid: second.pid, ownerPID: nil, returningHome: false),
+             "The exact owner's modal stays on stage and in capture without keeping the foreign or returning window.")
+print("Catalog refresh keeps a normal-layer modal from the exact owner, and the other instance stays excluded.")
+
 let firstIDMissing = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [second],
                                          windows: [firstInstance, offStage])
 precondition(firstIDMissing == .windows([20]),
@@ -38,6 +53,14 @@ print("Stage lookup: the first omission can retry within the lookup budget.")
 let selectStart = coordinator.range(of: "func select(_ source:")!.lowerBound
 let prepare = coordinator.range(of: "try await stage.prepare(", range: selectStart..<coordinator.endIndex)!
 let fallback = coordinator.range(of: "if sourceRect == nil", range: prepare.upperBound..<coordinator.endIndex)!
+precondition(coordinator.contains("await self.select(source, refreshingStageCapture: source == .window(id))")
+             && coordinator[prepare.upperBound..<fallback.lowerBound].contains("refreshingStageCapture: refreshingStageCapture")
+             && stage.contains("refreshingStageCapture && placement?.windowID == p.windowID ? ordinaryOwner?.pid : nil")
+             && stage.contains("if let ordinaryOwner, ordinaryOwner.pid != p.pid || !ordinaryOwner.isRunning")
+             && stage.contains("evictForeignWindows(keeping: p.windowID, keepingOwnerPID: keepingOwnerPID)")
+             && stage.contains("if StageCaptureWindows.keepsWindowDuringRefresh(pid: pid, ownerPID: keepingOwnerPID,")
+             && stage.contains("returningHome: id == lastReleased?.windowID) { continue }"),
+             "Only a same-placement catalog refresh can exempt an exact owner's normal-layer modal from eviction.")
 let stageCatch = coordinator[prepare.upperBound..<fallback.lowerBound]
 let release = stageCatch.range(of: "await stage.releaseHome()")!
 precondition(filter.contains("guard owner.matches(selected) else { throw Failure.captureTargetLost }")

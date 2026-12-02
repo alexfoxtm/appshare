@@ -2987,7 +2987,7 @@ package final class StreamCoordinator {
     /// of a window never gets here while locked (`handle` refuses it). The gate is read again after each
     /// await that could let a lock in: before a window is staged and before any capture starts. Unlocked,
     /// a pick forgets the window that would have come back.
-    func select(_ source: StreamSource, bringForward: Bool = false) async {
+    func select(_ source: StreamSource, bringForward: Bool = false, refreshingStageCapture: Bool = false) async {
         if scopedWindowMode {
             if source == .none { stopScopedShare(reason: "source.none", windowSwitch: false) }
             return
@@ -3211,6 +3211,7 @@ package final class StreamCoordinator {
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
                                                            refreshHz: fps, home: home, ordinaryOwner: owner,
+                                                           refreshingStageCapture: refreshingStageCapture,
                                                            stillWanted: { !self.shuttingDown })
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
@@ -4372,7 +4373,7 @@ package final class StreamCoordinator {
                       self.lockAllowed.virtualDisplay, self.target.virtualDisplay, self.active == .window(id),
                       self.stage.acquisitionToken == token, self.catalog.tabSwaps[id] == nil,
                       let source = self.stage.ordinaryCaptureRefresh(windowID: id) else { return }
-                await self.select(source)
+                await self.select(source, refreshingStageCapture: source == .window(id))
             }
             return
         }

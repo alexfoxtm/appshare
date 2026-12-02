@@ -463,7 +463,8 @@ final class VirtualStage {
     /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
     /// the window's frame as it is found. Only a window not already staged takes it.
     func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
-                 home: CGRect? = nil, ordinaryOwner: StageOwner? = nil, exactWindow: Bool = false, fit: Bool = true,
+                 home: CGRect? = nil, ordinaryOwner: StageOwner? = nil, refreshingStageCapture: Bool = false,
+                 exactWindow: Bool = false, fit: Bool = true,
                  liveApprovedBounds: (() -> CGRect?)? = nil,
                  stillWanted: () -> Bool = { true }) async throws -> Prepared {
         self.refreshHz = refreshHz
@@ -559,9 +560,14 @@ final class VirtualStage {
             p.positionOnly = false
         }
 
-        // (4c) Nothing else may sit on the display: a stranger there covers the staged window and
-        // takes its clicks (a Claude window left behind by an earlier run did, 2026-09-23).
-        if !exactWindow { evictForeignWindows(keeping: p.windowID) }
+        // (4c) A stranger on the display covers the staged window and takes its clicks. A catalog
+        // filter refresh of the same placement keeps its owner's on-stage dialogs. The placement
+        // PID and running launch were checked after display acquisition above.
+        let keepingOwnerPID = refreshingStageCapture && placement?.windowID == p.windowID ? ordinaryOwner?.pid : nil
+        if let keepingOwnerPID, let livePID = StageOwner.livePID(of: p.windowID), livePID != keepingOwnerPID {
+            throw Failure.captureTargetLost
+        }
+        if !exactWindow { evictForeignWindows(keeping: p.windowID, keepingOwnerPID: keepingOwnerPID) }
 
         func recordPlacement() {
             placement = p
@@ -988,10 +994,10 @@ final class VirtualStage {
         return HeldDisplay(display: d, generation: gen, token: token)
     }
 
-    /// Sends every window that is not `keeping` off the virtual display to the main display.
+    /// Sends foreign windows off the virtual display to the main display.
     /// Full-screen strangers cannot be moved and are only reported; the system's probe windows
     /// and anything too small to be a real window are ignored.
-    func evictForeignWindows(keeping: CGWindowID? = nil) {
+    func evictForeignWindows(keeping: CGWindowID? = nil, keepingOwnerPID: pid_t? = nil) {
         guard let d = display else { return }
         let bounds = CGDisplayBounds(d.displayID)
         let keep = keeping ?? placement?.windowID
@@ -1007,6 +1013,8 @@ final class VirtualStage {
                   let b = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
                   rect.width >= 100, rect.height >= 100, rect.intersects(bounds) else { continue }
+            if StageCaptureWindows.keepsWindowDuringRefresh(pid: pid, ownerPID: keepingOwnerPID,
+                                                           returningHome: id == lastReleased?.windowID) { continue }
             // When the staged window went off screen because the user clicked another native tab of the
             // same app (#366), that tab is the staged window now, not a stranger to evict.
             if keeping == nil, !stagedOnScreen, let p = placement, pid == p.pid { continue }
