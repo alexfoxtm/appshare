@@ -3350,9 +3350,11 @@ struct ScopedWindowHeader: View {
 
     private func sessionControls(label: String) -> some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
-        let groups = Dictionary(grouping: slots, by: \.group)
+        let firstAction = DuoLayout.phoneArrangement ? slots.first { $0.id == "disconnect" } : nil
+        let groups = Dictionary(grouping: slots.filter { $0.id != firstAction?.id }, by: \.group)
         let sizesOffered = client.virtualDesktopConnection === client.connection
         return Menu {
+            if let firstAction { sessionAction(firstAction) }
             if compactMenu {
                 compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
             } else {
@@ -3377,9 +3379,6 @@ struct ScopedWindowHeader: View {
                                        sizesOffered: Bool) -> some View {
         // The short iPhone menu needs room for Disconnect even with every capability offered.
         // Keep the same actions and put the secondary groups one level down in the native menu.
-        if let end = slots.first(where: { $0.id == "disconnect" }) {
-            Section { sessionAction(end) }
-        }
         if let settings = slots.first(where: { $0.id == "settings" }) { sessionAction(settings) }
         if groups[1] != nil || groups[4] != nil {
             Menu("Window", systemImage: "macwindow") {
@@ -3461,7 +3460,8 @@ struct ScopedWindowHeader: View {
                 client.requestSharedWindowAction(quit: quit, owner: owner, scope: scope, windowID: windowID)
             }
         case "disconnect":
-            Button(slot.label, systemImage: "xmark.circle", role: .destructive, action: disconnect)
+            Button(slot.label, systemImage: "xmark.circle",
+                   role: DuoLayout.phoneArrangement ? nil : .destructive, action: disconnect)
         default:
             EmptyView()
         }
