@@ -47,6 +47,24 @@ let single = StageCaptureWindows(selectedID: selected.id, owner: second, applica
 }
 precondition(single == .application, "Single-instance capture keeps the application filter.")
 
+struct FittedWindow: WindowRestore.Access {
+    var current: CGRect
+    var restoredHandle: String?
+
+    func frame(_ handle: String) -> CGRect? { current }
+    func isFullScreen(_ handle: String) -> Bool { false }
+    func isListed(_ handle: String) -> Bool { true }
+    func visibleArea(around frame: CGRect) -> CGRect? { nil }
+    func setPosition(_ handle: String, _ origin: CGPoint) -> WindowRestore.Write { .refused(0) }
+    func setSize(_ handle: String, _ size: CGSize) -> WindowRestore.Write { .refused(0) }
+    mutating func put(_ handle: String, at frame: CGRect) -> Bool {
+        restoredHandle = handle
+        current = frame
+        return true
+    }
+    func name(_ handle: String) -> String { handle }
+}
+
 let stage = try String(contentsOfFile: "Sources/SillHost/VirtualStage.swift", encoding: .utf8)
 let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
 let capture = try String(contentsOfFile: "Sources/SillHost/WindowCapture.swift", encoding: .utf8)
@@ -186,7 +204,37 @@ do {
                  && injector.contains("pointer(.leftUp, at: pointerNow())")
                  && injector.contains("if held.stageEpoch != stageEpoch { landing = .null }"),
                  "The switch closes action admission and releases at the current pointer before tearing down A.")
-    print("Mixed stage main path: capture-owned release before teardown, exact B opens after publication, paired succession preserved.")
+    // Stop already posted the release. The physical up has no source, but must clear
+    // the press so this device can start another click.
+    var stopped = RejectedStageButtonDowns()
+    precondition(stopped.retireCapturePress(owner: dragOwner, capture: epoch))
+    stopped.discardUp(from: refused, successorOf: nil)
+    precondition(stopped.awaitsRetiredUp(from: nextRoute) { $0 == dragOwner })
+    precondition(!stopped.allowsUp(from: nextRoute, owner: nil, ownerOnly: true) { $0 == dragOwner })
+    precondition(!stopped.awaitsRetiredUp(from: dragOwner, successorOf: nil)
+                 && stopped.allowsUp(from: nextRoute, owner: nextRoute))
+    let noSource = coordinator.range(of: "guard let rect = currentSourceRect() else {")!
+    let noSourceEnd = coordinator.range(of: "// A click, a key or text", range: noSource.upperBound..<coordinator.endIndex)!
+    let noSourceInput = coordinator[noSource.upperBound..<noSourceEnd.lowerBound]
+    let heldRelease = noSourceInput.range(of: "if injector.isUpOfSomethingDown(event)")!
+    let owedRelease = noSourceInput.range(of: "else if Self.isPointerUp(event)")!
+    precondition(heldRelease.lowerBound < owedRelease.lowerBound
+                 && noSourceInput[owedRelease.upperBound...].contains("rejectStageInput(event, from: device)"))
+
+    let home = CGRect(x: 20, y: 35, width: 800, height: 600)
+    let fitted = CGRect(origin: home.origin, size: CGSize(width: 1100, height: 700))
+    var fits = WindowRestore.Ledger<String>()
+    fits.fitted(selected.id, handle: "regular", before: home, after: fitted, asked: fitted.size)
+    fits.confirmHandle(selected.id, handle: "proved")
+    let entry = fits.entries[selected.id]!
+    var access = FittedWindow(current: fitted)
+    precondition(WindowRestore.stageHome(entry.handle, entry.record, on: &access) == home)
+    let stoppedFits = fits.restore(keeping: nil, staged: nil, on: &access)
+    precondition(stoppedFits.first?.done == true && access.current == home && access.restoredHandle == "proved")
+    precondition(coordinator.contains("let exactFitPlacement = exactFallbackOwner.flatMap { proveFitForExactPlacement(w, owner: $0) }\n                    let home = stageHome(for: id)")
+                 && coordinator.contains("ordinaryFitPlacement: exactFitPlacement")
+                 && stage.contains("p = home.map { fresh.homed(at: $0) } ?? fresh"))
+    print("Mixed stage main path: paired succession, no-source release consumed, and the proved fit keeps its original frame.")
 }
 
 // Failure path: an ambiguous new surface may neither take ownership nor receive pointer input.
@@ -218,7 +266,7 @@ do {
                  && !plan.allows(id: elevatedPanel.id, pid: second.pid, ownerPID: second.pid, returningHome: nil),
                  "Lost display, unknown attachment, unverified tab, and elevated cover each fail closed. The rejected up cannot end another drag.")
     let commit = coordinator.range(of: "stage.mayPublishExactOrdinaryCapture")!
-    precondition(coordinator[commit.upperBound...].contains("await capture.stop(owned: exactStageStream)")
+    precondition(coordinator[commit.upperBound...].contains("await capture.stop(owned: exactCaptureStream)")
                  && coordinator[commit.upperBound...].contains("$0 = (committed: true, pending: nil)")
                  && coordinator.contains("guard !normalLayerOnly || (info[kCGWindowLayer as String] as? Int) == 0")
                  && coordinator.contains("guard staged, stage.adoptTab(nextW, exact: true) else")
@@ -244,11 +292,11 @@ do {
                  && retry.contains("activateAndRaise(window: w, exactOwner: exactFallbackOwner)")
                  && real.contains("fitToViewport(w, exactOwner: exactFallbackOwner)")
                  && retry.contains("guard owner.ownsLiveWindow(w)")
-                 && retry.contains("exactFallbackOwner: exactFallbackOwner")
+                 && retry.contains("exactFallback: exactFallbackOwner.map { (w, $0) }")
                  && raise.range(of: "guard let element = exactStageFallbackElement(for: w, owner: exactOwner) else { return }")!.lowerBound
                     < raise.range(of: "guard activate(pid: pid)")!.lowerBound
                  && coordinator.contains("guard let element = exactStageFallbackElement(for: window, owner: exactOwner) else { return nil }\n            result = sizer.fit(element, of: window, to: target, exactIdentity: true, allowsRestore:")
-                 && coordinator.contains("fitToViewport(w, exactOwner: fallbackOwner(for: id))")
+                 && coordinator.contains("fitToViewport(fallback.resolvedWindow, exactOwner: fallback.owner)")
                  && coordinator.contains("guard let element = exactFallbackActionElement(fallback) else { return }")
                  && coordinator.contains("WindowSizer.scopedElement(windowID: window.windowID, pid: owner.pid, title: window.title, bounds: live)")
                  && sizer.contains("guard (name == title) == isSelected else { return nil }"),
@@ -258,7 +306,7 @@ do {
     let owesRelease = retired.awaitsRetiredUp(from: nextRoute) { $0 == dragOwner }
     // A different device's plain B drag starts while the old route still owes its up. Neither that
     // route, its authenticated successor, nor an unrelated route can end B's drag.
-    let plainBRequiresOwner = retired.hasRetiredPresses
+    let plainBRequiresOwner = retired.hasPendingPresses
     let foreignUp = retired.allowsUp(from: otherRoute, owner: refused, ownerOnly: plainBRequiresOwner)
     let staleUp = retired.allowsUp(from: nextRoute, owner: refused, ownerOnly: plainBRequiresOwner) { $0 == dragOwner }
     let anotherForeignUp = retired.allowsUp(from: otherRoute, owner: refused, ownerOnly: plainBRequiresOwner)
@@ -266,6 +314,49 @@ do {
     precondition(retiredA && owesRelease && !foreignUp && !staleUp && !anotherForeignUp && plainBOwnerUp
                  && !retired.awaitsRetiredUp(from: dragOwner, successorOf: nil),
                  "The old up settles A, and B keeps its owner-only release through the end of its drag.")
+
+    // A refused stage down also fences an ordinary Desktop drag. Test both orders
+    // of the queued successor up and the old route's departure.
+    var rejected = RejectedStageButtonDowns()
+    rejected.rejected(refused)
+    rejected.rejected(refused)
+    let ownerOnly = rejected.hasPendingPresses
+    let successorOfRefused: (ObjectIdentifier) -> Bool = { $0 == refused }
+    precondition(ownerOnly && rejected.awaitsUp(from: refused, successorOf: nil)
+                 && rejected.awaitsUp(from: nextRoute, successorOf: successorOfRefused)
+                 && !rejected.awaitsUp(from: otherRoute, successorOf: nil))
+    var transferred = rejected
+    transferred.transfer(from: refused, to: nextRoute)
+    precondition(!rejected.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: ownerOnly,
+                                    stageSuccessorOf: successorOfRefused)
+                 && !rejected.hasPendingPresses
+                 && !transferred.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: ownerOnly)
+                 && !transferred.hasPendingPresses)
+    transferred.rejected(dragOwner)
+    precondition(transferred.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: ownerOnly)
+                 && !transferred.hasPendingPresses)
+    precondition(injector.contains("state.ownerOnly = stageEpoch != nil || state.rejectedDowns.hasPendingPresses")
+                 && injector.contains("left.rejectedDowns.awaitsUp(from: device, successorOf: stageSuccessorOf)")
+                 && injector.contains("right.rejectedDowns.awaitsUp(from: device, successorOf: stageSuccessorOf)"))
+
+    let publication = coordinator.range(of: "if let exactFallback {")!
+    let publicationEnd = coordinator.range(of: "encoder = enc", range: publication.upperBound..<coordinator.endIndex)!
+    let publishes = coordinator[publication.upperBound..<publicationEnd.lowerBound]
+    precondition(publishes.contains("source == .window(exactFallback.window.windowID)")
+                 && publishes.contains("capture.currentStream === stream")
+                 && publishes.contains("exactFallback.owner.ownsLiveWindow(exactFallback.window)")
+                 && publishes.contains("ExactStageFallback(resolvedWindow: exactFallback.window")
+                 && !publishes.contains("catalog.window")
+                 && coordinator.contains("let exactCapture = exactStageToken != nil || exactFallback != nil")
+                 && coordinator.contains("let window = fallback.resolvedWindow"))
+    let fitProof = coordinator.range(of: "private func proveFitForExactPlacement")!
+    let fitProofEnd = coordinator.range(of: "private func stageHome", range: fitProof.upperBound..<coordinator.endIndex)!
+    let proof = coordinator[fitProof.upperBound..<fitProofEnd.lowerBound]
+    precondition(proof.contains("entry.handle.windowID == id, entry.handle.pid == owner.pid, owner.ownsLiveWindow(window)")
+                 && proof.contains("sizer.placement(for: window, uniqueFrame: true)")
+                 && proof.contains("CFEqual(entry.handle.element, fresh.element)")
+                 && proof.range(of: "_ = fits.take(id)")!.lowerBound < proof.range(of: "fits.confirmHandle")!.lowerBound
+                 && proof.contains("handle.allowsRestore ="))
 
     let covered = StageActionFence.frontMatches(id: selected.id, pid: second.pid,
                                                 front: (document.id, document.owner.pid))

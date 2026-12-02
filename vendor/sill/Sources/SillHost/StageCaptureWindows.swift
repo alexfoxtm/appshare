@@ -100,7 +100,7 @@ struct RejectedStageButtonDowns {
     private var devices: Set<ObjectIdentifier> = []
     private var retired: Set<ObjectIdentifier> = []
 
-    var hasRetiredPresses: Bool { !retired.isEmpty }
+    var hasPendingPresses: Bool { !devices.isEmpty || !retired.isEmpty }
 
     mutating func rejected(_ device: ObjectIdentifier) { devices.insert(device) }
     mutating func retireCapturePress(owner: ObjectIdentifier?, capture: UUID?) -> Bool {
@@ -123,8 +123,21 @@ struct RejectedStageButtonDowns {
         retired.contains(device) || retired.contains { successorOf?($0) == true }
     }
 
+    func awaitsUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) -> Bool {
+        awaitsRetiredUp(from: device, successorOf: successorOf)
+            || devices.contains(device) || devices.contains { successorOf?($0) == true }
+    }
+
     mutating func discardUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) {
-        if !consumeRetiredUp(from: device, successorOf: successorOf) { devices.remove(device) }
+        _ = consumeRetiredUp(from: device, successorOf: successorOf)
+        _ = consumeRejectedUp(from: device, successorOf: successorOf)
+    }
+
+    private mutating func consumeRejectedUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) -> Bool {
+        let direct = devices.remove(device) != nil
+        guard let old = devices.first(where: { successorOf?($0) == true }) else { return direct }
+        devices.remove(old)
+        return true
     }
 
     private mutating func consumeRetiredUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) -> Bool {
@@ -135,9 +148,10 @@ struct RejectedStageButtonDowns {
 
     mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?, ownerOnly: Bool = false,
                            stageSuccessorOf: ((ObjectIdentifier) -> Bool)? = nil) -> Bool {
-        if consumeRetiredUp(from: device, successorOf: stageSuccessorOf) { return false }
-        let rejected = devices.remove(device) != nil
-        if ownerOnly || hasRetiredPresses {
+        let retiredUp = consumeRetiredUp(from: device, successorOf: stageSuccessorOf)
+        let rejected = consumeRejectedUp(from: device, successorOf: stageSuccessorOf)
+        if retiredUp { return false }
+        if ownerOnly || !retired.isEmpty {
             guard let owner else { return false }
             return owner == device || stageSuccessorOf?(owner) == true
         }

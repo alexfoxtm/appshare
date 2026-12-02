@@ -388,6 +388,12 @@ enum WindowRestore {
                                 handle: old?.handle ?? handle)
         }
 
+        /// Keep the fit record when exact proof confirms the same window handle.
+        mutating func confirmHandle(_ id: CGWindowID, handle: Handle) {
+            guard let entry = entries[id] else { return }
+            entries[id] = Entry(record: entry.record, handle: handle)
+        }
+
         /// Keeps the original pre-share frame while updating the last observed fitted frame after
         /// the window finishes settling or resizes itself during an active share.
         mutating func updateSettled(_ id: CGWindowID, to frame: CGRect) {

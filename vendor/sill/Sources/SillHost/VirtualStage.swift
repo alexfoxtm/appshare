@@ -515,7 +515,8 @@ final class VirtualStage {
     /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
     /// the window's frame as it is found. Only a window not already staged takes it.
     func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
-                 home: CGRect? = nil, ordinaryOwner: StageOwner? = nil, refreshingStageCapture: Bool = false,
+                 home: CGRect? = nil, ordinaryOwner: StageOwner? = nil,
+                 ordinaryFitPlacement: WindowSizer.Placement? = nil, refreshingStageCapture: Bool = false,
                  exactWindow: Bool = false, fit: Bool = true,
                  liveApprovedBounds: (() -> CGRect?)? = nil,
                  stillWanted: () -> Bool = { true }) async throws -> Prepared {
@@ -532,7 +533,7 @@ final class VirtualStage {
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
-        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow || ordinaryOwner.map(requiresExactOrdinaryPlacement) == true) {
+        } else if let fresh = ordinaryFitPlacement ?? sizer.placement(for: window, uniqueFrame: exactWindow || ordinaryOwner.map(requiresExactOrdinaryPlacement) == true) {
             p = home.map { fresh.homed(at: $0) } ?? fresh
         } else {
             throw Failure.axWindowNotFound

@@ -124,14 +124,18 @@ final class InputInjector {
                 if held.stageEpoch != stageEpoch { landing = .null }
             case .leftDown, .rightDown:
                 let held = action == .leftDown ? left : right
-                if held.rejectedDowns.awaitsRetiredUp(from: device, successorOf: stageSuccessorOf)
-                    || (held.isDown && (held.ownerOnly || stageEpoch != nil)) {
+                if held.rejectedDowns.awaitsRetiredUp(from: device, successorOf: stageSuccessorOf) { return }
+                if held.isDown && (held.ownerOnly || stageEpoch != nil) {
                     rejectPointerDown(event, from: device)
                     return
                 }
             case .move:
                 let held = left.isDown ? left : right
-                if held.isDown, held.ownerOnly || stageEpoch != nil {
+                // Moves have no button in the wire event. A refused press on either button
+                // must not become a drag of a button held by a different device.
+                if held.isDown, held.ownerOnly || stageEpoch != nil
+                    || left.rejectedDowns.awaitsUp(from: device, successorOf: stageSuccessorOf)
+                    || right.rejectedDowns.awaitsUp(from: device, successorOf: stageSuccessorOf) {
                     guard held.stageEpoch == stageEpoch, held.owner == device else { return }
                 }
             }
@@ -384,8 +388,8 @@ final class InputInjector {
         state.owner = device
         state.stageEpoch = stageEpoch
         state.ordinaryAdmission = ordinaryAdmission
-        state.ownerOnly = stageEpoch != nil || state.rejectedDowns.hasRetiredPresses
         if let device { state.rejectedDowns.clear(device) }
+        state.ownerOnly = stageEpoch != nil || state.rejectedDowns.hasPendingPresses
         state.lastDownAt = now
         state.lastDownPoint = location
     }

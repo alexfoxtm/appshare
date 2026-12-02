@@ -381,7 +381,8 @@ package final class StreamCoordinator {
     private var exactOrdinaryStage: (token: UUID, epoch: UUID, stream: SCStream)?
     /// The real-window fallback still owes the selected launch an exact AX match.
     private struct ExactStageFallback {
-        let window: CGWindowID
+        let resolvedWindow: SCWindow
+        var window: CGWindowID { resolvedWindow.windowID }
         let owner: VirtualStage.StageOwner
         let epoch: UUID
         let stream: SCStream
@@ -2384,7 +2385,12 @@ package final class StreamCoordinator {
                     rejectStageInput(event, from: device)
                     return
                 }
-                if injector.isUpOfSomethingDown(event) { deliver(event, in: .null, from: device) }
+                if injector.isUpOfSomethingDown(event) {
+                    deliver(event, in: .null, from: device)
+                } else if Self.isPointerUp(event) {
+                    // A capture-retired press still owes its physical up after the stream stops.
+                    rejectStageInput(event, from: device)
+                }
                 return
             }
             // A click, a key or text may close a view a gesture opened; a move or a scroll does not.
@@ -3020,9 +3026,13 @@ package final class StreamCoordinator {
         }
         // A locked Mac sizes no window (LockPolicy): the one streaming at the lock gives way to the placeholder.
         // Nor does the off-console view (Accessibility acts in a session nobody at the device can use).
-        guard case .window(let id) = active, lockAllowed.actsOnWindows, let w = catalog.window(id: id) else { return }
-        if let fallback = exactStageFallback, fallback.window == id, !exactFallbackPublished(fallback) { return }
-        if fitToViewport(w, exactOwner: fallbackOwner(for: id)) != nil { await catalog.refreshWindows() }
+        guard case .window(let id) = active, lockAllowed.actsOnWindows else { return }
+        if let fallback = exactStageFallback, fallback.window == id {
+            guard exactFallbackPublished(fallback) else { return }
+            if fitToViewport(fallback.resolvedWindow, exactOwner: fallback.owner) != nil { await catalog.refreshWindows() }
+        } else if let w = catalog.window(id: id), fitToViewport(w) != nil {
+            await catalog.refreshWindows()
+        }
     }
 
     /// `--virtual-display`: how big the window should be on the virtual display and how big the
@@ -3311,6 +3321,7 @@ package final class StreamCoordinator {
             // On the virtual display the window may have left the on-screen list; look it up fully.
             var found = catalog.window(id: id)
             if found == nil, virtualDisplay || leftStage { found = await catalog.resolveWindow(id: id) }
+            if found == nil, let fallback = exactStageFallback, fallback.window == id { found = fallback.resolvedWindow }
             guard !shuttingDown else { active = .none; broadcastList(); return }
             guard let w = found else {
                 if virtualDisplay { await stage.releaseHome() }
@@ -3344,13 +3355,14 @@ package final class StreamCoordinator {
                     if let exactFallbackOwner, exactFallbackOwner != owner { throw VirtualStage.Failure.captureTargetLost }
                     if (active == source && exactStageInput) || stage.requiresExactOrdinaryPlacement(owner) {
                         exactFallbackOwner = owner
-                        if fits.entries[id]?.handle.exactIdentity == false { _ = fits.take(id) }
                     }
+                    let exactFitPlacement = exactFallbackOwner.flatMap { proveFitForExactPlacement(w, owner: $0) }
                     let home = stageHome(for: id)
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
                                                            refreshHz: fps, home: home, ordinaryOwner: owner,
+                                                           ordinaryFitPlacement: exactFitPlacement,
                                                            refreshingStageCapture: refreshingStageCapture,
                                                            stillWanted: { !self.shuttingDown })
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
@@ -3409,8 +3421,9 @@ package final class StreamCoordinator {
                         status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
                         active = .none; broadcastList(); return
                     }
-                    // A fit from regular capture might hold a different same-frame AX element.
-                    if fits.entries[id]?.handle.exactIdentity == false { _ = fits.take(id) }
+                    if fits.entries[id]?.handle.exactIdentity == false {
+                        _ = proveFitForExactPlacement(w, owner: exactFallbackOwner)
+                    }
                     size = Self.liveBounds(of: id)?.size ?? size
                 }
                 if virtualDisplay, !lockAllowed.virtualDisplay { status.update { $0.lastStageFailure = "another user is on the screen" } }
@@ -3509,11 +3522,12 @@ package final class StreamCoordinator {
             title = "Locked"; kind = .desktop
         }
 
+        let exactFallback = exactFallbackOwner.flatMap { owner in picked.map { (window: $0, owner: owner) } }
         do {
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
                                     width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
                                     exactStageToken: exactStageToken,
-                                    exactFallbackOwner: sourceRect == nil ? exactFallbackOwner : nil)
+                                    exactFallback: sourceRect == nil ? exactFallback : nil)
         } catch {
             guard !shuttingDown else { active = .none; broadcastList(); return }
             if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
@@ -3540,7 +3554,7 @@ package final class StreamCoordinator {
                     try await startPipeline(source: source, filter: windowFilter, sourceRect: nil, displayScale: windowScale,
                                             width: pixels.width, height: pixels.height,
                                             describe: fallback, title: title, kind: kind, picture: .window,
-                                            exactFallbackOwner: exactFallbackOwner)
+                                            exactFallback: exactFallbackOwner.map { (w, $0) })
                 } catch {
                     print("Could not start streaming \(fallback): \(error)")
                     active = .none
@@ -3737,7 +3751,7 @@ package final class StreamCoordinator {
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
                                exactStageToken: UUID? = nil,
-                               exactFallbackOwner: VirtualStage.StageOwner? = nil,
+                               exactFallback: (window: SCWindow, owner: VirtualStage.StageOwner)? = nil,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, negotiatedFPS: Int? = nil,
                                scopedStillWanted: (() -> Bool)? = nil) async throws {
@@ -3780,11 +3794,12 @@ package final class StreamCoordinator {
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
         }
         streamCallbackEpoch = callbackEpoch
-        let exactStageFrames = exactStageToken.map { _ in
-            // The capture queue hands the retained, read-only pixels to commit through this lock.
-            OSAllocatedUnfairLock(uncheckedState: (committed: false, pending: Optional<(CVPixelBuffer, CMTime)>.none))
-        }
-        var exactStageStream: SCStream?
+        let exactCapture = exactStageToken != nil || exactFallback != nil
+        // The capture queue holds the latest frame until the selected window and stream can commit.
+        let exactCaptureFrames = exactCapture
+            ? OSAllocatedUnfairLock(uncheckedState: (committed: false, pending: Optional<(CVPixelBuffer, CMTime)>.none))
+            : nil
+        var exactCaptureStream: SCStream?
         if virtualCapture { virtualDesktopCaptureToken = callbackEpoch }
         let enc = try HEVCEncoder(width: width, height: height, fps: rate, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
@@ -3841,11 +3856,10 @@ package final class StreamCoordinator {
                         virtualDesktopHost.session?.displayID ?? 0, virtualDesktopHost.session?.binding.topology ?? 0, captureEpoch,
                         VirtualDesktopMode.boundFrame(virtualDesktopBoundCrop, on: virtualDesktopHost.captureRect))
             }()
-            // An exact stage may have only one complete frame before the picture goes idle.
-            // Keep its latest frame until the placement and stream can commit together.
+            // An exact capture may have only one complete frame before the picture goes idle.
             let frameHandler: (SCStream, CVPixelBuffer, CMTime) -> Void = { _, pixelBuffer, pts in
                 guard verifiedBinding == nil else { return }
-                let committed = exactStageFrames?.withLockUnchecked {
+                let committed = exactCaptureFrames?.withLockUnchecked {
                     if !$0.committed { $0.pending = (pixelBuffer, pts) }
                     return $0.committed
                 } ?? true
@@ -3939,7 +3953,7 @@ package final class StreamCoordinator {
                                                   waitForFirstFrame: waitsForFirstFrame, scopedDeadline: scopedDeadline,
                                                   scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
                                                   frameHandler: frameHandler, attachedHandler: attachedHandler, reserved: slot)
-            if exactStageToken != nil { exactStageStream = started }
+            if exactCapture { exactCaptureStream = started }
             if let scopedGeneration {
                 if waitsForFirstFrame, let deadline = scopedDeadline {
                     while !capture.hasCompleteFrame {
@@ -3985,22 +3999,23 @@ package final class StreamCoordinator {
             guard streamCallbackEpoch == callbackEpoch, !shuttingDown, lockAllowed.virtualDisplay,
                   case .window(let id) = source, let sourceRect,
                   stage.mayPublishExactOrdinaryCapture(token: token, windowID: id, crop: sourceRect, installedStream: {
-                      exactStageStream != nil && capture.currentStream === exactStageStream
+                      exactCaptureStream != nil && capture.currentStream === exactCaptureStream
                   }) else {
-                await capture.stop(owned: exactStageStream)
+                await capture.stop(owned: exactCaptureStream)
                 throw VirtualStage.Failure.notListedBySCK
             }
         }
         guard streamCallbackEpoch == callbackEpoch else { throw CancellationError() }
         let fallback: ExactStageFallback?
-        if let exactFallbackOwner, case .window(let id) = source {
-            let candidate = capture.currentStream
-            guard !shuttingDown, lockAllowed.windows, let window = catalog.window(id: id),
-                  exactFallbackOwner.ownsLiveWindow(window), let stream = candidate else {
-                if let candidate { await capture.stop(owned: candidate) }
+        if let exactFallback {
+            guard !shuttingDown, lockAllowed.windows, source == .window(exactFallback.window.windowID),
+                  let stream = exactCaptureStream, capture.currentStream === stream,
+                  exactFallback.owner.ownsLiveWindow(exactFallback.window) else {
+                await capture.stop(owned: exactCaptureStream)
                 throw VirtualStage.Failure.captureTargetLost
             }
-            fallback = ExactStageFallback(window: id, owner: exactFallbackOwner, epoch: callbackEpoch, stream: stream)
+            fallback = ExactStageFallback(resolvedWindow: exactFallback.window, owner: exactFallback.owner,
+                                          epoch: callbackEpoch, stream: stream)
         } else {
             fallback = nil
         }
@@ -4013,7 +4028,7 @@ package final class StreamCoordinator {
             scheduleAdaptiveRecovery(for: share)
         }
         placeholderStreams = picture == .placeholder
-        exactOrdinaryStage = exactStageToken.flatMap { token in exactStageStream.map { (token, callbackEpoch, $0) } }
+        exactOrdinaryStage = exactStageToken.flatMap { token in exactCaptureStream.map { (token, callbackEpoch, $0) } }
         exactStageFallback = fallback
         active = source
         streamDisplayScale = displayScale
@@ -4025,7 +4040,7 @@ package final class StreamCoordinator {
                                                   onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
                                                   softwareEncoder: useSoftwareEncoder)
         }
-        exactStageFrames?.withLockUnchecked {
+        exactCaptureFrames?.withLockUnchecked {
             if let (pixels, pts) = $0.pending { enc.encode(pixels, pts: pts) }
             $0 = (committed: true, pending: nil)
         }
@@ -4601,7 +4616,8 @@ package final class StreamCoordinator {
 
     private func exactFallbackActionElement(_ fallback: ExactStageFallback, focused: Bool = false,
                                             unobstructed: Bool = false) -> AXUIElement? {
-        guard exactFallbackPublished(fallback), let window = catalog.window(id: fallback.window),
+        let window = fallback.resolvedWindow
+        guard exactFallbackPublished(fallback),
               let element = exactStageFallbackElement(for: window, owner: fallback.owner) else { return nil }
         let targetInFront: Bool
         if focused {
@@ -5374,6 +5390,26 @@ package final class StreamCoordinator {
         }
     }
 
+    /// Carry a regular fit's record only when the exact placement proves the original AX handle.
+    private func proveFitForExactPlacement(_ window: SCWindow, owner: VirtualStage.StageOwner) -> WindowSizer.Placement? {
+        let id = window.windowID
+        guard let entry = fits.entries[id] else { return nil }
+        guard entry.handle.windowID == id, entry.handle.pid == owner.pid, owner.ownsLiveWindow(window),
+              let fresh = sizer.placement(for: window, uniqueFrame: true),
+              CFEqual(entry.handle.element, fresh.element), entry.handle.allowsRestore?() != false,
+              owner.ownsLiveWindow(window) else {
+            _ = fits.take(id)
+            return nil
+        }
+        // If prepare fails, the ledger can still restore this fit through the same exact element.
+        var handle = fresh
+        handle.allowsRestore = { [weak self] in
+            self?.exactStageFallbackElement(for: window, owner: owner).map { CFEqual($0, fresh.element) } == true
+        }
+        fits.confirmHandle(id, handle: handle)
+        return fresh
+    }
+
     /// Where a window Sill sized would go back to now, for the virtual display's stage to keep as its
     /// way home when it takes the window (`VirtualStage.prepare(…, home:)`); nil when it has no
     /// record, or would stay as it is.
@@ -5710,6 +5746,9 @@ package final class StreamCoordinator {
         if case .window(let id) = active {
             if await followTabSwap(for: id) { return }
             guard let w = infos.first(where: { $0.id == id }) else {
+                // The explicit fallback selection can be live outside the on-screen catalog.
+                if let fallback = exactStageFallback, fallback.window == id, lockAllowed.windows,
+                   fallback.owner.ownsLiveWindow(fallback.resolvedWindow) { broadcastList(); return }
                 // Alive on the virtual display even if the on-screen list dropped it.
                 if virtualDisplay, stage.isStaged, Self.liveBounds(of: id) != nil { broadcastList(); return }
                 // Leaving full screen, a window is off every list for a second or two. Give it
