@@ -3192,7 +3192,8 @@ package final class StreamCoordinator {
             switch item {
             case .input(let event, _, let device, let grant, _, _, _):
                 if grant == nil, Self.isPointerUp(event) {
-                    if gone(device) || lockedOut(device) {
+                    // Screen lock invalidates handoff even for paired routes.
+                    if gone(device) || lockReading.locked {
                         settleRestrictedPointerUp(event, from: device)
                     } else {
                         applyOrdinaryEvent(event, in: .null, from: device,

@@ -347,10 +347,10 @@ do {
     let dropStart = coordinator.range(of: "let dropped = heldInput", range: coordinator.startIndex..<coordinator.endIndex)!.lowerBound
     let dropEnd = coordinator.range(of: "case .chord", range: dropStart..<coordinator.endIndex)!.lowerBound
     let drop = coordinator[dropStart..<dropEnd]
-    precondition(drop.contains("settleRestrictedPointerUp(event, from: device)")
+    precondition(drop.contains("if gone(device) || lockReading.locked {\n                        settleRestrictedPointerUp(event, from: device)")
                  && drop.contains("applyOrdinaryEvent(event, in: .null, from: device,")
                  && drop.contains("releaseOnly: stageInputFenced || !injector.isUpOfSomethingDown(event)"),
-                 "The switch drain checks the successor for a queued up even when the other device pressed before the refusal.")
+                 "The switch drain checks the successor while unlocked and uses only direct ownership while locked.")
     transferred.rejected(dragOwner)
     precondition(transferred.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: ownerOnly)
                  && !transferred.hasPendingPresses)
