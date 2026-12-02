@@ -100,6 +100,8 @@ Tokens make the screens look alike; `design/surfaces.json` makes them *say and o
 | `session.header` | Over a shared window: identity heading, the app's menus, Compose, Session controls |
 | `session.more` | Session controls grouped by app selection, view, settings and updates, and window actions. Disconnect is last. |
 
+On iPhone, the scoped Session controls menu uses a compact presentation when the usable page is under 500 pt tall, including the Duo's tabletop controls page. Disconnect appears first and Settings stays at the top level. App, window, view, and Mac actions use native submenus. Capture the full-height menu to compare the standard `session.more` sequence.
+
 The Mac is the host, not a viewer, so its screens aren't compared slot by slot. Viewer text that points at a Mac control uses the Mac's own words (`host.terms`: AppShare Network, Pair Device, Stop Sharing). Native gestures, hit sizes, sheets and system menus stay native. The contract sets order, words and conditions, not rendering.
 
 **Changing a screen** means changing the contract first: edit `surfaces.json` (iPad wording), run `python3 scripts/surface_parity.py bindings`, then make every viewer match. `AppShareSurfaces` (Swift, `StreamProtocol`) and `Surfaces` (Kotlin, `sill.protocol`) are generated tables of the same slots. A screen that builds its controls from `visible(slots, caps)` cannot drift in order or wording, and it styles only the slot whose role is `primary` as primary.

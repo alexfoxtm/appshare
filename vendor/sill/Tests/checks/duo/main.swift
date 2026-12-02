@@ -144,6 +144,13 @@ check(DuoPosture.fromRegions(reported: .closed, division: nil, active: nil, occl
 let scopedEnglish = earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 56, keysHeight: 0)
 check(scopedEnglish?.picture.maxY == laptopFold.minY && scopedEnglish?.controls.minY == laptopFold.maxY &&
       scopedEnglish?.controls.maxY == 555 && scopedEnglish?.headerFits == true, "the active division and English glass leave a full header")
+check(DuoPosture.unknown.scopedSessionMenuIsCompact(in: CGRect(origin: .zero, size: coverSide), controls: nil) &&
+      DuoPosture.unknown.scopedSessionMenuIsCompact(in: rect(0, 0, 667, 354), controls: nil) &&
+      earlyDivision.scopedSessionMenuIsCompact(in: CGRect(origin: .zero, size: upright), controls: scopedEnglish?.controls),
+      "the session menu compacts on short phones and in the tabletop controls pane before the hinge reports")
+check(!DuoPosture.unknown.scopedSessionMenuIsCompact(in: CGRect(origin: .zero, size: cover), controls: nil) &&
+      !postures[0].0.scopedSessionMenuIsCompact(in: CGRect(origin: .zero, size: book), controls: nil),
+      "a tall cover or book pane keeps the standard session menu")
 check(earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 70, keysHeight: 0)?.headerFits == false,
       "an enlarged header must fit at its measured height")
 let englishTerminal = earlyDivision.scopedLaptop(size: upright, glass: .init(top: 555), headerHeight: 56, keysHeight: 46)

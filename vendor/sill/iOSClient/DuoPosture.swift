@@ -214,6 +214,16 @@ struct DuoPosture: Equatable {
         let keysBelow: Bool
     }
 
+    /// The scoped menu opens from the trailing header (on the lower controls page in tabletop).
+    func scopedSessionMenuIsCompact(in viewport: CGRect, controls: CGRect?) -> Bool {
+        let page = controls.map { viewport.intersection($0) }
+            ?? info(in: viewport.size).pages(in: viewport)?.trailing
+            ?? viewport
+        // The full popup's last row reached 486 pt on the 466 pt cover landscape.
+        // Use the compact menu below 500 pt of usable page height.
+        return clearOfOcclusions(page).height < 500
+    }
+
     /// In laptop pose UIKit can report the entire bottom page as the keyboard. Only a measured
     /// glass leaves usable room there. The picture stays on its own side of the actual division.
     func scopedLaptop(size: CGSize, glass: KeyboardGlass?, headerHeight: CGFloat, keysHeight: CGFloat) -> ScopedLaptop? {

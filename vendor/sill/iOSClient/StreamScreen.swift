@@ -620,7 +620,7 @@ struct StreamScreen: View {
                 Group {
                     if usesScopedViewer {
                         scopedViewer(size: geo.size, origin: geo.frame(in: .global).origin, hidden: hidden,
-                                     room: room, posture: posture)
+                                     room: room, posture: posture, bottomInset: insets.bottom)
                     } else {
                         layouts(duo, size: geo.size, posture: posture, largerKeyboard: largerKeyboard, hidden: hidden, room: room)
                     }
@@ -646,7 +646,7 @@ struct StreamScreen: View {
                 // with the finger over the hidden picture, which shows through its picture's pane.
                 if hidden, client.macTerminal == nil, let progress = reveal {
                     if usesScopedViewer {
-                        scopedHeader(fold: fold, width: geo.size.width, posture: posture)
+                        scopedHeader(fold: fold, width: geo.size.width)
                             .opacity(min(1, progress))
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -2584,13 +2584,13 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func scopedHeader(fold: FoldInfo, width: CGFloat, posture: DuoPosture) -> ScopedWindowHeader {
+    private func scopedHeader(fold: FoldInfo, width: CGFloat, compactMenu: Bool = false) -> ScopedWindowHeader {
         let pages = fold.bookHeaderWidths(in: width)
         return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
             leadingPageWidth: pages?.leading,
             trailingPageWidth: pages?.trailing,
-            showsSettingsShortcut: posture.hinge != .unknown,
+            compactMenu: compactMenu,
             inlineFieldKeyboard: inlineFieldKeyboard,
             scopedFieldKeyboard: scopedFieldKeyboard,
             showTrackpad: scopedTrackpadShown,
@@ -2636,7 +2636,8 @@ struct StreamScreen: View {
         }
     }
 
-    private func scopedViewer(size: CGSize, origin: CGPoint, hidden: Bool, room: CGRect, posture: DuoPosture) -> some View {
+    private func scopedViewer(size: CGSize, origin: CGPoint, hidden: Bool, room: CGRect,
+                              posture: DuoPosture, bottomInset: CGFloat) -> some View {
         let fold = posture.info(in: size)
         let controlsTop = fold.horizontalBand?.maxY ?? 0
         let wantsRead = fold.horizontalBand != nil && streamHoldsKeyboard && (keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard)
@@ -2645,6 +2646,9 @@ struct StreamScreen: View {
             controlsTop: controlsTop, laptop: true) : nil
         let laptop = posture.scopedLaptop(size: size, glass: glass, headerHeight: scopedHeaderHeight,
                                           keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
+        let menuViewport = CGRect(x: 0, y: 0, width: size.width, height: max(0, size.height - bottomInset))
+        let compactMenu = DuoLayout.phoneArrangement
+            && posture.scopedSessionMenuIsCompact(in: menuViewport, controls: laptop?.controls)
         let bookPages = fold.verticalBand.flatMap { _ in fold.pages(in: CGRect(origin: .zero, size: size)) }
         let bookSide = posture.bookPictureSide(in: size)
         let padOnLeading = bookSide == .trailing
@@ -2652,7 +2656,7 @@ struct StreamScreen: View {
         let pictureSize = laptop?.picture.size ?? size
         let showHeader = !hidden || client.showsInlineAppPicker
         return VStack(spacing: 0) {
-            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width, posture: posture) }
+            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width, compactMenu: compactMenu) }
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
@@ -2677,7 +2681,7 @@ struct StreamScreen: View {
         .background(Color.black)
         .overlay(alignment: .topLeading) {
             if let laptop, showHeader {
-                scopedLaptopControls(laptop, fold: fold, glass: glass, posture: posture)
+                scopedLaptopControls(laptop, fold: fold, glass: glass, posture: posture, compactMenu: compactMenu)
             }
         }
         .onChange(of: wantsRead ? origin.y + controlsTop : nil, initial: true) { previous, top in
@@ -2702,10 +2706,10 @@ struct StreamScreen: View {
 
     @ViewBuilder
     private func scopedLaptopControls(_ laptop: DuoPosture.ScopedLaptop, fold: FoldInfo,
-                                      glass: DuoPosture.KeyboardGlass?, posture: DuoPosture) -> some View {
+                                      glass: DuoPosture.KeyboardGlass?, posture: DuoPosture, compactMenu: Bool) -> some View {
         let page = laptop.controls
         VStack(spacing: 0) {
-            scopedHeader(fold: fold, width: page.width, posture: posture)
+            scopedHeader(fold: fold, width: page.width, compactMenu: compactMenu)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedHeaderHeight = $0 }
                 .opacity(laptop.headerFits ? 1 : 0)
@@ -3141,7 +3145,7 @@ struct ScopedWindowHeader: View {
     let barWidth: CGFloat
     let leadingPageWidth: CGFloat?
     let trailingPageWidth: CGFloat?
-    let showsSettingsShortcut: Bool
+    let compactMenu: Bool
     let inlineFieldKeyboard: Bool
     let scopedFieldKeyboard: Bool
     let showTrackpad: Bool
@@ -3244,7 +3248,7 @@ struct ScopedWindowHeader: View {
     @ViewBuilder
     private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
         let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
-            + (client.macTerminalOffered ? 1 : 0) + (showsSettingsShortcut ? 1 : 0)
+            + (client.macTerminalOffered ? 1 : 0)
         let target = CGFloat(AppShareDesign.MinTarget.ios)
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
         identity.frame(width: leadingWidth, alignment: .leading)
@@ -3327,15 +3331,6 @@ struct ScopedWindowHeader: View {
                             .accessibilityLabel(scopedFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
                     }
                 case "sessionControls":
-                    // On the Duo, the native popup can extend past the visible page. Settings
-                    // keeps Disconnect reachable in its own pinned footer.
-                    if showsSettingsShortcut {
-                        Button(action: settings) { icon("gearshape") }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(Palette.text)
-                            .background(Palette.control, in: Circle())
-                            .accessibilityLabel("Settings")
-                    }
                     sessionControls(label: slot.label)
                 default:
                     EmptyView()
@@ -3356,21 +3351,17 @@ struct ScopedWindowHeader: View {
     private func sessionControls(label: String) -> some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
         let groups = Dictionary(grouping: slots, by: \.group)
+        let sizesOffered = client.virtualDesktopConnection === client.connection
         return Menu {
-            if client.hostFileReceiveOffered {
-                Button("Send File to Mac…", systemImage: "square.and.arrow.up") { client.fileSender.pick() }
-            }
-            if client.virtualDesktopConnection === client.connection {
-                Button("Fit the panel", systemImage: "rectangle.arrowtriangle.2.inward") {
-                    client.setVirtualDesktopCustom(width: nil, height: nil)
-                }
-                Button("1280×800") { client.setVirtualDesktopCustom(width: 1280, height: 800) }
-                Button("1600×900") { client.setVirtualDesktopCustom(width: 1600, height: 900) }
-                Button("1920×1080") { client.setVirtualDesktopCustom(width: 1920, height: 1080) }
-            }
-            ForEach(groups.keys.sorted(), id: \.self) { group in
-                Section {
-                    ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
+            if compactMenu {
+                compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
+            } else {
+                if client.hostFileReceiveOffered { sendFileAction }
+                if sizesOffered { desktopSizeActions }
+                ForEach(groups.keys.sorted(), id: \.self) { group in
+                    Section {
+                        ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
+                    }
                 }
             }
         } label: {
@@ -3379,6 +3370,51 @@ struct ScopedWindowHeader: View {
         .menuOrder(.fixed)
         .accessibilityLabel(label)
         .tourTarget(.sessionControls)
+    }
+
+    @ViewBuilder
+    private func compactSessionActions(slots: [AppShareSurfaces.Slot], groups: [Int: [AppShareSurfaces.Slot]],
+                                       sizesOffered: Bool) -> some View {
+        // The short iPhone menu needs room for Disconnect even with every capability offered.
+        // Keep the same actions and put the secondary groups one level down in the native menu.
+        if let end = slots.first(where: { $0.id == "disconnect" }) {
+            Section { sessionAction(end) }
+        }
+        if let settings = slots.first(where: { $0.id == "settings" }) { sessionAction(settings) }
+        if groups[1] != nil || groups[4] != nil {
+            Menu("Window", systemImage: "macwindow") {
+                ForEach(groups[1] ?? [], id: \.id, content: sessionAction)
+                Section { ForEach(groups[4] ?? [], id: \.id, content: sessionAction) }
+            }
+        }
+        if groups[2] != nil || sizesOffered {
+            Menu("View", systemImage: "magnifyingglass") {
+                ForEach(groups[2] ?? [], id: \.id, content: sessionAction)
+                if sizesOffered {
+                    Menu("Virtual Desktop Size", systemImage: "rectangle.arrowtriangle.2.inward") { desktopSizeActions }
+                }
+            }
+        }
+        let update = slots.first(where: { $0.id == "update" })
+        if client.hostFileReceiveOffered || update != nil {
+            Menu("Mac Actions", systemImage: "desktopcomputer") {
+                if client.hostFileReceiveOffered { sendFileAction }
+                if let update { sessionAction(update) }
+            }
+        }
+    }
+
+    private var sendFileAction: some View {
+        Button("Send File to Mac…", systemImage: "square.and.arrow.up") { client.fileSender.pick() }
+    }
+
+    @ViewBuilder private var desktopSizeActions: some View {
+        Button("Fit the panel", systemImage: "rectangle.arrowtriangle.2.inward") {
+            client.setVirtualDesktopCustom(width: nil, height: nil)
+        }
+        Button("1280×800") { client.setVirtualDesktopCustom(width: 1280, height: 800) }
+        Button("1600×900") { client.setVirtualDesktopCustom(width: 1600, height: 900) }
+        Button("1920×1080") { client.setVirtualDesktopCustom(width: 1920, height: 1080) }
     }
 
     @ViewBuilder
