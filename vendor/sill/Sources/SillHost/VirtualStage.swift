@@ -148,16 +148,29 @@ final class VirtualStage {
     var disabledReason: String?
     private var creationFailures = 0
 
-    private struct StageOwner {
+    struct StageOwner {
         let pid: pid_t
+        let bundleID: String
         let launch: WindowOwnerLaunch
 
         func matches(_ window: SCWindow) -> Bool {
-            window.owningApplication?.processID == pid && isRunning
+            guard let app = window.owningApplication else { return false }
+            return app.processID == pid && app.bundleIdentifier == bundleID && isRunning
         }
 
         var isRunning: Bool {
-            NSRunningApplication(processIdentifier: pid).map(launch.matches) == true
+            guard let app = NSRunningApplication(processIdentifier: pid),
+                  app.bundleIdentifier.map({ $0 == bundleID }) ?? true else { return false }
+            return launch.matches(app)
+        }
+
+        func ownsLiveWindow(_ window: SCWindow) -> Bool {
+            Self.livePID(of: window.windowID) == pid && matches(window)
+        }
+
+        fileprivate static func livePID(of id: CGWindowID) -> pid_t? {
+            let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+            return windows?.first { ($0[kCGWindowNumber as String] as? CGWindowID) == id }?[kCGWindowOwnerPID as String] as? pid_t
         }
     }
 
@@ -344,16 +357,21 @@ final class VirtualStage {
 
     // MARK: Staging
 
-    private func ordinaryOwner(of window: SCWindow) throws -> StageOwner {
+    func ordinaryOwner(of window: SCWindow) throws -> StageOwner {
+        guard let listed = window.owningApplication else { throw Failure.captureContentUnavailable }
+        let pid = listed.processID
+        guard pid > 0, pid != WindowCatalog.ownPID,
+              StageOwner.livePID(of: window.windowID).map({ $0 == pid }) ?? true else { throw Failure.captureTargetLost }
         if placement?.windowID == window.windowID, let owner = ordinaryPlacementOwner {
             guard owner.matches(window) else { throw Failure.captureTargetLost }
             return owner
         }
-        guard let listed = window.owningApplication, listed.processID != WindowCatalog.ownPID,
-              let app = NSRunningApplication(processIdentifier: listed.processID),
-              app.bundleIdentifier.map({ $0 == listed.bundleIdentifier }) ?? true,
-              let launch = WindowOwnerLaunch(app: app) else { throw Failure.captureContentUnavailable }
-        return StageOwner(pid: listed.processID, launch: launch)
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              app.bundleIdentifier.map({ $0 == listed.bundleIdentifier }) ?? true else { throw Failure.captureTargetLost }
+        guard let launch = WindowOwnerLaunch(app: app) else {
+            throw app.isTerminated ? Failure.captureTargetLost : Failure.captureContentUnavailable
+        }
+        return StageOwner(pid: pid, bundleID: listed.bundleIdentifier, launch: launch)
     }
 
     private func captureWindows(_ selected: SCWindow, application: SCRunningApplication,
@@ -385,31 +403,53 @@ final class VirtualStage {
         guard let look = catalog.stageCaptureLook, look.startedAt > current.startedAt,
               let selected = look.content.windows.first(where: { $0.windowID == windowID }),
               let app = selected.owningApplication else { return nil }
-        guard app.processID == owner.pid else { return StreamSource.none }
+        guard owner.matches(selected) else { return StreamSource.none }
         let filter = captureWindows(selected, application: app, in: look.content, stageBounds: CGDisplayBounds(d.displayID))
         return filter == current.filter ? nil : .window(windowID)
     }
 
-    private func ordinaryFilter(windowID: CGWindowID, owner: StageOwner, on d: VirtualDisplay) async throws -> SCContentFilter {
+    private func ordinaryFilter(windowID: CGWindowID, owner: StageOwner, on d: VirtualDisplay,
+                                stillWanted: () -> Bool) async throws -> SCContentFilter {
         let token = stageToken
-        let startedAt = ContinuousClock.now
-        let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3)
-        guard stageToken == token, display === d, d.isAlive, placement?.windowID == windowID,
-              let scDisplay, scDisplay.displayID == d.displayID else { throw Failure.superseded }
-        guard owner.isRunning else { throw Failure.captureTargetLost }
-        guard let content else { throw Failure.captureContentUnavailable }
-        guard let selected = content.windows.first(where: { $0.windowID == windowID }) else { throw Failure.captureTargetLost }
-        guard let app = selected.owningApplication else { throw Failure.captureContentUnavailable }
-        guard app.processID == owner.pid else { throw Failure.captureTargetLost }
-        let plan = captureWindows(selected, application: app, in: content, stageBounds: CGDisplayBounds(d.displayID))
-        ordinaryCapture = (plan, startedAt)
-        switch plan {
-        case .application:
-            return SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
-        case .windows(let ids):
-            let windows = content.windows.filter { ids.contains($0.windowID) && $0.owningApplication?.processID == owner.pid }
-            return SCContentFilter(display: scDisplay, including: windows)
+        var deadline = ContinuousClock.now + .seconds(3)
+        func checkStage() throws -> SCDisplay {
+            guard stillWanted(), !Task.isCancelled, stageToken == token else { throw Failure.superseded }
+            if display == nil { throw Failure.notListedBySCK }
+            guard display === d, placement?.windowID == windowID else { throw Failure.superseded }
+            guard d.isAlive, let scDisplay, scDisplay.displayID == d.displayID else { throw Failure.notListedBySCK }
+            guard owner.isRunning else { throw Failure.captureTargetLost }
+            return scDisplay
         }
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            _ = try checkStage()
+            let startedAt = ContinuousClock.now
+            let remaining = CatalogLook.seconds(startedAt.duration(to: deadline))
+            guard remaining > 0 else { throw Failure.captureContentUnavailable }
+            let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
+                                                               timeout: remaining)
+            let scDisplay = try checkStage()
+            guard let content else { throw Failure.captureContentUnavailable }
+            let livePID = StageOwner.livePID(of: windowID)
+            if let livePID, livePID != owner.pid { throw Failure.captureTargetLost }
+            if let selected = content.windows.first(where: { $0.windowID == windowID }), let app = selected.owningApplication {
+                guard owner.matches(selected) else { throw Failure.captureTargetLost }
+                let plan = captureWindows(selected, application: app, in: content, stageBounds: CGDisplayBounds(d.displayID))
+                ordinaryCapture = (plan, startedAt)
+                switch plan {
+                case .application:
+                    return SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+                case .windows(let ids):
+                    let windows = content.windows.filter { ids.contains($0.windowID) && $0.owningApplication?.processID == owner.pid }
+                    return SCContentFilter(display: scDisplay, including: windows)
+                }
+            }
+            // A completed lookup can miss the window while macOS switches Spaces or native tabs.
+            // Give retries their own short budget even if the first look took most of its timeout.
+            if attempt == 0 { deadline = ContinuousClock.now + .milliseconds(1500) }
+            if attempt == 2, livePID == nil { throw Failure.captureTargetLost }
+        }
+        throw Failure.captureContentUnavailable
     }
 
     /// Puts `window` on the virtual display at `wanted` points (creating or growing the display to
@@ -423,7 +463,7 @@ final class VirtualStage {
     /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
     /// the window's frame as it is found. Only a window not already staged takes it.
     func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
-                 home: CGRect? = nil, exactWindow: Bool = false, fit: Bool = true,
+                 home: CGRect? = nil, ordinaryOwner: StageOwner? = nil, exactWindow: Bool = false, fit: Bool = true,
                  liveApprovedBounds: (() -> CGRect?)? = nil,
                  stillWanted: () -> Bool = { true }) async throws -> Prepared {
         self.refreshHz = refreshHz
@@ -435,7 +475,7 @@ final class VirtualStage {
         // unauthorized process once a virtual display exists, so never create one without it.
         guard AXIsProcessTrusted() else { throw Failure.accessibilityOff }
         guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }
-        let ordinaryOwner = try exactWindow ? nil : self.ordinaryOwner(of: window)
+        let ordinaryOwner = try exactWindow ? nil : (ordinaryOwner ?? self.ordinaryOwner(of: window))
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
@@ -568,7 +608,7 @@ final class VirtualStage {
             Stats.shared.bump("vd.fullScreen")
             let filter: SCContentFilter
             if let ordinaryOwner {
-                filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: acquiredDisplay)
+                filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: acquiredDisplay, stillWanted: stillWanted)
             } else {
                 let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
                 // A withdrawal during the lookup owns the way home.
@@ -787,7 +827,7 @@ final class VirtualStage {
         let describe = "\(p.appName) — \(p.title) on virtual display \(d.displayID) (\(d.widthPt)×\(d.heightPt) pt @\(d.scale)×)"
         let filter: SCContentFilter
         if let ordinaryOwner {
-            filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: d)
+            filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: d, stillWanted: stillWanted)
         } else {
             filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
                 ?? SCContentFilter(display: scDisplay, including: [fresh])
@@ -805,6 +845,10 @@ final class VirtualStage {
     /// with the display destroyed if it never came up or SCK never saw it.
     private func ensureDisplay(atLeast env: CGSize, exactWindow: Bool = false, stillWanted: () -> Bool = { true }) async throws -> HeldDisplay {
         let token = stageToken
+        func interrupted() -> Failure {
+            if !exactWindow, stageToken == token, display == nil, stillWanted() { return .notListedBySCK }
+            return .superseded
+        }
         var env = VirtualDisplaySize.clamp(env)
         env.height = min(env.height, VirtualDisplaySize.maxSide - menuInset)   // the menu bar counts toward the 8192 px ceiling
         func stillOurs(_ made: VirtualDisplay, _ gen: Int) -> Bool {
@@ -874,7 +918,7 @@ final class VirtualStage {
         let onlineMs = Self.ms(since: t0)
         guard stillOurs(d, gen) else {
             if exactWindow { onActualCreate?(.disarmed) }
-            throw Failure.superseded
+            throw interrupted()
         }
         guard stillWanted() else {
             if stillOurs(d, gen) { destroyDisplay() }
@@ -900,7 +944,7 @@ final class VirtualStage {
             guard stillWanted(), stillOurs(d, gen) else {
                 if stillOurs(d, gen) { destroyDisplay() }
                 if exactWindow { onActualCreate?(.disarmed) }
-                throw Failure.superseded
+                throw interrupted()
             }
             if let s = Self.screen(for: d.displayID) {
                 let measured = s.frame.maxY - s.visibleFrame.maxY
@@ -928,7 +972,7 @@ final class VirtualStage {
         guard stillWanted(), stillOurs(d, gen) else {
             if stillOurs(d, gen) { destroyDisplay() }
             if exactWindow { onActualCreate?(.disarmed) }
-            throw Failure.superseded
+            throw interrupted()
         }
         guard let listed else {
             if stillOurs(d, gen) { destroyDisplay() }

@@ -3159,6 +3159,8 @@ package final class StreamCoordinator {
         var filter: SCContentFilter?     // nil only for the synthetic test pattern
         var sourceRect: CGRect? = nil    // set only when the window streams from the virtual display
         var picked: SCWindow?            // the resolved window, for the fallback after a failed start
+        var stageOwner: VirtualStage.StageOwner?
+        var stageCaptureToken: UUID?
         // The source's display's own pixel scale (CaptureScale): its filter's, the virtual display's
         // for a staged window, none for the test pattern. The capture runs at the knob held to it.
         var displayScale: CGFloat? = nil
@@ -3183,6 +3185,7 @@ package final class StreamCoordinator {
             // On the virtual display the window may have left the on-screen list; look it up fully.
             var found = catalog.window(id: id)
             if found == nil, virtualDisplay || leftStage { found = await catalog.resolveWindow(id: id) }
+            guard !shuttingDown else { active = .none; broadcastList(); return }
             guard let w = found else {
                 if virtualDisplay { await stage.releaseHome() }
                 active = .none; broadcastList(); return
@@ -3202,36 +3205,51 @@ package final class StreamCoordinator {
                 // streamed): the stage keeps the frame it would have gone back to as its way home.
                 let home = stageHome(for: id)
                 do {
+                    let owner = try stage.ordinaryOwner(of: w)
+                    stageOwner = owner
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
-                                                           refreshHz: fps, home: home)
+                                                           refreshHz: fps, home: home, ordinaryOwner: owner,
+                                                           stillWanted: { !self.shuttingDown })
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
+                    stageCaptureToken = stage.acquisitionToken
                     filter = prepared.filter
                     sourceRect = prepared.sourceRect
                     displayScale = CaptureScale.virtualDisplay
                     size = prepared.outputSize ?? prepared.sourceRect.size
                     describe = prepared.describe + (useSoftwareEncoder ? " (software encoder)" : "")
                     status.update { $0.lastStageFailure = nil }
-                } catch VirtualStage.Failure.captureTargetLost {
-                    await stage.leaveFullScreenIfNeeded()
-                    await stage.releaseHome()
-                    status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
-                    active = .none
-                    broadcastList()
-                    return
                 } catch {
+                    guard !shuttingDown else { active = .none; broadcastList(); return }
+                    let failure = error as? VirtualStage.Failure
+                    if case .superseded? = failure { return }
+                    let token = stage.acquisitionToken
                     // Locked while the window was being staged: no display was made (or it goes now), and
                     // nothing of the window streams in its place (LockPolicy).
                     if !lockAllowed.windows { await lockedMidSwitch(source); return }
+                    if stage.fullScreen { await stage.leaveFullScreenIfNeeded() }
+                    guard !shuttingDown else { active = .none; broadcastList(); return }
+                    guard stage.acquisitionToken == token else { return }
+                    await stage.releaseHome()
+                    guard !shuttingDown else { active = .none; broadcastList(); return }
+                    guard stage.acquisitionToken == token else { return }
+                    let why = failure?.summary ?? "\(error)"
+                    if case .captureTargetLost? = failure {
+                        status.update { $0.lastStageFailure = why }
+                        active = .none; broadcastList(); return
+                    }
+                    // The cached SCWindow names the pick. The live window and its original launch
+                    // must still agree before the fallback can activate, fit or capture it.
+                    guard stageOwner?.ownsLiveWindow(w) == true else {
+                        status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
+                        active = .none; broadcastList(); return
+                    }
                     print("Virtual display fallback for \(w.owningApplication?.applicationName ?? "?"): \(error). Streaming the real window instead.")
                     Stats.shared.bump("vd.fallback")
-                    if stage.fullScreen { await stage.leaveFullScreenIfNeeded() }
-                    await stage.releaseHome()
                     // For the menu: why this window streams in place, and whether the stage gave up
                     // for the run (it does after repeated display creation failures).
-                    let why = (error as? VirtualStage.Failure)?.summary ?? "\(error)"
                     status.update {
                         $0.lastStageFailure = why
                         if let off = stage.disabledReason { $0.virtualDisplayProblem = off }
@@ -3341,18 +3359,25 @@ package final class StreamCoordinator {
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
                                     width: width, height: height, describe: describe, title: title, kind: kind, picture: picture)
         } catch {
-            // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
-            if virtualDisplay, stage.isStaged, let w = picked {
+            guard !shuttingDown else { active = .none; broadcastList(); return }
+            if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
+                guard stage.acquisitionToken == token else { return }
                 // The display filter failed to start: send the window home and stream it there.
+                await stage.releaseHome()
+                guard !shuttingDown else { active = .none; broadcastList(); return }
+                guard stage.acquisitionToken == token else { return }
+                if !lockAllowed.windows { await lockedMidSwitch(source); return }
+                guard owner.ownsLiveWindow(w) else {
+                    status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
+                    active = .none; broadcastList(); return
+                }
                 print("Capture on the virtual display failed: \(error); retrying with the real window.")
                 status.update { $0.lastStageFailure = "capture on the display failed" }
-                await stage.releaseHome()
-                if comeForward, !shuttingDown, lockAllowed.actsOnWindows { activateAndRaise(window: w) }   // regular mode now: a pick comes forward
+                if comeForward, lockAllowed.actsOnWindows { activateAndRaise(window: w) }
                 let fallback = "\(w.owningApplication?.applicationName ?? "?") — \(w.title ?? "")\(useSoftwareEncoder ? " (software encoder)" : "")"
                 let windowFilter = SCContentFilter(desktopIndependentWindow: w)
                 let windowScale = Self.displayScale(of: windowFilter)
                 let pixels = CaptureScale.windowSize(w.frame.size, knob: captureScale, displayScale: windowScale)
-                if !lockAllowed.windows { await lockedMidSwitch(source); return }   // locked meanwhile: no frame of it either
                 do {
                     try await startPipeline(source: source, filter: windowFilter, sourceRect: nil, displayScale: windowScale,
                                             width: pixels.width, height: pixels.height,
