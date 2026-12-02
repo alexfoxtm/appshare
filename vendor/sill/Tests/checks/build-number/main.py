@@ -11,6 +11,7 @@ allocator, scratch = sys.argv[1:]
 with tempfile.TemporaryDirectory(dir=scratch) as directory:
     state = Path(directory) / "counter"
     env = dict(os.environ, APPSHARE_BUILD_STATE_DIR=str(state))
+    env.pop("APPSHARE_BUILD_NUMBER", None)
 
     def invoke(platform, *args, check=True):
         return subprocess.run(
@@ -51,10 +52,10 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
         assert invoke_shared(platform, "250", "--peek").stdout.strip() == "250"
         assert invoke_shared(platform, "250", "--after", "999").stdout.strip() == "250"
     assert invoke_shared("android", "1").stdout.strip() == "1"
-    assert invoke_shared("android", "2100000000").stdout.strip() == "2100000000"
+    assert invoke_shared("android", "999999999").stdout.strip() == "999999999"
     assert not shared_state.exists() or not any(shared_state.iterdir()), shared_state
 
-    for value in ("", "0", "-1", "abc", "1.5", " 12", "12 ", "2100000001", "21000000000"):
+    for value in ("", "0", "-1", "abc", "1.5", " 12", "12 ", "0250", "1000000000", "2100000000", "2100000001", "21000000000"):
         rejected = invoke_shared("mac", value, check=False)
         assert rejected.returncode == 1, (value, rejected)
         assert rejected.stdout == "", (value, rejected)
@@ -76,8 +77,10 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
     gradle = (root / "vendor" / "sill-android" / "app" / "build.gradle.kts").read_text()
     assert 'add("android")' in gradle, "build.gradle.kts must take the versionCode from the allocator"
     assert 'providers.gradleProperty("versionCode")' in gradle and "Remove -PversionCode" in gradle
+    # The Mac, iOS and Gradle entry points take the number from the allocator only. The stage
+    # script reads the shared variable itself, only to validate it in the up-to-date fast path.
     for rel in ("scripts/build-mac-app.sh", "scripts/build-ipad.sh", "scripts/build-ipad-signed.sh",
-                "scripts/stage-ipad-app.sh", "vendor/sill-android/app/build.gradle.kts"):
+                "vendor/sill-android/app/build.gradle.kts"):
         assert "APPSHARE_BUILD_NUMBER" not in (root / rel).read_text(), rel
 
     print("build-number: concurrent reservations, corrupt-state guard, shared release number and entry-point selection passed")

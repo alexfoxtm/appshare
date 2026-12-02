@@ -149,12 +149,26 @@ take_lock() {
 }
 take_lock
 
-# Up to date: the same inputs and Xcode, and the IPA's bytes still the stamp's.
+# Up to date: the same inputs and Xcode, and the IPA's bytes still the stamp's. A shared build
+# number must also be valid and match the stamp: an invalid one fails, a different one rebuilds.
 if [[ "$force" == 0 && -f "$ipa" && -f "$stamp" ]]; then
     if [[ "$(stamp_value inputs "$stamp")" == "$input_hash" && "$(stamp_value toolchain "$stamp")" == "$toolchain" && "$(stamp_value go "$stamp")" == "$go_version" \
           && "$(shasum -a 256 "$ipa" | awk '{print $1}')" == "$(stamp_value sha256 "$stamp")" ]]; then
-        say "up to date: $(stamp_value version "$stamp") ($(stamp_value build "$stamp")) sha256 $(stamp_value sha256 "$stamp") inputs $input_hash"
-        exit 0
+        shared_ok=1
+        if [[ -n "${APPSHARE_BUILD_NUMBER:-}" ]]; then
+            allocator="$(mktemp "${TMPDIR:-/tmp}/appshare-allocator.XXXXXX")"
+            git -C "$root" show HEAD:scripts/next-build-number.py > "$allocator"
+            shared="$(python3 "$allocator" ipad --peek)" || { rm -f "$allocator"; die "could not resolve APPSHARE_BUILD_NUMBER"; }
+            rm -f "$allocator"
+            if [[ "$shared" != "$(stamp_value build "$stamp")" ]]; then
+                shared_ok=0
+                say "shared build number $shared differs from the stamped build $(stamp_value build "$stamp"); rebuilding"
+            fi
+        fi
+        if [[ "$shared_ok" == 1 ]]; then
+            say "up to date: $(stamp_value version "$stamp") ($(stamp_value build "$stamp")) sha256 $(stamp_value sha256 "$stamp") inputs $input_hash"
+            exit 0
+        fi
     fi
 fi
 

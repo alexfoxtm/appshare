@@ -24,12 +24,13 @@ def decimal(text):
 
 # A shared release number is one integer for the Mac CFBundleVersion, the iOS
 # CURRENT_PROJECT_VERSION and the Android versionCode. Unset: the platform counters.
-SHARED_MAX = 2_100_000_000
+# Capped at the Mac and iPad limit: the number must be valid on every platform.
+SHARED_MAX = 999_999_999
 
 
 def shared_number(text):
-    if not re.fullmatch(r"[0-9]{1,10}", text):
-        raise ValueError(f"expected a decimal build number, got {text!r}")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
+        raise ValueError(f"expected a canonical decimal build number, got {text!r}")
     number = int(text)
     if not 1 <= number <= SHARED_MAX:
         raise ValueError(f"shared build number must be between 1 and {SHARED_MAX}, got {number}")

@@ -74,6 +74,7 @@ V
 chmod +x "$t/build" "$t/verify"
 export COUNT="$t/count" APPSHARE_STAGE_BUILD="$t/build" APPSHARE_STAGE_VERIFY="$t/verify" APPSHARE_STAGE_TOOLCHAIN="Xcode check" APPSHARE_STAGE_GO="go check"
 export APPSHARE_BUILD_STATE_DIR="$t/build-state"
+unset APPSHARE_BUILD_NUMBER
 stage() { "$repo/scripts/stage-ipad-app.sh" --out "$store" 2>"$log"; }
 runs() { [ "$(cat "$COUNT" 2>/dev/null || echo 0)" = "$1" ]; }
 value() { sed -n "s/^$1=//p" "$store/AppShare.ipa.stamp"; }
@@ -163,6 +164,17 @@ check "  the complete IPA and stamp are retained" kept
 check "a shared build number is used instead of the counter" env APPSHARE_BUILD_NUMBER=250 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" --force 2>"$log"
 check "  the stamp carries the shared build" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "250" ]
 check "  and no counter is consumed" [ ! -e "$t/shared-state/ipad.txt" ]
+
+# The fast path must not skip a shared-number change: an existing store with a different shared
+# number rebuilds, a matching one skips, and an invalid one fails without --force.
+before_shared="$(cat "$COUNT")"
+check "a shared number different from the stamp rebuilds without --force" env APPSHARE_BUILD_NUMBER=251 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
+check "  the stamp carries the new shared build" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "251" ]
+check "  once more" [ "$(cat "$COUNT")" = "$((before_shared + 1))" ]
+check "a matching shared number skips without --force" env APPSHARE_BUILD_NUMBER=251 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
+check "  without building" [ "$(cat "$COUNT")" = "$((before_shared + 1))" ]
+check "an invalid shared number fails without --force" fails env APPSHARE_BUILD_NUMBER=0250 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
+check "  and keeps the stored stamp" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "251" ]
 
 git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
 check "a missing input fails" fails stage
