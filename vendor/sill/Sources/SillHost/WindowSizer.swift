@@ -59,14 +59,15 @@ final class WindowSizer {
 
     /// `resize` on an element already matched to `window` (AppShare's one-window share passes the exact
     /// match `scopedElement` made, never a looser one). Same answers as `resize`.
-    func fit(_ ax: AXUIElement, of window: SCWindow, to size: CGSize, exactIdentity: Bool = false) -> Fit? {
+    func fit(_ ax: AXUIElement, of window: SCWindow, to size: CGSize, exactIdentity: Bool = false,
+             allowsRestore: (() -> Bool)? = nil) -> Fit? {
         guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
         AXUIElementSetMessagingTimeout(ax, Self.restoreTimeout)
         // The frame before is read in the sequence: the AX frame is live; the SCWindow's (the fallback)
         // can be two seconds stale.
         let p = Placement(windowID: window.windowID, pid: pid, element: ax, originalFrame: .null,
                           appName: window.owningApplication?.applicationName ?? "?", title: window.title ?? "",
-                          exactIdentity: exactIdentity)
+                          exactIdentity: exactIdentity, allowsRestore: allowsRestore)
         var windows = AXWindows(sizer: self)
         let result = Self.withEnhancedUISuspended(pid: pid) {
             WindowRestore.fit(p, to: size, fallback: Self.liveBounds(of: window.windowID) ?? window.frame, on: &windows)
@@ -171,12 +172,14 @@ final class WindowSizer {
         var exactIdentity: Bool = false
         /// The host moved this window without writing its size. Restore must not write one either.
         var positionOnly: Bool = false
+        /// An exact fallback fit must still belong to the launch and element that were fitted.
+        var allowsRestore: (() -> Bool)? = nil
 
         /// The same window with `frame` as its way home: the virtual display staging a window Sill
         /// had fitted, and a fitted window going back (WindowRestore).
         func homed(at frame: CGRect) -> Placement {
             Placement(windowID: windowID, pid: pid, element: element, originalFrame: frame, appName: appName, title: title,
-                      exactIdentity: exactIdentity, positionOnly: positionOnly)
+                      exactIdentity: exactIdentity, positionOnly: positionOnly, allowsRestore: allowsRestore)
         }
     }
 
@@ -344,7 +347,8 @@ final class WindowSizer {
 
     /// Close, minimize or toggle full screen on a window, as its own traffic lights would. On the
     /// main actor, so every element here has a timeout.
-    static func perform(_ action: WindowCommand.Action, element: AXUIElement) -> CommandOutcome {
+    static func perform(_ action: WindowCommand.Action, element: AXUIElement,
+                        allowsAction: () -> Bool = { true }) -> CommandOutcome {
         switch action {
         case .close:
             var button: CFTypeRef?
@@ -354,11 +358,14 @@ final class WindowSizer {
             // modal alert would hold the main actor that long.
             let press = button as! AXUIElement
             AXUIElementSetMessagingTimeout(press, 1.0)
+            guard allowsAction() else { return .refused }
             return CommandOutcome(AXUIElementPerformAction(press, kAXPressAction as CFString))
         case .minimize:
+            guard allowsAction() else { return .refused }
             return CommandOutcome(AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue))
         case .fullScreen:
             let leaving = isFullScreen(element)
+            guard allowsAction() else { return .refused }
             return CommandOutcome(AXUIElementSetAttributeValue(element, "AXFullScreen" as CFString, leaving ? kCFBooleanFalse : kCFBooleanTrue))
         }
     }
@@ -677,6 +684,10 @@ final class WindowSizer {
     @discardableResult
     func restore(_ p: Placement) -> Bool {
         let cgBefore = Self.liveBounds(of: p.windowID)
+        if let allowsRestore = p.allowsRestore {
+            guard cgBefore != nil else { return true }
+            guard allowsRestore() else { return false }
+        }
         var active = p
         let err = Self.withEnhancedUISuspended(pid: p.pid, restoreAfter: false) { () -> AXError in
             var e = move(active, to: active.originalFrame, positionOnly: p.positionOnly)
@@ -688,10 +699,10 @@ final class WindowSizer {
                 } else {
                     fresh = Self.axWindow(pid: p.pid, frame: live)
                 }
-                if let fresh {
+                if let fresh, p.allowsRestore == nil || CFEqual(fresh, p.element) {
                     active = Placement(windowID: p.windowID, pid: p.pid, element: fresh,
                                        originalFrame: p.originalFrame, appName: p.appName, title: p.title,
-                                       exactIdentity: p.exactIdentity, positionOnly: p.positionOnly)
+                                       exactIdentity: p.exactIdentity, positionOnly: p.positionOnly, allowsRestore: p.allowsRestore)
                     e = move(active, to: active.originalFrame, positionOnly: p.positionOnly)
                 }
             }

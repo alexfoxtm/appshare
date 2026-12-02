@@ -51,6 +51,7 @@ let stage = try String(contentsOfFile: "Sources/SillHost/VirtualStage.swift", en
 let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
 let capture = try String(contentsOfFile: "Sources/SillHost/WindowCapture.swift", encoding: .utf8)
 let injector = try String(contentsOfFile: "Sources/SillHost/InputInjector.swift", encoding: .utf8)
+let menuMirror = try String(contentsOfFile: "Sources/SillHost/MenuMirror.swift", encoding: .utf8)
 let sizer = try String(contentsOfFile: "Sources/SillHost/WindowSizer.swift", encoding: .utf8)
 let filterStart = stage.range(of: "private func ordinaryFilter")!.lowerBound
 let filterEnd = stage.range(of: "func prepare(window:", range: filterStart..<stage.endIndex)!.lowerBound
@@ -117,8 +118,8 @@ precondition(!closed.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid
              && coordinator.contains("stage.placement?.windowID == id\n            && catalog.tabSwaps[id] == nil")
              && coordinator.contains("let cover = Self.frontWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
              && coordinator.components(separatedBy: "case .refusedStagePointer(let event, let device):\n                refuseStagePointer(event, from: device)").count == 3
-             && injector.contains("left.rejectedDowns.allowsUp(from: device, owner: left.owner, stageSuccessorOf: stageSuccessorOf)")
-             && injector.contains("right.rejectedDowns.allowsUp(from: device, owner: right.owner, stageSuccessorOf: stageSuccessorOf)"),
+             && injector.contains("self[keyPath: button].rejectedDowns.allowsUp(")
+             && injector.contains("ownerOnly: held.ownerOnly || stageReleaseOnly || stageEpoch != nil"),
              "During a handoff, new input waits for its capture, unclassified windows stay put, and a rejected up leaves another device's drag held.")
 print("Handoff fixture: tab and dialog kept, stale stage input blocked, and each drag keeps its own release.")
 
@@ -130,9 +131,9 @@ do {
     earlyPress.rejected(dragOwner)
     earlyPress.rejected(nextRoute)
     var latePress = earlyPress
-    let earlyUp = earlyPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == dragOwner }
+    let earlyUp = earlyPress.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: true) { $0 == dragOwner }
     latePress.transfer(from: dragOwner, to: nextRoute)
-    let lateUp = latePress.allowsUp(from: nextRoute, owner: nextRoute) { _ in
+    let lateUp = latePress.allowsUp(from: nextRoute, owner: nextRoute, ownerOnly: true) { _ in
         preconditionFailure("After departure, the successor owns the drag directly.")
     }
     precondition(StageCaptureWindows.fencesInput(switchingToWindow: true, stageEnabled: true, exact: false)
@@ -150,7 +151,8 @@ do {
     let landingEnd = coordinator.range(of: "private func raiseIfInteracting", range: landingStart..<coordinator.endIndex)!.lowerBound
     let landing = coordinator[landingStart..<landingEnd]
     precondition(landing.contains("if case .pointer(.move, let x, let y) = event, injector.isDragging")
-                 && landing.contains("applyStagePointerUp(event, in: onStage ? rect : .null, from: device)")
+                 && landing.contains("applyOrdinaryEvent(event, in: rect, from: device, epoch: installed.epoch)")
+                 && landing.contains("applyStagePointerUp(event, in: .null, from: device)")
                  && landing.contains("guard exactStageInputReady, !rect.isNull, rect == stage.captureRectOnScreen")
                  && landing.contains("!injector.ownsStageDrag(from: device, epoch: installed.epoch)")
                  && landing.contains("guard let cover = Self.frontWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
@@ -158,7 +160,33 @@ do {
                  && injector.contains("let button = left.isDown ? left : right")
                  && injector.contains("state.stageEpoch = stageEpoch"),
                  "A hover skips the drag probe, a release can go at the pointer, and an installed drag uses the live crop and hit.")
-    print("Mixed stage main path: safe hover, installed owner drag, and authenticated release before or after departure.")
+    var fence = StageActionFence()
+    let stageArrival = fence
+    var left = RejectedStageButtonDowns(), right = RejectedStageButtonDowns()
+    let epoch = UUID()
+    let retireLeft = left.retireCapturePress(owner: dragOwner, capture: epoch)
+    let retireRight = right.retireCapturePress(owner: dragOwner, capture: nil)
+    fence.begin()
+    let pendingArrival = fence
+    precondition(retireLeft && !retireRight && !fence.admits(stageArrival) && !fence.admits(pendingArrival),
+                 "Switching retires the outgoing capture's button only and closes command and menu admission.")
+    fence.finish()
+    let bArrival = fence
+    let oldUp = left.allowsUp(from: dragOwner, owner: nil)
+    let newUp = left.allowsUp(from: nextRoute, owner: nextRoute, ownerOnly: true)
+    precondition(!oldUp && newUp && fence.admits(bArrival) && !fence.admits(stageArrival) && !fence.admits(pendingArrival)
+                 && fence.ownsUnreplacedPress(pressed: stageArrival, released: pendingArrival)
+                 && !fence.ownsUnreplacedPress(pressed: bArrival, released: pendingArrival)
+                 && StageActionFence.exactAction(published: true, exactElement: true, targetInFront: true),
+                 "A fresh exact B acts after publication, and an old up after A's synthetic release never lands in B.")
+    let stop = coordinator.range(of: "await capture.stop()", range: selectStart..<coordinator.endIndex)!
+    let startup = coordinator[selectStart..<stop.lowerBound]
+    precondition(startup.contains("stageActionFence.withLock { $0.begin() }")
+                 && startup.contains("injector.retireCaptureInput()")
+                 && injector.contains("pointer(.leftUp, at: pointerNow())")
+                 && injector.contains("if held.stageEpoch != stageEpoch { landing = .null }"),
+                 "The switch closes action admission and releases at the current pointer before tearing down A.")
+    print("Mixed stage main path: capture-owned release before teardown, exact B opens after publication, paired succession preserved.")
 }
 
 // Failure path: an ambiguous new surface may neither take ownership nor receive pointer input.
@@ -171,15 +199,15 @@ do {
     var refusedPress = RejectedStageButtonDowns()
     refusedPress.rejected(refused)
     refusedPress.rejected(refused)
-    let earlyForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == refused }
+    let earlyForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: true) { $0 == refused }
     refusedPress.transfer(from: refused, to: nextRoute)
-    let lateForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == refused }
-    let unrelatedUp = refusedPress.allowsUp(from: otherRoute, owner: dragOwner) { _ in false }
-    let unmatchedUp = refusedPress.allowsUp(from: nextRoute, owner: nil) { _ in
+    let lateForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: true) { $0 == refused }
+    let unrelatedUp = refusedPress.allowsUp(from: otherRoute, owner: dragOwner, ownerOnly: true) { _ in false }
+    let unmatchedUp = refusedPress.allowsUp(from: nextRoute, owner: nil, ownerOnly: true) { _ in
         preconditionFailure("A successor cannot release a button with no held owner.")
     }
     precondition(!earlyForeignUp && !lateForeignUp && !unrelatedUp && !unmatchedUp
-                 && refusedPress.allowsUp(from: dragOwner, owner: dragOwner) { _ in false }
+                 && refusedPress.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: true) { _ in false }
                  && !StageCaptureWindows.allowsDrag(from: otherRoute, owner: dragOwner, sameCapture: true)
                  && !StageCaptureWindows.allowsDrag(from: dragOwner, owner: dragOwner, sameCapture: false)
                  && !StageCaptureWindows.mayPublish(sameAcquisition: true, samePlacement: true, liveDisplay: false,
@@ -219,11 +247,49 @@ do {
                  && retry.contains("exactFallbackOwner: exactFallbackOwner")
                  && raise.range(of: "guard let element = exactStageFallbackElement(for: w, owner: exactOwner) else { return }")!.lowerBound
                     < raise.range(of: "guard activate(pid: pid)")!.lowerBound
-                 && coordinator.contains("guard let element = exactStageFallbackElement(for: window, owner: exactOwner) else { return nil }\n            result = sizer.fit(element, of: window, to: target, exactIdentity: true)")
+                 && coordinator.contains("guard let element = exactStageFallbackElement(for: window, owner: exactOwner) else { return nil }\n            result = sizer.fit(element, of: window, to: target, exactIdentity: true, allowsRestore:")
                  && coordinator.contains("fitToViewport(w, exactOwner: fallbackOwner(for: id))")
-                 && coordinator.contains("exactStageFallbackElement(for: window, owner: owner) else { return }")
+                 && coordinator.contains("guard let element = exactFallbackActionElement(fallback) else { return }")
                  && coordinator.contains("WindowSizer.scopedElement(windowID: window.windowID, pid: owner.pid, title: window.title, bounds: live)")
                  && sizer.contains("guard (name == title) == isSelected else { return nil }"),
                  "Both exact fallbacks keep the picked capture, and a missing exact match stops AX mutation on select and follow-up.")
-    print("Mixed stage failure path: foreign drag and releases refused, and ambiguous AX leaves both exact fallbacks in place.")
+    var retired = RejectedStageButtonDowns()
+    let retiredA = retired.retireCapturePress(owner: dragOwner, capture: UUID())
+    let owesRelease = retired.awaitsRetiredUp(from: nextRoute) { $0 == dragOwner }
+    // A different device's plain B drag starts while the old route still owes its up. Neither that
+    // route, its authenticated successor, nor an unrelated route can end B's drag.
+    let plainBRequiresOwner = retired.hasRetiredPresses
+    let foreignUp = retired.allowsUp(from: otherRoute, owner: refused, ownerOnly: plainBRequiresOwner)
+    let staleUp = retired.allowsUp(from: nextRoute, owner: refused, ownerOnly: plainBRequiresOwner) { $0 == dragOwner }
+    let anotherForeignUp = retired.allowsUp(from: otherRoute, owner: refused, ownerOnly: plainBRequiresOwner)
+    let plainBOwnerUp = retired.allowsUp(from: refused, owner: refused, ownerOnly: plainBRequiresOwner)
+    precondition(retiredA && owesRelease && !foreignUp && !staleUp && !anotherForeignUp && plainBOwnerUp
+                 && !retired.awaitsRetiredUp(from: dragOwner, successorOf: nil),
+                 "The old up settles A, and B keeps its owner-only release through the end of its drag.")
+
+    let covered = StageActionFence.frontMatches(id: selected.id, pid: second.pid,
+                                                front: (document.id, document.owner.pid))
+    let exposed = StageActionFence.frontMatches(id: selected.id, pid: second.pid, front: (selected.id, second.pid))
+    precondition(!covered && exposed
+                 && !StageActionFence.exactAction(published: false, exactElement: true, targetInFront: true)
+                 && !StageActionFence.exactAction(published: true, exactElement: false, targetInFront: exposed)
+                 && !StageActionFence.exactAction(published: true, exactElement: true, targetInFront: covered),
+                 "Pending, ambiguous, and covered targets cannot act even with a matching PID.")
+    let command = coordinator.range(of: "case .windowCommand:")!
+    let commandEnd = coordinator.range(of: "case .launchApp:", range: command.upperBound..<coordinator.endIndex)!
+    let commandPath = coordinator[command.upperBound..<commandEnd.lowerBound]
+    let resolvePress = menuMirror.range(of: "let resolved = await onMenus")!
+    let commitPress = menuMirror.range(of: "result = reader.commitPress(", range: resolvePress.upperBound..<menuMirror.endIndex)!
+    precondition(commandPath.contains("if !admitsStageAction")
+                 && commandPath.contains("exactFallbackActionElement(fallback, unobstructed: true)")
+                 && commandPath.contains("allowsAction:")
+                 && coordinator.contains("if exactFallbackIsFront(fallback, at: point, in: rect)")
+                 && coordinator.contains("exactFallbackIsFront(fallback, at: nil, in: rect)")
+                 && coordinator.contains("if let area, area.intersection(rect).isEmpty { continue }")
+                 && coordinator.contains("return await focusExactFallbackForMenus(fallback)")
+                 && menuMirror[resolvePress.upperBound..<commitPress.lowerBound].contains("sameExactTarget(t, as: exact, focused: true)")
+                 && menuMirror.contains("guard sameExactTarget(t, as: exact, focused: true) else")
+                 && injector.contains("guard scrollAuthorization?(location) != false"),
+                 "Command commit, menu fetch and press, pointer delivery, and scroll cleanup use the live exact gate.")
+    print("Mixed stage failure path: stale and foreign ups refused, pending and covered actions blocked, ambiguous fallback stays video-only.")
 }

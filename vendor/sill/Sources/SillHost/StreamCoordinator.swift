@@ -380,7 +380,14 @@ package final class StreamCoordinator {
     /// The installed exact-list capture, including while the stage prepares a replacement.
     private var exactOrdinaryStage: (token: UUID, epoch: UUID, stream: SCStream)?
     /// The real-window fallback still owes the selected launch an exact AX match.
-    private var exactStageFallback: (window: CGWindowID, owner: VirtualStage.StageOwner)?
+    private struct ExactStageFallback {
+        let window: CGWindowID
+        let owner: VirtualStage.StageOwner
+        let epoch: UUID
+        let stream: SCStream
+    }
+    private var exactStageFallback: ExactStageFallback?
+    private let stageActionFence = OSAllocatedUnfairLock(initialState: StageActionFence())
     /// Headless window seam (`HeadlessWindowPolicy`). Set only when this scoped share placed the
     /// approved window on the existing stage because no physical display was working. Darkening and
     /// Virtual Desktop do not own this flag, and the classic virtual-display path does not set it.
@@ -979,6 +986,15 @@ package final class StreamCoordinator {
         status.onChange = { [weak self] in self?.publishSettings() }
         injector.repeatLanding = { [weak self] in self?.keyRepeatLanding() ?? .nowhere }
         menus.prepare = { [weak self] in await self?.focusForMenus() ?? true }
+        menus.exactTargetElement = { [weak self] target, focused in
+            guard let self, let fallback = self.exactStageFallback, fallback.epoch == target.exactEpoch,
+                  fallback.window == target.window, fallback.owner.pid == target.pid else { return nil }
+            return self.exactFallbackActionElement(fallback, focused: focused)
+        }
+        menus.stageActionCheck = { [stageActionFence] in
+            let arrival = stageActionFence.withLock { $0 }
+            return { stageActionFence.withLock { $0.admits(arrival) } }
+        }
         menus.currentTarget = { [weak self] in self?.menuTarget() }
         menus.onSubscribersChanged = { [weak self] any in self?.watchFrontmostApp(any) }
         catalog.onPolled = { [weak self] in self?.catalogPolled() }
@@ -1277,11 +1293,18 @@ package final class StreamCoordinator {
         }
         // Judge each message against the lock at arrival and at dispatch. A scoped session survives a
         // screen lock, so queued messages from before it must never act against a new grant.
-        server.onMessage = { [weak self] message, connection, arrived in
+        server.onMessage = { [weak self, stageActionFence] message, connection, arrived in
+            let stageArrival: StageActionFence?
+            switch message.kind {
+            case .input, .windowCommand, .fetchMenu, .pressMenuItem:
+                stageArrival = stageActionFence.withLock { $0 }
+            default:
+                stageArrival = nil
+            }
             Task { @MainActor in
                 if message.kind == .screenSignIn { self?.handleScreenSignIn(message, from: connection, arrived: arrived); return }
                 guard let self, !self.scopedWindowMode || self.lockGate.snapshot == arrived else { return }
-                await self.handle(message, from: connection, arrived: arrived.reading)
+                await self.handle(message, from: connection, arrived: arrived.reading, stageArrival: stageArrival)
             }
         }
         server.onScopedPicker = { [weak self] message, connection, arrived, foreground in
@@ -1326,6 +1349,8 @@ package final class StreamCoordinator {
                 if exactStage {
                     guard let installed = self.exactOrdinaryStage, installed.stream === stopped,
                           installed.epoch == self.streamCallbackEpoch else { return }
+                } else if let fallback = self.exactStageFallback {
+                    guard fallback.stream === stopped, fallback.epoch == self.streamCallbackEpoch else { return }
                 }
                 await self.select(.none)
             }
@@ -2195,7 +2220,8 @@ package final class StreamCoordinator {
 
     /// `arrived`: the lock's reading as the network queue read the message (StreamServer.onMessage).
     private func handle(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
-                        admitted: VirtualDesktopMode.InputAdmission? = nil) async {
+                        admitted: VirtualDesktopMode.InputAdmission? = nil,
+                        stageArrival: StageActionFence? = nil) async {
         // Input the network queue stamped for a verified surface takes the scoped path whatever the mode
         // is by now. Its own grant's check is the only thing that can land it.
         if (scopedWindowMode || admitted != nil) && message.kind != .pairingWanted {
@@ -2205,10 +2231,19 @@ package final class StreamCoordinator {
         // Input decoded once, for the display's rule and for its case below.
         let input = message.kind == .input ? Wire.decode(InputEvent.self, from: message.payload) : nil
         if case .terminalShortcut = input { return }
+        let sender = ObjectIdentifier(connection)
+        let actionFence = stageActionFence.withLock { $0 }
+        let admitsStageAction = actionFence.admits(stageArrival)
+        // An up already queued for the outgoing capture may clear its rejection, but cannot
+        // release a button first pressed after the replacement was published.
+        if let input, let stageArrival, !admitsStageAction, Self.isPointerUp(input) {
+            injector.settleStalePointerUp(input, from: sender, arrived: stageArrival, live: actionFence,
+                                          successorOf: { self.isButtonHandoffSuccessor(sender, of: $0) })
+            return
+        }
         // A device the Mac no longer serves (`revoked`): only the up of a key or a button it holds down
         // on the Mac still goes, where the pointer is; nothing else of it acts, wakes the display or
         // raises a window. Its connection closes within 0.25 s.
-        let sender = ObjectIdentifier(connection)
         if revoked.contains(sender) {
             if let input, injector.releasesWhatItHolds(input, from: sender) {
                 deliver(input, in: .null, from: sender)
@@ -2232,12 +2267,21 @@ package final class StreamCoordinator {
             if let input { deliver(input, in: .null, from: sender) }
             return
         case .refuse(let why):
+            if let input { injector.discardPointerUp(input, from: sender) }
             refusedWhileLocked(why, message, from: connection)
             return
         }
         if message.kind == .fileTransfer {
             guard !arrived.locked, !lockReading.locked else { return }
             handleFileTransfer(message, from: connection)
+            return
+        }
+        if let input, !admitsStageAction {
+            if case .pointer = input {
+                rejectStageInput(input, from: sender)
+            } else if injector.releasesWhatItHolds(input, from: sender) {
+                deliver(input, in: .null, from: sender)
+            }
             return
         }
         if let input, Self.interactionProbePosition(input, allScrollPhases: true) != nil,
@@ -2279,11 +2323,18 @@ package final class StreamCoordinator {
             guard let cmd = Wire.decode(WindowCommand.self, from: message.payload) else { return }
             gestureChords.forget()              // a window's own button: a view a gesture opened is left behind
             let outcome: WindowSizer.CommandOutcome
-            if virtualDisplay, let p = stage.placement, p.windowID == cmd.id {
+            if !admitsStageAction {
+                outcome = .refused
+            } else if let fallback = exactStageFallback {
+                if fallback.window == cmd.id, let element = exactFallbackActionElement(fallback, unobstructed: true) {
+                    outcome = WindowSizer.perform(cmd.action, element: element, allowsAction: {
+                        self.exactFallbackActionElement(fallback, unobstructed: true).map { CFEqual($0, element) } == true
+                    })
+                } else {
+                    outcome = .refused
+                }
+            } else if virtualDisplay, let p = stage.placement, p.windowID == cmd.id {
                 outcome = WindowSizer.perform(cmd.action, element: p.element)
-            } else if let fallback = exactStageFallback, fallback.window == cmd.id {
-                let element = catalog.window(id: cmd.id).flatMap { exactStageFallbackElement(for: $0, owner: fallback.owner) }
-                outcome = element.map { WindowSizer.perform(cmd.action, element: $0) } ?? .refused
             } else if let w = catalog.window(id: cmd.id) {
                 outcome = sizer.perform(cmd.action, on: w)
             } else {
@@ -2485,6 +2536,8 @@ package final class StreamCoordinator {
             // The Mac's menus (MenuMirror): no `await` here either; the mirror schedules its reads
             // and answers this device alone. JSON that does not decode has no token to answer.
             guard let r = Wire.decode(FetchMenu.self, from: message.payload) else { return }
+            // A subscription can still register while the switch withholds its target.
+            guard r.id == nil || admitsStageAction else { menus.refuse(r, from: connection, note: MenuRefusal.changedNote); return }
             menus.fetch(r, from: connection, who: deviceName(connection))
         case .clipboard:
             // The clipboard (HostClipboard): a subscription, a device's text, or its stop. No `await`:
@@ -2499,6 +2552,7 @@ package final class StreamCoordinator {
             // One of the Mac's menu items chosen from a device acts as a click on it would, and may
             // bring a window forward: a view a gesture opened is left behind, as after a click.
             gestureChords.forget()
+            guard admitsStageAction else { menus.refuse(r, from: connection, note: MenuRefusal.changedNote); return }
             menus.press(r, from: connection, who: deviceName(connection))
         default:
             break
@@ -2828,6 +2882,7 @@ package final class StreamCoordinator {
             }
             // On the virtual display the video is the captured crop, not the whole window: an app
             // that took a larger size than asked overhangs the display and the overhang is not shown.
+            if fallbackOwner(for: id) != nil { return Self.liveBounds(of: id) }
             if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return onScreen }
             // The catalog only refreshes every 2 s, so ask the window server for live bounds —
             // but cache them briefly, or a 120 Hz Pencil drag hits it on every single event.
@@ -2910,7 +2965,9 @@ package final class StreamCoordinator {
         let result: WindowSizer.Fit?
         if let exactOwner {
             guard let element = exactStageFallbackElement(for: window, owner: exactOwner) else { return nil }
-            result = sizer.fit(element, of: window, to: target, exactIdentity: true)
+            result = sizer.fit(element, of: window, to: target, exactIdentity: true, allowsRestore: { [weak self] in
+                self?.exactStageFallbackElement(for: window, owner: exactOwner).map { CFEqual($0, element) } == true
+            })
         } else {
             result = sizer.resize(window: window, to: target)
         }
@@ -2964,6 +3021,7 @@ package final class StreamCoordinator {
         // A locked Mac sizes no window (LockPolicy): the one streaming at the lock gives way to the placeholder.
         // Nor does the off-console view (Accessibility acts in a session nobody at the device can use).
         guard case .window(let id) = active, lockAllowed.actsOnWindows, let w = catalog.window(id: id) else { return }
+        if let fallback = exactStageFallback, fallback.window == id, !exactFallbackPublished(fallback) { return }
         if fitToViewport(w, exactOwner: fallbackOwner(for: id)) != nil { await catalog.refreshWindows() }
     }
 
@@ -3041,6 +3099,12 @@ package final class StreamCoordinator {
         }
         switching = true
         switchingToWindow = Self.isWindow(source)
+        var changesStageCapture = stageInputFenced || exactStageFallback != nil || stage.isStaged
+        if changesStageCapture {
+            stageActionFence.withLock { $0.begin() }
+            menuTargetChanged()
+        }
+        injector.retireCaptureInput()
         let starting = active == .none && source != .none
         // A pick can take longer to start capture than the idle catalog grace.
         if starting { server.setStreaming(true) }
@@ -3050,6 +3114,10 @@ package final class StreamCoordinator {
             switching = false
             switchingToWindow = false
             restartOf = nil
+            if changesStageCapture {
+                stageActionFence.withLock { $0.finish() }
+                menuTargetChanged()
+            }
             var pick = pickArrivedWhileSwitching
             pickArrivedWhileSwitching = nil
             // Requests that arrived mid-switch, applied now that `switching` is clear again (every
@@ -3165,6 +3233,11 @@ package final class StreamCoordinator {
             // Home or away changed (a device joined or left): the pipeline takes the other pair.
             adopt(config, away: awayWanted)
         }
+        if !changesStageCapture, stageInputFenced {
+            changesStageCapture = true
+            stageActionFence.withLock { $0.begin() }
+            menuTargetChanged()
+        }
         // The devices' panel rate (highest), or 60 before any has said; the Desktop's held to its stop's
         // refresh rate (the stop as the last look has it, the main display while locked: checked again once
         // the capture is built).
@@ -3254,22 +3327,26 @@ package final class StreamCoordinator {
             var size = w.frame.size
             exactFallbackOwner = fallbackOwner(for: id)
             if exactFallbackOwner == nil, virtualDisplay, lockAllowed.virtualDisplay, stage.disabledReason != nil,
-               let owner = try? stage.ordinaryOwner(of: w),
-               (active == source && exactStageInput) || stage.requiresExactOrdinaryPlacement(owner) {
+               (active == source && exactStageInput) || stage.requiresExactOrdinaryPlacement(w) {
+                guard let owner = try? stage.ordinaryOwner(of: w) else {
+                    status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
+                    active = .none; broadcastList(); return
+                }
                 exactFallbackOwner = owner
             }
             if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay {
                 let want = wantedStage(for: w)
                 // A window Sill sized in regular mode (the virtual display turned on while it
                 // streamed): the stage keeps the frame it would have gone back to as its way home.
-                let home = stageHome(for: id)
                 do {
                     let owner = try stage.ordinaryOwner(of: w)
                     stageOwner = owner
                     if let exactFallbackOwner, exactFallbackOwner != owner { throw VirtualStage.Failure.captureTargetLost }
                     if (active == source && exactStageInput) || stage.requiresExactOrdinaryPlacement(owner) {
                         exactFallbackOwner = owner
+                        if fits.entries[id]?.handle.exactIdentity == false { _ = fits.take(id) }
                     }
+                    let home = stageHome(for: id)
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
@@ -3915,6 +3992,18 @@ package final class StreamCoordinator {
             }
         }
         guard streamCallbackEpoch == callbackEpoch else { throw CancellationError() }
+        let fallback: ExactStageFallback?
+        if let exactFallbackOwner, case .window(let id) = source {
+            let candidate = capture.currentStream
+            guard !shuttingDown, lockAllowed.windows, let window = catalog.window(id: id),
+                  exactFallbackOwner.ownsLiveWindow(window), let stream = candidate else {
+                if let candidate { await capture.stop(owned: candidate) }
+                throw VirtualStage.Failure.captureTargetLost
+            }
+            fallback = ExactStageFallback(window: id, owner: exactFallbackOwner, epoch: callbackEpoch, stream: stream)
+        } else {
+            fallback = nil
+        }
         encoder = enc
         encoderAsked = asked
         pipelineFPS = rate
@@ -3924,13 +4013,9 @@ package final class StreamCoordinator {
             scheduleAdaptiveRecovery(for: share)
         }
         placeholderStreams = picture == .placeholder
-        active = source
         exactOrdinaryStage = exactStageToken.flatMap { token in exactStageStream.map { (token, callbackEpoch, $0) } }
-        if let exactFallbackOwner, case .window(let id) = source {
-            exactStageFallback = (id, exactFallbackOwner)
-        } else {
-            exactStageFallback = nil
-        }
+        exactStageFallback = fallback
+        active = source
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
         print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < askedFPS ? " (of \(askedFPS): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
@@ -4221,6 +4306,10 @@ package final class StreamCoordinator {
             guard !gone(owner), !explicitDisconnects.contains(owner), !server.hasExplicitDisconnect(owner),
                   routes[owner]?.encrypted == true, routes[owner]?.fingerprint == key,
                   sessionPaired(owner) else { return false }
+            // During the overlap the older route must not masquerade as the newer drag's successor.
+            let registered = status.snapshot.devices
+            guard let old = registered.firstIndex(where: { $0.id == owner }),
+                  let next = registered.firstIndex(where: { $0.id == device }), old < next else { return false }
         }
         return buttonHandoffSuccessor(excluding: owner, key: key) === successor
     }
@@ -4241,8 +4330,9 @@ package final class StreamCoordinator {
     }
 
     private var stageInputFenced: Bool {
-        StageCaptureWindows.fencesInput(switchingToWindow: switchingToWindow,
-                                        stageEnabled: virtualDisplay || target.virtualDisplay, exact: exactStageInput)
+        if !switching, exactStageFallback != nil { return false }
+        return StageCaptureWindows.fencesInput(switchingToWindow: switchingToWindow,
+                                               stageEnabled: virtualDisplay || target.virtualDisplay, exact: exactStageInput)
     }
 
     private var exactStageInputReady: Bool {
@@ -4276,9 +4366,17 @@ package final class StreamCoordinator {
     }
 
     private func applyStagePointerUp(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
-        injector.apply(event, in: rect, from: device, stageSuccessorOf: {
-            self.isButtonHandoffSuccessor(device, of: $0)
-        })
+        applyOrdinaryEvent(event, in: rect, from: device, releaseOnly: true)
+    }
+
+    private func applyOrdinaryEvent(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
+                                    epoch: UUID? = nil, releaseOnly: Bool = false,
+                                    repeatAuthorization: (() -> Bool)? = nil,
+                                    scrollAuthorization: ((CGPoint) -> Bool)? = nil) {
+        let admission = stageActionFence.withLock { $0 }
+        injector.apply(event, in: rect, from: device, stageEpoch: epoch, stageReleaseOnly: releaseOnly,
+                       ordinaryAdmission: admission, stageSuccessorOf: { self.isButtonHandoffSuccessor(device, of: $0) },
+                       repeatAuthorization: repeatAuthorization, scrollAuthorization: scrollAuthorization)
     }
 
     private func stagePointerProbePosition(_ event: InputEvent) -> (Double, Double)? {
@@ -4287,9 +4385,24 @@ package final class StreamCoordinator {
     }
 
     private func applyOrdinaryInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+        if !stageActionFence.withLock({ $0.admits(nil) }) {
+            if case .pointer = event {
+                refuseStagePointer(event, from: device)
+            } else if injector.releasesWhatItHolds(event, from: device) {
+                injector.apply(event, in: .null, from: device)
+            }
+            return
+        }
+        if let fallback = exactStageFallback, active == .window(fallback.window) {
+            applyExactFallbackInput(event, in: rect, from: device, fallback: fallback)
+            return
+        }
         if stageInputFenced, Self.isPointerUp(event) {
-            let onStage = exactStageInputReady && rect == stage.captureRectOnScreen
-            applyStagePointerUp(event, in: onStage ? rect : .null, from: device)
+            if exactStageInputReady, rect == stage.captureRectOnScreen, let installed = exactOrdinaryStage {
+                applyOrdinaryEvent(event, in: rect, from: device, epoch: installed.epoch)
+            } else {
+                applyStagePointerUp(event, in: .null, from: device)
+            }
             return
         }
         var stageEpoch: UUID?
@@ -4311,7 +4424,34 @@ package final class StreamCoordinator {
             stageEpoch = installed.epoch
         }
         logClick(event, in: rect)
-        injector.apply(event, in: rect, from: device, stageEpoch: stageEpoch)
+        applyOrdinaryEvent(event, in: rect, from: device, epoch: stageEpoch)
+    }
+
+    private func applyExactFallbackInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
+                                         fallback: ExactStageFallback) {
+        let focused = { [weak self] in self?.exactFallbackActionElement(fallback, focused: true) != nil }
+        let position: (Double, Double)?
+        if case .pointer(_, let x, let y) = event { position = (x, y) }
+        else { position = Self.interactionProbePosition(event, allScrollPhases: true) }
+        if let (x, y) = position {
+            if !rect.isNull, exactFallbackActionElement(fallback) != nil, Self.liveBounds(of: fallback.window) == rect {
+                let point = InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
+                if exactFallbackIsFront(fallback, at: point, in: rect) {
+                    logClick(event, in: rect)
+                    applyOrdinaryEvent(event, in: rect, from: device, epoch: fallback.epoch, scrollAuthorization: { [weak self] point in
+                        guard let self, self.exactFallbackActionElement(fallback) != nil,
+                              Self.liveBounds(of: fallback.window) == rect else { return false }
+                        return self.exactFallbackIsFront(fallback, at: point, in: rect)
+                    })
+                    return
+                }
+            }
+            refuseStagePointer(event, from: device)
+        } else if !rect.isNull, focused() {
+            applyOrdinaryEvent(event, in: rect, from: device, repeatAuthorization: focused)
+        } else if injector.releasesWhatItHolds(event, from: device) {
+            injector.apply(event, in: .null, from: device)
+        }
     }
 
     private func raiseIfInteracting(_ event: InputEvent) {
@@ -4335,9 +4475,10 @@ package final class StreamCoordinator {
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
         lastRaiseCheck = now
-        let staged = virtualDisplay && stage.isStaged
+        let fallback = exactStageFallback.flatMap { $0.window == id ? $0 : nil }
+        let staged = fallback == nil && virtualDisplay && stage.isStaged
         let exactStageInput = staged && stage.usesOrdinaryWindowAllowlist
-        guard let pid = staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID else { return }
+        guard let pid = fallback?.owner.pid ?? (staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID) else { return }
         // `NSWorkspace.frontmostApplication` is stale in a process without an AppKit run loop
         // (measured: it named an app that had not been active for minutes), so it is only used
         // under that loop (the app; the CLI's --virtual-display). Otherwise the active app is read
@@ -4346,7 +4487,8 @@ package final class StreamCoordinator {
         let point = rect.flatMap { interactionProbePoint(event, in: $0) }
         let selected = exactStageInput ? stage.placement.flatMap { p in rect.map { (p.windowID, p.pid, $0) } } : nil
         let cover = point.flatMap { p in
-            exactStageInput ? Self.frontWindow(at: p, requiring: selected) : Self.topmostWindow(at: p)
+            if exactStageInput { return Self.frontWindow(at: p, requiring: selected) }
+            return fallback == nil ? Self.topmostWindow(at: p) : Self.frontWindow(at: p)
         }
         if exactStageInput, point != nil {
             guard let cover else { return }
@@ -4359,14 +4501,14 @@ package final class StreamCoordinator {
         // move it off, then the click lands.
         if staged, covered { stage.evictForeignWindows() }
         let notActive = needsFocus && Self.activePID(trustAppKit: appKitLoop) != pid
-        guard notActive || covered else { return }
+        let needsExactKey = needsFocus && fallback.map { exactFallbackActionElement($0, focused: true) == nil } == true
+        guard notActive || covered || needsExactKey else { return }
         // A failed activation must not stall every later interaction: one attempt per 2 s.
         guard now - lastActivationAt > 2 else { return }
         lastActivationAt = now
         let exactFallback: AXUIElement?
-        if !staged, let owner = fallbackOwner(for: id) {
-            guard let window = catalog.window(id: id),
-                  let element = exactStageFallbackElement(for: window, owner: owner) else { return }
+        if let fallback {
+            guard let element = exactFallbackActionElement(fallback) else { return }
             exactFallback = element
         } else {
             exactFallback = nil
@@ -4380,9 +4522,10 @@ package final class StreamCoordinator {
         if answered {
             if staged, let element = stage.placement?.element {
                 if needsFocus { WindowSizer.makeKey(element) }
-            } else if let exactFallback {
-                if needsFocus { WindowSizer.makeKey(exactFallback) }
-                if covered, WindowSizer.raise(exactFallback) { Stats.shared.bump("win.raised") }
+            } else if let fallback, let exactFallback {
+                let stillExact = { self.exactFallbackActionElement(fallback).map { CFEqual($0, exactFallback) } == true }
+                if needsFocus { WindowSizer.makeKey(exactFallback, allowsAction: stillExact) }
+                if covered, stillExact(), WindowSizer.raise(exactFallback) { Stats.shared.bump("win.raised") }
             } else if let w = catalog.window(id: id), let element = sizer.element(for: w) {
                 if needsFocus { WindowSizer.makeKey(element) }
                 if covered, WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
@@ -4390,6 +4533,7 @@ package final class StreamCoordinator {
         }
         holdUntil = now + Self.activationTimeout
         let allowsAppCover = staged && !exactStageInput
+        let admission = stageActionFence.withLock { $0 }
         Task { @MainActor in
             // Replay as soon as our window is the one under the click (usually 50–200 ms), or at
             // the timeout. An allowlisted stage may still have an unrelated cover after eviction.
@@ -4397,13 +4541,16 @@ package final class StreamCoordinator {
             while CFAbsoluteTimeGetCurrent() < deadline {
                 let active = Self.activePID(trustAppKit: self.appKitLoop) == pid
                 let onTop = allowsAppCover || (point.flatMap { p in
-                    exactStageInput ? Self.frontWindow(at: p, requiring: selected) : Self.topmostWindow(at: p)
+                    if exactStageInput { return Self.frontWindow(at: p, requiring: selected) }
+                    return fallback == nil ? Self.topmostWindow(at: p) : Self.frontWindow(at: p)
                 }.map {
-                    staged ? self.stage.allowsOrdinaryWindow(id: $0.id, pid: $0.pid) : $0.pid == pid
-                } ?? staged)
+                    if fallback != nil { return $0.id == id && $0.pid == pid }
+                    return staged ? self.stage.allowsOrdinaryWindow(id: $0.id, pid: $0.pid) : $0.pid == pid
+                } ?? (staged || fallback != nil))
                 if active && onTop { break }
                 try? await Task.sleep(for: .milliseconds(20))
             }
+            guard self.stageActionFence.withLock({ $0.admits(admission) }) else { return }
             self.releaseHeldInput()
         }
     }
@@ -4444,6 +4591,39 @@ package final class StreamCoordinator {
               let element = WindowSizer.scopedElement(windowID: window.windowID, pid: owner.pid, title: window.title, bounds: live),
               owner.ownsLiveWindow(window) else { return nil }
         return element
+    }
+
+    private func exactFallbackPublished(_ fallback: ExactStageFallback) -> Bool {
+        !switching && !shuttingDown && lockAllowed.actsOnWindows && active == .window(fallback.window)
+            && fallback.epoch == streamCallbackEpoch && exactStageFallback?.epoch == fallback.epoch
+            && capture.currentStream === fallback.stream && catalog.tabSwaps[fallback.window] == nil
+    }
+
+    private func exactFallbackActionElement(_ fallback: ExactStageFallback, focused: Bool = false,
+                                            unobstructed: Bool = false) -> AXUIElement? {
+        guard exactFallbackPublished(fallback), let window = catalog.window(id: fallback.window),
+              let element = exactStageFallbackElement(for: window, owner: fallback.owner) else { return nil }
+        let targetInFront: Bool
+        if focused {
+            targetInFront = WindowSizer.isFocused(element, pid: fallback.owner.pid)
+        } else if unobstructed, let rect = Self.liveBounds(of: fallback.window) {
+            targetInFront = exactFallbackIsFront(fallback, at: nil, in: rect)
+        } else {
+            targetInFront = !unobstructed
+        }
+        guard StageActionFence.exactAction(published: exactFallbackPublished(fallback),
+                                          exactElement: fallback.owner.ownsLiveWindow(window),
+                                          targetInFront: targetInFront) else { return nil }
+        return element
+    }
+
+    private func exactFallbackIsFront(_ fallback: ExactStageFallback, at point: CGPoint?, in rect: CGRect) -> Bool {
+        // Coordinate input requires an exposed hit. A command has no coordinate, so any cover
+        // across the selected window is enough to refuse it.
+        guard exactFallbackPublished(fallback),
+              let front = Self.frontWindow(at: point, over: point == nil ? rect : nil,
+                                           requiring: (fallback.window, fallback.owner.pid, rect)) else { return false }
+        return StageActionFence.frontMatches(id: fallback.window, pid: fallback.owner.pid, front: front)
     }
 
     /// Makes `pid` the active app, through Accessibility only: synchronous, and it touches only this
@@ -4515,7 +4695,8 @@ package final class StreamCoordinator {
     }
 
     /// The first visible window in WindowServer order, including elevated panels and menus.
-    private static func frontWindow(at point: CGPoint?, requiring selected: (id: CGWindowID, pid: pid_t, crop: CGRect)? = nil,
+    private static func frontWindow(at point: CGPoint?, over area: CGRect? = nil,
+                                    requiring selected: (id: CGWindowID, pid: pid_t, crop: CGRect)? = nil,
                                     normalLayerOnly: Bool = false) -> (id: CGWindowID, pid: pid_t)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         if let selected, !list.contains(where: {
@@ -4532,6 +4713,7 @@ package final class StreamCoordinator {
                   let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
                   let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
             if let point, !rect.contains(point) { continue }
+            if let area, area.intersection(rect).isEmpty { continue }
             let pid = info[kCGWindowOwnerPID as String] as? pid_t ?? 0
             if normalLayerOnly && pid == 0 { continue }
             return (id, pid)
@@ -4590,11 +4772,17 @@ package final class StreamCoordinator {
     /// The app behind the current source, for the menus: nil for nothing streaming and for Sill, and
     /// while this Mac is locked (LockPolicy: a subscriber's top level is then empty).
     private func menuTarget() -> MenuMirror.Target? {
-        guard lockAllowed.actsOnWindows else { return nil }      // none in the off-console view either
+        guard lockAllowed.actsOnWindows, stageActionFence.withLock({ $0.admits(nil) }) else { return nil }
         switch active {
         case .none:
             return nil
         case .window(let id):
+            if let fallback = exactStageFallback, fallback.window == id {
+                guard exactFallbackPublished(fallback), fallback.owner.pid != WindowCatalog.ownPID else { return nil }
+                var target = Self.menuTarget(pid: fallback.owner.pid, window: id)
+                target.exactEpoch = fallback.epoch
+                return target
+            }
             if virtualDisplay, let p = stage.placement, p.windowID == id {
                 return p.pid == WindowCatalog.ownPID ? nil : Self.menuTarget(pid: p.pid, window: id)
             }
@@ -4713,7 +4901,11 @@ package final class StreamCoordinator {
     /// already, and a synthetic host's hook is never activated: true at once for both and for
     /// nothing. During a switch (`active` still names the old source) nothing is activated.
     private func focusForMenus() async -> Bool {
+        guard stageActionFence.withLock({ $0.admits(nil) }) else { return false }
         guard case .window(let id) = active else { return true }
+        if let fallback = exactStageFallback, fallback.window == id {
+            return await focusExactFallbackForMenus(fallback)
+        }
         let staged = virtualDisplay && stage.isStaged
         guard let pid = staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID else { return false }
         let frontmost = Self.activePID(trustAppKit: appKitLoop) == pid
@@ -4739,6 +4931,28 @@ package final class StreamCoordinator {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return Self.activePID(trustAppKit: appKitLoop) == pid
+    }
+
+    private func focusExactFallbackForMenus(_ fallback: ExactStageFallback) async -> Bool {
+        guard let element = exactFallbackActionElement(fallback) else { return false }
+        let pid = fallback.owner.pid
+        if WindowSizer.isFocused(element, pid: pid) { return exactFallbackPublished(fallback) }
+        if Self.activePID(trustAppKit: appKitLoop) != pid {
+            let now = CFAbsoluteTimeGetCurrent()
+            guard now - lastActivationAt > 2 else { return false }
+            lastActivationAt = now
+            guard activate(pid: pid) else { return false }
+        }
+        WindowSizer.makeKey(element, allowsAction: {
+            self.exactFallbackActionElement(fallback).map { CFEqual($0, element) } == true
+        })
+        let deadline = CFAbsoluteTimeGetCurrent() + Self.activationTimeout
+        repeat {
+            guard exactFallbackPublished(fallback) else { return false }
+            if exactFallbackActionElement(fallback, focused: true).map({ CFEqual($0, element) }) == true { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while CFAbsoluteTimeGetCurrent() < deadline
+        return false
     }
 
     /// TEST ONLY: `SILL_TEST_KEYFRAME_IGNORE=<n>`, honoured only by a --synthetic host, with the one
@@ -5103,9 +5317,11 @@ package final class StreamCoordinator {
         if !verifyTargets.isEmpty {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(180))
-                guard let self, self.scopedShare == nil, self.backgroundHold == nil else { return }
+                guard let self, self.scopedShare == nil, self.backgroundHold == nil,
+                      self.stageActionFence.withLock({ $0.admits(nil) }) else { return }
                 for (placement, targetFrame) in verifyTargets {
-                    guard let live = WindowSizer.liveBounds(of: placement.windowID) else { continue }
+                    guard self.fits.entries[placement.windowID] == nil,
+                          let live = WindowSizer.liveBounds(of: placement.windowID) else { continue }
                     if !WindowRestore.same(live, targetFrame) {
                         if placement.exactIdentity {
                             guard !self.shuttingDown, self.lockAllowed.actsOnWindows,

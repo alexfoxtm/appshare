@@ -6,8 +6,8 @@ import StreamProtocol
 /// The streamed app's menus, for the devices that asked for them (docs/menu-bar-plan.md §4.4).
 ///
 /// Main actor: the target, the version, the top level, the kept elements and the cache are its
-/// state. Every Accessibility call is the reader's, on `sill.menus`; none is made here. Answers go
-/// out through the server (thread-safe). Nothing is read, sent or printed until a device asks: with
+/// state. The reader does menu lookup on `sill.menus`. Exact fallback presses commit on the main
+/// actor with the capture and focus recheck. Answers go out through the server (thread-safe). Nothing is read, sent or printed until a device asks: with
 /// no subscriber a target change costs the coordinator one comparison, so an older device, and a
 /// test client that never sends kind 27, are served exactly as before.
 ///
@@ -37,6 +37,7 @@ final class MenuMirror {
         /// The streamed window, for a window source: another window of the same app keeps the
         /// version (the same menus) but not the cache (its key window, so its states, changed).
         var window: UInt32? = nil
+        var exactEpoch: UUID? = nil
     }
 
     private let server: StreamServer
@@ -45,6 +46,16 @@ final class MenuMirror {
     /// coordinator's `focusForMenus`). True when the app is frontmost as it returns; true at once
     /// for the Desktop and for nothing.
     var prepare: () async -> Bool = { true }
+    /// A fallback menu belongs to one published capture and, for window-specific reads and
+    /// presses, the currently focused exact window.
+    var exactTargetElement: (Target, _ focused: Bool) -> AXUIElement? = { _, _ in nil }
+    var stageActionCheck: () -> (@Sendable () -> Bool) = { { true } }
+
+    private func sameExactTarget(_ target: Target, as element: AXUIElement?, focused: Bool) -> Bool {
+        guard target.exactEpoch != nil else { return true }
+        guard let element, let live = exactTargetElement(target, focused) else { return false }
+        return CFEqual(live, element)
+    }
     /// The app behind the current source, asked when the first device subscribes (the coordinator
     /// tells the mirror of changes only while someone subscribes).
     var currentTarget: () -> Target? = { nil }
@@ -126,7 +137,7 @@ final class MenuMirror {
     /// keeps the version, its menus and ids, but not the cache: its states were computed for
     /// another key window. Any other change moves the version. True for the same app.
     private func adopt(_ t: Target?) -> Bool {
-        if let t, let old = target, t.pid == old.pid {
+        if let t, let old = target, t.pid == old.pid, t.exactEpoch == nil, old.exactEpoch == nil {
             target = t
             cache.clear()
             return true
@@ -315,7 +326,8 @@ final class MenuMirror {
             answer(MacMenu(version: version, answering: r.token, menu: path.id, items: e.items, more: e.more > 0 ? e.more : nil))
         }
         // A read an active app's states came from answers any fetch, with no activation.
-        if let e = cache.fresh(path.id, title: shown, now: CFAbsoluteTimeGetCurrent(), frontmostNow: true) { cached(e); return }
+        if t.exactEpoch == nil || exactTargetElement(t, true) != nil,
+           let e = cache.fresh(path.id, title: shown, now: CFAbsoluteTimeGetCurrent(), frontmostNow: true) { cached(e); return }
         // Its device has stopped waiting (it waited behind other requests): nothing is activated or read.
         if RequestDeadline.expired(waited: CFAbsoluteTimeGetCurrent() - arrived, rttMs: roundTrips[cid]) {
             refuse(MenuRefusal.tooManyNote)
@@ -323,7 +335,9 @@ final class MenuMirror {
         }
         let v = version
         let frontmost = await prepare()
-        guard v == version, target?.pid == t.pid else { refuse(MenuRefusal.changedNote); return }
+        let exact = t.exactEpoch == nil ? nil : exactTargetElement(t, true)
+        guard v == version, target?.pid == t.pid,
+              t.exactEpoch == nil || (frontmost && exact != nil) else { refuse(MenuRefusal.changedNote); return }
         // Still not frontmost: a read now would return the last validation, an inactive app's too.
         if !frontmost, let e = cache.fresh(path.id, title: shown, now: CFAbsoluteTimeGetCurrent(), frontmostNow: false) { cached(e); return }
         // Brought forward after a read made while it was not: AppKit validates the menu again only
@@ -336,6 +350,7 @@ final class MenuMirror {
         // The activation and the wait can take a second and a half: the same checks again, now.
         guard subscribers[cid] != nil, !cutOff.contains(cid) else { return }
         if isLocked() { refuse(LockPolicy.menuNote); return }
+        guard sameExactTarget(t, as: exact, focused: true) else { refuse(MenuRefusal.changedNote); return }
         if RequestDeadline.expired(waited: CFAbsoluteTimeGetCurrent() - arrived, rttMs: roundTrips[cid]) {
             refuse(MenuRefusal.tooManyNote)
             return
@@ -356,7 +371,9 @@ final class MenuMirror {
         let parent = onePart ? topElements[path.indexes[0]] : elements[path]?.element
         let ancestors = ancestorTitles(path)
         typealias TopRead = Result<(titles: [MenuReader.Read], ms: Double), MenuReader.Failure>
+        let mayRead = stageActionCheck()
         let (topResult, menuResult) = await onMenus { () -> (TopRead?, Result<MenuReader.Menu, MenuReader.Failure>?) in
+            guard mayRead() else { return (nil, nil) }
             var opener = parent
             var top: TopRead? = nil
             if readTopNow {
@@ -368,7 +385,12 @@ final class MenuMirror {
             }
             return (top, reader.items(pid: t.pid, of: opener, path: path, shown: shown, ancestors: ancestors, until: until))
         }
-        guard v == version, target?.pid == t.pid else { refuse(MenuRefusal.changedNote); return }
+        guard v == version, target?.pid == t.pid,
+              sameExactTarget(t, as: exact, focused: true) else { refuse(MenuRefusal.changedNote); return }
+        if t.exactEpoch != nil {
+            guard subscribers[cid] != nil, !cutOff.contains(cid) else { return }
+            if isLocked() { refuse(LockPolicy.menuNote); return }
+        }
         if let topResult { applyTop(topResult, target: t) }
         // What that read found goes to the subscribers first: a changed top level (a new version), the
         // app gone or not answering, or a top level read here for the first time in this version (its
@@ -484,14 +506,33 @@ final class MenuMirror {
         let waited = CFAbsoluteTimeGetCurrent() - arrived
         if RequestDeadline.expired(waited: waited, rttMs: roundTrips[cid]) { refuse(.late(waited), what: logPath(path, app: t.app)); return }
         let v = version
-        _ = await prepare()
+        let prepared = await prepare()
         if cutOffNow() || lockedNow() { return }           // cut off, or locked, while its app came forward
         guard v == version, target?.pid == t.pid else { refuse(.changed, what: shownID); return }
         let reader = self.reader
         let kept = elements[path]?.element
         let shown = r.title
         let ancestors = ancestorTitles(path)
-        let result = await onMenus { reader.press(pid: t.pid, element: kept, path: path, shownTitle: shown, ancestors: ancestors) }
+        let result: MenuReader.Pressed
+        if t.exactEpoch != nil {
+            guard prepared, let exact = exactTargetElement(t, true) else { refuse(.changed, what: shownID); return }
+            let resolved = await onMenus {
+                reader.resolvePress(pid: t.pid, element: kept, path: path, shownTitle: shown, ancestors: ancestors)
+            }
+            if cutOffNow() || lockedNow() { return }
+            guard v == version, target == t, sameExactTarget(t, as: exact, focused: true) else {
+                refuse(.changed, what: shownID)
+                return
+            }
+            let waited = CFAbsoluteTimeGetCurrent() - arrived
+            if RequestDeadline.expired(waited: waited, rttMs: roundTrips[cid]) { refuse(.late(waited), what: shownID); return }
+            result = reader.commitPress(resolved, pid: t.pid)
+        } else {
+            let mayCommit = stageActionCheck()
+            result = await onMenus {
+                reader.press(pid: t.pid, element: kept, path: path, shownTitle: shown, ancestors: ancestors, allowsAction: mayCommit)
+            }
+        }
         // A press can change any state.
         cache.clear()
         let what = logPath(path, app: t.app, last: result.foundTitle)
@@ -536,9 +577,12 @@ final class MenuMirror {
     /// version or the target moved meanwhile).
     private func readTop(version v: Int) async -> Bool {
         guard v == version, let t = target else { return false }
+        let exact = t.exactEpoch == nil ? nil : exactTargetElement(t, false)
+        guard t.exactEpoch == nil || exact != nil else { return false }
         let reader = self.reader
-        let result = await onMenus { reader.topLevel(pid: t.pid) }
-        guard v == version, target?.pid == t.pid else { return false }
+        let mayRead = stageActionCheck()
+        let result = await onMenus { mayRead() ? reader.topLevel(pid: t.pid) : nil }
+        guard let result, v == version, target?.pid == t.pid, sameExactTarget(t, as: exact, focused: false) else { return false }
         applyTop(result, target: t)
         return true
     }

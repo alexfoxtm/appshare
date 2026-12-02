@@ -32,6 +32,8 @@ final class InputInjector {
         /// device, its up of this button is the only input of it that still goes (RevokedInput).
         var owner: KeyStrokes.Device?
         var stageEpoch: UUID?
+        var ordinaryAdmission: StageActionFence?
+        var ownerOnly = false
         var rejectedDowns = RejectedStageButtonDowns()
         var clicks: Int64 = 1
         var lastDownAt: CFAbsoluteTime = -1_000
@@ -96,8 +98,11 @@ final class InputInjector {
     /// button's up then going where the pointer is.
     func apply(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
                stageEpoch: UUID? = nil,
+               stageReleaseOnly: Bool = false,
+               ordinaryAdmission: StageActionFence? = nil,
                stageSuccessorOf: ((KeyStrokes.Device) -> Bool)? = nil,
-               repeatAuthorization: (() -> Bool)? = nil) {
+               repeatAuthorization: (() -> Bool)? = nil,
+               scrollAuthorization: ((CGPoint) -> Bool)? = nil) {
         // A Mac off console takes nothing from a device but the up of what it holds down (LockPolicy,
         // docs/locked-mac-plan.md): the coordinator decides first; this is the last word before a post.
         if lockReading?() == .offConsole, !releasesWhatItHolds(event, from: device) {
@@ -107,10 +112,29 @@ final class InputInjector {
         if !dryRun { remindAboutAccessibilityIfNeeded() }
         switch event {
         case .pointer(let action, let x, let y):
-            if action == .leftUp,
-               !left.rejectedDowns.allowsUp(from: device, owner: left.owner, stageSuccessorOf: stageSuccessorOf) { return }
-            if action == .rightUp,
-               !right.rejectedDowns.allowsUp(from: device, owner: right.owner, stageSuccessorOf: stageSuccessorOf) { return }
+            var landing = rect
+            switch action {
+            case .leftUp, .rightUp:
+                let button = action == .leftUp ? \InputInjector.left : \InputInjector.right
+                let held = self[keyPath: button]
+                guard self[keyPath: button].rejectedDowns.allowsUp(
+                    from: device, owner: held.owner, ownerOnly: held.ownerOnly || stageReleaseOnly || stageEpoch != nil,
+                    stageSuccessorOf: stageSuccessorOf
+                ) else { return }
+                if held.stageEpoch != stageEpoch { landing = .null }
+            case .leftDown, .rightDown:
+                let held = action == .leftDown ? left : right
+                if held.rejectedDowns.awaitsRetiredUp(from: device, successorOf: stageSuccessorOf)
+                    || (held.isDown && (held.ownerOnly || stageEpoch != nil)) {
+                    rejectPointerDown(event, from: device)
+                    return
+                }
+            case .move:
+                let held = left.isDown ? left : right
+                if held.isDown, held.ownerOnly || stageEpoch != nil {
+                    guard held.stageEpoch == stageEpoch, held.owner == device else { return }
+                }
+            }
             // Jitter probe: how evenly do pointer moves arrive? A Pencil or trackpad drag should
             // land every 8–16 ms; buckets above that are the stutter the device user feels.
             if action == .move {
@@ -123,12 +147,15 @@ final class InputInjector {
                     else if gap > 0.025 { Stats.shared.bump("in.gap>25ms") }
                 }
             }
-            pointer(action, at: point(x, y, in: rect), from: device, stageEpoch: stageEpoch)
+            pointer(action, at: point(x, y, in: landing), from: device, stageEpoch: stageEpoch,
+                    ordinaryAdmission: ordinaryAdmission)
         case .scroll(let x, let y, let dx, let dy):
+            bindScroll(to: stageEpoch, authorization: scrollAuthorization)
             scroll(at: point(x, y, in: rect), dx: dx * rect.width, dy: dy * rect.height)
         case .text(let string):
             type(string, from: device)
         case .scrollGesture(let phase, let x, let y):
+            bindScroll(to: stageEpoch, authorization: scrollAuthorization)
             scrollGesture(phase, at: point(x, y, in: rect))
         case .key(let hidUsage, let down, let modifiers):
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device,
@@ -240,6 +267,42 @@ final class InputInjector {
         return StageCaptureWindows.allowsDrag(from: device, owner: button.owner, sameCapture: button.stageEpoch == epoch)
     }
 
+    /// End the departing capture's presses at the pointer and invalidate its scroll callbacks.
+    func retireCaptureInput() {
+        if left.isDown, left.rejectedDowns.retireCapturePress(owner: left.owner, capture: left.stageEpoch) {
+            pointer(.leftUp, at: pointerNow())
+            left.lastDownAt = -1_000
+        }
+        if right.isDown, right.rejectedDowns.retireCapturePress(owner: right.owner, capture: right.stageEpoch) {
+            pointer(.rightUp, at: pointerNow())
+            right.lastDownAt = -1_000
+        }
+        if scrollEpoch != nil { bindScroll(to: nil, authorization: nil) }
+    }
+
+    func settleStalePointerUp(_ event: InputEvent, from device: KeyStrokes.Device,
+                              arrived: StageActionFence, live: StageActionFence,
+                              successorOf: ((KeyStrokes.Device) -> Bool)?) {
+        guard case .pointer(let action, _, _) = event, action == .leftUp || action == .rightUp else { return }
+        let held = action == .leftUp ? left : right
+        if held.stageEpoch == nil, let pressed = held.ordinaryAdmission, let owner = held.owner,
+           live.ownsUnreplacedPress(pressed: pressed, released: arrived),
+           owner == device || successorOf?(owner) == true {
+            pointer(action, at: pointerNow())
+        } else {
+            discardPointerUp(event, from: device, successorOf: successorOf)
+        }
+    }
+
+    func discardPointerUp(_ event: InputEvent, from device: KeyStrokes.Device,
+                          successorOf: ((KeyStrokes.Device) -> Bool)? = nil) {
+        switch event {
+        case .pointer(.leftUp, _, _): left.rejectedDowns.discardUp(from: device, successorOf: successorOf)
+        case .pointer(.rightUp, _, _): right.rejectedDowns.discardUp(from: device, successorOf: successorOf)
+        default: break
+        }
+    }
+
     func rejectPointerDown(_ event: InputEvent, from device: KeyStrokes.Device) {
         switch event {
         case .pointer(.leftDown, _, _): left.rejectedDowns.rejected(device)
@@ -251,7 +314,7 @@ final class InputInjector {
     /// `device`: whose input it is (nil for the host's own let-go at its end, `releaseAll`); a button's
     /// down makes it the button's owner until its up.
     private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device? = nil,
-                         stageEpoch: UUID? = nil) {
+                         stageEpoch: UUID? = nil, ordinaryAdmission: StageActionFence? = nil) {
         let type: CGEventType
         let button: CGMouseButton
         var clicks: Int64 = 1
@@ -266,22 +329,22 @@ final class InputInjector {
         case .leftDown:
             type = .leftMouseDown; button = .left
         case .leftUp:
-            left.isDown = false; left.owner = nil
+            left.isDown = false; left.owner = nil; left.stageEpoch = nil; left.ordinaryAdmission = nil; left.ownerOnly = false
             type = .leftMouseUp; button = .left; clicks = left.clicks   // the up carries the down's count
         case .rightDown:
             type = .rightMouseDown; button = .right
         case .rightUp:
-            right.isDown = false; right.owner = nil
+            right.isDown = false; right.owner = nil; right.stageEpoch = nil; right.ordinaryAdmission = nil; right.ownerOnly = false
             type = .rightMouseUp; button = .right; clicks = right.clicks
         }
 
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: location, mouseButton: button) else { return }
         if action == .leftDown {
-            beginClick(&left, at: location, by: device, stageEpoch: stageEpoch)
+            beginClick(&left, at: location, by: device, stageEpoch: stageEpoch, ordinaryAdmission: ordinaryAdmission)
             clicks = left.clicks
         } else if action == .rightDown {
-            beginClick(&right, at: location, by: device, stageEpoch: stageEpoch)
+            beginClick(&right, at: location, by: device, stageEpoch: stageEpoch, ordinaryAdmission: ordinaryAdmission)
             clicks = right.clicks
         }
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
@@ -308,7 +371,8 @@ final class InputInjector {
                                leftOwner: left.isDown ? left.owner : nil, rightOwner: right.isDown ? right.owner : nil)
     }
 
-    private func beginClick(_ state: inout ButtonState, at location: CGPoint, by device: KeyStrokes.Device?, stageEpoch: UUID?) {
+    private func beginClick(_ state: inout ButtonState, at location: CGPoint, by device: KeyStrokes.Device?,
+                            stageEpoch: UUID?, ordinaryAdmission: StageActionFence?) {
         let now = CFAbsoluteTimeGetCurrent()
         let moved = hypot(location.x - state.lastDownPoint.x, location.y - state.lastDownPoint.y)
         if now - state.lastDownAt <= Self.multiClickInterval && moved <= Self.multiClickSlop {
@@ -319,6 +383,8 @@ final class InputInjector {
         state.isDown = true
         state.owner = device
         state.stageEpoch = stageEpoch
+        state.ordinaryAdmission = ordinaryAdmission
+        state.ownerOnly = stageEpoch != nil || state.rejectedDowns.hasRetiredPresses
         if let device { state.rejectedDowns.clear(device) }
         state.lastDownAt = now
         state.lastDownPoint = location
@@ -398,6 +464,19 @@ final class InputInjector {
     /// Where the last scroll event went, for the closing event the watchdog posts.
     private var lastScrollLocation = CGPoint.zero
     private var scrollWatchdog: Task<Void, Never>?
+    private var scrollEpoch: UUID?
+    private var scrollAuthorization: ((CGPoint) -> Bool)?
+
+    private func bindScroll(to epoch: UUID?, authorization: ((CGPoint) -> Bool)?) {
+        if scrollEpoch != epoch {
+            scrollWatchdog?.cancel()
+            scrollWatchdog = nil
+            scrollState = .idle
+            scrollRemainder = .zero
+            scrollEpoch = epoch
+        }
+        scrollAuthorization = authorization
+    }
 
     /// A gesture or coast whose closing message never comes (the client dropped off mid-scroll)
     /// would leave the Mac's content stretched past its edge indefinitely. If a gesture goes this
@@ -490,7 +569,8 @@ final class InputInjector {
     ///     ever needs setting — CGEventField exposes all of these in Swift, nothing is missing.)
     private func postScroll(at location: CGPoint, wheel1: Int32, wheel2: Int32,
                             phase: CGScrollPhase?, momentum: CGMomentumScrollPhase?) {
-        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+        guard scrollAuthorization?(location) != false,
+              let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                   wheel1: wheel1, wheel2: wheel2, wheel3: 0) else { return }
         // A scroll event carries its own location; without it the scroll lands wherever the
         // cursor happens to be rather than under the client's finger. Every event, the closing

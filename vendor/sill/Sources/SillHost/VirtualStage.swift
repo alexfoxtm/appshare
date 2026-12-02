@@ -395,7 +395,14 @@ final class VirtualStage {
     }
 
     func requiresExactOrdinaryPlacement(_ owner: StageOwner) -> Bool {
-        let app = StageCaptureWindows.Application(pid: owner.pid, bundleID: owner.bundleID)
+        requiresExactOrdinaryPlacement(.init(pid: owner.pid, bundleID: owner.bundleID))
+    }
+
+    func requiresExactOrdinaryPlacement(_ window: SCWindow) -> Bool {
+        window.owningApplication.map { requiresExactOrdinaryPlacement(Self.captureApplication($0)) } ?? false
+    }
+
+    private func requiresExactOrdinaryPlacement(_ app: StageCaptureWindows.Application) -> Bool {
         let content = catalog.stageCaptureLook?.content
         let listedOwners = (content?.windows ?? []).compactMap { $0.owningApplication.map(Self.captureApplication) }
         return StageCaptureWindows.hasDuplicate(owner: app, applications: captureApplications(for: app, in: content) + listedOwners)

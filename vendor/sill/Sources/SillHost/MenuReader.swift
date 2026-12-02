@@ -2,9 +2,9 @@ import Foundation
 import ApplicationServices
 import StreamProtocol
 
-/// Accessibility reads and presses of one app's menu bar (docs/menu-bar-plan.md §4.3). Every call
-/// runs on `queue`, never on the main actor or `sill.net`: an app's answer can take a second
-/// (Blender: 6 ms a call; a hung app the whole timeout), and a press can wait for the app's action.
+/// Accessibility reads and presses of one app's menu bar (docs/menu-bar-plan.md §4.3). Lookup
+/// and ordinary presses run on `queue`: an app's answer can take a second, and a press can wait
+/// for the app's action. Exact fallback presses commit on the main actor after checking focus.
 /// Every element touched gets `timeout` before its first call (a local call, no IPC); the
 /// process-wide default is never changed, as it would change the injector's and the sizer's too.
 ///
@@ -216,10 +216,22 @@ final class MenuReader: @unchecked Sendable {
     /// one part is one of the bar's menus: never pressed (the mirror refuses it first). An AppKit app
     /// answers AXPress before it runs the action (the fixture: 2–3 ms); one that answers only after
     /// holds this queue until the timeout, which counts as pressed.
-    func press(pid: pid_t, element: AXUIElement?, path: MenuPath, shownTitle: String?, ancestors: [String]?) -> Pressed {
+    func press(pid: pid_t, element: AXUIElement?, path: MenuPath, shownTitle: String?, ancestors: [String]?,
+               allowsAction: () -> Bool = { true }) -> Pressed {
+        let resolved = resolvePress(pid: pid, element: element, path: path, shownTitle: shownTitle, ancestors: ancestors)
+        guard allowsAction() else { return Pressed(outcome: .refused(.changed), foundTitle: nil) }
+        return commitPress(resolved, pid: pid)
+    }
+
+    enum ResolvedPress {
+        case refused(Pressed)
+        case ready(AXUIElement, title: String?)
+    }
+
+    func resolvePress(pid: pid_t, element: AXUIElement?, path: MenuPath, shownTitle: String?, ancestors: [String]?) -> ResolvedPress {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard AXIsProcessTrusted() else { return Pressed(outcome: .refused(.notTrusted), foundTitle: nil) }
-        guard path.indexes.count >= 2 else { return Pressed(outcome: .refused(.changed), foundTitle: nil) }
+        guard AXIsProcessTrusted() else { return .refused(Pressed(outcome: .refused(.notTrusted), foundTitle: nil)) }
+        guard path.indexes.count >= 2 else { return .refused(Pressed(outcome: .refused(.changed), foundTitle: nil)) }
         var target: AXUIElement? = nil
         var elementValid = false
         var now: ItemNow? = nil
@@ -228,29 +240,38 @@ final class MenuReader: @unchecked Sendable {
             switch itemNow(element, pid: pid) {
             case .success(let n): target = element; elementValid = true; now = n
             case .failure(.failed): break                           // no longer answering (rebuilt): found again below
-            case .failure(let f): return Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil)
+            case .failure(let f): return .refused(Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil))
             }
         }
         if !elementValid {
-            guard let ancestors else { return Pressed(outcome: .refused(.changed), foundTitle: nil) }
+            guard let ancestors else { return .refused(Pressed(outcome: .refused(.changed), foundTitle: nil)) }
             switch walk(pid: pid, to: path, ancestors: ancestors) {
             case .success(let e):
                 switch itemNow(e, pid: pid) {
                 case .success(let n): target = e; now = n; found = n.title
                 case .failure(.failed): break
-                case .failure(let f): return Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil)
+                case .failure(let f): return .refused(Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil))
                 }
-            case .failure(.moved): return Pressed(outcome: .moved, foundTitle: nil)
+            case .failure(.moved): return .refused(Pressed(outcome: .moved, foundTitle: nil))
             case .failure(.failed): break                           // nothing at that path now
-            case .failure(let f): return Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil)
+            case .failure(let f): return .refused(Pressed(outcome: .refused(Self.refusal(f)), foundTitle: nil))
             }
         }
         switch PressDecision.decide(elementValid: elementValid, current: now?.title, shown: shownTitle, enabled: now?.enabled,
                                     hasChildren: !(now?.children.isEmpty ?? true)) {
         case .refuse(let why):
-            return Pressed(outcome: .refused(why), foundTitle: found)
+            return .refused(Pressed(outcome: .refused(why), foundTitle: found))
         case .press, .pressFound:
-            guard let target else { return Pressed(outcome: .refused(.changed), foundTitle: found) }
+            guard let target else { return .refused(Pressed(outcome: .refused(.changed), foundTitle: found)) }
+            return .ready(target, title: found)
+        }
+    }
+
+    /// Exact window actions commit on the main actor with their last focus and publication check.
+    func commitPress(_ resolved: ResolvedPress, pid: pid_t) -> Pressed {
+        switch resolved {
+        case .refused(let result): return result
+        case .ready(let target, let found):
             let started = CFAbsoluteTimeGetCurrent()
             let e = AXUIElementPerformAction(target, kAXPressAction as CFString)
             if e == .success { return Pressed(outcome: .pressed, foundTitle: found) }

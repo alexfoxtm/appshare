@@ -1,3 +1,5 @@
+import Foundation
+
 /// ScreenCaptureKit's app filter can conflate two processes with the same bundle identifier.
 /// On that display, include the selected window and its confirmed attachments instead.
 enum StageCaptureWindows: Equatable {
@@ -63,24 +65,81 @@ enum StageCaptureWindows: Equatable {
     }
 }
 
-/// One button's downs refused by the stage. An up still releases the device's own drag, including
-/// after a rejected repeat or a reconnect that transferred the drag to this device.
+/// Admits ordinary actions across a stage-related source switch. An action arriving on
+/// either side of the first startup await belongs to that side of the switch.
+struct StageActionFence: Equatable, Sendable {
+    private var revision = UUID()
+    private(set) var pending = false
+
+    mutating func begin() {
+        revision = UUID()
+        pending = true
+    }
+
+    mutating func finish() { pending = false }
+
+    func admits(_ arrival: Self?) -> Bool { !pending && (arrival == nil || arrival == self) }
+
+    /// An unrelated button may stay held across the switch. Its old owner's up is still due.
+    func ownsUnreplacedPress(pressed: Self, released: Self) -> Bool {
+        !admits(pressed) && (pressed == released || (released.pending && released.revision == revision))
+    }
+
+    static func frontMatches(id: UInt32, pid: Int32, front: (id: UInt32, pid: Int32)?) -> Bool {
+        front?.id == id && front?.pid == pid
+    }
+
+    static func exactAction(published: Bool, exactElement: Bool, targetInFront: Bool) -> Bool {
+        published && exactElement && targetInFront
+    }
+}
+
+/// One button's refused downs and capture-retired presses. A retired press still owes an
+/// up even though the host has let go at the pointer. Do not let that up end a newer drag.
 struct RejectedStageButtonDowns {
     private var devices: Set<ObjectIdentifier> = []
+    private var retired: Set<ObjectIdentifier> = []
+
+    var hasRetiredPresses: Bool { !retired.isEmpty }
 
     mutating func rejected(_ device: ObjectIdentifier) { devices.insert(device) }
-    mutating func clear(_ device: ObjectIdentifier) { devices.remove(device) }
+    mutating func retireCapturePress(owner: ObjectIdentifier?, capture: UUID?) -> Bool {
+        guard let owner, capture != nil else { return false }
+        retired.insert(owner)
+        return true
+    }
+
+    mutating func clear(_ device: ObjectIdentifier) {
+        devices.remove(device)
+        retired.remove(device)
+    }
 
     mutating func transfer(from device: ObjectIdentifier, to successor: ObjectIdentifier) {
         if devices.remove(device) != nil { devices.insert(successor) }
+        if retired.remove(device) != nil { retired.insert(successor) }
     }
 
-    mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?,
+    func awaitsRetiredUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) -> Bool {
+        retired.contains(device) || retired.contains { successorOf?($0) == true }
+    }
+
+    mutating func discardUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) {
+        if !consumeRetiredUp(from: device, successorOf: successorOf) { devices.remove(device) }
+    }
+
+    private mutating func consumeRetiredUp(from device: ObjectIdentifier, successorOf: ((ObjectIdentifier) -> Bool)?) -> Bool {
+        guard let old = retired.first(where: { $0 == device || successorOf?($0) == true }) else { return false }
+        retired.remove(old)
+        return true
+    }
+
+    mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?, ownerOnly: Bool = false,
                            stageSuccessorOf: ((ObjectIdentifier) -> Bool)? = nil) -> Bool {
+        if consumeRetiredUp(from: device, successorOf: stageSuccessorOf) { return false }
         let rejected = devices.remove(device) != nil
-        if let stageSuccessorOf {
+        if ownerOnly || hasRetiredPresses {
             guard let owner else { return false }
-            return owner == device || stageSuccessorOf(owner)
+            return owner == device || stageSuccessorOf?(owner) == true
         }
         return owner == device || !rejected
     }
