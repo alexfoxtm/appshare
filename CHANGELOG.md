@@ -4,6 +4,17 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 176
+
+Installed on 2026-12-02. Mac, iPhone Duo, MJ iPad, and Galaxy Z Fold 8 all use build 176.
+The fork release is [v0.6.2-176](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-176).
+
+### Fixed
+
+- **Mac Running list:** a regular app that macOS reports without a process id, including Claude Desktop, stays in the list. A helper window grouped under that app can be picked, including for Virtual Desktop, and the choice uses the helper's real process.
+- **iPhone and iPad:** the Mac menu button stays available to VoiceOver.
+- **Apple viewer:** Spanish and ISO keyboards keep their key repeat, and a zoomed Picture in Picture crop stays with the encoder that sent it.
+
 ## [Unreleased]
 
 ### Added
