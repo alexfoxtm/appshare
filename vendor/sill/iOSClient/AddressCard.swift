@@ -66,6 +66,7 @@ struct AddressCard: View {
             } else {
                 fields
             }
+            typedList
             Button(action: close) {
                 Text(added == nil ? "Cancel" : "Done")
                     .font(.subheadline.weight(.semibold))
@@ -135,5 +136,50 @@ struct AddressCard: View {
             // The line above is a Label, which VoiceOver does not speak by itself.
             AccessibilityNotification.Announcement("Added to \(macName).").post()
         }
+    }
+
+    @ViewBuilder private var typedList: some View {
+        if let typed = mac.typedAddresses, !typed.isEmpty, let pairing = SavedMacPairing(mac) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Addresses you added")
+                    .font(.footnote)
+                    .foregroundStyle(WorkspacePalette.supporting)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(typed, id: \.self) { savedAddress in
+                    let destination = destinationText(savedAddress)
+                    HStack(spacing: AppShareDesign.Space.sm) {
+                        Text(destination)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(WorkspacePalette.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(role: .destructive) {
+                            guard client.removeTypedAddress(savedAddress, for: pairing) else { return }
+                            if added != nil {
+                                added = nil
+                                address = ""
+                            }
+                            AccessibilityNotification.Announcement("Removed \(destination).").post()
+                        } label: {
+                            Text("Remove")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(WorkspacePalette.action)
+                                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel("Remove \(destination)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func destinationText(_ address: MacAddress) -> String {
+        guard let port = address.port else { return address.host }
+        let host = address.host.contains(":") ? "[\(address.host)]" : address.host
+        return "\(host):\(port)"
     }
 }

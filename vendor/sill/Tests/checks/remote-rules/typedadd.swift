@@ -273,4 +273,30 @@ func typedAdd() {
     check("typed add: localCandidates after refresh keeps advertised LAN before typed LAN",
           keys(afterRefresh) == [key("192.168.1.20"), key("192.168.1.35", 7456)]
           && afterRefresh.map(\.typed) == [false, true])
+
+    // A saved record may have an advertised copy and typed addresses at two different ports.
+    let namedPort = MacAddress(host: dotLocal.host, port: 7456, kind: MacAddress.lan, via: "")
+    let equivalent = MacAddress(host: "STUDIO.local.", port: 7455, kind: MacAddress.lan, via: "")
+    let withCopies = record([wifi, dotLocal], typed: [dotLocal, namedPort])
+    var embeddedCopy = other
+    embeddedCopy.embeddedPeerID = "node-1"
+    embeddedCopy.typedAddresses = [dotLocal]
+    let expectedPairing = SavedMacPairing(withCopies)!
+    let authority = SavedMacAuthority([embeddedCopy, withCopies])
+    var oneLeft = withCopies
+    oneLeft.typedAddresses = [namedPort]
+    var noneLeft = withCopies
+    noneLeft.typedAddresses = nil
+    let removed = SavedMacs.removingTyped(equivalent, for: expectedPairing, in: authority.snapshot)
+    let reloaded = removed.map { SavedMacs.decode(SavedMacs.encode($0)) }
+    let removedLast = reloaded.flatMap { SavedMacs.removingTyped(namedPort, for: expectedPairing, in: $0) }
+    check("typed remove: matching destination removed, other copies and pairing preserved, last removal persists as nil",
+          reloaded == [embeddedCopy, oneLeft]
+          && removedLast.map { SavedMacs.decode(SavedMacs.encode($0)) } == [embeddedCopy, noneLeft])
+
+    var replacement = withCopies
+    replacement.pairedAt = replacement.pairedAt.addingTimeInterval(1)
+    authority.replace([embeddedCopy, replacement])
+    check("typed remove: a stale row cannot edit a current re-pairing with the same Mac ID, pin and destination",
+          SavedMacs.removingTyped(equivalent, for: expectedPairing, in: authority.snapshot) == nil)
 }

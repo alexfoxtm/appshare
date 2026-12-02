@@ -230,11 +230,7 @@ enum SavedMacs {
         guard canAddTypedLocalAddress(mac) else { return .ineligible }
         guard keepable(address.host, allowLoopback: allowLoopback) else { return .notKeepable }
         guard canDial(address) else { return .notLocal }
-        func destination(_ a: MacAddress) -> String {
-            let lower = a.host.lowercased()
-            let host = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
-            return "\(host)|\(a.port ?? mac.remotePort)"
-        }
+        func destination(_ address: MacAddress) -> String { typedDestination(address, for: mac) }
         let dialable = Set(mac.allAddresses.filter(canDial).map(destination))
         if dialable.contains(destination(address)) { return .alreadyDialed }
         var typed = mac.typedAddresses ?? []
@@ -245,6 +241,26 @@ enum SavedMacs {
         var out = list
         out[i] = next
         return .added(out)
+    }
+
+    /// Removes a typed destination only while the pairing shown by the card is still current.
+    static func removingTyped(_ address: MacAddress, for pairing: SavedMacPairing,
+                              in list: [SavedMac]) -> [SavedMac]? {
+        guard let index = list.firstIndex(where: { $0.macID == pairing.macID }) else { return nil }
+        let mac = list[index]
+        guard canAddTypedLocalAddress(mac), pairing.matches(mac), let typed = mac.typedAddresses else { return nil }
+        let key = typedDestination(address, for: mac)
+        let kept = typed.filter { typedDestination($0, for: mac) != key }
+        guard kept.count != typed.count else { return nil }
+        var updated = list
+        updated[index].typedAddresses = kept.isEmpty ? nil : kept
+        return updated
+    }
+
+    private static func typedDestination(_ a: MacAddress, for mac: SavedMac) -> String {
+        let lower = a.host.lowercased()
+        let host = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
+        return "\(host)|\(a.port ?? mac.remotePort)"
     }
 
     static func decode(_ text: String?) -> [SavedMac] {

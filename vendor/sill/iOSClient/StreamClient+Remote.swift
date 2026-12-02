@@ -230,6 +230,21 @@ extension StreamClient {
         }
     }
 
+    /// A Remove action carries the pairing from the displayed row. Use the shared current list
+    /// so a stale action cannot change a replacement pairing or discard newer saved records.
+    @MainActor
+    func removeTypedAddress(_ address: MacAddress, for pairing: SavedMacPairing) -> Bool {
+        guard pendingLink == nil, homeAsk == nil, !isPairingActive,
+              let updated = SavedMacs.removingTyped(address, for: pairing, in: savedMacs) else { return false }
+        savedMacs = updated
+        #if DEBUG
+        if !mockDiscovery { persistSavedMacs() }
+        #else
+        persistSavedMacs()
+        #endif
+        return true
+    }
+
     /// "Mac mini", or "Mac mini (2)" for the second of that name.
     func displayName(_ macID: String) -> String {
         SavedMacs.displayNames(savedMacs)[macID] ?? savedMac(macID)?.name ?? "Mac"

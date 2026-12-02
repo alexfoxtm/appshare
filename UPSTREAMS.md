@@ -23,6 +23,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-12-02 — Adapted saved typed-address removal from Sill `d23fc920ed28e5aafc896fd8a73137e9016ea68f` in [Saffsanity/sill#446](https://github.com/Saffsanity/sill/pull/446), head `12619f5b16b9c44fd34ed7cc0241f7236395409b`. The Apple viewer lists typed addresses in Add a Local Address and removes a destination only while the displayed pairing still matches the shared saved record. Removal uses AppShare’s existing destination comparison and keeps its LAN dial order and pairing rules.
+
 - 2026-12-02 — Adapted mvanhorn’s [Saffsanity/sill#350](https://github.com/Saffsanity/sill/pull/350), head `2ae78baad13dc636ecbf12cdd471c1b12050541f`. The ordinary whole-host Virtual Display uses explicit window IDs when two running processes share a bundle ID. The selected process is bound by PID and launch identity. The existing catalog poll picks up changes to its auxiliary windows on the stage.
 
 - 2026-12-01 — Adapted the zoomed viewer crop and cursor mapping from Wangnov’s [Saffsanity/sill#462](https://github.com/Saffsanity/sill/pull/462), base `16a7d44230e5c13eaa79fd170a83b90825669885`, head `fe708d5c3777c084b7c1bfd4706f5188c7e46b0c`. Paired Apple viewers negotiate capture-source markers before drawing a zoomed crop and cursor on the existing AVKit playback layer. Other hosts and viewers use full-frame playback.
