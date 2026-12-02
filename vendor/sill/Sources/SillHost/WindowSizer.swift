@@ -215,31 +215,31 @@ final class WindowSizer {
     /// Match both ends of an AX parent relationship to live window IDs by unambiguous frames.
     /// Embedded sheets ride with their window. A separately backed surface without a match in
     /// AXWindows (for example an app-wide panel or a transient popup) has no attachment proof here.
-    static func attachedStageWindows(to placement: Placement, candidates: Set<CGWindowID>,
-                                     stageBounds: CGRect) -> Set<CGWindowID> {
-        guard !candidates.isEmpty else { return [] }
+    static func stageWindowRelationships(to placement: Placement, candidates: Set<CGWindowID>,
+                                         stageBounds: CGRect) -> (attached: Set<CGWindowID>, independent: [CGWindowID: AXUIElement]) {
+        guard !candidates.isEmpty else { return ([], [:]) }
         let deadline = ContinuousClock.now + .milliseconds(80)
         let app = AXUIElementCreateApplication(placement.pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         var value: CFArray?
         guard AXUIElementCopyAttributeValues(app, kAXWindowsAttribute as CFString, 0, 17, &value) == .success,
-              let windows = value as? [AXUIElement], windows.count <= 16 else { return [] }
+              let windows = value as? [AXUIElement], windows.count <= 16 else { return ([], [:]) }
         var elements = [(element: AXUIElement, frame: CGRect)]()
         for element in windows {
             var pid: pid_t = 0
             guard ContinuousClock.now < deadline,
-                  AXUIElementGetPid(element, &pid) == .success, pid == placement.pid else { return [] }
+                  AXUIElementGetPid(element, &pid) == .success, pid == placement.pid else { return ([], [:]) }
             AXUIElementSetMessagingTimeout(element, 0.05)
-            guard let frame = Self.frame(of: element) else { return [] }
+            guard let frame = Self.frame(of: element) else { return ([], [:]) }
             elements.append((element, frame))
         }
         guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return [] }
+                as? [[String: Any]] else { return ([], [:]) }
         var live = [(id: CGWindowID, frame: CGRect, onStage: Bool)]()
         for info in list where (info[kCGWindowOwnerPID as String] as? pid_t) == placement.pid {
             guard let id = info[kCGWindowNumber as String] as? CGWindowID,
                   let raw = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return [] }
+                  let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return ([], [:]) }
             let onStage = (info[kCGWindowIsOnscreen as String] as? Bool) == true && frame.intersects(stageBounds)
             live.append((id, frame, onStage))
         }
@@ -252,18 +252,57 @@ final class WindowSizer {
             return matches.first?.element
         }
         guard let selected = live.first(where: { $0.id == placement.windowID }),
-              let parent = exactElement(for: selected), CFEqual(parent, placement.element) else { return [] }
+              let parent = exactElement(for: selected), CFEqual(parent, placement.element) else { return ([], [:]) }
         var attached: Set<CGWindowID> = []
+        var independent: [CGWindowID: AXUIElement] = [:]
         for window in live where candidates.contains(window.id) {
             guard ContinuousClock.now < deadline else { break }
             guard let child = exactElement(for: window) else { continue }
             var raw: CFTypeRef?
-            if AXUIElementCopyAttributeValue(child, kAXParentAttribute as CFString, &raw) == .success,
-               ContinuousClock.now < deadline, let raw, CFEqual(raw, parent) {
+            guard AXUIElementCopyAttributeValue(child, kAXParentAttribute as CFString, &raw) == .success,
+                  ContinuousClock.now < deadline, let raw else { continue }
+            if CFEqual(raw, parent) {
                 attached.insert(window.id)
+            } else if CFEqual(raw, app), Self.string(of: child, kAXSubroleAttribute) == (kAXStandardWindowSubrole as String),
+                      ContinuousClock.now < deadline {
+                var modal: CFTypeRef?
+                if AXUIElementCopyAttributeValue(child, kAXModalAttribute as CFString, &modal) == .success,
+                   (modal as? Bool) == false, ContinuousClock.now < deadline {
+                    independent[window.id] = child
+                }
             }
         }
-        return attached
+        return (attached, independent)
+    }
+
+    /// A tab group shared by the two AX windows is positive continuity. The catalog's frame
+    /// pairing alone cannot distinguish a native tab from an independent document.
+    static func sharesNativeTabGroup(_ previous: AXUIElement, _ next: AXUIElement, pid: pid_t) -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(150)
+        func group(in window: AXUIElement) -> AXUIElement? {
+            var children: CFArray?
+            guard ContinuousClock.now < deadline else { return nil }
+            AXUIElementSetMessagingTimeout(window, 0.05)
+            defer { AXUIElementSetMessagingTimeout(window, 1.0) }
+            guard AXUIElementCopyAttributeValues(window, kAXChildrenAttribute as CFString, 0, 17, &children) == .success,
+                  let elements = children as? [AXUIElement], elements.count <= 16 else { return nil }
+            var group: AXUIElement?
+            for element in elements {
+                var owner: pid_t = 0
+                guard ContinuousClock.now < deadline, AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
+                AXUIElementSetMessagingTimeout(element, 0.05)
+                guard let role = Self.string(of: element, kAXRoleAttribute) else { return nil }
+                guard role == (kAXTabGroupRole as String) else { continue }
+                guard group == nil else { return nil }
+                group = element
+            }
+            return ContinuousClock.now < deadline ? group : nil
+        }
+        guard !CFEqual(previous, next), let oldGroup = group(in: previous), let newGroup = group(in: next),
+              CFEqual(oldGroup, newGroup) else { return false }
+        var tabs: CFArray?
+        return AXUIElementCopyAttributeValues(newGroup, kAXTabsAttribute as CFString, 0, 2, &tabs) == .success
+            && (tabs as? [AXUIElement])?.count == 2 && ContinuousClock.now < deadline
     }
 
     /// Moves a window's top-left corner (CG global points).

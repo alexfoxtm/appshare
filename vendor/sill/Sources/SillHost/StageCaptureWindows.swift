@@ -15,8 +15,21 @@ enum StageCaptureWindows: Equatable {
     case application
     case windows(Set<UInt32>)
 
-    static func mayEvictSameOwner(id: UInt32, selectedOnStage: Bool, catalogued: Set<UInt32>) -> Bool {
-        selectedOnStage && catalogued.contains(id)
+    static func mayEvictSameOwner(id: UInt32, selectedOnStage: Bool, independent: Set<UInt32>) -> Bool {
+        selectedOnStage && independent.contains(id)
+    }
+
+    static func fencesInput(switchingToWindow: Bool, stageEnabled: Bool, exact: Bool) -> Bool {
+        exact || (switchingToWindow && stageEnabled)
+    }
+
+    static func mayAdoptTab(exact: Bool, sharedTabGroup: Bool) -> Bool {
+        !exact || sharedTabGroup
+    }
+
+    static func mayPublish(sameAcquisition: Bool, samePlacement: Bool, liveDisplay: Bool,
+                           liveSelectedOwner: Bool, boundCrop: Bool, installedStream: Bool) -> Bool {
+        sameAcquisition && samePlacement && liveDisplay && liveSelectedOwner && boundCrop && installedStream
     }
 
     func allows(id: UInt32, pid: Int32, ownerPID: Int32, returningHome: UInt32?) -> Bool {
@@ -27,12 +40,15 @@ enum StageCaptureWindows: Equatable {
         }
     }
 
-    init(selectedID: UInt32, owner: Application, applications: [Application], windows: [Window],
-         returningHome: UInt32?, attached: (Set<UInt32>) -> Set<UInt32>) {
-        let duplicate = !owner.bundleID.isEmpty && (applications + windows.map(\.owner)).contains {
+    static func hasDuplicate(owner: Application, applications: [Application]) -> Bool {
+        !owner.bundleID.isEmpty && applications.contains {
             $0.pid != owner.pid && $0.bundleID.lowercased() == owner.bundleID.lowercased()
         }
-        if duplicate {
+    }
+
+    init(selectedID: UInt32, owner: Application, applications: [Application], windows: [Window],
+         returningHome: UInt32?, attached: (Set<UInt32>) -> Set<UInt32>) {
+        if Self.hasDuplicate(owner: owner, applications: applications + windows.map(\.owner)) {
             let candidates = Set(windows.filter {
                 $0.onStage && $0.owner.pid == owner.pid && $0.id != selectedID && $0.id != returningHome
             }.map(\.id))
@@ -50,6 +66,10 @@ struct RejectedStageButtonDowns {
 
     mutating func rejected(_ device: ObjectIdentifier) { devices.insert(device) }
     mutating func clear(_ device: ObjectIdentifier) { devices.remove(device) }
+
+    mutating func transfer(from device: ObjectIdentifier, to successor: ObjectIdentifier) {
+        if devices.remove(device) != nil { devices.insert(successor) }
+    }
 
     mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?) -> Bool {
         let rejected = devices.remove(device) != nil

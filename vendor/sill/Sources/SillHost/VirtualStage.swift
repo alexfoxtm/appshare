@@ -149,7 +149,7 @@ final class VirtualStage {
     var disabledReason: String?
     private var creationFailures = 0
 
-    struct StageOwner {
+    struct StageOwner: Equatable {
         let pid: pid_t
         let bundleID: String
         let launch: WindowOwnerLaunch
@@ -176,7 +176,9 @@ final class VirtualStage {
     }
 
     private var ordinaryPlacementOwner: StageOwner?
-    private var ordinaryCapture: (filter: StageCaptureWindows, startedAt: ContinuousClock.Instant)?
+    private var ordinaryCapture: (filter: StageCaptureWindows, startedAt: ContinuousClock.Instant,
+                                  acquisition: HeldDisplay, placement: WindowSizer.Placement,
+                                  owner: StageOwner, displayBounds: CGRect)?
 
     /// Host-local Try Again after interrupted creates or the system removing the display.
     /// A missing private API stays missing. This does not record a viewer grant.
@@ -203,7 +205,7 @@ final class VirtualStage {
     /// The window server tore the display down on its own (sleep, display arbitration). Main actor.
     /// Called with the display still in hand, before any Accessibility restore.
     var onLosing: ((VirtualDisplay, Int) -> Void)?
-    var onLost: (() -> Void)?
+    var onLost: (@MainActor (Bool) -> Void)?
     /// Called just before the stage warps the cursor home (`releaseWindow`): that motion is Sill's,
     /// not the Mac's user taking over the pointer (PointerWatch.sillMoved). Before the warp, never
     /// after, for the reason InputInjector's `watch` gives. Main actor.
@@ -375,28 +377,49 @@ final class VirtualStage {
         return StageOwner(pid: pid, bundleID: listed.bundleIdentifier, launch: launch)
     }
 
-    private func captureWindows(for placement: WindowSizer.Placement,
-                                application: SCRunningApplication, in content: SCShareableContent,
-                                stageBounds: CGRect) -> StageCaptureWindows {
-        func app(_ value: SCRunningApplication) -> StageCaptureWindows.Application {
-            .init(pid: value.processID, bundleID: value.bundleIdentifier)
-        }
-        let owner = app(application)
+    private static func captureApplication(_ application: SCRunningApplication) -> StageCaptureWindows.Application {
+        .init(pid: application.processID, bundleID: application.bundleIdentifier)
+    }
+
+    private func captureApplications(for owner: StageCaptureWindows.Application,
+                                     in content: SCShareableContent?) -> [StageCaptureWindows.Application] {
         // LaunchServices also sees a duplicate whose windows are all off screen.
         let running = owner.bundleID.isEmpty ? [] : NSRunningApplication.runningApplications(withBundleIdentifier: owner.bundleID)
-        let applications = content.applications.map(app) + running.lazy.filter { !$0.isTerminated }.map {
+        return (content?.applications ?? []).map(Self.captureApplication) + running.lazy.filter { !$0.isTerminated }.map {
             StageCaptureWindows.Application(pid: $0.processIdentifier, bundleID: owner.bundleID)
         }
-        let windows: [StageCaptureWindows.Window] = content.windows.compactMap { window in
+    }
+
+    func requiresExactOrdinaryTab() -> Bool {
+        ordinaryPlacementOwner.map(hasDuplicate) ?? false
+    }
+
+    private func hasDuplicate(_ owner: StageOwner) -> Bool {
+        let app = StageCaptureWindows.Application(pid: owner.pid, bundleID: owner.bundleID)
+        let content = catalog.stageCaptureLook?.content
+        let listedOwners = (content?.windows ?? []).compactMap { $0.owningApplication.map(Self.captureApplication) }
+        return StageCaptureWindows.hasDuplicate(owner: app, applications: captureApplications(for: app, in: content) + listedOwners)
+    }
+
+    private func captureWindows(for placement: WindowSizer.Placement,
+                                application: SCRunningApplication, in content: SCShareableContent?,
+                                stageBounds: CGRect) -> (filter: StageCaptureWindows, independent: [CGWindowID: AXUIElement]) {
+        let owner = Self.captureApplication(application)
+        let applications = captureApplications(for: owner, in: content)
+        let windows: [StageCaptureWindows.Window] = (content?.windows ?? []).compactMap { window in
             window.owningApplication.map {
-                .init(id: window.windowID, owner: app($0),
+                .init(id: window.windowID, owner: Self.captureApplication($0),
                       onStage: window.isOnScreen && window.frame.intersects(stageBounds))
             }
         }
-        return StageCaptureWindows(selectedID: placement.windowID, owner: owner, applications: applications,
-                                   windows: windows, returningHome: lastReleased?.windowID) { candidates in
-            WindowSizer.attachedStageWindows(to: placement, candidates: candidates, stageBounds: stageBounds)
+        var independent: [CGWindowID: AXUIElement] = [:]
+        let filter = StageCaptureWindows(selectedID: placement.windowID, owner: owner, applications: applications,
+                                         windows: windows, returningHome: lastReleased?.windowID) { candidates in
+            let relationships = WindowSizer.stageWindowRelationships(to: placement, candidates: candidates, stageBounds: stageBounds)
+            independent = relationships.independent
+            return relationships.attached
         }
+        return (filter, independent)
     }
 
     /// A successful look newer than preparation may change the running allowlist.
@@ -410,22 +433,13 @@ final class VirtualStage {
         guard owner.matches(selected) else { return StreamSource.none }
         if case .windows = current.filter, !selected.isOnScreen { return nil }
         let bounds = CGDisplayBounds(d.displayID)
-        let filter = captureWindows(for: placement, application: app, in: look.content, stageBounds: bounds)
-        guard filter == current.filter else { return .window(windowID) }
-        if case .windows = filter {
-            evictForeignWindows(retention: filter, catalogued: cataloguedStageWindows(in: look.content, selected: selected, bounds: bounds),
+        let plan = captureWindows(for: placement, application: app, in: look.content, stageBounds: bounds)
+        guard plan.filter == current.filter else { return .window(windowID) }
+        if case .windows = plan.filter {
+            evictForeignWindows(retention: plan.filter, independent: plan.independent,
                                 sameOwnerOnly: true)
         }
         return nil
-    }
-
-    /// Same-owner windows can be moved only after the catalog has seen them beside the selected
-    /// window. A hidden selection may be changing native tabs, whose replacement owns the stage.
-    private func cataloguedStageWindows(in content: SCShareableContent, selected: SCWindow, bounds: CGRect) -> Set<CGWindowID> {
-        guard selected.isOnScreen, selected.frame.intersects(bounds), let app = selected.owningApplication else { return [] }
-        return Set(content.windows.lazy.filter {
-            $0.isOnScreen && $0.frame.intersects(bounds) && $0.owningApplication?.processID == app.processID
-        }.map(\.windowID))
     }
 
     private func ordinaryFilter(windowID: CGWindowID, owner: StageOwner, on d: VirtualDisplay,
@@ -452,12 +466,21 @@ final class VirtualStage {
             guard let content else { throw Failure.captureContentUnavailable }
             let livePID = StageOwner.livePID(of: windowID)
             if let livePID, livePID != owner.pid { throw Failure.captureTargetLost }
-            if let placement, let selected = content.windows.first(where: { $0.windowID == windowID }),
+            if var placement, let selected = content.windows.first(where: { $0.windowID == windowID }),
                let app = selected.owningApplication {
                 guard owner.matches(selected) else { throw Failure.captureTargetLost }
-                let plan = captureWindows(for: placement, application: app, in: content,
-                                          stageBounds: CGDisplayBounds(d.displayID))
-                ordinaryCapture = (plan, startedAt)
+                let bounds = CGDisplayBounds(d.displayID)
+                let plan = captureWindows(for: placement, application: app, in: content, stageBounds: bounds).filter
+                if case .windows = plan, !placement.exactIdentity {
+                    // A second instance can have arrived since this window was first staged.
+                    guard let frame = WindowSizer.liveBounds(of: windowID),
+                          let element = WindowSizer.scopedElement(windowID: windowID, pid: owner.pid, title: nil, bounds: frame),
+                          CFEqual(element, placement.element) else { throw Failure.axWindowNotFound }
+                    placement.exactIdentity = true
+                    self.placement = placement
+                }
+                ordinaryCapture = (plan, startedAt, HeldDisplay(display: d, generation: generation, token: token),
+                                   placement, owner, bounds)
                 switch plan {
                 case .application:
                     return (SCContentFilter(display: scDisplay, including: [app], exceptingWindows: []), false)
@@ -502,7 +525,7 @@ final class VirtualStage {
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
-        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow) {
+        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow || ordinaryOwner.map(hasDuplicate) == true) {
             p = home.map { fresh.homed(at: $0) } ?? fresh
         } else {
             throw Failure.axWindowNotFound
@@ -585,23 +608,23 @@ final class VirtualStage {
         // (4c) A stranger on the display covers the staged window and takes its clicks. Refreshes
         // of the same placement keep the windows the ordinary capture plan would include.
         var retention: StageCaptureWindows?
-        var catalogued: Set<CGWindowID> = []
-        if !exactWindow, placement?.windowID == p.windowID, let ordinaryOwner,
-           refreshingStageCapture || usesOrdinaryWindowAllowlist {
+        var independent: [CGWindowID: AXUIElement] = [:]
+        if !exactWindow, let ordinaryOwner, let app = window.owningApplication {
             if let livePID = StageOwner.livePID(of: p.windowID), livePID != ordinaryOwner.pid {
                 throw Failure.captureTargetLost
             }
-            if let look = catalog.stageCaptureLook,
-               let selected = look.content.windows.first(where: { $0.windowID == p.windowID }),
-               let app = selected.owningApplication, ordinaryOwner.matches(selected) {
-                retention = captureWindows(for: p, application: app, in: look.content,
-                                           stageBounds: CGDisplayBounds(acquiredDisplay.displayID))
-                catalogued = cataloguedStageWindows(in: look.content, selected: selected, bounds: CGDisplayBounds(acquiredDisplay.displayID))
-            } else if usesOrdinaryWindowAllowlist {
-                retention = .windows([p.windowID])
+            let plan = captureWindows(for: p, application: app, in: catalog.stageCaptureLook?.content,
+                                      stageBounds: CGDisplayBounds(acquiredDisplay.displayID))
+            if case .windows = plan.filter {
+                retention = plan.filter
+                independent = plan.independent
+            } else if placement?.windowID == p.windowID {
+                if usesOrdinaryWindowAllowlist { retention = .windows([p.windowID]) }
+                else if refreshingStageCapture { retention = plan.filter }
             }
         }
-        if !exactWindow { evictForeignWindows(keeping: p.windowID, retention: retention, catalogued: catalogued) }
+        if !exactWindow { evictForeignWindows(keeping: p.windowID, retention: retention, independent: independent,
+                                             selected: retention == nil ? nil : p, liveOwner: ordinaryOwner) }
 
         func recordPlacement() {
             placement = p
@@ -1033,6 +1056,36 @@ final class VirtualStage {
         return false
     }
 
+    func mayPublishExactOrdinaryCapture(token: UUID, windowID: CGWindowID, crop: CGRect,
+                                        installedStream: () -> Bool) -> Bool {
+        guard let bound = ordinaryCapture, let d = display, let p = placement,
+              case .windows(let ids) = bound.filter, ids.contains(windowID) else { return false }
+        let sameAcquisition = token == bound.acquisition.token && bound.acquisition.display === d
+            && HeadlessWindowPolicy.mayCleanOwned(acquiredToken: token, stageToken: stageToken,
+                                                  acquiredGeneration: bound.acquisition.generation, stageGeneration: generation)
+        let samePlacement = p.windowID == windowID && bound.placement.windowID == windowID
+            && p.pid == bound.owner.pid && CFEqual(p.element, bound.placement.element)
+        let bounds = CGDisplayBounds(d.displayID)
+        let liveDisplay = d.isAlive && CGDisplayIsActive(d.displayID) != 0 && scDisplay?.displayID == d.displayID
+            && bounds == bound.displayBounds
+        let liveOwner = ordinaryPlacementOwner == bound.owner && bound.owner.isRunning
+        let listing = (CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]])?.first {
+            ($0[kCGWindowNumber as String] as? CGWindowID) == windowID
+        }
+        let liveSelectedOwner = liveOwner && (listing?[kCGWindowOwnerPID as String] as? pid_t) == p.pid
+            && (listing?[kCGWindowIsOnscreen as String] as? Bool) == true
+        let frame = (listing?[kCGWindowBounds as String] as? NSDictionary).flatMap {
+            CGRect(dictionaryRepresentation: $0 as CFDictionary)
+        }
+        // Crop rounding may add one pixel at the far edge.
+        let globalCrop = crop.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        let boundCrop = crop == captureRect && !crop.isEmpty
+            && frame?.insetBy(dx: -1, dy: -1).contains(globalCrop) == true
+        return StageCaptureWindows.mayPublish(sameAcquisition: sameAcquisition, samePlacement: samePlacement,
+                                              liveDisplay: liveDisplay, liveSelectedOwner: liveSelectedOwner,
+                                              boundCrop: boundCrop, installedStream: installedStream())
+    }
+
     func allowsOrdinaryWindow(id: CGWindowID, pid: pid_t) -> Bool {
         guard let p = placement else { return false }
         if !usesOrdinaryWindowAllowlist { return pid == p.pid }   // ordinary app capture or the native tab swap
@@ -1045,7 +1098,8 @@ final class VirtualStage {
     /// Full-screen strangers cannot be moved and are only reported; the system's probe windows
     /// and anything too small to be a real window are ignored.
     func evictForeignWindows(keeping: CGWindowID? = nil, retention: StageCaptureWindows? = nil,
-                             catalogued: Set<CGWindowID> = [], sameOwnerOnly: Bool = false) {
+                             independent: [CGWindowID: AXUIElement] = [:], sameOwnerOnly: Bool = false,
+                             selected: WindowSizer.Placement? = nil, liveOwner: StageOwner? = nil) {
         guard let d = display else { return }
         let bounds = CGDisplayBounds(d.displayID)
         let keep = keeping ?? placement?.windowID
@@ -1054,7 +1108,8 @@ final class VirtualStage {
         let retained = retention ?? (keeping == nil && duplicate ? ordinaryCapture?.filter : nil)
         let exactOwnerWindows: Bool
         if case .windows = retained { exactOwnerWindows = true } else { exactOwnerWindows = duplicate }
-        let stagedOnScreen = placement.map { p in
+        let selectedPlacement = selected ?? placement
+        let stagedOnScreen = selectedPlacement.map { p in
             list.contains { info in
                 guard (info[kCGWindowNumber as String] as? CGWindowID) == p.windowID else { return false }
                 if !exactOwnerWindows { return true }
@@ -1064,7 +1119,8 @@ final class VirtualStage {
                 return rect.intersects(bounds)
             }
         } ?? false
-        let selectedOnStage = !catalogued.isEmpty && stagedOnScreen && ordinaryPlacementOwner?.isRunning == true
+        let selectedOnStage = !independent.isEmpty && stagedOnScreen && (liveOwner ?? ordinaryPlacementOwner)?.isRunning == true
+        let independentlyMatched = Set(independent.keys)
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -1073,15 +1129,16 @@ final class VirtualStage {
                   let b = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
                   rect.width >= 100, rect.height >= 100, rect.intersects(bounds) else { continue }
-            if let p = placement, retained?.allows(id: id, pid: pid, ownerPID: p.pid,
+            if let p = selectedPlacement, retained?.allows(id: id, pid: pid, ownerPID: p.pid,
                                                    returningHome: lastReleased?.windowID) == true { continue }
             // When the staged window went off screen because the user clicked another native tab of the
             // same app (#366), that tab is the staged window now, not a stranger to evict.
             if keeping == nil, !duplicate, !stagedOnScreen, let p = placement, pid == p.pid { continue }
-            let sameOwner = exactOwnerWindows && pid == placement?.pid
+            let sameOwner = exactOwnerWindows && pid == selectedPlacement?.pid
             if sameOwnerOnly, !sameOwner { continue }
             // Until a poll classifies a same-owner cover, it could be a new attachment or native tab.
-            if sameOwner, !StageCaptureWindows.mayEvictSameOwner(id: id, selectedOnStage: selectedOnStage, catalogued: catalogued) { continue }
+            if sameOwner, !StageCaptureWindows.mayEvictSameOwner(id: id, selectedOnStage: selectedOnStage,
+                                                               independent: independentlyMatched) { continue }
             let name = (info[kCGWindowName as String] as? String) ?? ""
             if name.lowercased().contains("layerprobe") { continue }
             let owner = (info[kCGWindowOwnerName as String] as? String) ?? "?"
@@ -1092,15 +1149,13 @@ final class VirtualStage {
                 if !f.intersects(bounds) { continue }   // on its way home; the window list has not caught up
                 known = (r.element, f)                  // still overlaps (the app kept a larger size): evict it
             }
-            let ax = known?.element ?? (sameOwner
-                ? WindowSizer.scopedElement(windowID: id, pid: pid, title: nil, bounds: rect)
-                : WindowSizer.axWindow(pid: pid, frame: rect))
+            let ax = sameOwner ? independent[id] : (known?.element ?? WindowSizer.axWindow(pid: pid, frame: rect))
             guard let ax else {
                 // Which window, so a real stranger can be identified from the log.
                 print("A \(owner) window sits on the virtual display and could not be matched to move it (window \(id) at \(Self.fmt(rect)))")
                 continue
             }
-            if sameOwner, let p = placement, CFEqual(ax, p.element) { continue }
+            if sameOwner, WindowSizer.frame(of: ax) != rect { continue }
             if WindowSizer.isFullScreen(ax) {
                 print("A \(owner) window is full screen on the virtual display; it cannot be moved from here")
                 continue
@@ -1136,9 +1191,15 @@ final class VirtualStage {
     /// this virtual display at the staged frame. Adopts the new tab's window ID and element while
     /// keeping the tab group's original home frame on the real display, so the group is neither sent
     /// home nor re-moved.
-    func adoptTab(_ window: SCWindow) -> Bool {
+    func adoptTab(_ window: SCWindow, exact: Bool = false) -> Bool {
         guard let current = placement, let d = display, d.isAlive,
-              let fresh = sizer.placement(for: window) else { return false }
+              let fresh = sizer.placement(for: window, uniqueFrame: exact) else { return false }
+        let continuity = exact && current.exactIdentity
+            && WindowSizer.sharesNativeTabGroup(current.element, fresh.element, pid: current.pid)
+            && ordinaryPlacementOwner?.ownsLiveWindow(window) == true && CGDisplayIsActive(d.displayID) != 0
+            && WindowSizer.liveBounds(of: window.windowID) == fresh.originalFrame
+            && fresh.originalFrame.intersects(CGDisplayBounds(d.displayID))
+        guard StageCaptureWindows.mayAdoptTab(exact: exact, sharedTabGroup: continuity) else { return false }
         let adopted = fresh.homed(at: current.originalFrame)
         placement = adopted
         EmergencySnapshot.set((adopted.element, adopted.originalFrame, adopted.positionOnly))
@@ -1322,12 +1383,13 @@ final class VirtualStage {
     /// dead; the window is already on some real display, so put it where it belongs.
     private func lost(generation gen: Int) {
         guard gen == generation, let lostDisplay = display else { return }   // destroy() may fire this too; ignore our own
+        let exactOrdinaryCapture = usesOrdinaryWindowAllowlist
         onLosing?(lostDisplay, gen)
         display = nil
         scDisplay = nil
         releaseWindow()
         Stats.shared.bump("vd.lost")
-        onLost?()
+        onLost?(exactOrdinaryCapture)
     }
 
     /// Restores and removes a display only while it is still the one this attempt created.

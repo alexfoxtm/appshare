@@ -73,7 +73,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Mirrors the active gate for IDR callers on the network or main queue. Guarded by stateLock.
     private var adaptiveEncoder: ObjectIdentifier?
     /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
-    var onStopped: ((Error) -> Void)?
+    var onStopped: ((Error, SCStream, Bool) -> Void)?
+    private var exactWindowList = false  // guarded by stateLock, belongs to stream
     enum ScopedLoss {
         case frameStatus(Int)
         case streamError(Int, recoverable: Bool)
@@ -152,13 +153,14 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// installs nothing after this. The stream that is installed now is the caller's to stop.
     func revokeStarts() { stateLock.withLock { reservation.revoke() } }
 
+    @discardableResult
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
                exactWindowList: Bool = false,
                scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
                scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
                attachedHandler: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)? = nil,
-               reserved: UInt64? = nil) async throws {
+               reserved: UInt64? = nil) async throws -> SCStream {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -212,6 +214,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let installed = stateLock.withLock { () -> Bool in
             guard reservation.owns(ticket) else { return false }
             self.stream = stream
+            self.exactWindowList = exactWindowList
             if let frameHandler { self.onFrame = frameHandler }
             self.onAttachedFrame = attachedHandler
             self.scopedUnavailable = scopedUnavailable
@@ -266,6 +269,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
         print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
               + crop + (scaleWords.map { ", " + $0 } ?? ""))
+        return stream
     }
 
     /// Held by the type: `SCStreamConfiguration.backgroundColor` is unowned(unsafe) and would not keep
@@ -518,8 +522,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        let (current, scoped) = stateLock.withLock { () -> (Bool, Bool) in
-            guard stream === self.stream else { return (false, false) }
+        let (current, scoped, exact) = stateLock.withLock { () -> (Bool, Bool, Bool) in
+            guard stream === self.stream else { return (false, false, false) }
             self.stream = nil
             self.onFrame = nil
             self.onAttachedFrame = nil
@@ -529,12 +533,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)
             scopedFailure = loss
             scopedUnavailable?(loss)
-            return (true, scopedUnavailable != nil)
+            return (true, scopedUnavailable != nil, exactWindowList)
         }
         print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")
         guard current else { return }   // a stream we already replaced
         queue.async { [weak self] in self?.discardAdaptive(for: stream) }
         if CaptureAccessProbe.isRefusal(error) { onAccessRefused?() }
-        if !scoped { onStopped?(error) }
+        if !scoped { onStopped?(error, stream, exact) }
     }
 }

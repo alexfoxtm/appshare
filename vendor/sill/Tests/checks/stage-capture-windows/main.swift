@@ -67,15 +67,15 @@ let fallback = coordinator.range(of: "if sourceRect == nil", range: prepare.uppe
 precondition(coordinator.contains("await self.select(source, refreshingStageCapture: source == .window(id))")
              && coordinator[prepare.upperBound..<fallback.lowerBound].contains("refreshingStageCapture: refreshingStageCapture")
              && stage.contains("if let ordinaryOwner, ordinaryOwner.pid != p.pid || !ordinaryOwner.isRunning")
-             && stage.contains("retention = captureWindows(for: p, application: app, in: look.content,")
+             && stage.contains("independent = relationships.independent")
              && stage.contains("retained?.allows(id: id, pid: pid, ownerPID: p.pid,")
              && stage.contains("windows: windows, returningHome: lastReleased?.windowID")
              && sizer.contains("CFEqual(parent, placement.element)")
-             && sizer.contains("let raw, CFEqual(raw, parent)")
+             && sizer.contains("if CFEqual(raw, parent)")
              && coordinator.contains("stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) else {\n                injector.rejectPointerDown(event, from: device)"),
              "Ordinary stage retention, capture, and input coverage use the exact attachment policy.")
 let stageCatch = coordinator[prepare.upperBound..<fallback.lowerBound]
-let release = stageCatch.range(of: "await stage.releaseHome()")!
+let release = stageCatch.range(of: "await stage.releaseOwnedHome(display: nil, generation: nil, token: token)")!
 precondition(filter.contains("guard owner.matches(selected) else { throw Failure.captureTargetLost }")
              && stageCatch[..<release.lowerBound].contains("if case .superseded? = failure { return }")
              && stageCatch[..<release.lowerBound].contains("guard !shuttingDown else")
@@ -85,11 +85,7 @@ precondition(filter.contains("guard owner.matches(selected) else { throw Failure
              "Real-window fallback must reject supersession and prove the selected window still belongs to the original launch.")
 print("Stage fallback: shutdown and supersession fence recovery, and the live owner must match.")
 
-// An exact capture may admit its verified dialog and evict an unrelated same-owner document only
-// after the current catalog has classified them with the selected window still on stage.
-let catalogued: Set<UInt32> = [selected.id, dialog.id, document.id]
-precondition(StageCaptureWindows.mayEvictSameOwner(id: document.id, selectedOnStage: true, catalogued: catalogued)
-             && plan.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid, returningHome: nil)
+precondition(plan.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid, returningHome: nil)
              && filter.contains("SCContentFilter(display: scDisplay, including: windows), true")
              && filter.contains("SCContentFilter(display: scDisplay, including: [app], exceptingWindows: []), false")
              && coordinator.contains("exactStageToken = prepared.exactWindowList ? stageCaptureToken : nil")
@@ -97,9 +93,8 @@ precondition(StageCaptureWindows.mayEvictSameOwner(id: document.id, selectedOnSt
              && capture.contains("if exactWindowList {")
              && capture.contains("guard #available(macOS 14.2, *) else { throw VirtualStage.Failure.captureContentUnavailable }\n            config.includeChildWindows = false"),
              "The exact list excludes implicit children and the catalogued dialog stays eligible for input.")
-print("Exact-list fixture: known attachment retained, classified document evictable, exact stream option wired.")
+print("Exact-list fixture: known attachment retained and the exact stream option is wired.")
 
-let nextTab = Window(id: 25, owner: second, onStage: true)
 let dragConnection = NSObject(), refusedConnection = NSObject()
 let dragOwner = ObjectIdentifier(dragConnection), refused = ObjectIdentifier(refusedConnection)
 var left = RejectedStageButtonDowns(), right = RejectedStageButtonDowns()
@@ -113,18 +108,65 @@ let ownRejectedRepeat = right.allowsUp(from: dragOwner, owner: dragOwner)
 left.rejected(refused)
 left.clear(refused)
 let subsequentDownUp = left.allowsUp(from: refused, owner: nil)
-precondition(!StageCaptureWindows.mayEvictSameOwner(id: nextTab.id, selectedOnStage: false, catalogued: [nextTab.id])
-             && !StageCaptureWindows.mayEvictSameOwner(id: dialog.id, selectedOnStage: true, catalogued: [selected.id, document.id])
-             && !closed.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid, returningHome: nil)
+precondition(!closed.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid, returningHome: nil)
              && otherButton && !refusedUp && realUp && ownRejectedRepeat && subsequentDownUp
              && stage.contains("if sameOwner, !StageCaptureWindows.mayEvictSameOwner(")
              && stage.contains("if case .windows = current.filter, !selected.isOnScreen { return nil }")
-             && coordinator.contains("if let input, Self.interactionProbePosition(input) != nil, exactStageInput, !exactStageInputReady")
-             && coordinator.contains("installed.token == stage.acquisitionToken, capture.currentStream != nil")
+             && coordinator.contains("stageInputFenced, !exactStageInputReady {")
+             && coordinator.contains("installed.token == stage.acquisitionToken, capture.currentStream === installed.stream")
              && coordinator.contains("stage.placement?.windowID == id\n            && catalog.tabSwaps[id] == nil")
-             && coordinator.contains("let cover = Self.topmostWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
-             && coordinator.components(separatedBy: "case .rejectedDown(let event, let device):\n                injector.rejectPointerDown(event, from: device)").count == 3
+             && coordinator.contains("let cover = Self.frontWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
+             && coordinator.components(separatedBy: "case .refusedStagePointer(let event, let device):\n                injector.refuseStagePointer(event, from: device)").count == 3
              && injector.contains("action == .leftUp, !left.rejectedDowns.allowsUp(from: device, owner: left.owner)")
              && injector.contains("action == .rightUp, !right.rejectedDowns.allowsUp(from: device, owner: right.owner)"),
              "During a handoff, new input waits for its capture, unclassified windows stay put, and a rejected up leaves another device's drag held.")
 print("Handoff fixture: tab and dialog kept, stale stage input blocked, and each drag keeps its own release.")
+
+// Main path: the switch closes before lookup, then a proved capture, tab, and returning drag work.
+do {
+    let successor = NSObject()
+    let nextRoute = ObjectIdentifier(successor)
+    var repeatPress = RejectedStageButtonDowns()
+    repeatPress.rejected(dragOwner)
+    repeatPress.transfer(from: dragOwner, to: nextRoute)
+    precondition(StageCaptureWindows.fencesInput(switchingToWindow: true, stageEnabled: true, exact: false)
+                 && !StageCaptureWindows.fencesInput(switchingToWindow: true, stageEnabled: false, exact: false)
+                 && !StageCaptureWindows.fencesInput(switchingToWindow: false, stageEnabled: true, exact: false)
+                 && StageCaptureWindows.mayPublish(sameAcquisition: true, samePlacement: true, liveDisplay: true,
+                                                   liveSelectedOwner: true, boundCrop: true, installedStream: true)
+                 && StageCaptureWindows.mayAdoptTab(exact: true, sharedTabGroup: true)
+                 && StageCaptureWindows.mayAdoptTab(exact: false, sharedTabGroup: false)
+                 && StageCaptureWindows.mayEvictSameOwner(id: document.id, selectedOnStage: true, independent: [document.id])
+                 && repeatPress.allowsUp(from: nextRoute, owner: nextRoute),
+                 "A verified exact stage can go live, follow a proven tab, and let the successor finish its own drag.")
+    print("Mixed stage main path: switch fence, capture publication, verified tab and authenticated drag release.")
+}
+
+// Failure path: an ambiguous new surface may neither take ownership nor receive pointer input.
+do {
+    let successor = NSObject()
+    let nextRoute = ObjectIdentifier(successor)
+    let elevatedPanel = Window(id: 26, owner: second, onStage: true)
+    var refusedPress = RejectedStageButtonDowns()
+    refusedPress.rejected(refused)
+    refusedPress.transfer(from: refused, to: nextRoute)
+    let foreignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner)
+    precondition(!foreignUp && refusedPress.allowsUp(from: dragOwner, owner: dragOwner)
+                 && !StageCaptureWindows.mayPublish(sameAcquisition: true, samePlacement: true, liveDisplay: false,
+                                                    liveSelectedOwner: true, boundCrop: true, installedStream: true)
+                 && !StageCaptureWindows.mayAdoptTab(exact: true, sharedTabGroup: false)
+                 && !StageCaptureWindows.mayEvictSameOwner(id: dialog.id, selectedOnStage: true, independent: [document.id])
+                 && !StageCaptureWindows.mayEvictSameOwner(id: document.id, selectedOnStage: false, independent: [document.id])
+                 && !plan.allows(id: elevatedPanel.id, pid: second.pid, ownerPID: second.pid, returningHome: nil),
+                 "Lost display, unknown attachment, unverified tab, and elevated cover each fail closed. The rejected up cannot end another drag.")
+    let commit = coordinator.range(of: "stage.mayPublishExactOrdinaryCapture")!
+    precondition(coordinator[commit.upperBound...].contains("await capture.stop(owned: exactStageStream)")
+                 && coordinator[commit.upperBound...].contains("$0 = (committed: true, pending: nil)")
+                 && coordinator.contains("guard !normalLayerOnly || (info[kCGWindowLayer as String] as? Int) == 0")
+                 && coordinator.contains("guard staged, stage.adoptTab(nextW, exact: true) else")
+                 && injector.contains("left.rejectedDowns.transfer(from: device, to: successor)")
+                 && injector.contains("right.rejectedDowns.transfer(from: device, to: successor)")
+                 && sizer.contains("(modal as? Bool) == false"),
+                 "The live paths check the acquisition, frontmost hit, AX proof, and verified route transfer.")
+    print("Mixed stage failure path: display loss, ambiguous AX relationship, elevated cover and migrated rejection.")
+}

@@ -236,6 +236,21 @@ final class InputInjector {
         }
     }
 
+    func refuseStagePointer(_ event: InputEvent, from device: KeyStrokes.Device) {
+        switch event {
+        case .pointer(.leftUp, _, _), .pointer(.rightUp, _, _):
+            if releasesWhatItHolds(event, from: device) {
+                apply(event, in: .null, from: device)
+            } else if case .pointer(.leftUp, _, _) = event {
+                left.rejectedDowns.clear(device)
+            } else {
+                right.rejectedDowns.clear(device)
+            }
+        default:
+            rejectPointerDown(event, from: device)
+        }
+    }
+
     /// `device`: whose input it is (nil for the host's own let-go at its end, `releaseAll`); a button's
     /// down makes it the button's owner until its up.
     private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device? = nil) {
@@ -586,10 +601,12 @@ final class InputInjector {
         }
     }
 
-    /// Carry an in-progress drag across an authenticated route move without posting an event.
+    /// Carry a drag and any refused presses across an authenticated route move.
     func transferButtons(from device: KeyStrokes.Device, to successor: KeyStrokes.Device) {
         if left.owner == device { left.owner = successor }
         if right.owner == device { right.owner = successor }
+        left.rejectedDowns.transfer(from: device, to: successor)
+        right.rejectedDowns.transfer(from: device, to: successor)
     }
 
     /// A device left: every key it still holds down goes up (KeyStrokes.release), so a key or a
