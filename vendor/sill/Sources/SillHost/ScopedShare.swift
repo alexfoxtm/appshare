@@ -22,6 +22,8 @@ final class ScopedWindowShare {
     }
     /// The exact Accessibility element of the window (`WindowSizer.scopedElement`), for refits; nil without one.
     var fitElement: AXUIElement?
+    /// An AX resize can still take effect after its call returned or its settle was interrupted.
+    var pendingFitUntil: ContinuousClock.Instant?
     /// AppShare selected Normal from Maximized. Restore the style only from the last frame AppShare can account for.
     var iTermFitFrame: CGRect?
     enum ITermRestorePress { case awaitingMark, timedOut }
@@ -33,6 +35,8 @@ final class ScopedWindowShare {
     var refitAgain = false
     /// Viewer switched to another mobile app: capture, mic, audio and input are paused for up to 5 min.
     var backgroundPaused = false
+    var pausedDefaultInputFromPicker: Bool?
+    var wasPublished = false
     var awayVideoTarget: AwayVideoQuality.Target?
     var awayVideoProbing = false
     var fullFrameRate = false

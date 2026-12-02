@@ -1563,25 +1563,44 @@ check(startTail != nil && startTail?.contains("await ") == false,
 let departed = body(of: coordinator, from: "server.onClientDisconnected =", to: "server.onClientCountChanged =")
 let heldDrop = body(of: departed ?? "", from: "if !manualDisconnect,", to: "} else {")
 let stopScoped = body(of: coordinator, from: "private func stopScopedShare(reason:", to: "private func finishScopedCapture(")
+let fitRestore = body(of: coordinator, from: "private func restoreFits(", to: "private func verifyStoppedScopedFit(")
+let fitUpdate = body(of: coordinator, from: "private func updateScopedFit(", to: "private func logScopedFit(")
+let retry = body(of: coordinator, from: "private func verifyStoppedScopedFit(", to: "private func stageHome(")
+let regularRetry = body(of: fitRestore ?? "", from: "if !verifyTargets.isEmpty", to: "return putBack")
 check(ordered(departed, ["share.connection === connection, share.publication.recipient == id",
                          "let remoteDropHold = route?.isRemote == true && supportsExplicitDisconnect"])
-        && ordered(heldDrop, ["(share.backgroundPaused || remoteDropHold)", "self.backgroundHold?.expiresAt",
+        && ordered(heldDrop, ["self.backgroundHold?.generation == share.publication.generation", "share.wasPublished",
+                              "self.backgroundHold?.expiresAt",
                               "ProcessInfo.processInfo.systemUptime + 60", "preserveExpiry: remaining)",
-                              #"self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false)"#])
+                              #"self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false, keepFitForReconnect: true)"#])
         && ordered(stopScoped, ["publication.revoke(share.publication.generation)", "releaseOwnedStageAfterStop()",
                                 "restoreStoppedITermStyle(share, replacingWith: sibling)", "scopedShare = nil",
-                                "fits.updateSettled(share.window.windowID, to: live)", "restoreFits(keeping: sibling)"]),
-      "a dropped scoped socket keeps its reconnect deadline and sends its window home at teardown")
-let holdCleanup = body(of: coordinator, from: "private func cancelBackgroundHold(", to: "private func closeScopedLockedRecipient(")
+                                "updateScopedFit(share, to: live)", "restoreFits(keeping: sibling, stopping: share"])
+        && ordered(fitUpdate, ["ContinuousClock.now < pendingUntil", "let asked = fits.record(id)?.asked",
+                               "!WindowRestore.same(frame.size, asked) { return }", "fits.updateSettled(id, to: frame)"])
+        && ordered(fitRestore, ["fits.restore(", "s.decision.flatMap(WindowRestore.homeForStage)",
+                                "s.decision == .home && pending != nil", "verifyStoppedScopedFit(fit, share: share)"])
+        && ordered(retry, ["fit.owns(live)", "self.sizer.restore(fit.placement)", "ContinuousClock.now < pendingUntil"])
+        && ordered(regularRetry, ["self.scopedShare == nil, self.backgroundHold == nil", "self.sizer.restore(placement)"])
+        && regularRetry?.contains("self.active") == false,
+      "socket teardown restores immediately and verifies pending fits within their settle window, while regular Aa Off can retry")
+let holdCleanup = body(of: coordinator, from: "private func cancelBackgroundHold(", to: "private func claimBackgroundHold(")
 let holdExpiry = body(of: coordinator, from: "private func startBackgroundHold(", to: "private func pauseScopedShareForBackground(")
-let fitRestore = body(of: coordinator, from: "private func restoreFits(", to: "private func stageHome(")
-check(holdCleanup?.contains("restoreFits(") == false
+let claim = body(of: coordinator, from: "private func claimBackgroundHold(", to: "private func closeScopedLockedRecipient(")
+check(holdCleanup?.contains("restoreFits(") == false && claim?.contains("restoreFits(") == false
+        && ordered(holdExpiry, ["pointer: share.pointerRequested", "terminal: share.terminal != nil",
+                                "share.pausedDefaultInputFromPicker", "microphoneRoute?.hasDefaultInput == true"])
         && ordered(holdExpiry, ["guard !Task.isCancelled", "self.cancelBackgroundHold()",
-                                "live.publication.generation == generation", "self.stopScopedShare("])
-        && ordered(fitRestore, ["scopedEpoch == nil || self.streamCallbackEpoch == scopedEpoch",
-                                "self.scopedShare == nil, !self.virtualDesktopActive",
-                                "self.stage.placement?.windowID != id", "self.fits.entries[id] == nil", "self.sizer.restore(placement)"]),
-      "an expired hold, failed reconnect or delayed fit retry cannot restore a replacement share's window")
+                                "live.publication.generation == hold.generation", "self.stopScopedShare("])
+        && ordered(claim, ["hold.fingerprint == fp", "systemUptime < hold.expiresAt", "hold.launched.matches(liveApp)",
+                           "pointer: hold.pointer, terminal: hold.terminal", "hold.microphone && self.target.deviceMicrophone",
+                           "defaultInput: hold.defaultInputFromPicker != nil", "requestAutomationPermission: false", "reconnecting: hold"])
+        && ordered(start, ["choice.id == hold.windowID, share.launched == hold.launched", "CFEqual(exact, fit.placement.element)",
+                           "before: fit.placement.originalFrame", "lastScopedGeneration = startup", "scopedShare = share"])
+        && ordered(retry, ["self.lastScopedGeneration == share.publication.generation", "self.streamCallbackEpoch == epoch",
+                           "self.scopedShare == nil", "self.stage.placement?.windowID != id", "self.fits.entries[id] == nil",
+                           "let live = share.liveBounds()", "CFEqual(exact, fit.placement.element)", "self.sizer.restore(fit.placement)"]),
+      "only the exact paired reconnect can inherit its effective controls and fitted window home, with the old retry fenced")
 let pauseBody = body(of: coordinator, from: "private func pauseScopedShareForBackground(", to: "private func resumeScopedShareFromBackground(")
 check(pauseBody?.contains("if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }") == true
         && pauseBody?.contains("headlessWithdrawal = nil") == false && pauseBody?.contains("headlessResumeOwed = nil") == false
@@ -1608,7 +1627,7 @@ check(finishing != nil && finishing?.contains("clipboard.setEnabled") == false &
 let settledBody = body(of: coordinator, from: "private func headlessResumeSettled(", to: "\n    }\n")
 check(ordered(settledBody, ["if headlessResumeOwed == generation { headlessResumeOwed = nil }",
                             "guard headlessForegroundOwed == generation else { return }", "headlessForegroundOwed = nil",
-                            "clipboard.setEnabled(share.publication.clipboard)", "startScopedMicrophone("]),
+                            "clipboard.setEnabled(share.publication.clipboard)", "resumeScopedMicrophone(share)"]),
       "going live settles the owed resume, then gives a returned recipient its clipboard and microphone")
 check(coordinator.components(separatedBy: "headlessResumeSettled(").count - 2
         == coordinator.components(separatedBy: "publication.activateCapture(").count - 1

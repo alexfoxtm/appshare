@@ -65,6 +65,8 @@ final class MicrophoneRoute {
     }
 
     var isRouted: Bool { if case .routed = state { return true } else { return false } }
+    /// The Core Audio listener may not have processed a local input change yet.
+    var hasDefaultInput: Bool { isRouted && system.defaultInputUID() == system.appShareUID }
 
     func begin() -> BeginResult {
         if isRouted {

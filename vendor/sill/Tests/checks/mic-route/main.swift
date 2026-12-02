@@ -120,7 +120,7 @@ func fresh() -> (FakeAudio, FakeJournal, MicrophoneRoute) {
 
 do { // The plain share: routed, then restored exactly.
     let (a, j, r) = fresh()
-    check(r.begin() == .routed && a.current == appShare && a.routable, "begin routes to AppShare Microphone")
+    check(r.begin() == .routed && a.current == appShare && a.routable && r.hasDefaultInput, "begin routes to AppShare Microphone")
     check(j.record == .init(previousUID: "USBMic", routedAt: 1000), "the previous input journalled")
     check(a.events.firstIndex(of: "journal:USBMic")! < a.events.firstIndex(of: "default:\(appShare)")!,
           "journal written before the switch")
@@ -175,6 +175,7 @@ do { // The person picks another input during the share: it wins, now and at the
     let (a, j, r) = fresh()
     _ = r.begin()
     a.current = "BuiltInMic"
+    check(r.isRouted && !r.hasDefaultInput, "a changed default cannot be held for reconnect before the listener runs")
     r.observe()
     check(r.state == .idle && j.record == nil && !a.routable, "yielded to the person's choice")
     check(r.end() == .nothing && a.current == "BuiltInMic", "their choice survives the end")

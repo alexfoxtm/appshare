@@ -59,13 +59,14 @@ final class WindowSizer {
 
     /// `resize` on an element already matched to `window` (AppShare's one-window share passes the exact
     /// match `scopedElement` made, never a looser one). Same answers as `resize`.
-    func fit(_ ax: AXUIElement, of window: SCWindow, to size: CGSize) -> Fit? {
+    func fit(_ ax: AXUIElement, of window: SCWindow, to size: CGSize, exactIdentity: Bool = false) -> Fit? {
         guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
         AXUIElementSetMessagingTimeout(ax, Self.restoreTimeout)
         // The frame before is read in the sequence: the AX frame is live; the SCWindow's (the fallback)
         // can be two seconds stale.
         let p = Placement(windowID: window.windowID, pid: pid, element: ax, originalFrame: .null,
-                          appName: window.owningApplication?.applicationName ?? "?", title: window.title ?? "")
+                          appName: window.owningApplication?.applicationName ?? "?", title: window.title ?? "",
+                          exactIdentity: exactIdentity)
         var windows = AXWindows(sizer: self)
         let result = Self.withEnhancedUISuspended(pid: pid) {
             WindowRestore.fit(p, to: size, fallback: Self.liveBounds(of: window.windowID) ?? window.frame, on: &windows)
@@ -115,6 +116,7 @@ final class WindowSizer {
             AXUIElementSetMessagingTimeout(p.element, WindowSizer.restoreTimeout)
             if let f = WindowSizer.frame(of: p.element) { return f }
             guard let live = WindowSizer.liveBounds(of: p.windowID) else { return nil }
+            if p.exactIdentity { return live }   // a frame-only AX lookup can pick a scoped window's sibling
             if let fresh = WindowSizer.axWindow(pid: p.pid, frame: live) {
                 AXUIElementSetMessagingTimeout(fresh, WindowSizer.restoreTimeout)
                 if let f = WindowSizer.frame(of: fresh) { return f }

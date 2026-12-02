@@ -72,16 +72,33 @@ package final class StreamCoordinator {
         let windowID: CGWindowID
         let owner: NSRunningApplication
         let launched: WindowOwnerLaunch
+        let generation: UUID
         let info: WindowInfo
         let pointer: Bool
         let terminal: Bool
         let clipboard: Bool
         let microphone: Bool
         let appAudio: Bool
-        let defaultInput: Bool
+        /// Nil when no route was in effect. The Bool records which approval supplied it.
+        let defaultInputFromPicker: Bool?
         let viewport: Viewport?
         let expiresAt: TimeInterval
+        var fit: ScopedFitHome?
     }
+    /// Geometry from a departing grant, available only to its exact reconnect.
+    private struct ScopedFitHome {
+        let placement: WindowSizer.Placement
+        let record: WindowRestore.Record
+        let pendingUntil: ContinuousClock.Instant?
+
+        func owns(_ live: CGRect) -> Bool {
+            if WindowRestore.same(live, placement.originalFrame) { return false }
+            return WindowRestore.same(live, record.set)
+                || (WindowRestore.same(live.origin, record.set.origin) && WindowRestore.same(live.size, record.asked))
+        }
+    }
+    /// A brief successor's teardown must not let an older fit retry start again.
+    private var lastScopedGeneration: UUID?
     private var backgroundHold: ScopedBackgroundHold?
     private var backgroundHoldTask: Task<Void, Never>?
     private var explicitDisconnects = Set<ObjectIdentifier>()
@@ -1139,7 +1156,10 @@ package final class StreamCoordinator {
                     let paired = self.sessionPaired(id)
                     let remoteDropHold = route?.isRemote == true && supportsExplicitDisconnect
                     if !manualDisconnect,
-                       (share.backgroundPaused || remoteDropHold),
+                       (share.backgroundPaused
+                            ? self.backgroundHold?.generation == share.publication.generation
+                            : remoteDropHold),
+                       share.wasPublished,
                        let route,
                        let fp = route.fingerprint,
                        paired,
@@ -1155,7 +1175,7 @@ package final class StreamCoordinator {
                         self.startBackgroundHold(for: share, fingerprint: fp, route: route,
                                                  viewport: savedViewport ?? self.backgroundHold?.viewport,
                                                  preserveExpiry: remaining)
-                        self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false)
+                        self.stopScopedShare(reason: "disconnect.hold", windowSwitch: false, keepFitForReconnect: true)
                     } else {
                         self.sessionLog.notice("disconnect.stop win=\(share.window.windowID) manual=\(manualDisconnect) hasRoute=\(route != nil) paired=\(paired)")
                         self.cancelBackgroundHold()
@@ -4721,22 +4741,35 @@ package final class StreamCoordinator {
     /// on; none for one gone or already home. Returns whether a window was put back (a restore that
     /// went through), for Aa's Off, after which the stream restarts at the window's own size.
     @discardableResult
-    private func restoreFits(keeping keep: CGWindowID?) -> Bool {
+    private func restoreFits(keeping keep: CGWindowID?, stopping share: ScopedWindowShare? = nil,
+                             keepFitForReconnect: Bool = false) -> Bool {
         let entryCount = fits.entries.count
-        var placementsByID: [CGWindowID: WindowSizer.Placement] = [:]
-        for (id, entry) in fits.entries where id != keep {
-            placementsByID[id] = entry.handle
-        }
+        let entries = fits.entries
         var windows = WindowSizer.AXWindows(sizer: sizer)
         var putBack = false
         let results = fits.restore(keeping: keep, staged: stage.placement?.windowID, on: &windows)
         var verifyTargets: [(WindowSizer.Placement, CGRect)] = []
         for s in results {
-            if case .restore(let targetFrame, _) = s.decision {
+            if case .restore = s.decision {
                 Stats.shared.bump(s.done ? "win.restored" : "win.restoreFailed")
                 putBack = putBack || s.done
-                if let placement = placementsByID[s.id] {
-                    verifyTargets.append((placement.homed(at: targetFrame), targetFrame))
+            }
+            if let entry = entries[s.id] {
+                if let share, s.id == share.window.windowID {
+                    let pending = share.pendingFitUntil
+                    let home = s.decision.flatMap(WindowRestore.homeForStage)
+                        ?? (s.decision == .home && pending != nil ? entry.record.original : nil)
+                    if let home {
+                        let fit = ScopedFitHome(placement: entry.handle.homed(at: home), record: entry.record,
+                                                pendingUntil: pending)
+                        if keepFitForReconnect, backgroundHold?.generation == share.publication.generation,
+                           pending != nil || share.liveBounds().map({ fit.owns($0) }) == true {
+                            backgroundHold?.fit = fit
+                        }
+                        verifyStoppedScopedFit(fit, share: share)
+                    }
+                } else if case .restore(let targetFrame, _) = s.decision {
+                    verifyTargets.append((entry.handle.homed(at: targetFrame), targetFrame))
                 }
             }
             if let line = s.line { print(line) }
@@ -4746,15 +4779,11 @@ package final class StreamCoordinator {
             sessionLog.notice("restoreFits.done entries=\(entryCount) restored=\(putBack)")
         }
         if !verifyTargets.isEmpty {
-            let scopedEpoch = scopedWindowMode ? streamCallbackEpoch : nil
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(180))
-                guard let self, scopedEpoch == nil || self.streamCallbackEpoch == scopedEpoch,
-                      self.scopedShare == nil, !self.virtualDesktopActive else { return }
+                guard let self, self.scopedShare == nil, self.backgroundHold == nil else { return }
                 for (placement, targetFrame) in verifyTargets {
-                    let id = placement.windowID
-                    guard self.active != .window(id), self.stage.placement?.windowID != id,
-                          self.fits.entries[id] == nil, let live = WindowSizer.liveBounds(of: id) else { continue }
+                    guard let live = WindowSizer.liveBounds(of: placement.windowID) else { continue }
                     if !WindowRestore.same(live, targetFrame) {
                         self.sessionLog.notice("restoreFits.retry win=\(placement.windowID) live=\(WindowRestore.text(live), privacy: .public) target=\(WindowRestore.text(targetFrame), privacy: .public)")
                         _ = self.sizer.restore(placement)
@@ -4763,6 +4792,40 @@ package final class StreamCoordinator {
             }
         }
         return putBack
+    }
+
+    private func verifyStoppedScopedFit(_ fit: ScopedFitHome, share: ScopedWindowShare) {
+        let epoch = streamCallbackEpoch
+        let id = fit.placement.windowID
+        let home = fit.placement.originalFrame
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self else { return }
+            while !Task.isCancelled, self.lastScopedGeneration == share.publication.generation,
+                  self.streamCallbackEpoch == epoch,
+                  self.scopedShare == nil, self.virtualDesktopGrant == nil, self.virtualDesktopAttempt == nil,
+                  self.stage.placement?.windowID != id, self.fits.entries[id] == nil,
+                  !self.shuttingDown, let live = share.liveBounds() {
+                if !WindowRestore.same(live, home) {
+                    guard fit.owns(live),
+                          let exact = WindowSizer.scopedElement(windowID: id, pid: fit.placement.pid, title: nil, bounds: live),
+                          CFEqual(exact, fit.placement.element), !WindowSizer.isFullScreen(exact),
+                          share.liveBounds() == live else { return }
+                    self.sessionLog.notice("restoreFits.retry win=\(id) live=\(WindowRestore.text(live), privacy: .public) target=\(WindowRestore.text(home), privacy: .public)")
+                    _ = self.sizer.restore(fit.placement)
+                    if self.backgroundHold?.generation == share.publication.generation,
+                       let restored = share.liveBounds(), WindowRestore.same(restored, home) {
+                        self.backgroundHold?.fit = nil
+                    }
+                    return
+                }
+                guard let pendingUntil = fit.pendingUntil, ContinuousClock.now < pendingUntil else {
+                    if self.backgroundHold?.generation == share.publication.generation { self.backgroundHold?.fit = nil }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(WindowRestore.settlePollMs))
+            }
+        }
     }
 
     /// Where a window Sill sized would go back to now, for the virtual display's stage to keep as its
@@ -6270,7 +6333,7 @@ extension StreamCoordinator {
         share.frame = global
         share.actions?.frame = global
         share.divider?.rebind(frame: global)
-        fits.updateSettled(share.window.windowID, to: global)
+        updateScopedFit(share, to: global)
     }
 
     private func headlessEpochCurrent(_ share: ScopedWindowShare, epoch: UUID?) -> Bool {
@@ -6567,6 +6630,7 @@ extension StreamCoordinator {
                                     retryPickerCatalog: Bool = false, replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
                                     restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
                                                 defaultInputFromPicker: Bool)? = nil,
+                                    reconnecting hold: ScopedBackgroundHold? = nil,
                                     validateReplacement: () -> Bool = { true },
                                     terminalPreflightRefused: () -> Void = {},
                                     reportFailure: (AgentAppReveal.Stage) -> Void = { _ in },
@@ -6585,6 +6649,7 @@ extension StreamCoordinator {
             if let restoring {
                 return choice.id == restoring.windowID && scopedShare == nil && scopedStarting == restoring.reservation
             }
+            if let hold, lastScopedGeneration != hold.generation { return false }
             return !sharingOneWindow
         }
         let preflight = ScopedGrantPreflight(replacing: previous != nil)
@@ -6753,6 +6818,18 @@ extension StreamCoordinator {
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
         let startup = share.publication.generation
         func bind() {
+            if pointer, let hold, let fit = hold.fit,
+               fits.entries[choice.id] == nil, choice.id == hold.windowID, share.launched == hold.launched,
+               share.process.processIdentifier == hold.owner.processIdentifier, share.liveBounds() == share.frame,
+               (fit.owns(share.frame) || (fit.pendingUntil.map { ContinuousClock.now < $0 } == true
+                    && WindowRestore.same(share.frame, fit.placement.originalFrame))),
+               let exact = sizer.scopedElement(for: window), CFEqual(exact, fit.placement.element),
+               !WindowSizer.isFullScreen(exact), share.liveBounds() == share.frame {
+                fits.fitted(choice.id, handle: fit.placement, before: fit.placement.originalFrame,
+                            after: fit.record.set, asked: fit.record.asked)
+                share.pendingFitUntil = fit.pendingUntil
+            }
+            lastScopedGeneration = startup
             scopedShare = share
             noteDarkenShareBegan()
             publication.prepare(share.publication)
@@ -7072,6 +7149,7 @@ extension StreamCoordinator {
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
         if let failure = controlFailure() { return abort(failure) }
         guard publication.activate(startup) else { return abort() }
+        share.wasPublished = true
         headlessResumeSettled(share)
         noteConfirmedScopedShare(share)
         switching = false
@@ -7083,7 +7161,8 @@ extension StreamCoordinator {
         }
         if previous == nil {
             startScopedMicrophone(share, defaultInput: defaultInput,
-                                  pickedOnDevice: restoring?.defaultInputFromPicker ?? keepConnectionOnAbort)
+                                  pickedOnDevice: hold?.defaultInputFromPicker ?? restoring?.defaultInputFromPicker
+                                      ?? keepConnectionOnAbort)
         } else if !share.publication.microphone {
             microphone?.bind(.none)
             endMicrophoneRoute()
@@ -7268,6 +7347,12 @@ extension StreamCoordinator {
         }
     }
 
+    private func resumeScopedMicrophone(_ share: ScopedWindowShare) {
+        let fromPicker = share.pausedDefaultInputFromPicker
+        share.pausedDefaultInputFromPicker = nil
+        startScopedMicrophone(share, defaultInput: fromPicker != nil, pickedOnDevice: fromPicker == true)
+    }
+
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac(processExiting: Bool = false) {
@@ -7292,26 +7377,26 @@ extension StreamCoordinator {
             windowID: share.window.windowID,
             owner: share.process,
             launched: share.launched,
+            generation: share.publication.generation,
             info: share.info,
-            pointer: share.publication.control,
-            terminal: share.terminalRequested,
+            pointer: share.pointerRequested,
+            terminal: share.terminal != nil,
             clipboard: share.publication.clipboard,
             microphone: share.publication.microphone,
             appAudio: share.publication.appAudio,
-            defaultInput: windowPickerPolicy?.routeDefaultInput ?? false,
+            defaultInputFromPicker: share.backgroundPaused ? share.pausedDefaultInputFromPicker
+                : (microphoneRoute?.hasDefaultInput == true ? microphoneRouteFromPicker : nil),
             viewport: viewport,
             expiresAt: expiresAt
         )
         backgroundHold = hold
         sessionLog.notice("bg.holdStart win=\(hold.windowID) remaining=\(Int(remaining))s hasViewport=\(viewport != nil)")
-        let generation = share.publication.generation
         backgroundHoldTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(remaining))
-            guard !Task.isCancelled, let self, self.backgroundHold?.windowID == hold.windowID,
-                  self.backgroundHold?.fingerprint == hold.fingerprint else { return }
+            guard !Task.isCancelled, let self, self.backgroundHold?.generation == hold.generation else { return }
             self.sessionLog.notice("bg.holdExpired win=\(hold.windowID)")
             self.cancelBackgroundHold()
-            if let live = self.scopedShare, live.publication.generation == generation, live.backgroundPaused {
+            if let live = self.scopedShare, live.publication.generation == hold.generation, live.backgroundPaused {
                 self.stopScopedShare(reason: "background.expired", windowSwitch: false)
             }
         }
@@ -7328,6 +7413,7 @@ extension StreamCoordinator {
         }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         let invalidated = share.captureEpoch
+        share.pausedDefaultInputFromPicker = microphoneRoute?.hasDefaultInput == true ? microphoneRouteFromPicker : nil
         share.backgroundPaused = true
         if let hardwareReturn {
             if let epoch = share.captureEpoch {
@@ -7437,11 +7523,11 @@ extension StreamCoordinator {
             return
         }
         share.frame = bounds
-        fits.updateSettled(share.window.windowID, to: bounds)
+        updateScopedFit(share, to: bounds)
         share.actions?.frame = bounds
         share.divider?.rebind(frame: bounds)
         clipboard.setEnabled(share.publication.clipboard)
-        startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
+        resumeScopedMicrophone(share)
         audioFollow()
         Task { @MainActor [weak self, weak share] in
             guard let self, let share, self.scopedShare === share, !share.backgroundPaused else { return }
@@ -7465,7 +7551,8 @@ extension StreamCoordinator {
         guard scopedWindowMode, scopedShare == nil, !sharingOneWindow, !shuttingDown,
               lockReading == .unlocked, !revoked.contains(id), sessionPaired(id),
               let route = routes[id], let fp = route.fingerprint,
-              let hold = backgroundHold, hold.fingerprint == fp else { return }
+              let hold = backgroundHold, hold.fingerprint == fp,
+              lastScopedGeneration == hold.generation else { return }
         guard ProcessInfo.processInfo.systemUptime < hold.expiresAt else {
             cancelBackgroundHold()
             return
@@ -7488,9 +7575,10 @@ extension StreamCoordinator {
             guard let self, self.scopedShare == nil, !self.sharingOneWindow,
                   self.grantEpoch == epoch, self.scopedRecipientIsCurrent(recipient) else { return }
             let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: {
-                self.grantEpoch == epoch && self.scopedRecipientIsCurrent(recipient)
+                self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation && self.scopedRecipientIsCurrent(recipient)
             })
-            guard let liveWindow = content?.windows.first(where: {
+            guard self.lastScopedGeneration == hold.generation,
+                  let liveWindow = content?.windows.first(where: {
                 $0.windowID == hold.windowID && $0.owningApplication?.processID == liveApp.processIdentifier
             }) else {
                 self.sessionLog.notice("bg.holdClaim.missingWindow win=\(hold.windowID)")
@@ -7508,10 +7596,14 @@ extension StreamCoordinator {
             let ok = await self.performScopedGrant(
                 choice, to: recipient,
                 pointer: hold.pointer, terminal: hold.terminal,
-                clipboard: hold.clipboard, microphone: hold.microphone,
-                appAudio: hold.appAudio, defaultInput: hold.defaultInput,
-                keepConnectionOnAbort: true, focusPickedWindow: true,
-                stillWanted: { [weak self] in self?.grantEpoch == epoch }
+                clipboard: hold.clipboard, microphone: hold.microphone && self.target.deviceMicrophone,
+                appAudio: hold.appAudio, defaultInput: hold.defaultInputFromPicker != nil,
+                keepConnectionOnAbort: true, requestAutomationPermission: false, focusPickedWindow: true,
+                reconnecting: hold,
+                stillWanted: { [weak self] in
+                    guard let self else { return false }
+                    return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)
+                }
             )
             self.sessionLog.notice("bg.holdClaim.done win=\(hold.windowID) ok=\(ok)")
         }
@@ -7678,7 +7770,7 @@ extension StreamCoordinator {
         headlessForegroundOwed = nil
         clipboard.setEnabled(share.publication.clipboard)
         guard restoresMicrophone else { return }
-        startScopedMicrophone(share, defaultInput: windowPickerPolicy?.routeDefaultInput ?? false, pickedOnDevice: true)
+        resumeScopedMicrophone(share)
         audioFollow()
     }
 
@@ -7741,6 +7833,7 @@ extension StreamCoordinator {
     /// replacement it also keeps the existing app's clipboard, microphone route and menu subscription.
     private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
                                  preserveOnScreenLock: Bool = false,
+                                 keepFitForReconnect: Bool = false,
                                  replacingWith sibling: UInt32? = nil, processExiting: Bool = false) {
         guard let share = scopedShare else {
             if reason == "mac.stop" {
@@ -7801,10 +7894,13 @@ extension StreamCoordinator {
         resetAdaptiveRemoteBitrate()
         scopedShare = nil
         // App-driven resizes can outlive the fit. Use the last live bounds to restore its original frame.
+        let windowID = share.window.windowID
         if let live = share.liveBounds() {
-            fits.updateSettled(share.window.windowID, to: live)
+            updateScopedFit(share, to: live)
+        } else if NSRunningApplication(processIdentifier: share.process.processIdentifier).map(share.launched.matches) != true {
+            _ = fits.take(windowID)
         }
-        restoreFits(keeping: sibling)
+        restoreFits(keeping: sibling, stopping: share, keepFitForReconnect: keepFitForReconnect)
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
         scopedWatch?.cancel()
@@ -8904,7 +9000,7 @@ extension StreamCoordinator {
                     return allowed() && share.liveBounds() == current ? current : nil
                 }
             }
-            let fit = sizer.fit(element, of: share.window, to: target)
+            let fit = sizer.fit(element, of: share.window, to: target, exactIdentity: true)
             if let fit {
                 reportedFit = (current, target, CGSize(width: v.width, height: v.height), desktopLayout)
                 fittedTarget = (fit.after, target)
@@ -8912,6 +9008,8 @@ extension StreamCoordinator {
                     share.iTermFitFrame = fit.after
                 } else {
                     fits.fitted(windowID, handle: fit.placement, before: fit.before, after: fit.after, asked: target)
+                    share.pendingFitUntil = ContinuousClock.now
+                        + .milliseconds(WindowRestore.settlePollMs * WindowRestore.settleMaxPolls)
                 }
             }
             if share.iTermFitFrame != nil {
@@ -8937,7 +9035,7 @@ extension StreamCoordinator {
         } else {
             // No geometry write: the exact bounds are already known and there is nothing to settle.
             guard allowed(), share.liveBounds() == current else { return nil }
-            if share.iTermFitFrame == nil { fits.updateSettled(windowID, to: current) }
+            if share.iTermFitFrame == nil { updateScopedFit(share, to: current) }
             return current
         }
         var settle = WindowRestore.SettleStepper(initial: share.liveBounds(), before: current,
@@ -8950,9 +9048,17 @@ extension StreamCoordinator {
             }
         }
         guard let last = settle.settledBounds else { return nil }
-        fits.updateSettled(windowID, to: last)
+        updateScopedFit(share, to: last)
         logScopedFit(last, reported: reportedFit)
         return last
+    }
+
+    private func updateScopedFit(_ share: ScopedWindowShare, to frame: CGRect) {
+        let id = share.window.windowID
+        if let pendingUntil = share.pendingFitUntil, ContinuousClock.now < pendingUntil,
+           let asked = fits.record(id)?.asked, !WindowRestore.same(frame.size, asked) { return }
+        share.pendingFitUntil = nil
+        fits.updateSettled(id, to: frame)
     }
 
     private func logScopedFit(_ bounds: CGRect, reported: (before: CGRect, target: CGSize, viewport: CGSize, desktopLayout: Bool)?) {
@@ -9178,7 +9284,7 @@ extension StreamCoordinator {
         }
         let before = share.frame
         share.frame = bounds
-        fits.updateSettled(share.window.windowID, to: bounds)
+        updateScopedFit(share, to: bounds)
         share.actions?.frame = bounds
         share.divider?.rebind(frame: bounds)
         guard bounds.size != before.size else {
@@ -9332,10 +9438,12 @@ extension StreamCoordinator {
                     }
                     if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
                     self.sendScopedCatalog()
-                    let defaultInput = restoreForegroundInput ? self.windowPickerPolicy?.routeDefaultInput ?? false
-                        : self.microphoneRoute?.isRouted == true
-                    self.startScopedMicrophone(share, defaultInput: defaultInput,
-                                               pickedOnDevice: restoreForegroundInput || self.microphoneRouteFromPicker)
+                    if restoreForegroundInput {
+                        self.resumeScopedMicrophone(share)
+                    } else {
+                        self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.isRouted == true,
+                                                   pickedOnDevice: self.microphoneRouteFromPicker)
+                    }
                     self.audioFollow()
                     if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     self.sessionLog.notice("capture.recovered win=\(share.window.windowID, privacy: .public)")
