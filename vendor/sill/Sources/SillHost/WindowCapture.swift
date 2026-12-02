@@ -153,6 +153,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func revokeStarts() { stateLock.withLock { reservation.revoke() } }
 
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
+               exactWindowList: Bool = false,
                scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
                scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
@@ -166,6 +167,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.queueDepth = 5   // headroom: a wedged encoder may keep one buffer forever
         config.showsCursor = showsCursor
         config.colorSpaceName = CGColorSpace.sRGB
+        if exactWindowList {
+            // Display-bound filters otherwise add child windows that were never in the explicit list.
+            guard #available(macOS 14.2, *) else { throw VirtualStage.Failure.captureContentUnavailable }
+            config.includeChildWindows = false
+        }
         if scopedUnavailable != nil {
             config.capturesAudio = false
             config.ignoreShadowsSingleWindow = true

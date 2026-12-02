@@ -377,6 +377,8 @@ package final class StreamCoordinator {
     /// The virtual display needs that loop too: without it the setting is forced off.
     private let appKitLoop: Bool
     let stage: VirtualStage
+    /// The installed exact-list capture, including while the stage prepares a replacement.
+    private var exactOrdinaryStage: (token: UUID, epoch: UUID)?
     /// Headless window seam (`HeadlessWindowPolicy`). Set only when this scoped share placed the
     /// approved window on the existing stage because no physical display was working. Darkening and
     /// Virtual Desktop do not own this flag, and the classic virtual-display path does not set it.
@@ -2224,6 +2226,11 @@ package final class StreamCoordinator {
             handleFileTransfer(message, from: connection)
             return
         }
+        if let input, Self.interactionProbePosition(input) != nil, exactStageInput, !exactStageInputReady {
+            deviceActive(.message(message.kind, input), connection, reading: reading)
+            rejectStageInput(input, from: sender)
+            return
+        }
         // A press on a display that reads asleep wakes it and goes no further, nor does its release
         // (DisplayWake.pass, PR #228): a tap on a black picture clicks nothing out of sight. Only input the
         // lock took gets here, so what the lock refuses or lets go is never held back.
@@ -2300,6 +2307,7 @@ package final class StreamCoordinator {
                 // device pressed stays down to make a later click a ⌘-click, and no button to make
                 // every later move a drag. A held key no longer repeats (KeyRepeat).
                 injector.stopRepeating()
+                if exactStageInput { rejectStageInput(event, from: device) }
                 if injector.isUpOfSomethingDown(event) { deliver(event, in: .null, from: device) }
                 return
             }
@@ -3039,6 +3047,7 @@ package final class StreamCoordinator {
             // A stream that did not start (its window gone, capture refused): nothing streams, so
             // the links have nothing to be judged at, and a window sized for it goes back.
             if active == .none {
+                exactOrdinaryStage = nil
                 if starting { server.setStreaming(false) }
                 judgeLinks(nil)
                 restoreFits(keeping: nil)
@@ -3068,7 +3077,8 @@ package final class StreamCoordinator {
         heldInput = []; holdUntil = 0
         for item in dropped {
             switch item {
-            case .input(let event, _, let device, _, _, _, _):
+            case .input(let event, _, let device, let grant, _, _, _):
+                if grant == nil, exactStageInput { injector.rejectPointerDown(event, from: device) }
                 if (gone(device) || lockedOut(device)) ? injector.releasesWhatItHolds(event, from: device) : injector.isUpOfSomethingDown(event) {
                     injector.apply(event, in: .null, from: device)
                 }
@@ -3080,6 +3090,8 @@ package final class StreamCoordinator {
                 finishDepartedInput(departure)
             case .release(let event, let device):
                 if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
+            case .rejectedDown(let event, let device):
+                injector.rejectPointerDown(event, from: device)
             }
         }
         leftWhileHeld.removeAll()
@@ -3161,6 +3173,7 @@ package final class StreamCoordinator {
         var picked: SCWindow?            // the resolved window, for the fallback after a failed start
         var stageOwner: VirtualStage.StageOwner?
         var stageCaptureToken: UUID?
+        var exactStageToken: UUID?
         // The source's display's own pixel scale (CaptureScale): its filter's, the virtual display's
         // for a staged window, none for the test pattern. The capture runs at the knob held to it.
         var displayScale: CGFloat? = nil
@@ -3216,6 +3229,7 @@ package final class StreamCoordinator {
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
                     stageCaptureToken = stage.acquisitionToken
+                    exactStageToken = prepared.exactWindowList ? stageCaptureToken : nil
                     filter = prepared.filter
                     sourceRect = prepared.sourceRect
                     displayScale = CaptureScale.virtualDisplay
@@ -3358,7 +3372,8 @@ package final class StreamCoordinator {
 
         do {
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
-                                    width: width, height: height, describe: describe, title: title, kind: kind, picture: picture)
+                                    width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
+                                    exactStageToken: exactStageToken)
         } catch {
             guard !shuttingDown else { active = .none; broadcastList(); return }
             if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
@@ -3578,6 +3593,7 @@ package final class StreamCoordinator {
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
+                               exactStageToken: UUID? = nil,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, negotiatedFPS: Int? = nil,
                                scopedStillWanted: (() -> Bool)? = nil) async throws {
@@ -3763,6 +3779,7 @@ package final class StreamCoordinator {
             // actor, so a later start could otherwise reserve first and lose to the one it replaced.
             let slot = capture.reserveStart()
             try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: false, sourceRect: sourceRect,
+                                    exactWindowList: exactStageToken != nil,
                                     scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                     waitForFirstFrame: waitsForFirstFrame,
                                     scopedDeadline: scopedDeadline,
@@ -3820,6 +3837,7 @@ package final class StreamCoordinator {
         }
         placeholderStreams = picture == .placeholder
         active = source
+        exactOrdinaryStage = exactStageToken.map { (token: $0, epoch: callbackEpoch) }
         streamDisplayScale = displayScale
         injector.displayScale = displayScale
         print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < askedFPS ? " (of \(askedFPS): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
@@ -3868,6 +3886,8 @@ package final class StreamCoordinator {
         case chord(keyCode: UInt16, flags: UInt64, device: KeyStrokes.Device)
         /// A refused verified-surface event. Only the up of what its sender holds goes, in its place in the order.
         case release(InputEvent, KeyStrokes.Device)
+        /// Record a refused stage press in the same order as earlier held ups and downs.
+        case rejectedDown(InputEvent, KeyStrokes.Device)
         case departure(DepartedInput)
     }
     private var heldInput: [Held] = []
@@ -3940,6 +3960,7 @@ package final class StreamCoordinator {
                 // Held for the streamed window's app, which a locked Mac no longer streams (LockPolicy):
                 // whoever sent it, only the up of what it holds down still goes, where the pointer is.
                 if gone(device) || lockReading.locked {
+                    if grant == nil, exactStageInput, !gone(device) { injector.rejectPointerDown(event, from: device) }
                     if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
                     else { Stats.shared.bump(gone(device) ? "in.revoked" : "in.locked") }
                     continue
@@ -3978,6 +3999,8 @@ package final class StreamCoordinator {
                 finishDepartedInput(departure)
             case .release(let event, let device):
                 if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
+            case .rejectedDown(let event, let device):
+                injector.rejectPointerDown(event, from: device)
             }
         }
         leftWhileHeld.removeAll()
@@ -4098,13 +4121,43 @@ package final class StreamCoordinator {
         return .lands
     }
 
+    private var exactStageInput: Bool {
+        (Self.isWindow(active) && exactOrdinaryStage != nil) || (virtualDisplay && stage.usesOrdinaryWindowAllowlist)
+    }
+
+    private var exactStageInputReady: Bool {
+        guard !switching, !shuttingDown, let installed = exactOrdinaryStage, installed.epoch == streamCallbackEpoch,
+              installed.token == stage.acquisitionToken, capture.currentStream != nil,
+              case .window(let id) = active else { return false }
+        return virtualDisplay && stage.usesOrdinaryWindowAllowlist && stage.placement?.windowID == id
+            && catalog.tabSwaps[id] == nil && stage.display?.isAlive == true && stage.captureRectOnScreen != nil
+    }
+
+    private func rejectStageInput(_ event: InputEvent, from device: KeyStrokes.Device) {
+        switch event {
+        case .pointer(.leftDown, _, _), .pointer(.rightDown, _, _):
+            if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil {
+                heldInput.append(.rejectedDown(event, device))
+            } else {
+                injector.rejectPointerDown(event, from: device)
+            }
+        default: break
+        }
+    }
+
     private func applyOrdinaryInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
         // A refused or delayed eviction can still leave an unrelated window under a new press.
-        // Releases of existing presses keep their normal path.
-        if virtualDisplay, stage.usesOrdinaryWindowAllowlist,
-           let point = interactionProbePoint(event, in: rect) {
-            guard let cover = Self.topmostWindow(at: point),
-                  stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) else { return }
+        if exactStageInput, Self.interactionProbePosition(event) != nil {
+            guard exactStageInputReady, let point = interactionProbePoint(event, in: rect), let selected = stage.placement,
+                  let cover = Self.topmostWindow(at: point, requiring: (selected.windowID, selected.pid, rect)),
+                  stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) else {
+                injector.rejectPointerDown(event, from: device)
+                return
+            }
+        } else if case .pointer(let action, _, _) = event, action == .leftUp || action == .rightUp,
+                  exactStageInput, !exactStageInputReady, injector.releasesWhatItHolds(event, from: device) {
+            injector.apply(event, in: .null, from: device)
+            return
         }
         logClick(event, in: rect)
         injector.apply(event, in: rect, from: device)
@@ -4138,8 +4191,14 @@ package final class StreamCoordinator {
         // (measured: it named an app that had not been active for minutes), so it is only used
         // under that loop (the app; the CLI's --virtual-display). Otherwise the active app is read
         // off the window list: the owner of the topmost layer-0 window.
-        let point = currentSourceRect().flatMap { interactionProbePoint(event, in: $0) }
-        let cover = point.flatMap { Self.topmostWindow(at: $0) }
+        let rect = currentSourceRect()
+        let point = rect.flatMap { interactionProbePoint(event, in: $0) }
+        let selected = exactStageInput ? stage.placement.flatMap { p in rect.map { (p.windowID, p.pid, $0) } } : nil
+        let cover = point.flatMap { Self.topmostWindow(at: $0, requiring: selected) }
+        if exactStageInput, point != nil {
+            guard let cover else { return }
+            if cover.pid == pid, !stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) { return }
+        }
         let covered = cover.map {
             $0.id != id && !(staged && stage.allowsOrdinaryWindow(id: $0.id, pid: $0.pid))
         } ?? false
@@ -4241,18 +4300,31 @@ package final class StreamCoordinator {
 
     /// The screen point an interaction lands on (for the topmost-window check); nil for keys.
     private func interactionProbePoint(_ event: InputEvent, in rect: CGRect) -> CGPoint? {
+        guard !rect.isNull, let (x, y) = Self.interactionProbePosition(event) else { return nil }
+        return InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
+    }
+
+    private static func interactionProbePosition(_ event: InputEvent) -> (Double, Double)? {
         switch event {
         case .pointer(.leftDown, let x, let y), .pointer(.rightDown, let x, let y),
-             .scroll(let x, let y, _, _), .scrollGesture(.began, let x, let y):
-            return InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
+             .scroll(let x, let y, _, _), .scrollGesture(.began, let x, let y), .scrollGesture(.momentumBegan, let x, let y):
+            return (x, y)
         default: return nil
         }
     }
 
     /// The on-screen layer-0 window under `point` (any point when nil, i.e. the frontmost normal
     /// window on screen) and its owner, or nil when unknown.
-    private static func topmostWindow(at point: CGPoint?) -> (id: CGWindowID, pid: pid_t)? {
+    private static func topmostWindow(at point: CGPoint?, requiring selected: (id: CGWindowID, pid: pid_t, crop: CGRect)? = nil)
+        -> (id: CGWindowID, pid: pid_t)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        if let selected, !list.contains(where: {
+            guard ($0[kCGWindowNumber as String] as? CGWindowID) == selected.id,
+                  ($0[kCGWindowOwnerPID as String] as? pid_t) == selected.pid,
+                  let box = $0[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: box as CFDictionary) else { return false }
+            return rect.intersects(selected.crop)
+        }) { return nil }
         for info in list {   // front to back
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,   // invisible overlays are not covers

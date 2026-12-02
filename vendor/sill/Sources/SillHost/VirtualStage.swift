@@ -38,6 +38,7 @@ final class VirtualStage {
         /// Encode at this size (points × capture scale) instead of the crop's: full screen's band
         /// is the whole display wide, twice what the panel can show.
         var outputSize: CGSize? = nil
+        var exactWindowList = false
     }
 
     /// Every way staging can fail. Each is a reason to stream the real window as before.
@@ -407,13 +408,28 @@ final class VirtualStage {
               let selected = look.content.windows.first(where: { $0.windowID == windowID }),
               let app = selected.owningApplication else { return nil }
         guard owner.matches(selected) else { return StreamSource.none }
-        let filter = captureWindows(for: placement, application: app, in: look.content,
-                                    stageBounds: CGDisplayBounds(d.displayID))
-        return filter == current.filter ? nil : .window(windowID)
+        if case .windows = current.filter, !selected.isOnScreen { return nil }
+        let bounds = CGDisplayBounds(d.displayID)
+        let filter = captureWindows(for: placement, application: app, in: look.content, stageBounds: bounds)
+        guard filter == current.filter else { return .window(windowID) }
+        if case .windows = filter {
+            evictForeignWindows(retention: filter, catalogued: cataloguedStageWindows(in: look.content, selected: selected, bounds: bounds),
+                                sameOwnerOnly: true)
+        }
+        return nil
+    }
+
+    /// Same-owner windows can be moved only after the catalog has seen them beside the selected
+    /// window. A hidden selection may be changing native tabs, whose replacement owns the stage.
+    private func cataloguedStageWindows(in content: SCShareableContent, selected: SCWindow, bounds: CGRect) -> Set<CGWindowID> {
+        guard selected.isOnScreen, selected.frame.intersects(bounds), let app = selected.owningApplication else { return [] }
+        return Set(content.windows.lazy.filter {
+            $0.isOnScreen && $0.frame.intersects(bounds) && $0.owningApplication?.processID == app.processID
+        }.map(\.windowID))
     }
 
     private func ordinaryFilter(windowID: CGWindowID, owner: StageOwner, on d: VirtualDisplay,
-                                stillWanted: () -> Bool) async throws -> SCContentFilter {
+                                stillWanted: () -> Bool) async throws -> (filter: SCContentFilter, exactWindowList: Bool) {
         let token = stageToken
         var deadline = ContinuousClock.now + .seconds(3)
         func checkStage() throws -> SCDisplay {
@@ -444,10 +460,10 @@ final class VirtualStage {
                 ordinaryCapture = (plan, startedAt)
                 switch plan {
                 case .application:
-                    return SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+                    return (SCContentFilter(display: scDisplay, including: [app], exceptingWindows: []), false)
                 case .windows(let ids):
                     let windows = content.windows.filter { ids.contains($0.windowID) && $0.owningApplication?.processID == owner.pid }
-                    return SCContentFilter(display: scDisplay, including: windows)
+                    return (SCContentFilter(display: scDisplay, including: windows), true)
                 }
             }
             // A completed lookup can miss the window while macOS switches Spaces or native tabs.
@@ -569,6 +585,7 @@ final class VirtualStage {
         // (4c) A stranger on the display covers the staged window and takes its clicks. Refreshes
         // of the same placement keep the windows the ordinary capture plan would include.
         var retention: StageCaptureWindows?
+        var catalogued: Set<CGWindowID> = []
         if !exactWindow, placement?.windowID == p.windowID, let ordinaryOwner,
            refreshingStageCapture || usesOrdinaryWindowAllowlist {
             if let livePID = StageOwner.livePID(of: p.windowID), livePID != ordinaryOwner.pid {
@@ -579,11 +596,12 @@ final class VirtualStage {
                let app = selected.owningApplication, ordinaryOwner.matches(selected) {
                 retention = captureWindows(for: p, application: app, in: look.content,
                                            stageBounds: CGDisplayBounds(acquiredDisplay.displayID))
+                catalogued = cataloguedStageWindows(in: look.content, selected: selected, bounds: CGDisplayBounds(acquiredDisplay.displayID))
             } else if usesOrdinaryWindowAllowlist {
                 retention = .windows([p.windowID])
             }
         }
-        if !exactWindow { evictForeignWindows(keeping: p.windowID, retention: retention) }
+        if !exactWindow { evictForeignWindows(keeping: p.windowID, retention: retention, catalogued: catalogued) }
 
         func recordPlacement() {
             placement = p
@@ -628,23 +646,23 @@ final class VirtualStage {
             askedSize = wanted
             fullScreen = true
             Stats.shared.bump("vd.fullScreen")
-            let filter: SCContentFilter
+            let capture: (filter: SCContentFilter, exactWindowList: Bool)
             if let ordinaryOwner {
-                filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: acquiredDisplay, stillWanted: stillWanted)
+                capture = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: acquiredDisplay, stillWanted: stillWanted)
             } else {
                 let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
                 // A withdrawal during the lookup owns the way home.
                 guard ownsReturned() else { throw Failure.superseded }
                 guard let scDisplay, acquiredDisplay.isAlive else { throw Failure.notListedBySCK }
-                filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
-                    ?? SCContentFilter(display: scDisplay, including: [fresh])
+                capture = (fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
+                    ?? SCContentFilter(display: scDisplay, including: [fresh]), false)
             }
             print("\(p.appName) — \(p.title) is full screen on virtual display \(acquiredDisplay.displayID); capturing \(Self.fmt(crop)) of it")
             // The band is the display's width, twice the panel's: encode at the panel's size.
             let output = CGSize(width: min(crop.width, wanted.width), height: min(crop.height, wanted.height))
-            return Prepared(filter: filter, sourceRect: crop,
+            return Prepared(filter: capture.filter, sourceRect: crop,
                             describe: "\(p.appName) — \(p.title) full screen on virtual display \(acquiredDisplay.displayID)",
-                            outputSize: output)
+                            outputSize: output, exactWindowList: capture.exactWindowList)
         }
         fullScreen = false
 
@@ -847,14 +865,14 @@ final class VirtualStage {
         }
         print("Capturing \(Self.fmt(crop)) of virtual display \(d.displayID) for \(p.appName) — \(p.title)")
         let describe = "\(p.appName) — \(p.title) on virtual display \(d.displayID) (\(d.widthPt)×\(d.heightPt) pt @\(d.scale)×)"
-        let filter: SCContentFilter
+        let capture: (filter: SCContentFilter, exactWindowList: Bool)
         if let ordinaryOwner {
-            filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: d, stillWanted: stillWanted)
+            capture = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: d, stillWanted: stillWanted)
         } else {
-            filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
-                ?? SCContentFilter(display: scDisplay, including: [fresh])
+            capture = (fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
+                ?? SCContentFilter(display: scDisplay, including: [fresh]), false)
         }
-        return Prepared(filter: filter, sourceRect: crop, describe: describe)
+        return Prepared(filter: capture.filter, sourceRect: crop, describe: describe, exactWindowList: capture.exactWindowList)
     }
 
     /// The refresh rate the next display is made at; see `prepare`.
@@ -1026,18 +1044,27 @@ final class VirtualStage {
     /// Sends foreign windows off the virtual display to the main display.
     /// Full-screen strangers cannot be moved and are only reported; the system's probe windows
     /// and anything too small to be a real window are ignored.
-    func evictForeignWindows(keeping: CGWindowID? = nil, retention: StageCaptureWindows? = nil) {
+    func evictForeignWindows(keeping: CGWindowID? = nil, retention: StageCaptureWindows? = nil,
+                             catalogued: Set<CGWindowID> = [], sameOwnerOnly: Bool = false) {
         guard let d = display else { return }
         let bounds = CGDisplayBounds(d.displayID)
         let keep = keeping ?? placement?.windowID
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
-        let stagedOnScreen = placement.map { p in
-            list.contains { ($0[kCGWindowNumber as String] as? CGWindowID) == p.windowID }
-        } ?? false
         let duplicate = usesOrdinaryWindowAllowlist
         let retained = retention ?? (keeping == nil && duplicate ? ordinaryCapture?.filter : nil)
         let exactOwnerWindows: Bool
         if case .windows = retained { exactOwnerWindows = true } else { exactOwnerWindows = duplicate }
+        let stagedOnScreen = placement.map { p in
+            list.contains { info in
+                guard (info[kCGWindowNumber as String] as? CGWindowID) == p.windowID else { return false }
+                if !exactOwnerWindows { return true }
+                guard (info[kCGWindowOwnerPID as String] as? pid_t) == p.pid,
+                      let box = info[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: box as CFDictionary) else { return false }
+                return rect.intersects(bounds)
+            }
+        } ?? false
+        let selectedOnStage = !catalogued.isEmpty && stagedOnScreen && ordinaryPlacementOwner?.isRunning == true
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -1051,6 +1078,10 @@ final class VirtualStage {
             // When the staged window went off screen because the user clicked another native tab of the
             // same app (#366), that tab is the staged window now, not a stranger to evict.
             if keeping == nil, !duplicate, !stagedOnScreen, let p = placement, pid == p.pid { continue }
+            let sameOwner = exactOwnerWindows && pid == placement?.pid
+            if sameOwnerOnly, !sameOwner { continue }
+            // Until a poll classifies a same-owner cover, it could be a new attachment or native tab.
+            if sameOwner, !StageCaptureWindows.mayEvictSameOwner(id: id, selectedOnStage: selectedOnStage, catalogued: catalogued) { continue }
             let name = (info[kCGWindowName as String] as? String) ?? ""
             if name.lowercased().contains("layerprobe") { continue }
             let owner = (info[kCGWindowOwnerName as String] as? String) ?? "?"
@@ -1061,7 +1092,6 @@ final class VirtualStage {
                 if !f.intersects(bounds) { continue }   // on its way home; the window list has not caught up
                 known = (r.element, f)                  // still overlaps (the app kept a larger size): evict it
             }
-            let sameOwner = exactOwnerWindows && pid == placement?.pid
             let ax = known?.element ?? (sameOwner
                 ? WindowSizer.scopedElement(windowID: id, pid: pid, title: nil, bounds: rect)
                 : WindowSizer.axWindow(pid: pid, frame: rect))

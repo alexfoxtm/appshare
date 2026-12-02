@@ -31,6 +31,7 @@ final class InputInjector {
         /// The device whose down of it went last, while it is down: once the Mac no longer serves that
         /// device, its up of this button is the only input of it that still goes (RevokedInput).
         var owner: KeyStrokes.Device?
+        var rejectedDowns = RejectedStageButtonDowns()
         var clicks: Int64 = 1
         var lastDownAt: CFAbsoluteTime = -1_000
         var lastDownPoint: CGPoint = .zero
@@ -103,6 +104,8 @@ final class InputInjector {
         if !dryRun { remindAboutAccessibilityIfNeeded() }
         switch event {
         case .pointer(let action, let x, let y):
+            if action == .leftUp, !left.rejectedDowns.allowsUp(from: device, owner: left.owner) { return }
+            if action == .rightUp, !right.rejectedDowns.allowsUp(from: device, owner: right.owner) { return }
             // Jitter probe: how evenly do pointer moves arrive? A Pencil or trackpad drag should
             // land every 8–16 ms; buckets above that are the stutter the device user feels.
             if action == .move {
@@ -225,6 +228,14 @@ final class InputInjector {
 
     // MARK: Pointer
 
+    func rejectPointerDown(_ event: InputEvent, from device: KeyStrokes.Device) {
+        switch event {
+        case .pointer(.leftDown, _, _): left.rejectedDowns.rejected(device)
+        case .pointer(.rightDown, _, _): right.rejectedDowns.rejected(device)
+        default: break
+        }
+    }
+
     /// `device`: whose input it is (nil for the host's own let-go at its end, `releaseAll`); a button's
     /// down makes it the button's owner until its up.
     private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device? = nil) {
@@ -240,14 +251,12 @@ final class InputInjector {
             else if right.isDown { type = .rightMouseDragged; button = .right; clicks = right.clicks }
             else { type = .mouseMoved; button = .left }
         case .leftDown:
-            beginClick(&left, at: location, by: device)
-            type = .leftMouseDown; button = .left; clicks = left.clicks
+            type = .leftMouseDown; button = .left
         case .leftUp:
             left.isDown = false; left.owner = nil
             type = .leftMouseUp; button = .left; clicks = left.clicks   // the up carries the down's count
         case .rightDown:
-            beginClick(&right, at: location, by: device)
-            type = .rightMouseDown; button = .right; clicks = right.clicks
+            type = .rightMouseDown; button = .right
         case .rightUp:
             right.isDown = false; right.owner = nil
             type = .rightMouseUp; button = .right; clicks = right.clicks
@@ -255,6 +264,13 @@ final class InputInjector {
 
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: location, mouseButton: button) else { return }
+        if action == .leftDown {
+            beginClick(&left, at: location, by: device)
+            clicks = left.clicks
+        } else if action == .rightDown {
+            beginClick(&right, at: location, by: device)
+            clicks = right.clicks
+        }
         if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
         // One synthetic "finger": a constant event number keeps a down/drag/up sequence coherent.
         event.setIntegerValueField(.mouseEventNumber, value: 0)
@@ -289,6 +305,7 @@ final class InputInjector {
         }
         state.isDown = true
         state.owner = device
+        if let device { state.rejectedDowns.clear(device) }
         state.lastDownAt = now
         state.lastDownPoint = location
     }
@@ -586,6 +603,8 @@ final class InputInjector {
                                                 rightOwner: right.isDown ? right.owner : nil) {
             pointer(action, at: pointerNow())
         }
+        left.rejectedDowns.clear(device)
+        right.rejectedDowns.clear(device)
     }
 
     /// The host is going: every key any device holds down goes up (KeyStrokes.releaseAll), then a
@@ -595,6 +614,8 @@ final class InputInjector {
         stopRepeating()
         if left.isDown { pointer(.leftUp, at: pointerNow()) }
         if right.isDown { pointer(.rightUp, at: pointerNow()) }
+        left.rejectedDowns = .init()
+        right.rejectedDowns = .init()
     }
 
     /// Shift, control, option and command: the modifiers that change a click or a scroll.
