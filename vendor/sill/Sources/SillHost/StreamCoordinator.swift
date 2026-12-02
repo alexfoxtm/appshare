@@ -3196,8 +3196,8 @@ package final class StreamCoordinator {
                     if gone(device) || lockReading.locked {
                         settleRestrictedPointerUp(event, from: device)
                     } else {
-                        applyOrdinaryEvent(event, in: .null, from: device,
-                                           releaseOnly: stageInputFenced || !injector.isUpOfSomethingDown(event))
+                        // Ownership still has to match if a lock change invalidates the successor.
+                        applyStagePointerUp(event, in: .null, from: device)
                     }
                     continue
                 }

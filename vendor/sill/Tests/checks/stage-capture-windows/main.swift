@@ -337,6 +337,11 @@ do {
     precondition(ownerOnly && rejected.awaitsUp(from: refused, successorOf: nil)
                  && rejected.awaitsUp(from: nextRoute, successorOf: successorOfRefused)
                  && !rejected.awaitsUp(from: otherRoute, successorOf: nil))
+    var lockedDuringDrain = rejected
+    precondition(!lockedDuringDrain.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: true) { _ in false }
+                 && lockedDuringDrain.awaitsUp(from: refused, successorOf: nil)
+                 && lockedDuringDrain.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: true),
+                 "A lock change can invalidate the successor without releasing the actual owner's button.")
     var transferred = rejected
     transferred.transfer(from: refused, to: nextRoute)
     precondition(!rejected.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: false,
@@ -348,9 +353,9 @@ do {
     let dropEnd = coordinator.range(of: "case .chord", range: dropStart..<coordinator.endIndex)!.lowerBound
     let drop = coordinator[dropStart..<dropEnd]
     precondition(drop.contains("if gone(device) || lockReading.locked {\n                        settleRestrictedPointerUp(event, from: device)")
-                 && drop.contains("applyOrdinaryEvent(event, in: .null, from: device,")
-                 && drop.contains("releaseOnly: stageInputFenced || !injector.isUpOfSomethingDown(event)"),
-                 "The switch drain checks the successor while unlocked and uses only direct ownership while locked.")
+                 && drop.contains("applyStagePointerUp(event, in: .null, from: device)")
+                 && coordinator.contains("applyOrdinaryEvent(event, in: rect, from: device, releaseOnly: true)"),
+                 "A queued up always requires ownership at delivery, including if the lock changes during admission.")
     transferred.rejected(dragOwner)
     precondition(transferred.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: ownerOnly)
                  && !transferred.hasPendingPresses)
