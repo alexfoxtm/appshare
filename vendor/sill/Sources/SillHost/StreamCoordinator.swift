@@ -1094,13 +1094,13 @@ package final class StreamCoordinator {
         server.onUpload = { [weak self] frame, conn, grant, lock, foreground, done in
             DispatchQueue.main.async {
                 let id = ObjectIdentifier(conn)
-                guard let self, self.server.uploadGrant(id) == grant, let folder = self.uploadFolder(conn) else { done(); return }
-                if case .offer(let offer) = frame {
-                    let expected = self.fileSendHellos[id]?.bindsGrant == true ? grant : nil
-                    guard offer.uploadGrant == expected else { done(); return }
-                }
+                guard let self, let authority = self.server.uploadGrant(for: id, at: lock), authority.id == grant,
+                      let folder = self.uploadFolder(conn) else { done(); return }
+                if case .offer(let offer) = frame, !authority.admits(offer) { done(); return }
                 self.fileReceiver.receive(frame, connection: conn, grant: grant, folder: folder, lock: lock, foreground: foreground,
-                    authorized: { [weak self] in self?.server.uploadGrant(id) == grant && self?.uploadFolder(conn) == folder }, done: done)
+                    authorized: { [weak self] in
+                        self?.server.uploadGrant(for: id, at: lock) == authority && self?.uploadFolder(conn) == folder
+                    }, done: done)
             }
         }
         remote?.onPairingInvalidated = { [weak self] key in self?.pairingInvalidated(key) }
@@ -1147,7 +1147,7 @@ package final class StreamCoordinator {
                 self.scopedMenuSubscribers.remove(id)
                 self.forgetPicker(id)
                 self.scopedAudioHellos[id] = nil
-                self.server.setUploadGrant(nil, for: id)
+                self.server.revokeUploadGrant(for: id)
                 self.fileSendHellos[id] = nil
                 self.fileReceiveHellos[id] = nil
                 if self.virtualDesktopOwned(by: id) {
@@ -2686,7 +2686,14 @@ package final class StreamCoordinator {
         let streams: LockPolicy.Streams = placeholderStreams ? .placeholder : Self.isWindow(active) ? .window
             : active == .desktop ? .display : .nothing
         guard now != was || view != wasView
-              || LockPolicy.reconciles(now, streams: streams, lockedListSent: lockedListSent, offConsoleView: view) else { return }
+              || LockPolicy.reconciles(now, streams: streams, lockedListSent: lockedListSent, offConsoleView: view) else {
+            // A coalesced lock still expires a negotiated upload grant. Publish its replacement
+            // even when the rest of the whole-Mac catalog is already correct.
+            if change?.to.locked == true, now == .unlocked {
+                for hello in fileSendHellos.values where hello.bindsGrant { sendFilesList(hello.connection) }
+            }
+            return
+        }
         let allowed = LockPolicy.allowed(now, offConsoleView: view)
         let catalogWithheld = catalog.locked
         catalog.locked = !allowed.windows
@@ -4264,7 +4271,7 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
-        server.setUploadGrant(nil, for: id)
+        server.revokeUploadGrant(for: id)
         fileSendHellos[id] = nil
         fileReceiveHellos[id] = nil
         if virtualDesktopOwned(by: id) {
@@ -5972,19 +5979,22 @@ package final class StreamCoordinator {
     /// The window list as each device is sent it (`broadcastList`, `sendCatalog`): in the off-console view
     /// (docs/off-console-plan.md) `view` is the view's list, with the windows and `offConsoleView`, for a device
     /// whose hello said it shows it, and `plain` the locked list for every other; else `view` is nil.
-    private func listMessages(for connection: NWConnection? = nil) -> (view: StreamMessage?, plain: StreamMessage) {
-        let plain = listMessage(for: connection)
-        guard lockGate.offConsoleView, lockReading == .offConsole else { return (nil, plain) }
-        return (listMessage(offConsoleView: true), plain)
+    private func listMessages(for connection: NWConnection? = nil) ->
+        (view: StreamMessage?, plain: StreamMessage, grant: UUID?, lock: LockGate.Snapshot) {
+        let lock = lockGate.snapshot
+        let (plain, grant) = listMessage(for: connection, at: lock)
+        guard lockGate.offConsoleView, lockReading == .offConsole else { return (nil, plain, grant, lock) }
+        return (listMessage(at: lock, offConsoleView: true).message, plain, grant, lock)
     }
 
-    private func listMessage(for connection: NWConnection? = nil, offConsoleView: Bool = false) -> StreamMessage {
+    private func listMessage(for connection: NWConnection? = nil, at lock: LockGate.Snapshot,
+                             offConsoleView: Bool = false) -> (message: StreamMessage, grant: UUID?) {
         var list = WindowList(macName: macName, windows: catalog.infos, active: active, launchID: launchID,
                               hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: TrackpadGesture.generation, clipboard: clipboard.advertised)
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
-        if let connection { advertiseUpload(connection, in: &list) }
+        let grant = connection.flatMap { advertiseUpload($0, at: lock, in: &list) }
         list.keyRepeat = KeyRepeat.generation
         // The devices' microphones: 1 while this host takes them, 0 while its switch is off or Sill Microphone is
         // not set up, nothing from a host without a receiver (the CLI); never while locked (LockPolicy.list).
@@ -6000,10 +6010,11 @@ package final class StreamCoordinator {
         }
         // A locked Mac's list: no windows, no clipboard, `locked`, and off console `offConsole`
         // (LockPolicy); unlocked, as it is, byte for byte. Which went last, for `lockChanged`.
-        let reading = lockReading
+        let reading = grant == nil ? lockReading : lock.reading
         lockedListSent = reading.locked
-        return StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
-                             payload: Wire.encode(LockPolicy.list(list, reading: reading, offConsoleView: offConsoleView)))
+        let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                                    payload: Wire.encode(LockPolicy.list(list, reading: reading, offConsoleView: offConsoleView)))
+        return (message, grant)
     }
 
     private func broadcastList() {
@@ -6020,11 +6031,11 @@ package final class StreamCoordinator {
         for (id, hello) in fileSendHellos where connections[id] === hello.connection
             && (fingerprint == nil || routes[id]?.fingerprint == fingerprint) {
             if invalidateLegacyGrant || hello.bindsGrant {
-                server.setUploadGrant(nil, for: id)
+                server.revokeUploadGrant(for: id)
                 fileReceiver.interrupt(id, reason: "unconsented")
             }
             // Scoped catalog publication can wait behind an inline edit. Rotate admission now.
-            if hello.bindsGrant { _ = refreshUploadGrant(hello.connection) }
+            if hello.bindsGrant { _ = refreshUploadGrant(hello.connection, at: lockGate.snapshot) }
             sendFilesList(hello.connection)
         }
     }
@@ -6032,13 +6043,14 @@ package final class StreamCoordinator {
     private func sendFilesList(_ connection: NWConnection) {
         if scopedWindowMode { publishPicker(ObjectIdentifier(connection)); return }
         let lists = listMessages(for: connection)
-        if let view = lists.view { server.sendList(view: view, plain: lists.plain, to: connection) }
+        if let grant = lists.grant { server.sendUploadList(lists.plain, to: connection, grant: grant, at: lists.lock) }
+        else if let view = lists.view { server.sendList(view: view, plain: lists.plain, to: connection) }
         else { server.send(lists.plain, to: connection) }
     }
 
     private func uploadFolder(_ connection: NWConnection) -> String? {
         let id = ObjectIdentifier(connection)
-        guard !synthetic, !shuttingDown, server.uploadAdmissionOpen, lockGate.established, lockGate.reading == .unlocked,
+        guard !synthetic, !shuttingDown, server.uploadAdmissionOpen,
               !revoked.contains(id), connections[id] === connection, connection.state == .ready,
               fileSendHellos[id]?.connection === connection, routes[id]?.encrypted == true,
               let pairing = macTerminalPairings[id], routes[id]?.fingerprint == pairing.fingerprint,
@@ -6047,23 +6059,26 @@ package final class StreamCoordinator {
         return folder
     }
 
-    private func refreshUploadGrant(_ connection: NWConnection) -> UUID? {
-        let allowed = uploadFolder(connection).map { HostFileStore.validate($0) } == true
+    private func refreshUploadGrant(_ connection: NWConnection, at lock: LockGate.Snapshot) -> StreamServer.UploadGrant? {
         let id = ObjectIdentifier(connection)
-        let previous = server.uploadGrant(id)
-        let grant = allowed ? previous ?? UUID() : nil
-        if previous != grant {
-            server.setUploadGrant(grant, for: id)
+        guard lock == lockGate.snapshot else { return nil }
+        guard lock.reading == .unlocked, let hello = fileSendHellos[id],
+              let folder = uploadFolder(connection), HostFileStore.validate(folder) else {
+            server.revokeUploadGrant(for: id)
+            return nil
         }
-        return grant
+        guard let issued = server.issueUploadGrant(for: id, at: lock, bindsGrant: hello.bindsGrant) else { return nil }
+        if issued.replaced { fileReceiver.interrupt(id) }
+        return issued.grant
     }
 
-    private func advertiseUpload(_ connection: NWConnection, in list: inout WindowList) {
-        guard let grant = refreshUploadGrant(connection) else { return }
+    @discardableResult
+    private func advertiseUpload(_ connection: NWConnection, at lock: LockGate.Snapshot, in list: inout WindowList) -> UUID? {
+        guard let grant = refreshUploadGrant(connection, at: lock) else { return nil }
         list.hostFileReceive = UploadWire.generation
-        if fileSendHellos[ObjectIdentifier(connection)]?.bindsGrant == true {
-            list.uploadGrant = grant.uuidString
-        }
+        guard grant.issuance != nil else { return nil }
+        list.uploadGrant = grant.id.uuidString
+        return grant.id
     }
 
     private func sendCatalog(to connection: NWConnection) {
@@ -6085,8 +6100,7 @@ package final class StreamCoordinator {
         } else {
             print("Catalog → \(connection.endpoint): no windows, icons or apps (this Mac is locked)")
         }
-        let lists = listMessages(for: connection)
-        if let view = lists.view { server.sendList(view: view, plain: lists.plain, to: connection) } else { server.send(lists.plain, to: connection) }
+        sendFilesList(connection)
         // What the settings are, silently (the line above is the only one printed on connect). An
         // older device skips the kind. Recorded as what this connection was last sent, and only
         // then does it join the publishes: none goes out ahead of its window list, and the catalog
@@ -8947,13 +8961,14 @@ extension StreamCoordinator {
             && connections[id] === connection && macTerminalHellos[id]?.connection === connection && connection.state == .ready
     }
 
-    private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, reading: LockPolicy.Reading) -> WindowList {
+    private func scopedList(share: ScopedWindowShare?, for id: ObjectIdentifier, at lock: LockGate.Snapshot) -> WindowList {
+        let reading = lock.reading
         let share = reading.locked ? nil : share
         var list = WindowList(macName: macName, windows: share.map { [$0.info] + $0.siblings } ?? [], active: share?.source ?? .none,
                               launchID: launchID, hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
-        if let connection = connections[id] { advertiseUpload(connection, in: &list) }
+        if let connection = connections[id] { advertiseUpload(connection, at: lock, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
@@ -9037,7 +9052,7 @@ extension StreamCoordinator {
     private func sendScopedList(to connection: NWConnection, share: ScopedWindowShare? = nil, switchFailed: Bool = false) {
         let id = ObjectIdentifier(connection)
         let snapshot = lockGate.snapshot
-        var list = scopedList(share: share, for: id, reading: snapshot.reading)
+        var list = scopedList(share: share, for: id, at: snapshot)
         if switchFailed, snapshot.reading == .unlocked, scopedWindowSwitchHellos[id] === connection, sessionPaired(id) {
             list.scopedWindowSwitchFailed = true
         }
@@ -9058,7 +9073,7 @@ extension StreamCoordinator {
         let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                     payload: Wire.encode(list))
         server.sendScoped(message, to: connection, generation: share?.publication.generation, offer: offer,
-                          listLock: snapshot,
+                          listLock: snapshot, uploadGrant: list.uploadGrant.flatMap(UUID.init(uuidString:)),
                           signInFence: list.screenSignIn != nil || list.screenSignInStatus != nil ? fence : nil)
         if let share, list.scopedFieldFocus == ScopedFieldFocus.generation, let scope = list.scopedWindowSwitch {
             if share.focusedKeyboard == nil {
@@ -12611,6 +12626,7 @@ extension StreamCoordinator {
         var message: StreamMessage
         var offer: UUID?
         var listLock: LockGate.Snapshot
+        var uploadGrant: UUID?
     }
 
     /// Builds one catalog from the window it is given. Callers that have not opened a binding pass the
@@ -12620,7 +12636,7 @@ extension StreamCoordinator {
                                                window: (id: UInt32, local: CGRect, title: String, app: String, bundle: String)) -> VirtualDesktopCatalogDelivery {
         let id = ObjectIdentifier(connection)
         let snapshot = lockGate.snapshot
-        var list = scopedList(share: nil, for: id, reading: snapshot.reading)
+        var list = scopedList(share: nil, for: id, at: snapshot)
         if window.id != 0 {
             let info = WindowInfo(id: window.id, title: window.title, appName: window.app, bundleID: window.bundle,
                                   width: Int(window.local.width.rounded()), height: Int(window.local.height.rounded()))
@@ -12641,14 +12657,15 @@ extension StreamCoordinator {
         let offer = list.windowPicker?.offer.flatMap(UUID.init(uuidString:))
         let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                     payload: Wire.encode(list))
-        return VirtualDesktopCatalogDelivery(message: message, offer: offer, listLock: snapshot)
+        return VirtualDesktopCatalogDelivery(message: message, offer: offer, listLock: snapshot,
+                                             uploadGrant: list.uploadGrant.flatMap(UUID.init(uuidString:)))
     }
 
     private func sendVirtualDesktopCatalog(to connection: NWConnection, generation: UUID) {
         guard let foreground = virtualDesktopForeground else { return }
         let delivery = virtualDesktopCatalogDelivery(to: connection, window: virtualDesktopCommittedCatalog)
         server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
-                          listLock: delivery.listLock, viewerForeground: foreground)
+                          listLock: delivery.listLock, uploadGrant: delivery.uploadGrant, viewerForeground: foreground)
     }
 
     private func noteVirtualDesktopContents() {
@@ -13053,7 +13070,7 @@ extension StreamCoordinator {
         noteDarkenShareBegan()
         if let generation, let foreground = virtualDesktopForeground {
             server.sendScoped(delivery.message, to: connection, generation: generation, offer: delivery.offer,
-                              listLock: delivery.listLock, viewerForeground: foreground)
+                              listLock: delivery.listLock, uploadGrant: delivery.uploadGrant, viewerForeground: foreground)
         }
         watchVirtualDesktopGeometry()
         return true

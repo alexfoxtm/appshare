@@ -154,9 +154,11 @@ final class HostFileReceiver {
                     let received = try result.get()
                     if received == store.offer.size {
                         let receipt = try store.commit { rename in
-                            // Main owns consent. Hold the foreground and lock revisions only
-                            // for the exclusive rename, after digest, fsync and name preparation.
-                            self.gate.whileUnlocked(at: t.lock) { t.foreground.whileCurrent(rename) } ?? nil
+                            // Main owns the destination. The server holds the upload authority,
+                            // lock epoch and foreground only for the exclusive rename.
+                            return self.server.whileUploadAuthorized(t.grant, for: ObjectIdentifier(t.connection), at: t.lock) {
+                                t.foreground.whileCurrent(rename)
+                            } ?? nil
                         }
                         self.active = nil
                         self.status = .saved(t.token, URL(fileURLWithPath: receipt.savedFolder).appendingPathComponent(receipt.savedName))

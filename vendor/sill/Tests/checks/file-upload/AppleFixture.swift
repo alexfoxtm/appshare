@@ -164,7 +164,7 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     require(viewer.uploadOwner() != nil && !sender.canDrop(in: scene),
             "an older host enabled picture drops or lost ordinary uploads")
 
-    let server = StreamServer(), settings = FolderFixture()
+    let server = StreamServer(gate: gate), settings = FolderFixture()
     let routing = ConsentFixture(server: server, fileReceiver: HostFileReceiver(server: server, gate: gate))
     let id = ObjectIdentifier(socket), fm = FileManager.default
     let original = root.appendingPathComponent("drop-before"), replacement = root.appendingPathComponent("drop-after")
@@ -303,6 +303,17 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     require(!sender.busy && sender.status == nil && viewer.uploadOwner()?.hostGrant == nextGrant,
             "published replacement retained work from the old drop")
     print("PASS real folder replacement rejects a stale drop before the delayed list and retires it when the list arrives")
+
+    // The host receives the last advertised token after a coalesced lock/unlock, before
+    // any coordinator refresh or new list. Exercise the actual main-actor callback.
+    gate.set(.screenLocked)
+    gate.set(.unlocked)
+    let preLockOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "pre-lock.txt", size: 1,
+                                         sha256: String(repeating: "a", count: 64), uploadGrant: nextGrant)
+    await dispatch(.offer(preLockOffer), admitting: nextGrant)
+    require(server.replies.count == replyCount && routing.fileReceiver.status == .idle && viewer.uploadOwner()?.hostGrant == nextGrant,
+            "main admitted the last advertised grant in a different lock epoch")
+    print("PASS coalesced lock rejects the old drop at main admission before any host or viewer refresh")
 }
 
 @MainActor
@@ -319,9 +330,11 @@ final class ConsentFixture {
     func publishPicker(_ id: ObjectIdentifier) { pickers.append(id) }
     var remote: FolderFixture?
     func uploadFolder(_ connection: NWConnection) -> String? { remote?.fileFolder }
-    func listMessages(for connection: NWConnection) -> (view: StreamMessage?, plain: StreamMessage) {
+    var lockGate: LockGate { server.lockGate }
+    func listMessages(for connection: NWConnection) -> (view: StreamMessage?, plain: StreamMessage, grant: UUID?, lock: LockGate.Snapshot) {
+        let lock = lockGate.snapshot
         var list = WindowList(macName: "Fixture Mac", windows: [], active: .none)
-        advertiseUpload(connection, in: &list)
-        return (nil, StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list)))
+        let grant = advertiseUpload(connection, at: lock, in: &list)
+        return (nil, StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list)), grant, lock)
     }
 }

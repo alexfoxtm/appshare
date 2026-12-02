@@ -9,7 +9,8 @@ import StreamProtocol
 /// are disposable TCP sockets bound to IPv4 loopback; the host listener is never started.
 final class FileUploadTransportTests: XCTestCase {
     private struct FixtureError: Error {}
-    private func withPeer(reverseFiles: Bool, run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
+    private func withPeer(reverseFiles: Bool, bindsGrant: Bool = false,
+                          run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
         let server = try StreamServer(advertise: false)
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
@@ -25,6 +26,7 @@ final class FileUploadTransportTests: XCTestCase {
                 guard case .ready = state else { return }
                 var hello = Hello()
                 hello.fileSend = UploadWire.generation
+                hello.uploadGrantBinding = bindsGrant ? UploadWire.grantBindingGeneration : nil
                 hello.fileReceive = reverseFiles ? FileTransfer.generation : nil
                 hello.viewerCredit = 1
                 server.serve(connection, route: .home(.loopback, peer: .init(fingerprint: Data(repeating: 7, count: 32),
@@ -70,12 +72,121 @@ final class FileUploadTransportTests: XCTestCase {
         return (header.kind, try read(header.payloadLength, from: viewer))
     }
 
+    private func issue(_ server: StreamServer, to host: NWConnection, bindsGrant: Bool = false) throws -> UUID {
+        try XCTUnwrap(server.issueUploadGrant(for: ObjectIdentifier(host), at: server.lockGate.snapshot, bindsGrant: bindsGrant)).grant.id
+    }
+
+    private func uploadList(_ grant: UUID) -> StreamMessage {
+        var list = WindowList(macName: "Fixture Mac", windows: [
+            WindowInfo(id: 1, title: "Fixture", appName: "Fixture", bundleID: "dev.appshare.fixture", width: 640, height: 480),
+        ], active: .window(1))
+        list.hostFileReceive = UploadWire.generation
+        list.uploadGrant = grant.uuidString
+        return StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list))
+    }
+
+    func testCurrentUploadGrantPublishesAndSaves() async throws {
+        try await Task.detached { [self] in
+            try withPeer(reverseFiles: false, bindsGrant: true) { server, host, viewer in
+                let folder = try fixtureFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let receiver = DispatchQueue.main.sync { HostFileReceiver(server: server, gate: server.lockGate) }
+                let previous = try issue(server, to: host, bindsGrant: true)
+                server.lockGate.set(.screenLocked)
+                server.lockGate.set(.unlocked)
+                let id = ObjectIdentifier(host), lock = server.lockGate.snapshot
+                let grant = try issue(server, to: host, bindsGrant: true)
+                XCTAssertNotEqual(grant, previous)
+                server.queue.sync {
+                    server.onUpload = { frame, owner, token, lock, foreground, done in
+                        DispatchQueue.main.async {
+                            receiver.receive(frame, connection: owner, grant: token, folder: folder.path, lock: lock,
+                                             foreground: foreground, authorized: { server.uploadGrant(for: id, at: lock)?.id == token },
+                                             done: done)
+                        }
+                    }
+                }
+                XCTAssertEqual(try message(viewer).0, .viewerCredit)
+                server.sendUploadList(uploadList(grant), to: host, grant: grant, at: lock)
+                let (kind, payload) = try message(viewer)
+                XCTAssertEqual(kind, .windowList)
+                let list = try XCTUnwrap(Wire.decode(WindowList.self, from: payload))
+                XCTAssertEqual(list.hostFileReceive, UploadWire.generation)
+                XCTAssertEqual(list.uploadGrant, grant.uuidString)
+                let bytes = Data([17])
+                let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "epoch.bin", size: 1,
+                                               sha256: digest, uploadGrant: UUID(uuidString: try XCTUnwrap(list.uploadGrant)))
+                send(.fileTransfer, try XCTUnwrap(UploadWire.Frame.offer(offer).encoded()), on: viewer)
+                guard case .accept? = UploadWire.Frame.parse(try message(viewer).1, fromDevice: false) else { throw FixtureError() }
+                send(.fileTransfer, try XCTUnwrap(UploadWire.Frame.chunk(.init(id: offer.id, offset: 0, data: bytes)).encoded()), on: viewer)
+                guard case .complete(let receipt)? = UploadWire.Frame.parse(try message(viewer).1, fromDevice: false) else { throw FixtureError() }
+                XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(receipt.savedName)), bytes)
+            }
+        }.value
+    }
+
+    func testCoalescedLockDropsQueuedUploadListAndStaleOffer() throws {
+        try withPeer(reverseFiles: false, bindsGrant: true) { server, host, viewer in
+            let id = ObjectIdentifier(host), lock = server.lockGate.snapshot
+            let grant = try issue(server, to: host, bindsGrant: true)
+            let list = uploadList(grant)
+            XCTAssertEqual(try message(viewer).0, .viewerCredit)
+            server.queue.sync {
+                server.onUpload = { _, _, _, _, _, done in
+                    XCTFail("stale offer reached main dispatch")
+                    done()
+                }
+                server.sendUploadList(list, to: host, grant: grant, at: lock)
+                server.lockGate.set(.screenLocked)
+                server.lockGate.set(.unlocked)
+            }
+            // No coordinator callback or refresh has run. A pong is a barrier for both wire sends.
+            let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "stale.bin", size: 1,
+                                           sha256: String(repeating: "a", count: 64), uploadGrant: grant)
+            let stale = try XCTUnwrap(UploadWire.Frame.offer(offer).encoded())
+            send(.fileTransfer, stale, on: viewer)
+            let ping = Data([1, 3, 5])
+            send(.ping, ping, on: viewer)
+            let (kind, payload) = try message(viewer)
+            XCTAssertEqual(kind, .pong)
+            XCTAssertEqual(payload, ping)
+            XCTAssertNil(server.uploadGrant(for: id, at: lock))
+
+            let currentLock = server.lockGate.snapshot
+            XCTAssertNil(server.uploadGrant(for: id, at: currentLock))
+            let fresh = try issue(server, to: host, bindsGrant: true)
+            XCTAssertNotEqual(fresh, grant)
+            XCTAssertEqual(try issue(server, to: host, bindsGrant: true), fresh)
+            // A pre-lock wire token also fails when its header arrives after the refresh.
+            send(.fileTransfer, stale, on: viewer)
+            send(.ping, ping, on: viewer)
+            XCTAssertEqual(try message(viewer).0, .pong)
+
+            let freshList = uploadList(fresh)
+            server.queue.sync {
+                server.sendUploadList(freshList, to: host, grant: fresh, at: currentLock)
+                server.lockGate.set(.offConsole)
+            }
+            let (lockedKind, lockedPayload) = try message(viewer)
+            XCTAssertEqual(lockedKind, .windowList)
+            let safe = try XCTUnwrap(Wire.decode(WindowList.self, from: lockedPayload))
+            XCTAssertEqual(safe.locked, true)
+            XCTAssertEqual(safe.offConsole, true)
+            XCTAssertTrue(safe.windows.isEmpty)
+            XCTAssertNil(safe.hostFileReceive)
+            XCTAssertNil(safe.uploadGrant)
+        }
+    }
+
     func testUploadReplyCountsTowardCredit() throws {
         try withPeer(reverseFiles: true) { server, host, viewer in
-            let grant = UUID()
+            let grant = try issue(server, to: host)
+            server.lockGate.set(.screenLocked)
+            server.lockGate.set(.unlocked)
+            XCTAssertEqual(server.uploadGrant(for: ObjectIdentifier(host), at: server.lockGate.snapshot)?.id, grant)
             let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "fixture.txt", size: 1,
                                           sha256: String(repeating: "a", count: 64))
-            server.setUploadGrant(grant, for: ObjectIdentifier(host))
             server.queue.sync {
                 server.onUpload = { [weak server] frame, conn, grant, lock, fg, done in
                     server?.replyUpload(.accept(.init(id: frame.id, window: UInt64(FileTransfer.chunkSize))), to: conn, grant: grant, lock: lock, foreground: fg)
@@ -106,14 +217,14 @@ final class FileUploadTransportTests: XCTestCase {
                 XCTAssertTrue(HostFileStore.validate(folder.path), "fixture folder: \(folder.path)")
                 defer { try? FileManager.default.removeItem(at: folder) }
                 let receiver = DispatchQueue.main.sync { HostFileReceiver(server: server, gate: server.lockGate) }
-                let id = ObjectIdentifier(host), grant = UUID()
-                server.setUploadGrant(grant, for: id)
+                let id = ObjectIdentifier(host), grant = try issue(server, to: host)
                 server.queue.sync {
                     server.onUpload = { frame, owner, admittedGrant, lock, foreground, done in
                         DispatchQueue.main.async {
-                            XCTAssertEqual(server.uploadGrant(id), grant, "discarded chunk reached receiver")
+                            XCTAssertEqual(server.uploadGrant(for: id, at: lock)?.id, grant, "discarded chunk reached receiver")
                             receiver.receive(frame, connection: owner, grant: admittedGrant, folder: folder.path,
-                                             lock: lock, foreground: foreground, authorized: { server.uploadGrant(id) == grant }, done: done)
+                                             lock: lock, foreground: foreground,
+                                             authorized: { server.uploadGrant(for: id, at: lock)?.id == grant }, done: done)
                         }
                     }
                 }
@@ -131,7 +242,7 @@ final class FileUploadTransportTests: XCTestCase {
                 let staging = folder.appendingPathComponent(HostFileStore.staging)
                 XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path).count, 1)
                 DispatchQueue.main.sync {
-                    server.setUploadGrant(nil, for: id)
+                    server.revokeUploadGrant(for: id)
                     receiver.interrupt(id, reason: "unconsented")
                 }
                 send(.fileTransfer, inFlight, on: viewer)
@@ -140,7 +251,7 @@ final class FileUploadTransportTests: XCTestCase {
                 let (kind, pong) = try message(viewer)
                 XCTAssertEqual(kind, .pong)
                 XCTAssertEqual(pong, ping)
-                XCTAssertNil(server.uploadGrant(id))
+                XCTAssertNil(server.uploadGrant(for: id, at: server.lockGate.snapshot))
                 XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path), [])
                 XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(offer.name).path))
             }
@@ -162,7 +273,7 @@ final class FileUploadTransportTests: XCTestCase {
                     let receiver = HostFileReceiver(server: server, gate: server.lockGate)
                     remote.canChangeFileFolder = { receiver.canChangeFolder }
                     remote.onFilesChanged = { _, invalidate in
-                        if invalidate { server.setUploadGrant(nil, for: ObjectIdentifier(host)) }
+                        if invalidate { server.revokeUploadGrant(for: ObjectIdentifier(host)) }
                     }
                     return (remote, receiver)
                 }
@@ -173,7 +284,7 @@ final class FileUploadTransportTests: XCTestCase {
                             let other = folder == first.path ? second.path : first.path
                             receiver.receive(frame, connection: owner, grant: grant, folder: folder, lock: lock,
                                              foreground: foreground, authorized: {
-                                server.uploadGrant(ObjectIdentifier(owner)) == grant && remote.fileFolder == folder
+                                server.uploadGrant(for: ObjectIdentifier(owner), at: lock)?.id == grant && remote.fileFolder == folder
                             }) {
                                 done()
                                 // Main owns both operations. This is the first opportunity after rename/cancel.
@@ -186,7 +297,7 @@ final class FileUploadTransportTests: XCTestCase {
                             XCTAssertNotNil(remote.setFileFolder(other))
                             XCTAssertEqual(remote.fileFolder, folder)
                             XCTAssertEqual(try? store.loadFileFolder(), folder)
-                            XCTAssertEqual(server.uploadGrant(ObjectIdentifier(owner)), grant)
+                            XCTAssertEqual(server.uploadGrant(for: ObjectIdentifier(owner), at: lock)?.id, grant)
                         }
                     }
                 }
@@ -194,7 +305,7 @@ final class FileUploadTransportTests: XCTestCase {
                 let bytes = Data([17])
                 let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                 for cancel in [false, true] {
-                    DispatchQueue.main.sync { server.setUploadGrant(UUID(), for: ObjectIdentifier(host)) }
+                    _ = try DispatchQueue.main.sync { try issue(server, to: host) }
                     let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "destination.bin", size: 1, sha256: digest)
                     send(.fileTransfer, try XCTUnwrap(UploadWire.Frame.offer(offer).encoded()), on: viewer)
                     guard case .accept? = UploadWire.Frame.parse(try message(viewer).1, fromDevice: false) else { throw FixtureError() }
@@ -217,13 +328,12 @@ final class FileUploadTransportTests: XCTestCase {
 
     func testUploadOnlyForegroundAndQuit() throws {
         try withPeer(reverseFiles: false) { server, host, viewer in
-            let grant = UUID(), id = ObjectIdentifier(host)
+            let id = ObjectIdentifier(host), grant = try issue(server, to: host)
             let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "fixture.txt", size: 1,
                                           sha256: String(repeating: "a", count: 64))
             let arrived = expectation(description: "upload offer")
             let ended = expectation(description: "original foreground ended")
             var original: UploadForeground?
-            server.setUploadGrant(grant, for: id)
             server.queue.sync {
                 server.onUpload = { _, _, _, _, fg, done in original = fg; done(); arrived.fulfill() }
                 server.onUploadForegroundEnded = { _, stamp in XCTAssertEqual(stamp, original?.stamp); ended.fulfill() }
@@ -243,9 +353,9 @@ final class FileUploadTransportTests: XCTestCase {
             send(.ping, Data([2]), on: viewer)
             XCTAssertEqual(try message(viewer).0, .pong, "old receipt escaped after resume")
             server.closeUploadAdmission()
-            server.setUploadGrant(UUID(), for: id)
+            XCTAssertNil(server.issueUploadGrant(for: id, at: server.lockGate.snapshot, bindsGrant: false))
             XCTAssertFalse(server.uploadAdmissionOpen)
-            XCTAssertNil(server.uploadGrant(id))
+            XCTAssertNil(server.uploadGrant(for: id, at: server.lockGate.snapshot))
             server.queue.sync { server.onUpload = { _, _, _, _, _, done in XCTFail("admitted after Quit"); done() } }
             send(.fileTransfer, try XCTUnwrap(UploadWire.Frame.offer(offer).encoded()), on: viewer)
             send(.ping, Data([3]), on: viewer)

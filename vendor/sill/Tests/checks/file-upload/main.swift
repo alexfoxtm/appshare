@@ -77,14 +77,18 @@ final class StreamClient {
 @MainActor
 final class StreamServer {
     let queue = DispatchQueue(label: "fixture.host")
+    let lockGate: LockGate
     var replies = [UploadWire.Frame]()
-    var grants: [ObjectIdentifier: UUID] = [:]
+    let uploadGrants = OSAllocatedUnfairLock(initialState: Optional([ObjectIdentifier: UploadGrant]()))
     var onUpload: ((UploadWire.Frame, NWConnection, UUID, LockGate.Snapshot, UploadForeground, @escaping () -> Void) -> Void)?
     var lists: [ObjectIdentifier] = []
     var lastList: StreamMessage?
-    func uploadGrant(_ id: ObjectIdentifier) -> UUID? { grants[id] }
-    func setUploadGrant(_ grant: UUID?, for id: ObjectIdentifier) { grants[id] = grant }
+    init(gate: LockGate) { lockGate = gate }
+    func uploadGrant(_ id: ObjectIdentifier) -> UUID? { uploadGrant(for: id, at: lockGate.snapshot)?.id }
     func sendList(view: StreamMessage, plain: StreamMessage, to connection: NWConnection) { send(plain, to: connection) }
+    func sendUploadList(_ message: StreamMessage, to connection: NWConnection, grant: UUID, at lock: LockGate.Snapshot) {
+        _ = whileUploadAuthorized(grant, for: ObjectIdentifier(connection), at: lock) { send(message, to: connection) }
+    }
     func send(_ plain: StreamMessage, to connection: NWConnection) {
         lists.append(ObjectIdentifier(connection))
         lastList = plain
@@ -108,7 +112,7 @@ func checkQueuedFolder(_ root: URL, socket: NWConnection, gate: LockGate, foregr
     let original = root.appendingPathComponent("before"), selected = root.appendingPathComponent("after")
     let fm = FileManager.default
     for folder in [original, selected] { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
-    let server = StreamServer(), settings = FolderFixture()
+    let server = StreamServer(gate: gate), settings = FolderFixture()
     let routing = ConsentFixture(server: server, fileReceiver: HostFileReceiver(server: server, gate: gate))
     let id = ObjectIdentifier(socket)
     routing.remote = settings
@@ -237,15 +241,19 @@ func run() async throws {
     defer { a.cancel(); b.cancel() }
     do { try await until("two live fixture connections") { a.state == .ready && b.state == .ready } }
     catch { print("Fixture socket states: \(a.state), \(b.state)"); throw error }
-    let wire = StreamServer(), gate = LockGate()
+    let gate = LockGate(), wire = StreamServer(gate: gate)
     let receiver = HostFileReceiver(server: wire, gate: gate)
     let grant = UUID()
+    // Give both sockets the same synthetic token so the receiver must compare socket identity.
+    let authority = StreamServer.UploadGrant(id: grant, issuance: nil)
+    wire.uploadGrants.withLock { $0 = [ObjectIdentifier(a): authority, ObjectIdentifier(b): authority] }
     let foreground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
     var consent = true
     func send(_ frame: UploadWire.Frame, from c: NWConnection) async {
         guard let encoded = frame.encoded(), let decoded = UploadWire.Frame.parse(encoded, fromDevice: true) else { fatalError("bad fixture wire") }
+        let token = wire.issueUploadGrant(for: ObjectIdentifier(c), at: gate.snapshot, bindsGrant: false)?.grant.id ?? grant
         await withCheckedContinuation { done in
-            receiver.receive(decoded, connection: c, grant: grant, folder: dest.path, lock: gate.snapshot, foreground: UploadForeground(foreground)!,
+            receiver.receive(decoded, connection: c, grant: token, folder: dest.path, lock: gate.snapshot, foreground: UploadForeground(foreground)!,
                              authorized: { consent }, done: { done.resume() })
         }
     }
@@ -304,10 +312,9 @@ func run() async throws {
     routing.fileSendHellos = routing.connections.mapValues { ($0, false) }
     let aKey = Data([1]), bKey = Data([2])
     routing.routes = [aID: .init(fingerprint: aKey), bID: .init(fingerprint: bKey)]
-    wire.grants = [aID: grant, bID: UUID()]
     await send(.offer(invalid), from: a)
     routing.refreshFilesConsent(for: bKey)
-    require(routing.pickers == [bID] && wire.grants[aID] == grant, "wrong consent recipient")
+    require(routing.pickers == [bID] && wire.uploadGrant(aID) == grant, "wrong consent recipient")
     guard case .receiving = receiver.status else { fatalError("unrelated grant change cancelled owner") }
     routing.refreshFilesConsent(for: aKey)
     require(routing.pickers == [bID, aID] && receiver.status == .idle, "re-pair left owner or picker live")

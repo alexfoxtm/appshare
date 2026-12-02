@@ -23,7 +23,7 @@ with out.open("w") as target:
     def emit(text):
         print(text, file=target)
 
-    emit("import Foundation\nimport Network\nimport UniformTypeIdentifiers\nimport CoreImage\nimport ImageIO")
+    emit("import Foundation\nimport Network\nimport UniformTypeIdentifiers\nimport CoreImage\nimport ImageIO\nimport os")
     keys = (ios / "KeyChords.swift").read_text()
     emit(declaration(keys, "struct KeyModifiers:"))
     emit(declaration(keys, "enum KeyChord {"))
@@ -59,6 +59,14 @@ with out.open("w") as target:
     emit("}")
 
     coordinator = (ios.parent / "Sources/SillHost/StreamCoordinator.swift").read_text()
+    server = (ios.parent / "Sources/SillHost/StreamServer.swift").read_text()
+    emit("extension StreamServer {")
+    emit(declaration(server, "struct UploadGrant:"))
+    emit(next(line for line in server.splitlines() if "func revokeUploadGrant(" in line))
+    for name in ["issueUploadGrant", "withUploadGrant", "uploadGrant", "whileUploadAuthorized"]:
+        marker = "func " + name + ("<" if name in ["withUploadGrant", "whileUploadAuthorized"] else "(")
+        emit(declaration(server, marker))
+    emit("}")
     assert "refreshFilesConsent(for: key)" in declaration(coordinator, "func pairingInvalidated(")
     assert "server.closeUploadAdmission()" in declaration(coordinator, "func quitBegins(").splitlines()[1]
     remote = (ios.parent / "Sources/SillHost/RemoteAccess.swift").read_text()

@@ -367,13 +367,57 @@ final class StreamServer {
     var onUpload: ((UploadWire.Frame, NWConnection, UUID, LockGate.Snapshot, UploadForeground, @escaping () -> Void) -> Void)?
     var onUploadForegroundEnded: ((NWConnection, UUID) -> Void)?
 
+    struct UploadGrant: Equatable, Sendable {
+        let id: UUID
+        // Legacy senders have no wire token and keep their existing per-frame lock checks.
+        let issuance: LockGate.Snapshot?
+
+        func admits(_ offer: FileTransfer.Offer) -> Bool {
+            offer.uploadGrant == (issuance == nil ? nil : id)
+        }
+    }
+
     // Main changes consent; the network queue admits frames and dispatches replies.
     // nil permanently closes admission, including late advertisements during deferred Quit.
-    private let uploadGrants = OSAllocatedUnfairLock(initialState: Optional([ObjectIdentifier: UUID]()))
+    private let uploadGrants = OSAllocatedUnfairLock(initialState: Optional([ObjectIdentifier: UploadGrant]()))
     var uploadAdmissionOpen: Bool { uploadGrants.withLock { $0 != nil } }
-    func uploadGrant(_ id: ObjectIdentifier) -> UUID? { uploadGrants.withLock { $0?[id] } }
-    func setUploadGrant(_ grant: UUID?, for id: ObjectIdentifier) { uploadGrants.withLock { $0?[id] = grant } }
+    func revokeUploadGrant(for id: ObjectIdentifier) { uploadGrants.withLock { $0?[id] = nil } }
     func closeUploadAdmission() { uploadGrants.withLock { $0 = nil } }
+
+    func issueUploadGrant(for id: ObjectIdentifier, at lock: LockGate.Snapshot,
+                          bindsGrant: Bool) -> (grant: UploadGrant, replaced: Bool)? {
+        uploadGrants.withLock { grants in
+            guard grants != nil else { return nil }
+            return lockGate.whileUnlocked(at: lock) {
+                let issuance = bindsGrant ? lock : nil
+                let previous = grants?[id]
+                if let previous, previous.issuance == issuance { return (previous, false) }
+                let grant = UploadGrant(id: UUID(), issuance: issuance)
+                grants?[id] = grant
+                return (grant, previous != nil)
+            }
+        }
+    }
+
+    private func withUploadGrant<T>(for id: ObjectIdentifier, at lock: LockGate.Snapshot?,
+                                    _ body: (UploadGrant) -> T) -> T? {
+        uploadGrants.withLock { grants in
+            guard let grant = grants?[id] else { return nil }
+            // At header read, a legacy grant is captured before the payload's lock check.
+            guard let lock = lock ?? grant.issuance else { return body(grant) }
+            guard grant.issuance == nil || grant.issuance == lock else { return nil }
+            return lockGate.whileUnlocked(at: lock) { body(grant) }
+        }
+    }
+
+    func uploadGrant(for id: ObjectIdentifier, at lock: LockGate.Snapshot) -> UploadGrant? {
+        withUploadGrant(for: id, at: lock) { $0 }
+    }
+
+    func whileUploadAuthorized<T>(_ token: UUID, for id: ObjectIdentifier, at lock: LockGate.Snapshot,
+                                  _ body: () -> T) -> T? {
+        withUploadGrant(for: id, at: lock) { $0.id == token ? body() : nil } ?? nil
+    }
 
     func replyUpload(_ frame: UploadWire.Frame, to connection: NWConnection, grant: UUID,
                      lock: LockGate.Snapshot, foreground: UploadForeground, remaining: UInt64 = 0) {
@@ -387,21 +431,18 @@ final class StreamServer {
                   client.viewerForeground.withLock({ $0 == foreground.stamp }) else { return }
             // Foreground changes on this same queue. Do not hold its lock across send:
             // pacing may evict the client and invalidate its foreground.
-            uploadGrants.withLock { grants in
-                guard grants?[id] == grant else { return }
-                _ = lockGate.whileUnlocked(at: lock) {
-                    if remaining > 0 {
-                        let offset: UInt64
-                        switch frame {
-                        case .accept: offset = 0
-                        case .ack(let ack): offset = ack.received
-                        default: return
-                        }
-                        client.uploadWindow = (frame.id, offset, Int(min(remaining, UInt64(FileTransfer.chunkSize))),
-                                               grant, foreground.stamp, lock)
+            _ = whileUploadAuthorized(grant, for: id, at: lock) {
+                if remaining > 0 {
+                    let offset: UInt64
+                    switch frame {
+                    case .accept: offset = 0
+                    case .ack(let ack): offset = ack.received
+                    default: return
                     }
-                    send(bytes, to: client)
+                    client.uploadWindow = (frame.id, offset, Int(min(remaining, UInt64(FileTransfer.chunkSize))),
+                                           grant, foreground.stamp, lock)
                 }
+                send(bytes, to: client)
             }
         }
     }
@@ -1844,7 +1885,7 @@ final class StreamServer {
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
-        setUploadGrant(nil, for: id)
+        revokeUploadGrant(for: id)
         client.viewerForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
@@ -2237,7 +2278,8 @@ final class StreamServer {
     /// carries, judged here, on the network queue, against the gate, the same connection and the offer still
     /// being live (ScopedPublication.admitsWaitingList). Every list belongs to the lock reading it was built under.
     func sendScoped(_ message: StreamMessage, to connection: NWConnection, generation: UUID?, offer: UUID? = nil,
-                    listLock: LockGate.Snapshot? = nil, signInFence: ScreenSignInFence.Snapshot? = nil,
+                    listLock: LockGate.Snapshot? = nil, uploadGrant: UUID? = nil,
+                    signInFence: ScreenSignInFence.Snapshot? = nil,
                     viewerForeground: (@Sendable () -> Bool)? = nil) {
         let id = ObjectIdentifier(connection)
         let data = message.serialized()
@@ -2263,7 +2305,11 @@ final class StreamServer {
                 Stats.shared.bump("picker.withheld")
                 return
             }
-            send(data, to: client)
+            if let uploadGrant {
+                guard whileUploadAuthorized(uploadGrant, for: id, at: currentLock, { send(data, to: client) }) != nil else { return }
+            } else {
+                send(data, to: client)
+            }
             if message.kind == .windowList { client.scopedPictureGeneration = generation }
         }
     }
@@ -2291,6 +2337,26 @@ final class StreamServer {
         }
     }
 
+    /// Whole-Mac lists carrying a negotiated upload token keep their issuance fence through dispatch.
+    func sendUploadList(_ message: StreamMessage, to connection: NWConnection, grant: UUID, at lock: LockGate.Snapshot) {
+        let data = message.serialized()
+        let id = ObjectIdentifier(connection)
+        queue.async { [self] in
+            guard scopedPublication == nil, let client = clients[id], client.connection === connection,
+                  !client.revoked, !client.evicted, client.connection.state == .ready else { return }
+            if whileUploadAuthorized(grant, for: id, at: lock, {
+                sendCatalogAware(data, kind: .windowList, to: client)
+            }) != nil { return }
+            // Send the safe status if the Mac is locked now. After a coalesced unlock,
+            // a fresh list will carry the new grant.
+            let reading = lockGate.reading
+            guard reading.locked, let list = Wire.decode(WindowList.self, from: message.payload) else { return }
+            let safe = StreamMessage(kind: .windowList, timestamp: message.timestamp, isKeyframe: false,
+                                     payload: Wire.encode(LockPolicy.list(list, reading: reading)))
+            sendCatalogAware(safe.serialized(), kind: .windowList, to: client)
+        }
+    }
+
     /// A message the gate withheld (LockPolicy): counted, and an icon's or the apps' reported
     /// (`onCatalogWithheld`). On the network queue.
     private func withheld(_ kind: StreamMessageKind, for id: ObjectIdentifier?) {
@@ -2314,7 +2380,8 @@ final class StreamServer {
             // A header can announce up to 4 GiB and the read below would wait for all of it. No
             // client message comes near a megabyte, so a bigger one is a broken or hostile peer.
             let uploadWindow = header.kind == .fileTransfer ? client.uploadWindow : nil
-            let headerGrant = header.kind == .fileTransfer ? self.uploadGrant(ObjectIdentifier(c)) : nil
+            let id = ObjectIdentifier(c)
+            let headerGrant = header.kind == .fileTransfer ? self.withUploadGrant(for: id, at: nil) { $0 } : nil
             let limit = header.kind == .scopedFieldEdit ? ScopedFieldEdit.maxPayloadBytes
                 : header.kind == .inlineFieldEdit ? InlineFieldEdit.maxPayloadBytes
                 : header.kind == .windowPicker ? WindowPickerMessage.maxPayloadBytes
@@ -2382,23 +2449,24 @@ final class StreamServer {
                 }
                 if header.kind == .fileTransfer, let op = payload.first, op >= UploadWire.Op.offer.rawValue {
                     defer { self.receiveLoop(client) }
-                    guard client.fileSend, let grant = headerGrant, self.uploadGrant(ObjectIdentifier(c)) == grant,
-                          !client.evicted, self.clients[ObjectIdentifier(c)] === client,
+                    guard client.fileSend, let grant = headerGrant, self.uploadGrant(for: id, at: lockAtArrival) == grant,
+                          !client.evicted, self.clients[id] === client,
                           arrived == .unlocked, !client.backgroundPaused, !client.viewerDisconnected,
                           let foreground = UploadForeground(client.viewerForeground), let callback = self.onUpload,
                           let frame = UploadWire.Frame.parse(payload, fromDevice: true) else { return }
                     if case .chunk(let chunk) = frame {
-                        guard let window = uploadWindow, window.grant == grant, window.lock == lockAtArrival,
+                        guard let window = uploadWindow, window.grant == grant.id, window.lock == lockAtArrival,
                               window.foreground == foreground.stamp, chunk.id == window.id, chunk.offset == window.offset,
                               chunk.data.count <= window.bytes else { return }
                     }
-                    if case .offer = frame {
+                    if case .offer(let offer) = frame {
+                        guard grant.admits(offer) else { return }
                         let now = ProcessInfo.processInfo.systemUptime
                         client.uploadOffers.removeAll { $0 <= now - 1 }
                         guard client.uploadOffers.count < 2 else {
                             if now - client.lastRateReply >= 1 {
                                 client.lastRateReply = now
-                                self.replyUpload(.cancel(.init(id: frame.id, reason: "rateLimited")), to: c, grant: grant, lock: lockAtArrival, foreground: foreground)
+                                self.replyUpload(.cancel(.init(id: frame.id, reason: "rateLimited")), to: c, grant: grant.id, lock: lockAtArrival, foreground: foreground)
                             }
                             return
                         }
@@ -2406,9 +2474,9 @@ final class StreamServer {
                     }
                     let slots = client.uploadSlots
                     if slots.wait(timeout: .now()) == .success {
-                        callback(frame, c, grant, lockAtArrival, foreground, { slots.signal() })
+                        callback(frame, c, grant.id, lockAtArrival, foreground, { slots.signal() })
                     } else if client.uploadOverflow.wait(timeout: .now()) == .success {
-                        callback(.cancel(.init(id: frame.id, reason: "busy")), c, grant, lockAtArrival, foreground,
+                        callback(.cancel(.init(id: frame.id, reason: "busy")), c, grant.id, lockAtArrival, foreground,
                                  { client.uploadOverflow.signal() })
                     }
                     return
