@@ -160,6 +160,10 @@ kept_ipa="$(shasum -a 256 < "$store/AppShare.ipa")" kept_stamp="$(shasum -a 256 
 check "a later app-only build cannot displace the complete package" fails env FAKE_SHARE=absent "$repo/scripts/stage-ipad-app.sh" --out "$store" --force 2>"$log"
 check "  the complete IPA and stamp are retained" kept
 
+check "a shared build number is used instead of the counter" env APPSHARE_BUILD_NUMBER=250 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" --force 2>"$log"
+check "  the stamp carries the shared build" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "250" ]
+check "  and no counter is consumed" [ ! -e "$t/shared-state/ipad.txt" ]
+
 git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
 check "a missing input fails" fails stage
 check "  naming it" logged "input vendor/sill/Sources/StreamProtocol is not in HEAD"

@@ -22,6 +22,20 @@ def decimal(text):
     return int(text)
 
 
+# A shared release number is one integer for the Mac CFBundleVersion, the iOS
+# CURRENT_PROJECT_VERSION and the Android versionCode. Unset: the platform counters.
+SHARED_MAX = 2_100_000_000
+
+
+def shared_number(text):
+    if not re.fullmatch(r"[0-9]{1,10}", text):
+        raise ValueError(f"expected a decimal build number, got {text!r}")
+    number = int(text)
+    if not 1 <= number <= SHARED_MAX:
+        raise ValueError(f"shared build number must be between 1 and {SHARED_MAX}, got {number}")
+    return number
+
+
 def existing_build(platform, application_support):
     """Carry forward an installed Mac or staged iPad version after migrating builders."""
     try:
@@ -77,6 +91,15 @@ def main():
     parser.add_argument("--after", type=decimal, default=0, help="highest build seen elsewhere")
     parser.add_argument("--peek", action="store_true", help="preview without consuming a number")
     args = parser.parse_args()
+
+    shared = os.environ.get("APPSHARE_BUILD_NUMBER")
+    if shared is not None:
+        try:
+            number = shared_number(shared)
+        except ValueError as error:
+            parser.exit(1, f"AppShare build number: APPSHARE_BUILD_NUMBER: {error}\n")
+        print(number)
+        return
 
     support = Path.home() / "Library" / "Application Support" / "AppShare"
     custom = os.environ.get("APPSHARE_BUILD_STATE_DIR")
