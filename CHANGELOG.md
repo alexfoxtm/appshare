@@ -4,6 +4,14 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 182 for Mac, iPhone, and iPad
+
+Installed on Mac Studio, iPhone Duo, and MJ iPad on 2026-12-02. [Release v0.6.2-182](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-182)
+
+### Added
+
+- **AppShare viewer:** Drop one file on the shared picture and confirm the upload to the paired Mac’s approved folder. Both sides check the same upload grant, so a destination change or Mac lock invalidates an old drop.
+
 ## [0.6.2] — build 181 for Mac
 
 Installed on Mac Studio on 2026-12-02. [Mac release v0.6.2-181](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-181)
