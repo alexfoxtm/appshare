@@ -142,7 +142,9 @@ package struct WindowPickerBroker {
                 return bundleID == other.bundleID && a == b
             }
             if isClosedApp || other.isClosedApp { return false }
-            return pid == other.pid && launched == other.launched
+            guard pid == other.pid, launched == other.launched else { return false }
+            // A process id is one instance. An app macOS lists with none (pid -1) is one row per bundle id.
+            return pid > 0 || bundleID == other.bundleID
         }
     }
 

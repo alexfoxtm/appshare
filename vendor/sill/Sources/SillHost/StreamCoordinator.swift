@@ -10413,49 +10413,58 @@ extension StreamCoordinator {
                                wanted: @MainActor () -> Bool) async -> ([WindowPickerBroker.Source], Data?) {
         guard wanted() else { return ([], nil) }
         let own = WindowCatalog.ownPID
-        // Sample the processes before the query; do not attach a result to an app that reused a pid meanwhile.
-        let apps = NSWorkspace.shared.runningApplications.compactMap { app -> (pid_t, WindowOwnerLaunch)? in
+        // Sample the processes before the query. An app with no process identifier (Claude Desktop
+        // reports pid -1) is still a running app: it is identified by bundle id.
+        let sampled = NSWorkspace.shared.runningApplications.compactMap { app -> RunningApps.App? in
             guard (app.activationPolicy == .regular || isScopedOwner(app)), app.processIdentifier != own,
-                  let launched = WindowOwnerLaunch(app: app) else { return nil }
-            return (app.processIdentifier, launched)
+                  let id = app.bundleIdentifier, !id.isEmpty else { return nil }
+            let name = app.localizedName ?? id
+            if app.processIdentifier > 0 {
+                guard let launched = WindowOwnerLaunch(app: app) else { return nil }
+                return .init(pid: app.processIdentifier, bundleID: id, name: name,
+                             isRegular: app.activationPolicy == .regular, isHidden: app.isHidden,
+                             isScopedOwner: isScopedOwner(app), launched: launched)
+            }
+            guard app.activationPolicy == .regular else { return nil }
+            return .init(pid: app.processIdentifier, bundleID: id, name: name,
+                         isRegular: true, isHidden: app.isHidden, isScopedOwner: false, launched: nil)
         }
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: wanted)
         guard wanted() else { return ([], nil) }
-        let byOwner = Dictionary(grouping: (content?.windows ?? []).filter { CatalogWindows.lists(WindowCatalog.plain($0), ownPID: own) }) {
-            $0.owningApplication?.processID ?? -1
-        }
-        var sources: [WindowPickerBroker.Source] = []
-        for (pid, launched) in apps {
-            guard wanted() else { return ([], nil) }
-            guard let current = NSRunningApplication(processIdentifier: pid),
-                  launched.matches(current), (current.activationPolicy == .regular || isScopedOwner(current)) else { continue }
-            let name = current.localizedName ?? current.bundleIdentifier ?? "App"
-            var choices: [WindowPickerBroker.Source] = []
-            if !current.isHidden, let mine = byOwner[pid] {
-                choices = mine.filter(\.isOnScreen).map { window in
-                    let info = WindowCatalog.info(window)
-                    return .init(windowID: info.id, pid: pid, launched: launched, app: info.appName,
-                                 title: info.title, bundleID: info.bundleID)
-                }
-                if WindowPickerBroker.Source.Kind.minimized.allowsOwner(isRegular: current.activationPolicy == .regular) {
-                    let offScreen = mine.filter { !$0.isOnScreen && !($0.title ?? "").isEmpty }
-                    let minimized = offScreen.isEmpty ? [] : ScopedReveal.uniquelyMinimizedTitles(pid: pid)
-                    for title in minimized.sorted() {
-                        let matches = offScreen.filter { $0.title == title }
-                        guard matches.count == 1, let window = matches.first else { continue }
-                        choices.append(.init(windowID: window.windowID, pid: pid, launched: launched,
-                                             app: window.owningApplication?.applicationName ?? name,
-                                             title: title, bundleID: current.bundleIdentifier ?? "", kind: .minimized))
-                    }
-                }
+        // Do not attach a result to an app that reused a pid meanwhile. An app with no process
+        // identifier is re-checked by bundle id: that is the identity macOS still reports.
+        let apps = sampled.filter { app in
+            if app.pid > 0 {
+                guard let launched = app.launched,
+                      let current = NSRunningApplication(processIdentifier: app.pid),
+                      launched.matches(current),
+                      (current.activationPolicy == .regular || isScopedOwner(current)) else { return false }
+                return true
             }
-            let appChoice = WindowPickerBroker.Source.Kind.app(hidden: current.isHidden)
-            if choices.isEmpty, appChoice.allowsOwner(isRegular: current.activationPolicy == .regular) {
-                choices.append(.init(windowID: 0, pid: pid, launched: launched, app: name, title: "",
-                                     bundleID: current.bundleIdentifier ?? "", kind: appChoice))
+            return NSWorkspace.shared.runningApplications.contains { running in
+                running.bundleIdentifier == app.bundleID && !running.isTerminated
+                    && running.activationPolicy == .regular && running.processIdentifier != own
             }
-            if launched.matches(current) { sources.append(contentsOf: choices) }
         }
+        guard wanted() else { return ([], nil) }
+        let windows = (content?.windows ?? [])
+            .filter { CatalogWindows.lists(WindowCatalog.plain($0), ownPID: own) }
+            .map { window in
+                RunningApps.Window(windowID: window.windowID,
+                                   pid: window.owningApplication?.processID ?? -1,
+                                   bundleID: window.owningApplication?.bundleIdentifier,
+                                   appName: window.owningApplication?.applicationName,
+                                   title: window.title, isOnScreen: window.isOnScreen)
+            }
+        var cancelled = false
+        var sources = RunningApps.sources(apps: apps, windows: windows, ownPID: own,
+                                          ownBundleID: Bundle.main.bundleIdentifier,
+                                          minimized: { app in
+                                              guard app.pid > 0 else { return [] }
+                                              guard !cancelled, wanted() else { cancelled = true; return [] }
+                                              return ScopedReveal.uniquelyMinimizedTitles(pid: app.pid)
+                                          })
+        if cancelled || !wanted() { return ([], nil) }
         var preferredBundleID: String?
         var closedAppIcon: Data?
         if includesReopenLast, !synthetic, let record = verifiedLastSharedApp(for: key) {
