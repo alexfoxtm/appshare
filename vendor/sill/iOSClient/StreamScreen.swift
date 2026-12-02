@@ -646,7 +646,7 @@ struct StreamScreen: View {
                 // with the finger over the hidden picture, which shows through its picture's pane.
                 if hidden, client.macTerminal == nil, let progress = reveal {
                     if usesScopedViewer {
-                        scopedHeader(fold: fold, width: geo.size.width)
+                        scopedHeader(fold: fold, width: geo.size.width, posture: posture)
                             .opacity(min(1, progress))
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -2584,12 +2584,13 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func scopedHeader(fold: FoldInfo? = nil, width: CGFloat) -> ScopedWindowHeader {
-        let pages = fold?.bookHeaderWidths(in: width)
+    private func scopedHeader(fold: FoldInfo, width: CGFloat, posture: DuoPosture) -> ScopedWindowHeader {
+        let pages = fold.bookHeaderWidths(in: width)
         return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
             leadingPageWidth: pages?.leading,
             trailingPageWidth: pages?.trailing,
+            showsSettingsShortcut: posture.hinge != .unknown,
             inlineFieldKeyboard: inlineFieldKeyboard,
             scopedFieldKeyboard: scopedFieldKeyboard,
             showTrackpad: scopedTrackpadShown,
@@ -2651,7 +2652,7 @@ struct StreamScreen: View {
         let pictureSize = laptop?.picture.size ?? size
         let showHeader = !hidden || client.showsInlineAppPicker
         return VStack(spacing: 0) {
-            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width) }
+            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width, posture: posture) }
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
@@ -2704,7 +2705,7 @@ struct StreamScreen: View {
                                       glass: DuoPosture.KeyboardGlass?, posture: DuoPosture) -> some View {
         let page = laptop.controls
         VStack(spacing: 0) {
-            scopedHeader(fold: fold, width: page.width)
+            scopedHeader(fold: fold, width: page.width, posture: posture)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedHeaderHeight = $0 }
                 .opacity(laptop.headerFits ? 1 : 0)
@@ -3140,6 +3141,7 @@ struct ScopedWindowHeader: View {
     let barWidth: CGFloat
     let leadingPageWidth: CGFloat?
     let trailingPageWidth: CGFloat?
+    let showsSettingsShortcut: Bool
     let inlineFieldKeyboard: Bool
     let scopedFieldKeyboard: Bool
     let showTrackpad: Bool
@@ -3242,7 +3244,7 @@ struct ScopedWindowHeader: View {
     @ViewBuilder
     private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
         let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
-            + (client.macTerminalOffered ? 1 : 0)
+            + (client.macTerminalOffered ? 1 : 0) + (showsSettingsShortcut ? 1 : 0)
         let target = CGFloat(AppShareDesign.MinTarget.ios)
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
         identity.frame(width: leadingWidth, alignment: .leading)
@@ -3325,6 +3327,15 @@ struct ScopedWindowHeader: View {
                             .accessibilityLabel(scopedFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
                     }
                 case "sessionControls":
+                    // On the Duo, the native popup can extend past the visible page. Settings
+                    // keeps Disconnect reachable in its own pinned footer.
+                    if showsSettingsShortcut {
+                        Button(action: settings) { icon("gearshape") }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(Palette.text)
+                            .background(Palette.control, in: Circle())
+                            .accessibilityLabel("Settings")
+                    }
                     sessionControls(label: slot.label)
                 default:
                     EmptyView()

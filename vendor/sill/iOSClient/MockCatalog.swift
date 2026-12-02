@@ -63,6 +63,7 @@ enum MockCatalog {
         // missing from a network the mock never looked at.
         client.mockDiscovery = true
         client.connected = true
+        client.hostScopedWindow = UserDefaults.standard.bool(forKey: "SillScoped")
         // `-SillMockMacName <name>`: another name for the mock Mac (a long one for the clipboard's chip, #215).
         let macName = UserDefaults.standard.string(forKey: "SillMockMacName") ?? "Mac mini"
         client.status = "Connected to \(macName)"
