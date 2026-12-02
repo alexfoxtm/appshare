@@ -116,7 +116,7 @@ package final class StreamCoordinator {
     /// AppShare: the connections whose hello said they play a one-window share's app sound
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
-    private var fileSendHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var fileSendHellos: [ObjectIdentifier: (connection: NWConnection, bindsGrant: Bool)] = [:]
     private lazy var fileReceiver = HostFileReceiver(server: server, gate: lockGate)
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
     /// Host-approved Virtual Desktop. Off until Settings names one paired device. Not part of
@@ -1087,15 +1087,20 @@ package final class StreamCoordinator {
         // their messages already waiting here, which the server's mark above would only follow.
         remote?.onCutOff = { [weak self] matching in self?.cutOff(matching) }
         remote?.canChangeFileFolder = { [weak self] in self?.fileReceiver.canChangeFolder == true }
-        remote?.onFilesChanged = { [weak self] key, invalidate in self?.refreshFilesConsent(for: key, invalidateGrant: invalidate) }
+        remote?.onFilesChanged = { [weak self] key, invalidate in self?.refreshFilesConsent(for: key, invalidateLegacyGrant: invalidate) }
         server.onUploadForegroundEnded = { [weak self] connection, stamp in
             DispatchQueue.main.async { self?.fileReceiver.interrupt(ObjectIdentifier(connection), foreground: stamp) }
         }
         server.onUpload = { [weak self] frame, conn, grant, lock, foreground, done in
             DispatchQueue.main.async {
-                guard let self, self.server.uploadGrant(ObjectIdentifier(conn)) == grant, let folder = self.uploadFolder(conn) else { done(); return }
+                let id = ObjectIdentifier(conn)
+                guard let self, self.server.uploadGrant(id) == grant, let folder = self.uploadFolder(conn) else { done(); return }
+                if case .offer(let offer) = frame {
+                    let expected = self.fileSendHellos[id]?.bindsGrant == true ? grant : nil
+                    guard offer.uploadGrant == expected else { done(); return }
+                }
                 self.fileReceiver.receive(frame, connection: conn, grant: grant, folder: folder, lock: lock, foreground: foreground,
-                    authorized: { [weak self] in self?.server.uploadGrant(ObjectIdentifier(conn)) == grant && self?.uploadFolder(conn) == folder }, done: done)
+                    authorized: { [weak self] in self?.server.uploadGrant(id) == grant && self?.uploadFolder(conn) == folder }, done: done)
             }
         }
         remote?.onPairingInvalidated = { [weak self] key in self?.pairingInvalidated(key) }
@@ -1436,7 +1441,7 @@ package final class StreamCoordinator {
             if hello.fileSend == UploadWire.generation {
                 Task { @MainActor in
                     guard let self, self.connections[id] === connection, !self.revoked.contains(id) else { return }
-                    self.fileSendHellos[id] = connection
+                    self.fileSendHellos[id] = (connection, hello.uploadGrantBinding == UploadWire.grantBindingGeneration)
                     self.sendFilesList(connection)
                 }
             }
@@ -5979,7 +5984,7 @@ package final class StreamCoordinator {
                               gestures: TrackpadGesture.generation, clipboard: clipboard.advertised)
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
-        if let connection { list.hostFileReceive = advertiseUpload(connection) }
+        if let connection { advertiseUpload(connection, in: &list) }
         list.keyRepeat = KeyRepeat.generation
         // The devices' microphones: 1 while this host takes them, 0 while its switch is off or Sill Microphone is
         // not set up, nothing from a host without a receiver (the CLI); never while locked (LockPolicy.list).
@@ -6011,14 +6016,16 @@ package final class StreamCoordinator {
         }
     }
 
-    private func refreshFilesConsent(for fingerprint: Data?, invalidateGrant: Bool = true) {
-        for (id, connection) in fileSendHellos where connections[id] === connection
+    private func refreshFilesConsent(for fingerprint: Data?, invalidateLegacyGrant: Bool = true) {
+        for (id, hello) in fileSendHellos where connections[id] === hello.connection
             && (fingerprint == nil || routes[id]?.fingerprint == fingerprint) {
-            if invalidateGrant {
+            if invalidateLegacyGrant || hello.bindsGrant {
                 server.setUploadGrant(nil, for: id)
                 fileReceiver.interrupt(id, reason: "unconsented")
             }
-            sendFilesList(connection)
+            // Scoped catalog publication can wait behind an inline edit. Rotate admission now.
+            if hello.bindsGrant { _ = refreshUploadGrant(hello.connection) }
+            sendFilesList(hello.connection)
         }
     }
 
@@ -6033,14 +6040,14 @@ package final class StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard !synthetic, !shuttingDown, server.uploadAdmissionOpen, lockGate.established, lockGate.reading == .unlocked,
               !revoked.contains(id), connections[id] === connection, connection.state == .ready,
-              fileSendHellos[id] === connection, routes[id]?.encrypted == true,
+              fileSendHellos[id]?.connection === connection, routes[id]?.encrypted == true,
               let pairing = macTerminalPairings[id], routes[id]?.fingerprint == pairing.fingerprint,
               let device = remote?.pairedDevice(for: pairing.fingerprint), device.pairedAt == pairing.pairedAt,
               device.allowFileReceive == true, let folder = remote?.fileFolder else { return nil }
         return folder
     }
 
-    private func advertiseUpload(_ connection: NWConnection) -> Int? {
+    private func refreshUploadGrant(_ connection: NWConnection) -> UUID? {
         let allowed = uploadFolder(connection).map { HostFileStore.validate($0) } == true
         let id = ObjectIdentifier(connection)
         let previous = server.uploadGrant(id)
@@ -6048,7 +6055,15 @@ package final class StreamCoordinator {
         if previous != grant {
             server.setUploadGrant(grant, for: id)
         }
-        return allowed ? UploadWire.generation : nil
+        return grant
+    }
+
+    private func advertiseUpload(_ connection: NWConnection, in list: inout WindowList) {
+        guard let grant = refreshUploadGrant(connection) else { return }
+        list.hostFileReceive = UploadWire.generation
+        if fileSendHellos[ObjectIdentifier(connection)]?.bindsGrant == true {
+            list.uploadGrant = grant.uuidString
+        }
     }
 
     private func sendCatalog(to connection: NWConnection) {
@@ -8938,7 +8953,7 @@ extension StreamCoordinator {
                               launchID: launchID, hostVersion: hostVersion, protocol: SillProtocol.current,
                               gestures: nil, clipboard: share?.publication.clipboard == true ? clipboard.advertised : nil)
         list.scopedWindow = true
-        if let connection = connections[id] { list.hostFileReceive = advertiseUpload(connection) }
+        if let connection = connections[id] { advertiseUpload(connection, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {

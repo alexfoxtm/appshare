@@ -78,7 +78,7 @@ package final class RemoteAccess {
     private let store: IdentityStore?
     package private(set) var fileFolder: String?
     package var defaultFileFolder: String { HostFileStore.defaultPath }
-    var onFilesChanged: ((_ fingerprint: Data?, _ invalidateGrant: Bool) -> Void)?
+    var onFilesChanged: ((_ fingerprint: Data?, _ invalidateLegacyGrant: Bool) -> Void)?
     var canChangeFileFolder: (() -> Bool)?
 
     package func setFileFolder(_ path: String) -> String? {
@@ -89,7 +89,7 @@ package final class RemoteAccess {
         let hadValidFolder = fileFolder.map { HostFileStore.validate($0) } == true
         if let fileFolder { HostFileStore.sweep(fileFolder) }
         fileFolder = path
-        // An offer already on the main queue takes its destination when the receiver admits it.
+        // Legacy offers already on the main queue take their destination when the receiver admits them.
         onFilesChanged?(nil, !hadValidFolder)
         HostFileStore.sweep(path)
         return nil

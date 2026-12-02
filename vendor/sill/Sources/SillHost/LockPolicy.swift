@@ -519,6 +519,7 @@ enum LockPolicy {
         l.macTerminalPersistence = nil
         l.clipboard = nil
         l.hostFileReceive = nil
+        l.uploadGrant = nil
         l.microphone = nil
         l.desktopDisplays = nil
         l.desktopDisplay = nil

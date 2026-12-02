@@ -1916,6 +1916,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var hostFileReceiveOffered = false
     private var uploadWireOwner: ObjectIdentifier?
     private var uploadWireRevision: UInt64 = 0
+    private var uploadWireGrant: UUID?
 
     private var fileSceneInBackground = true
     private var fileSceneLifetime = UUID()
@@ -1999,8 +2000,9 @@ final class StreamClient: ObservableObject {
     }
 
     func pictureDropOwner(in scene: UIWindowScene) -> AppleFileSender.Owner? {
-        guard fileViewerScene === scene, owningViewerScene === scene else { return nil }
-        return uploadOwner()
+        guard fileViewerScene === scene, owningViewerScene === scene,
+              let owner = uploadOwner(), owner.hostGrant != nil else { return nil }
+        return owner
     }
 
     private func pairedUploadOwner() -> AppleFileSender.Owner? {
@@ -2009,7 +2011,8 @@ final class StreamClient: ObservableObject {
               canReceiveFile(on: socket, requireForeground: false) else { return nil }
         return fileWireLock.withLock {
             guard uploadWireOwner == ObjectIdentifier(socket), fileWireOwner == uploadWireOwner else { return nil }
-            return .init(sceneLifetime: fileSceneLifetime, grant: uploadWireRevision, socket: socket, pairing: pairing, launch: launch)
+            return .init(sceneLifetime: fileSceneLifetime, grant: uploadWireRevision, hostGrant: uploadWireGrant,
+                         socket: socket, pairing: pairing, launch: launch)
         }
     }
 
@@ -2050,6 +2053,34 @@ final class StreamClient: ObservableObject {
     private var fileWireOwner: ObjectIdentifier?
     private var fileWireEnded: ObjectIdentifier?
     private var fileWireRevision: UInt64 = 0
+
+    private func readUploadGrant(_ advertised: String?, offered: Bool, on socket: NWConnection) -> (revision: UInt64, changed: Bool)? {
+        let token = offered ? advertised.flatMap(UUID.init(uuidString:)) : nil
+        return fileWireLock.withLock {
+            guard connection === socket else { return nil }
+            let changed = uploadWireGrant != token
+            if changed || !offered {
+                uploadWireOwner = nil
+                uploadWireGrant = token
+                uploadWireRevision &+= 1
+            }
+            return offered ? (uploadWireRevision, changed) : nil
+        }
+    }
+
+    private func applyFileWireList(on socket: NWConnection, fileRevision: UInt64?, upload: (revision: UInt64, changed: Bool)?) {
+        if upload?.changed == true { fileSender.clear() }
+        guard let fileRevision else { return }
+        // Rearm on main after preceding lock UI has invalidated its receipt. A later list
+        // or goodbye may already have been read, so only rearm the matching revisions.
+        fileWireLock.withLock {
+            let owner = ObjectIdentifier(socket)
+            if self.fileWireRevision == fileRevision, fileWireEnded != owner {
+                fileWireOwner = owner
+                if let upload, uploadWireRevision == upload.revision { uploadWireOwner = owner }
+            }
+        }
+    }
 
     private var pairedMacIsCurrent: Bool {
         guard let session, let id = session.macID, let mac = savedMac(id),
@@ -2319,6 +2350,7 @@ final class StreamClient: ObservableObject {
             backgroundUploadSocket = nil
             removed = fileWireLock.withLock {
                 uploadWireOwner = nil
+                uploadWireGrant = nil
                 uploadWireRevision &+= 1
                 fileWireOwner = nil
                 fileWireEnded = nil
@@ -3695,6 +3727,7 @@ final class StreamClient: ObservableObject {
             hello.macTerminalResume = MacTerminal.resumeGeneration
             hello.macTerminalPersistence = MacTerminal.persistenceGeneration
             hello.fileSend = UploadWire.generation
+            hello.uploadGrantBinding = UploadWire.grantBindingGeneration
             hello.fileReceive = FileTransfer.generation
             hello.virtualDesktop = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
@@ -4485,6 +4518,7 @@ final class StreamClient: ObservableObject {
         hostFileReceiveOffered = false
         fileWireLock.withLock {
             uploadWireOwner = nil
+            uploadWireGrant = nil
             uploadWireRevision &+= 1
             fileWireOwner = nil
             fileWireEnded = nil
@@ -7432,20 +7466,11 @@ final class StreamClient: ObservableObject {
             // The off-console view (docs/off-console-plan.md): the Mac shows this session anyway, so its picture
             // stays and nothing covers it (LockedMac.covers).
             let why = LockedMac.why(list)
-            let uploadRevision: UInt64? = fileWireLock.withLock {
-                guard connection === from else { return nil }
-                guard why == nil, pairedConnection, list.hostFileReceive == UploadWire.generation else {
-                    uploadWireOwner = nil
-                    uploadWireRevision &+= 1
-                    return nil
-                }
-                return uploadWireRevision
-            }
+            let uploadUpdate = readUploadGrant(list.uploadGrant,
+                offered: why == nil && pairedConnection && list.hostFileReceive == UploadWire.generation, on: from)
             let fileUnlockRevision: UInt64? = fileWireLock.withLock {
                 guard connection === from else { return nil }
                 if why != nil {
-                    uploadWireOwner = nil
-                    uploadWireRevision &+= 1
                     fileWireOwner = nil
                     fileWireRevision &+= 1
                     return nil
@@ -7509,17 +7534,7 @@ final class StreamClient: ObservableObject {
                     self.endAppleUpdate("The update connection ended.")
                 }
                 if why != nil { self.fileReceiver.interrupt(reason: FileTransfer.CancelReason.locked) }
-                if let fileUnlockRevision {
-                    // Rearm on main so any preceding lock has already invalidated its receipt.
-                    // A later lock or goodbye may already have arrived on the read queue.
-                    self.fileWireLock.withLock {
-                        let owner = ObjectIdentifier(from)
-                        if self.fileWireRevision == fileUnlockRevision, self.fileWireEnded != owner {
-                            self.fileWireOwner = owner
-                            if let uploadRevision, self.uploadWireRevision == uploadRevision { self.uploadWireOwner = owner }
-                        }
-                    }
-                }
+                self.applyFileWireList(on: from, fileRevision: fileUnlockRevision, upload: uploadUpdate)
                 if let selection = self.windowSelection, selection.reconnecting {
                     guard .now() < selection.deadline, let macID = selection.macID, self.session?.macID == macID,
                           let saved = self.savedMac(macID), saved.fingerprintData == selection.pin,
@@ -7847,6 +7862,7 @@ final class StreamClient: ObservableObject {
             fileWireLock.withLock {
                 guard connection === from else { return }
                 uploadWireOwner = nil
+                uploadWireGrant = nil
                 uploadWireRevision &+= 1
                 fileWireOwner = nil
                 fileWireEnded = ObjectIdentifier(from)

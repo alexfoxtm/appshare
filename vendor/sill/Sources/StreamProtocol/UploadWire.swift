@@ -3,6 +3,7 @@ import Foundation
 /// The separately negotiated, device-to-host direction of authenticated file transfer (kind 209).
 public enum UploadWire {
     public static let generation = 1
+    public static let grantBindingGeneration = 1
     public static let maxFileSize = UploadNames.maxFileSize
 
     public static func validName(_ name: String) -> Bool {

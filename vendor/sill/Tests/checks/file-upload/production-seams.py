@@ -40,7 +40,7 @@ with out.open("w") as target:
     emit(declaration(client, "var sceneInFront:"))
     for name in ["attachFileScene", "detachFileScene", "endFileSceneLifetime", "setFileSceneBackground", "syncWholeMacFileScene",
                  "uploadOwner", "pictureDropOwner", "pairedUploadOwner", "canUpload", "sendSavedPath", "sendUpload",
-                 "fileSessionEligible", "canReceiveFile"]:
+                 "fileSessionEligible", "canReceiveFile", "readUploadGrant", "applyFileWireList"]:
         emit(declaration(client, "func " + name + "(").replace("private func", "func", 1))
     emit("}")
     assert "let file = stagePNG(image, suggested: suggested," in declaration(share, "func stageOne(")
@@ -74,6 +74,6 @@ with out.open("w") as target:
         emit(next(line for line in coordinator.splitlines() if prop in line))
     emit(declaration(coordinator, "server.onUpload ="))
     emit("}")
-    for name in ["refreshFilesConsent", "sendFilesList", "advertiseUpload"]:
+    for name in ["refreshFilesConsent", "sendFilesList", "refreshUploadGrant", "advertiseUpload"]:
         emit(declaration(coordinator, "func " + name + "(").replace("private func", "func", 1))
     emit("}")

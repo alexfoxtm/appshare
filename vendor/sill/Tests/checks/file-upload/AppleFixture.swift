@@ -156,16 +156,43 @@ func checkAppleStaging(_ root: URL) throws {
 
 
 @MainActor
-func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
+func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foreground: UploadForeground) async throws {
     let viewer = StreamClient(), scene = UIWindowScene()
     viewer.connection = socket
     viewer.attachFileScene(scene)
     let sender = viewer.fileSender
+    require(viewer.uploadOwner() != nil && !sender.canDrop(in: scene),
+            "an older host enabled picture drops or lost ordinary uploads")
+
+    let server = StreamServer(), settings = FolderFixture()
+    let routing = ConsentFixture(server: server, fileReceiver: HostFileReceiver(server: server, gate: gate))
+    let id = ObjectIdentifier(socket), fm = FileManager.default
+    let original = root.appendingPathComponent("drop-before"), replacement = root.appendingPathComponent("drop-after")
+    for folder in [original, replacement] { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
+    routing.remote = settings
+    routing.connections = [id: socket]
+    routing.fileSendHellos = [id: (socket, true)]
+    routing.scopedWindowMode = false
+    routing.connectFiles()
+    require(settings.setFileFolder(original.path) == nil, "original drop destination")
+    guard let route = server.onUpload, let grant = server.uploadGrant(id),
+          let list = server.lastList.flatMap({ Wire.decode(WindowList.self, from: $0.payload) }),
+          list.hostFileReceive == UploadWire.generation, list.uploadGrant == grant.uuidString
+    else { fatalError("supported viewer did not get its host upload grant") }
+    let update = viewer.readUploadGrant(list.uploadGrant, offered: true, on: socket)
+    viewer.applyFileWireList(on: socket, fileRevision: viewer.fileWireRevision, upload: update)
+
+    func dispatch(_ frame: UploadWire.Frame, admitting grant: UUID) async {
+        await withCheckedContinuation { done in
+            route(frame, socket, grant, gate.snapshot, foreground) { done.resume() }
+        }
+    }
+
     let source = root.appendingPathComponent("picture-drop-provider.txt")
     let bytes = Data("picture drop".utf8)
     try bytes.write(to: source)
 
-    let fm = FileManager.default, tmp = fm.temporaryDirectory
+    let tmp = fm.temporaryDirectory
     let abandoned = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)", isDirectory: true)
     let dropLink = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)")
     try fm.createDirectory(at: abandoned, withIntermediateDirectories: false)
@@ -209,10 +236,21 @@ func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
     require(viewer.canUpload(owner), "fixture changed the original owner")
     sender.confirm()
     try await until("drop offer") { !viewer.sent.isEmpty }
-    guard case .offer(let offer) = viewer.sent[0], offer.name == "from-picture.txt", offer.sha256 == digest(bytes)
+    guard case .offer(let offer) = viewer.sent[0], offer.name == "from-picture.txt", offer.sha256 == digest(bytes),
+          offer.uploadGrant == grant
     else { fatalError("drop did not offer the staged file through the Apple sender") }
+    await dispatch(viewer.sent[0], admitting: grant)
+    guard case .accept(let accept) = server.replies.last, accept.id == offer.id
+    else { fatalError("host refused the exact upload grant") }
+    sender.receive(.accept(accept), on: socket)
+    try await until("bound drop bytes") { viewer.sent.count == 2 }
+    await dispatch(viewer.sent[1], admitting: grant)
+    guard case .complete(let receipt) = server.replies.last, receipt.savedFolder == original.path,
+          try Data(contentsOf: original.appendingPathComponent(offer.name)) == bytes
+    else { fatalError("exact grant did not save the original bytes") }
+    sender.receive(.complete(receipt), on: socket)
     sender.clear()
-    print("PASS generic file drop reclaims abandoned staging and offers the original bytes after active confirmation")
+    print("PASS negotiated picture drop reclaims abandoned staging and saves the original bytes after active confirmation")
 
     let link = NSItemProvider()
     for type in [UTType.url, .plainText, .data] {
@@ -237,15 +275,34 @@ func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
 
     let (stale, staleStarted, staleRelease) = delayedProvider()
     sender.drop(stale, type: AppleFileSender.dropType(for: stale)!, in: scene)
-    try await until("revoked drop provider requested") { staleStarted.wait(timeout: .now()) == .success }
-    viewer.uploadWireRevision &+= 1
-    require(!viewer.canUpload(owner) && viewer.uploadOwner() != nil, "fixture did not replace the upload grant")
+    try await until("stale drop provider requested") { staleStarted.wait(timeout: .now()) == .success }
+    routing.scopedWindowMode = true    // The picker requests publication, but the fixture holds the list.
+    let publishedCount = server.lists.count
+    require(settings.setFileFolder(replacement.path) == nil, "idle bound destination change was refused")
+    guard let nextGrant = server.uploadGrant(id), nextGrant != grant, server.lists.count == publishedCount,
+          routing.pickers == [id], viewer.canUpload(owner)
+    else { fatalError("folder replacement did not rotate host admission ahead of list publication") }
     staleRelease.signal()
-    try await until("revoked drop discarded") { !sender.busy }
+    try await until("old list still permits confirmation") { sender.needsConfirmation }
     sender.confirm()
-    require(sender.status == nil && !sender.needsConfirmation && viewer.sent.count == offerCount,
-            "stale drop reached confirmation or sent a frame under the new grant")
-    print("PASS grant replacement during provider resolution discards the drop")
+    try await until("stale offer on the wire") { viewer.sent.count == offerCount + 1 }
+    guard let staleFrame = viewer.sent.last, case .offer(let staleOffer) = staleFrame, staleOffer.uploadGrant == grant
+    else { fatalError("drop lost the token it captured before resolving the provider") }
+    let replyCount = server.replies.count
+    await dispatch(staleFrame, admitting: nextGrant)    // The old frame's header arrived after host rotation.
+    let files = try fm.contentsOfDirectory(atPath: replacement.path)
+    require(server.replies.count == replyCount && routing.fileReceiver.status == .idle && files.isEmpty,
+            "stale offer reached the replacement folder")
+
+    let delayedList = routing.listMessages(for: socket).plain
+    let advertised = Wire.decode(WindowList.self, from: delayedList.payload)?.uploadGrant
+    require(advertised == nextGrant.uuidString, "delayed list did not carry the new grant")
+    let changed = viewer.readUploadGrant(advertised, offered: true, on: socket)
+    require(!viewer.canUpload(owner) && viewer.uploadOwner() == nil, "old grant survived the new list on the read queue")
+    viewer.applyFileWireList(on: socket, fileRevision: viewer.fileWireRevision, upload: changed)
+    require(!sender.busy && sender.status == nil && viewer.uploadOwner()?.hostGrant == nextGrant,
+            "published replacement retained work from the old drop")
+    print("PASS real folder replacement rejects a stale drop before the delayed list and retires it when the list arrives")
 }
 
 @MainActor
@@ -254,7 +311,7 @@ final class ConsentFixture {
     let server: StreamServer
     let fileReceiver: HostFileReceiver
     var connections: [ObjectIdentifier: NWConnection] = [:]
-    var fileSendHellos: [ObjectIdentifier: NWConnection] = [:]
+    var fileSendHellos: [ObjectIdentifier: (connection: NWConnection, bindsGrant: Bool)] = [:]
     var routes: [ObjectIdentifier: Route] = [:]
     var scopedWindowMode = true
     var pickers: [ObjectIdentifier] = []
@@ -262,8 +319,9 @@ final class ConsentFixture {
     func publishPicker(_ id: ObjectIdentifier) { pickers.append(id) }
     var remote: FolderFixture?
     func uploadFolder(_ connection: NWConnection) -> String? { remote?.fileFolder }
-    func listMessages(for connection: NWConnection) -> (view: Int?, plain: Int) {
-        _ = advertiseUpload(connection)
-        return (nil, 1)
+    func listMessages(for connection: NWConnection) -> (view: StreamMessage?, plain: StreamMessage) {
+        var list = WindowList(macName: "Fixture Mac", windows: [], active: .none)
+        advertiseUpload(connection, in: &list)
+        return (nil, StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list)))
     }
 }

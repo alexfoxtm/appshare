@@ -13,13 +13,14 @@ final class AppleFileSender: ObservableObject {
     struct Owner: Equatable {
         let sceneLifetime: UUID
         let grant: UInt64
+        let hostGrant: UUID?
         let socket: NWConnection
         let pairing: MacTerminalSessionStore.Pairing
         let launch: String
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.sceneLifetime == rhs.sceneLifetime && lhs.socket === rhs.socket && lhs.grant == rhs.grant
-                && lhs.pairing == rhs.pairing && lhs.launch == rhs.launch
+                && lhs.hostGrant == rhs.hostGrant && lhs.pairing == rhs.pairing && lhs.launch == rhs.launch
         }
     }
     private weak var client: StreamClient?
@@ -268,7 +269,8 @@ final class AppleFileSender: ObservableObject {
                 case .failure(let error): self.fail(error.userMessage)
                 case .success(let file):
                     let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: UploadNames.clean(file.name),
-                                                   size: file.size, sha256: file.sha256, mimeType: file.mimeType)
+                                                   size: file.size, sha256: file.sha256, mimeType: file.mimeType,
+                                                   uploadGrant: owner.hostGrant)
                     guard let session = FileSendSession(offer: offer, now: self.now, maximum: UploadWire.maxFileSize) else {
                         self.fail("This file can’t be sent."); return
                     }

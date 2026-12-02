@@ -23,7 +23,17 @@ final class StreamClient {
     weak var fileViewerScene: UIWindowScene?
     var fileSceneObservers: [NSObjectProtocol] = []
     weak var backgroundUploadSocket: NWConnection?
-    var connection: NWConnection?
+    var connection: NWConnection? {
+        didSet {
+            guard connection !== oldValue else { return }
+            fileWireOwner = connection.map(ObjectIdentifier.init)
+            uploadWireOwner = fileWireOwner
+            uploadWireGrant = nil
+            uploadWireRevision &+= 1
+            fileWireRevision &+= 1
+            fileWireEnded = nil
+        }
+    }
     var owningViewerScene: UIWindowScene? { fileViewerScene }
     let recordedViewerSceneActive = false, appInBackground = false
     let freshPictureWait: Bool? = nil, goodbye: Bool? = nil
@@ -32,9 +42,12 @@ final class StreamClient {
         fingerprint: Data(repeating: 7, count: 32).base64EncodedString(), pairedAt: Date())
     var sessionHost: String? = "one"
     let fileWireLock = NSLock()
-    var fileWireOwner: ObjectIdentifier? { connection.map(ObjectIdentifier.init) }
-    var uploadWireOwner: ObjectIdentifier? { fileWireOwner }
+    var fileWireOwner: ObjectIdentifier?
+    var fileWireEnded: ObjectIdentifier?
+    var fileWireRevision: UInt64 = 0
+    var uploadWireOwner: ObjectIdentifier?
     var uploadWireRevision: UInt64 = 0
+    var uploadWireGrant: UUID?
     var pairedMacIsCurrent = true
     var hostFileReceiveOffered = true
     let link = SceneLink()
@@ -68,10 +81,14 @@ final class StreamServer {
     var grants: [ObjectIdentifier: UUID] = [:]
     var onUpload: ((UploadWire.Frame, NWConnection, UUID, LockGate.Snapshot, UploadForeground, @escaping () -> Void) -> Void)?
     var lists: [ObjectIdentifier] = []
+    var lastList: StreamMessage?
     func uploadGrant(_ id: ObjectIdentifier) -> UUID? { grants[id] }
     func setUploadGrant(_ grant: UUID?, for id: ObjectIdentifier) { grants[id] = grant }
-    func sendList(view: Int, plain: Int, to connection: NWConnection) { lists.append(ObjectIdentifier(connection)) }
-    func send(_ plain: Int, to connection: NWConnection) { lists.append(ObjectIdentifier(connection)) }
+    func sendList(view: StreamMessage, plain: StreamMessage, to connection: NWConnection) { send(plain, to: connection) }
+    func send(_ plain: StreamMessage, to connection: NWConnection) {
+        lists.append(ObjectIdentifier(connection))
+        lastList = plain
+    }
     func replyUpload(_ frame: UploadWire.Frame, to: NWConnection, grant: UUID, lock: LockGate.Snapshot, foreground: UploadForeground, remaining: UInt64 = 0) {
         if foreground.current { replies.append(frame) }
     }
@@ -96,10 +113,13 @@ func checkQueuedFolder(_ root: URL, socket: NWConnection, gate: LockGate, foregr
     let id = ObjectIdentifier(socket)
     routing.remote = settings
     routing.connections = [id: socket]
-    routing.fileSendHellos = routing.connections
+    routing.fileSendHellos = routing.connections.mapValues { ($0, false) }
     routing.scopedWindowMode = false
     routing.connectFiles()
     require(settings.setFileFolder(original.path) == nil, "original destination")
+    let legacyList = server.lastList.flatMap { Wire.decode(WindowList.self, from: $0.payload) }
+    require(legacyList?.hostFileReceive == UploadWire.generation && legacyList?.uploadGrant == nil,
+            "legacy viewer did not get an unbound upload advertisement")
     guard let grant = server.uploadGrant(id), let route = server.onUpload else { fatalError("no Files grant") }
     let bytes = Data([42])
     let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "queued.txt", size: 1, sha256: digest(bytes))
@@ -281,7 +301,7 @@ func run() async throws {
     let routing = ConsentFixture(server: wire, fileReceiver: receiver)
     let aID = ObjectIdentifier(a), bID = ObjectIdentifier(b)
     routing.connections = [aID: a, bID: b]
-    routing.fileSendHellos = routing.connections
+    routing.fileSendHellos = routing.connections.mapValues { ($0, false) }
     let aKey = Data([1]), bKey = Data([2])
     routing.routes = [aID: .init(fingerprint: aKey), bID: .init(fingerprint: bKey)]
     wire.grants = [aID: grant, bID: UUID()]
@@ -359,7 +379,7 @@ func run() async throws {
     require(viewer.copied == nil && viewer.relayed.isEmpty, "retry must remain explicit")
     sender.copy()
     require(viewer.relayed.count == 1, "Copy Path did not relay once")
-    try await checkPictureDrop(root, socket: a)
+    try await checkPictureDrop(root, socket: a, gate: gate, foreground: UploadForeground(foreground)!)
     try checkAppleStaging(root)
     checkPicker()
     print("PASS Copy Path preserved both clipboards during receipt, delayed paste and queued input")

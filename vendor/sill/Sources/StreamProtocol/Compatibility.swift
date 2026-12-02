@@ -176,6 +176,8 @@ public struct Hello: Codable, Sendable, Equatable {
     /// file transfers over kind 209 after explicit user acceptance. Nil from every other device.
     public var fileReceive: Int?
     public var fileSend: Int?
+    /// 1 opts in to binding device-to-Mac offers to the upload grant in the host's list.
+    public var uploadGrantBinding: Int?
     /// AppShare: 1 from a paired device that can be shown a host-approved Virtual Desktop.
     /// Nil from every earlier device, which keeps the one-window share. The device cannot turn the
     /// mode on by sending this. Set after the initializer.

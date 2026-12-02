@@ -72,13 +72,16 @@ public enum FileTransfer {
         public let size: UInt64
         public let sha256: String
         public let mimeType: String?
+        /// Set on device-to-Mac offers when the paired host advertises an exact grant.
+        public let uploadGrant: UUID?
 
-        public init(id: String, name: String, size: UInt64, sha256: String, mimeType: String? = nil) {
+        public init(id: String, name: String, size: UInt64, sha256: String, mimeType: String? = nil, uploadGrant: UUID? = nil) {
             self.id = id
             self.name = name
             self.size = size
             self.sha256 = sha256
             self.mimeType = mimeType
+            self.uploadGrant = uploadGrant
         }
 
         public var isValid: Bool { valid(upTo: FileTransfer.maxFileSize) }

@@ -175,6 +175,8 @@ public struct WindowList: Codable {
     /// Paired viewers may check for an update installed by the Mac’s Apple device tools.
     public var appleUpdate: Int?
     public var hostFileReceive: Int?
+    /// The exact upload grant for this connection, sent only to viewers that negotiated binding.
+    public var uploadGrant: String?
     /// 1 on the live iTerm2 grant for the recipient whose hello carried `terminalKeyExtras` 1.
     public var terminalKeyExtras: Int?
     /// One exact editable field selected by the viewer through a scoped click. Omission revokes the token.
