@@ -1287,8 +1287,8 @@ struct ConnectScreen: View {
     /// The saved Mac whose New Group… alert is up, and the name typed there.
     @State private var newGroupFor: String?
     @State private var newGroupName = ""
-    /// The saved Mac whose Add a Local Address card is up (its row's or tile's menu), by Mac ID.
-    @State private var addressCard: String?
+    /// The pairing that opened Add a Local Address from its row or tile menu.
+    @State private var addressCard: SavedMacPairing?
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -1311,7 +1311,7 @@ struct ConnectScreen: View {
         _adding = State(initialValue: adding)
         _homeCard = State(initialValue: client.homeAsk.flatMap { $0.phase == .shown ? $0.name : nil })
         _typed = State(initialValue: typed)
-        _addressCard = State(initialValue: addressCard)
+        _addressCard = State(initialValue: addressCard.flatMap { client.localAddressPairing(for: $0) })
     }
 
     /// True when any pairing flow is open or in flight, blocking Add a Local Address.
@@ -1425,12 +1425,8 @@ struct ConnectScreen: View {
             if case .paired = old, new == .idle, !client.connected { fold() }
             if client.isPairingActive, addressCard != nil { addressCard = nil; editing = false }
         }
-        .onChange(of: client.savedMacs) { _, list in
-            if let id = addressCard,
-               SavedMacs.activeTypedLocalTarget(id, in: list, pendingPairing: pendingPairingForAddressCard) == nil {
-                addressCard = nil
-                editing = false
-            }
+        .onChange(of: client.savedMacs) { _, _ in
+            if addressCard != nil, activeAddressMac == nil { foldAddress() }
         }
         .onChange(of: client.pendingLink) { _, link in
             if link != nil, addressCard != nil {
@@ -1559,10 +1555,10 @@ struct ConnectScreen: View {
                     .padding(16)
                     .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            } else if let mac = activeAddressMac {
-                AddressCard(client: client, layout: layout, mac: mac, macName: client.displayName(mac.macID),
+            } else if let pairing = addressCard, let mac = activeAddressMac {
+                AddressCard(client: client, layout: layout, mac: mac, pairing: pairing, macName: client.displayName(mac.macID),
                             close: foldAddress, editing: $editing)
-                    .id(mac.macID)
+                    .id(pairing)
                     .padding(AppShareDesign.Layout.gutter)
                     .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -1695,8 +1691,8 @@ struct ConnectScreen: View {
                 Button { client.connectRemotely(id) } label: { Label("Connect Remotely", systemImage: "globe") }
             }
             // Only an actively paired, non-embedded saved Mac can take a local fallback address.
-            if client.canOfferAddLocalAddress(for: id) {
-                Button { unfoldAddress(id) } label: { Label("Add a Local Address…", systemImage: "plus.circle") }
+            if let pairing = client.localAddressPairing(for: id) {
+                Button { unfoldAddress(pairing) } label: { Label("Add a Local Address…", systemImage: "plus.circle") }
             }
             if let url = client.savedMac(id).flatMap(ConnectionLink.url(for:)) {
                 Button { UIPasteboard.general.string = url.absoluteString } label: {
@@ -1877,14 +1873,14 @@ struct ConnectScreen: View {
 
     /// A saved Mac's Add a Local Address card, from its row's or tile's menu: the rows fold away
     /// for it, and any tap ask still in flight stops so its reply cannot replace the card.
-    private func unfoldAddress(_ macID: String) {
-        guard client.canOfferAddLocalAddress(for: macID) else { return }
+    private func unfoldAddress(_ pairing: SavedMacPairing) {
+        guard client.localAddressPairing(for: pairing.macID) == pairing else { return }
         client.cancelHomeAsk()
         editing = false
         withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.3, bounce: 0.1)) {
             adding = false
             homeCard = nil
-            addressCard = macID
+            addressCard = pairing
         }
         titleFocused = true
     }

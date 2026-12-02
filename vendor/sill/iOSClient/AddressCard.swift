@@ -11,6 +11,7 @@ struct AddressCard: View {
     let layout: ConnectLayout
     /// The saved Mac the address is for.
     let mac: SavedMac
+    let pairing: SavedMacPairing
     /// The disambiguated display name shown in the chooser ("Mac mini" or "Mac mini (2)").
     let macName: String
     /// Folds the card back (Cancel, Done, Esc, the VoiceOver escape gesture).
@@ -25,11 +26,12 @@ struct AddressCard: View {
     @FocusState private var focus: Field?
     enum Field: Hashable { case address }
 
-    init(client: StreamClient, layout: ConnectLayout, mac: SavedMac, macName: String,
+    init(client: StreamClient, layout: ConnectLayout, mac: SavedMac, pairing: SavedMacPairing, macName: String,
          close: @escaping () -> Void, editing: Binding<Bool>) {
         self.client = client
         self.layout = layout
         self.mac = mac
+        self.pairing = pairing
         self.macName = macName
         self.close = close
         _editing = editing
@@ -127,7 +129,7 @@ struct AddressCard: View {
 
     private func add() {
         focus = nil
-        if let problem = client.addTypedAddress(address, for: mac.macID, fallbackName: macName) {
+        if let problem = client.addTypedAddress(address, for: pairing, fallbackName: macName) {
             self.problem = problem
         } else {
             let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,7 +141,7 @@ struct AddressCard: View {
     }
 
     @ViewBuilder private var typedList: some View {
-        if let typed = mac.typedAddresses, !typed.isEmpty, let pairing = SavedMacPairing(mac) {
+        if let typed = mac.typedAddresses, !typed.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Addresses you added")
                     .font(.footnote)
@@ -147,6 +149,7 @@ struct AddressCard: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(typed, id: \.self) { savedAddress in
                     let destination = destinationText(savedAddress)
+                    let displayedPort = savedAddress.port ?? mac.remotePort
                     HStack(spacing: AppShareDesign.Space.sm) {
                         Text(destination)
                             .font(.subheadline.monospacedDigit())
@@ -155,7 +158,7 @@ struct AddressCard: View {
                             .truncationMode(.middle)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button(role: .destructive) {
-                            guard client.removeTypedAddress(savedAddress, for: pairing) else { return }
+                            guard client.removeTypedAddress(savedAddress, displayedPort: displayedPort, for: pairing) else { return }
                             if added != nil {
                                 added = nil
                                 address = ""

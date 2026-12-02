@@ -185,22 +185,28 @@ extension StreamClient {
         }
     }
 
-    /// Whether a saved Mac's menu may offer Add a Local Address… (an in-flight home tap ask is
-    /// cancelled when the card opens, as Add a Mac's unfold does).
-    func canOfferAddLocalAddress(for macID: String) -> Bool {
-        guard pendingLink == nil, !isPairingActive, let mac = savedMac(macID) else { return false }
-        return SavedMacs.canAddTypedLocalAddress(mac)
+    /// The exact pairing for Add a Local Address… (a pending home ask is cancelled at opening).
+    func localAddressPairing(for macID: String) -> SavedMacPairing? {
+        guard pendingLink == nil, !isPairingActive, let mac = savedMac(macID),
+              SavedMacs.canAddTypedLocalAddress(mac) else { return nil }
+        return SavedMacPairing(mac)
     }
 
     /// A local fallback address typed onto a saved Mac's record (Add a Local Address… on its row
     /// or tile): appended to `typedAddresses` without a code or pairing, and dialed in its own
     /// group after the Mac's eligible local addresses (`RemoteDialPolicy.localCandidates`). Every
     /// dial stays pinned to the record's existing key alone. Nil: added; else why it was refused.
-    func addTypedAddress(_ text: String, for macID: String, fallbackName: String? = nil) -> AddressProblem? {
+    @MainActor
+    func addTypedAddress(_ text: String, for pairing: SavedMacPairing, fallbackName: String) -> AddressProblem? {
         guard pendingLink == nil, homeAsk == nil, !isPairingActive else { return .pendingPairing }
-        let name = savedMac(macID) != nil ? displayName(macID) : (fallbackName ?? "This Mac")
-        guard let existing = savedMac(macID) else { return .missing(name) }
+        let records = savedMacs
+        let macID = pairing.macID
+        guard let existing = records.first(where: { $0.macID == macID }) else { return .missing(fallbackName) }
+        let name = displayName(macID)
         guard SavedMacs.canAddTypedLocalAddress(existing) else { return .ineligible(name) }
+        guard SavedMacs.activeTypedLocalTarget(pairing, in: records, pendingPairing: false) != nil else {
+            return .missing(fallbackName)
+        }
         let parsed: ParsedAddress
         switch AddressParser.parse(text) {
         case .success(let a): parsed = a
@@ -208,7 +214,7 @@ extension StreamClient {
         case .failure: return .address
         }
         let address = RemoteDialPolicy.address(for: parsed)
-        switch SavedMacs.addingTyped(address, to: macID, in: savedMacs, allowLoopback: Self.keepsLoopback,
+        switch SavedMacs.addingTyped(address, to: macID, in: records, allowLoopback: Self.keepsLoopback,
                                      canDial: Self.localDialAddress) {
         case .added(let list):
             savedMacs = list
@@ -230,12 +236,12 @@ extension StreamClient {
         }
     }
 
-    /// A Remove action carries the pairing from the displayed row. Use the shared current list
-    /// so a stale action cannot change a replacement pairing or discard newer saved records.
+    /// A Remove action carries the card's pairing and the port in effect when the row was shown.
     @MainActor
-    func removeTypedAddress(_ address: MacAddress, for pairing: SavedMacPairing) -> Bool {
-        guard pendingLink == nil, homeAsk == nil, !isPairingActive,
-              let updated = SavedMacs.removingTyped(address, for: pairing, in: savedMacs) else { return false }
+    func removeTypedAddress(_ address: MacAddress, displayedPort: Int, for pairing: SavedMacPairing) -> Bool {
+        let pendingPairing = pendingLink != nil || homeAsk != nil || isPairingActive
+        guard let updated = SavedMacs.removingTyped(address, displayedPort: displayedPort, for: pairing,
+                                                   in: savedMacs, pendingPairing: pendingPairing) else { return false }
         savedMacs = updated
         #if DEBUG
         if !mockDiscovery { persistSavedMacs() }

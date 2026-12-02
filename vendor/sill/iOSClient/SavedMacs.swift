@@ -25,7 +25,7 @@ final class SavedMacAuthority: @unchecked Sendable {
 }
 
 /// One saved pairing, independent of mutable addresses, display name and connection history.
-struct SavedMacPairing: Equatable, Sendable {
+struct SavedMacPairing: Hashable, Sendable {
     let macID: String
     let pin: Data
     let pairedAt: Date
@@ -187,13 +187,13 @@ enum SavedMacs {
         mac.embeddedPeerID == nil && mac.revoked != true && mac.newKey != true && mac.fingerprintData != nil
     }
 
-    /// Whether an open Add a Local Address card for `macID` stays valid in `list` while no pairing
+    /// Whether the pairing that opened Add a Local Address stays valid in `list` while no pairing
     /// flow is pending (`pendingPairing`: outside link confirmation, home ask, or active pairing).
     /// Returns the live record when valid, or nil when the modal is stale (Forgotten, revoked,
     /// marked `newKey`, superseded/replaced, bound to an embedded peer ID, or pairing is pending).
-    static func activeTypedLocalTarget(_ macID: String?, in list: [SavedMac], pendingPairing: Bool) -> SavedMac? {
-        guard !pendingPairing, let macID, let mac = list.first(where: { $0.macID == macID }),
-              canAddTypedLocalAddress(mac) else { return nil }
+    static func activeTypedLocalTarget(_ pairing: SavedMacPairing?, in list: [SavedMac], pendingPairing: Bool) -> SavedMac? {
+        guard !pendingPairing, let pairing, let mac = list.first(where: { $0.macID == pairing.macID }),
+              canAddTypedLocalAddress(mac), pairing.matches(mac) else { return nil }
         return mac
     }
 
@@ -243,17 +243,16 @@ enum SavedMacs {
         return .added(out)
     }
 
-    /// Removes a typed destination only while the pairing shown by the card is still current.
-    static func removingTyped(_ address: MacAddress, for pairing: SavedMacPairing,
-                              in list: [SavedMac]) -> [SavedMac]? {
+    /// Removes the exact stored row while its pairing and effective port still match the display.
+    static func removingTyped(_ address: MacAddress, displayedPort: Int, for pairing: SavedMacPairing,
+                              in list: [SavedMac], pendingPairing: Bool) -> [SavedMac]? {
+        guard let mac = activeTypedLocalTarget(pairing, in: list, pendingPairing: pendingPairing),
+              var typed = mac.typedAddresses, let row = typed.firstIndex(of: address),
+              (typed[row].port ?? mac.remotePort) == displayedPort else { return nil }
         guard let index = list.firstIndex(where: { $0.macID == pairing.macID }) else { return nil }
-        let mac = list[index]
-        guard canAddTypedLocalAddress(mac), pairing.matches(mac), let typed = mac.typedAddresses else { return nil }
-        let key = typedDestination(address, for: mac)
-        let kept = typed.filter { typedDestination($0, for: mac) != key }
-        guard kept.count != typed.count else { return nil }
+        typed.remove(at: row)
         var updated = list
-        updated[index].typedAddresses = kept.isEmpty ? nil : kept
+        updated[index].typedAddresses = typed.isEmpty ? nil : typed
         return updated
     }
 

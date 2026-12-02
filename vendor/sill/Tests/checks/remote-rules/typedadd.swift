@@ -220,39 +220,40 @@ func typedAdd() {
 
     // MARK: Embedded peer-ID separation, revocation, key replacement, Forget, pending pairing, stale modal
 
+    let openedPairing = SavedMacPairing(list[0])!
     let embedded = record([wifi], embeddedPeerID: "node-1")
     check("typed add: embedded peer-ID record is ineligible, hidden from localCandidates, and rejected as stale target",
           !SavedMacs.canAddTypedLocalAddress(embedded)
           && SavedMacs.addingTyped(localFallback, to: id, in: [embedded], allowLoopback: false, canDial: lanOnly(false)) == .ineligible
           && R.localCandidates(for: embedded, allowLoopback: false, localIPv4: homeNet).isEmpty
-          && SavedMacs.activeTypedLocalTarget(id, in: [embedded], pendingPairing: false) == nil)
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: [embedded], pendingPairing: false) == nil)
 
     let revoked = SavedMacs.revoking(id, in: [record()]) ?? []
     check("typed add: revoked record is ineligible and clears an open modal",
           SavedMacs.addingTyped(localFallback, to: id, in: revoked, allowLoopback: false, canDial: lanOnly(false)) == .ineligible
-          && SavedMacs.activeTypedLocalTarget(id, in: revoked, pendingPairing: false) == nil)
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: revoked, pendingPairing: false) == nil)
 
     let markedNewKey = SavedMacs.markingNewKey(id, in: [record()]) ?? []
     check("typed add: newKey record is ineligible and clears an open modal",
           SavedMacs.addingTyped(localFallback, to: id, in: markedNewKey, allowLoopback: false, canDial: lanOnly(false)) == .ineligible
-          && SavedMacs.activeTypedLocalTarget(id, in: markedNewKey, pendingPairing: false) == nil)
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: markedNewKey, pendingPairing: false) == nil)
 
     let replaced = SavedMacs.replacingNewKey(old: id, new: newer.macID, in: markedNewKey + [newer])
     check("typed add: replaced/forgotten record is missing and clears an open modal",
           SavedMacs.addingTyped(localFallback, to: id, in: replaced, allowLoopback: false, canDial: lanOnly(false)) == .missing
-          && SavedMacs.activeTypedLocalTarget(id, in: replaced, pendingPairing: false) == nil
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: replaced, pendingPairing: false) == nil
           && SavedMacs.addingTyped(localFallback, to: id, in: [], allowLoopback: false, canDial: lanOnly(false)) == .missing
-          && SavedMacs.activeTypedLocalTarget(id, in: [], pendingPairing: false) == nil)
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: [], pendingPairing: false) == nil)
 
     var badPin = record()
     badPin.fingerprint = "not-a-pin"
     check("typed add: record without readable pin is ineligible",
           SavedMacs.addingTyped(localFallback, to: id, in: [badPin], allowLoopback: false, canDial: lanOnly(false)) == .ineligible
-          && SavedMacs.activeTypedLocalTarget(id, in: [badPin], pendingPairing: false) == nil)
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: [badPin], pendingPairing: false) == nil)
 
     check("typed add: pending pairing invalidates active modal target while eligible idle record stays active",
-          SavedMacs.activeTypedLocalTarget(id, in: list, pendingPairing: true) == nil
-          && SavedMacs.activeTypedLocalTarget(id, in: list, pendingPairing: false)?.macID == id)
+          SavedMacs.activeTypedLocalTarget(openedPairing, in: list, pendingPairing: true) == nil
+          && SavedMacs.activeTypedLocalTarget(openedPairing, in: list, pendingPairing: false)?.macID == id)
 
     let other = SavedMac(macID: MacID.make(fingerprint: Data(repeating: 2, count: 32)),
                          fingerprint: Base64URL.encode(Data(repeating: 2, count: 32)), name: "Studio",
@@ -274,29 +275,42 @@ func typedAdd() {
           keys(afterRefresh) == [key("192.168.1.20"), key("192.168.1.35", 7456)]
           && afterRefresh.map(\.typed) == [false, true])
 
-    // A saved record may have an advertised copy and typed addresses at two different ports.
+    // A host port refresh makes the bare and explicit saved rows resolve to the same endpoint.
     let namedPort = MacAddress(host: dotLocal.host, port: 7456, kind: MacAddress.lan, via: "")
-    let equivalent = MacAddress(host: "STUDIO.local.", port: 7455, kind: MacAddress.lan, via: "")
     let withCopies = record([wifi, dotLocal], typed: [dotLocal, namedPort])
     var embeddedCopy = other
     embeddedCopy.embeddedPeerID = "node-1"
     embeddedCopy.typedAddresses = [dotLocal]
-    let expectedPairing = SavedMacPairing(withCopies)!
     let authority = SavedMacAuthority([embeddedCopy, withCopies])
-    var oneLeft = withCopies
+    let portChange = MacInfo(macID: id, name: withCopies.name, issuedAt: t0 + day, remoteAccess: true,
+                             remotePort: 7456, internet: false, addresses: withCopies.addresses)
+    let refreshedPort = SavedMacs.refreshed(withCopies, info: portChange, fingerprint: fp,
+                                            allowLoopback: false, now: t0 + day)!
+    authority.replace([embeddedCopy, refreshedPort])
+    let afterPortChange = authority.snapshot
+    var oneLeft = refreshedPort
     oneLeft.typedAddresses = [namedPort]
-    var noneLeft = withCopies
+    var noneLeft = refreshedPort
     noneLeft.typedAddresses = nil
-    let removed = SavedMacs.removingTyped(equivalent, for: expectedPairing, in: authority.snapshot)
+    let stalePort = SavedMacs.removingTyped(dotLocal, displayedPort: withCopies.remotePort, for: openedPairing,
+                                           in: afterPortChange, pendingPairing: false)
+    let removed = SavedMacs.removingTyped(dotLocal, displayedPort: refreshedPort.remotePort, for: openedPairing,
+                                         in: afterPortChange, pendingPairing: false)
     let reloaded = removed.map { SavedMacs.decode(SavedMacs.encode($0)) }
-    let removedLast = reloaded.flatMap { SavedMacs.removingTyped(namedPort, for: expectedPairing, in: $0) }
-    check("typed remove: matching destination removed, other copies and pairing preserved, last removal persists as nil",
-          reloaded == [embeddedCopy, oneLeft]
+    let removedLast = reloaded.flatMap {
+        SavedMacs.removingTyped(namedPort, displayedPort: 7456, for: openedPairing, in: $0, pendingPairing: false)
+    }
+    check("typed remove: a port refresh keeps the card, rejects the stale row and removes only the selected saved entry",
+          SavedMacs.activeTypedLocalTarget(openedPairing, in: afterPortChange, pendingPairing: false) == refreshedPort
+          && stalePort == nil && reloaded == [embeddedCopy, oneLeft]
           && removedLast.map { SavedMacs.decode(SavedMacs.encode($0)) } == [embeddedCopy, noneLeft])
 
-    var replacement = withCopies
+    var replacement = refreshedPort
     replacement.pairedAt = replacement.pairedAt.addingTimeInterval(1)
     authority.replace([embeddedCopy, replacement])
-    check("typed remove: a stale row cannot edit a current re-pairing with the same Mac ID, pin and destination",
-          SavedMacs.removingTyped(equivalent, for: expectedPairing, in: authority.snapshot) == nil)
+    let afterRepair = authority.snapshot
+    check("typed address card: the same Mac ID and pin with a new pairing dismisses the card and blocks its stale actions",
+          SavedMacs.activeTypedLocalTarget(openedPairing, in: afterRepair, pendingPairing: false) == nil
+          && SavedMacs.removingTyped(dotLocal, displayedPort: 7456, for: openedPairing,
+                                    in: afterRepair, pendingPairing: false) == nil)
 }
