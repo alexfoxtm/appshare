@@ -3191,8 +3191,16 @@ package final class StreamCoordinator {
         for item in dropped {
             switch item {
             case .input(let event, _, let device, let grant, _, _, _):
-                if grant == nil, stageInputFenced,
-                   Self.interactionProbePosition(event, allScrollPhases: true) != nil || Self.isPointerUp(event) {
+                if grant == nil, Self.isPointerUp(event) {
+                    if gone(device) || lockedOut(device) {
+                        settleRestrictedPointerUp(event, from: device)
+                    } else {
+                        applyOrdinaryEvent(event, in: .null, from: device,
+                                           releaseOnly: stageInputFenced || !injector.isUpOfSomethingDown(event))
+                    }
+                    continue
+                }
+                if grant == nil, stageInputFenced, Self.interactionProbePosition(event, allScrollPhases: true) != nil {
                     refuseStagePointer(event, from: device)
                     continue
                 }
@@ -4157,6 +4165,10 @@ package final class StreamCoordinator {
                 // Held for the streamed window's app, which a locked Mac no longer streams (LockPolicy):
                 // whoever sent it, only the up of what it holds down still goes, where the pointer is.
                 if gone(device) || lockReading.locked {
+                    if grant == nil, Self.isPointerUp(event) {
+                        settleRestrictedPointerUp(event, from: device)
+                        continue
+                    }
                     if grant == nil, stageInputFenced, !gone(device) { injector.rejectPointerDown(event, from: device) }
                     if injector.releasesWhatItHolds(event, from: device) { injector.apply(event, in: .null, from: device) }
                     else { Stats.shared.bump(gone(device) ? "in.revoked" : "in.locked") }
@@ -4382,6 +4394,16 @@ package final class StreamCoordinator {
 
     private func applyStagePointerUp(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
         applyOrdinaryEvent(event, in: rect, from: device, releaseOnly: true)
+    }
+
+    /// A queued release can settle an old press even when its sender can no longer act.
+    private func settleRestrictedPointerUp(_ event: InputEvent, from device: KeyStrokes.Device) {
+        if injector.releasesWhatItHolds(event, from: device) {
+            applyStagePointerUp(event, in: .null, from: device)
+        } else {
+            injector.discardPointerUp(event, from: device,
+                                      successorOf: { self.isButtonHandoffSuccessor(device, of: $0) })
+        }
     }
 
     private func applyOrdinaryEvent(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,

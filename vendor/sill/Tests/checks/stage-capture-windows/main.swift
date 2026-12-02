@@ -221,6 +221,18 @@ do {
     precondition(heldRelease.lowerBound < owedRelease.lowerBound
                  && noSourceInput[owedRelease.upperBound...].contains("rejectStageInput(event, from: device)"))
 
+    var queuedAfterStop = RejectedStageButtonDowns()
+    precondition(queuedAfterStop.retireCapturePress(owner: dragOwner, capture: epoch))
+    queuedAfterStop.discardUp(from: dragOwner, successorOf: nil)
+    queuedAfterStop.transfer(from: dragOwner, to: nextRoute)
+    precondition(!queuedAfterStop.awaitsRetiredUp(from: nextRoute, successorOf: nil),
+                 "An up queued ahead of departure consumes the retired press before route transfer.")
+    let replayStart = coordinator.range(of: "private func releaseHeldInput()")!.lowerBound
+    let replayEnd = coordinator.range(of: "// A departure earlier in this batch", range: replayStart..<coordinator.endIndex)!.lowerBound
+    precondition(coordinator[replayStart..<replayEnd].contains("settleRestrictedPointerUp(event, from: device)")
+                 && coordinator.contains("injector.discardPointerUp(event, from: device,\n                                      successorOf:"),
+                 "A departed sender's queued release settles the old press without posting another up.")
+
     let home = CGRect(x: 20, y: 35, width: 800, height: 600)
     let fitted = CGRect(origin: home.origin, size: CGSize(width: 1100, height: 700))
     var fits = WindowRestore.Ledger<String>()
@@ -327,11 +339,18 @@ do {
                  && !rejected.awaitsUp(from: otherRoute, successorOf: nil))
     var transferred = rejected
     transferred.transfer(from: refused, to: nextRoute)
-    precondition(!rejected.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: ownerOnly,
+    precondition(!rejected.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: false,
                                     stageSuccessorOf: successorOfRefused)
                  && !rejected.hasPendingPresses
                  && !transferred.allowsUp(from: nextRoute, owner: dragOwner, ownerOnly: ownerOnly)
                  && !transferred.hasPendingPresses)
+    let dropStart = coordinator.range(of: "let dropped = heldInput", range: coordinator.startIndex..<coordinator.endIndex)!.lowerBound
+    let dropEnd = coordinator.range(of: "case .chord", range: dropStart..<coordinator.endIndex)!.lowerBound
+    let drop = coordinator[dropStart..<dropEnd]
+    precondition(drop.contains("settleRestrictedPointerUp(event, from: device)")
+                 && drop.contains("applyOrdinaryEvent(event, in: .null, from: device,")
+                 && drop.contains("releaseOnly: stageInputFenced || !injector.isUpOfSomethingDown(event)"),
+                 "The switch drain checks the successor for a queued up even when the other device pressed before the refusal.")
     transferred.rejected(dragOwner)
     precondition(transferred.allowsUp(from: dragOwner, owner: dragOwner, ownerOnly: ownerOnly)
                  && !transferred.hasPendingPresses)
