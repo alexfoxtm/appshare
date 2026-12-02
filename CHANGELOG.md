@@ -4,6 +4,14 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 178 for iOS
+
+Installed on iPhone Duo on 2026-12-02. [iOS release v0.6.2-178](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-178)
+
+### Fixed
+
+- On short iPhone layouts, Disconnect is first in the shared window’s three-dot Session controls menu. Secondary actions stay available in native submenus.
+
 ## [0.6.2] — build 176
 
 Installed on 2026-12-02. Mac, iPhone Duo, MJ iPad, and Galaxy Z Fold 8 all use build 176.
