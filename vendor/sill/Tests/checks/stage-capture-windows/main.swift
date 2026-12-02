@@ -116,9 +116,9 @@ precondition(!closed.allows(id: dialog.id, pid: second.pid, ownerPID: second.pid
              && coordinator.contains("installed.token == stage.acquisitionToken, capture.currentStream === installed.stream")
              && coordinator.contains("stage.placement?.windowID == id\n            && catalog.tabSwaps[id] == nil")
              && coordinator.contains("let cover = Self.frontWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
-             && coordinator.components(separatedBy: "case .refusedStagePointer(let event, let device):\n                injector.refuseStagePointer(event, from: device)").count == 3
-             && injector.contains("action == .leftUp, !left.rejectedDowns.allowsUp(from: device, owner: left.owner)")
-             && injector.contains("action == .rightUp, !right.rejectedDowns.allowsUp(from: device, owner: right.owner)"),
+             && coordinator.components(separatedBy: "case .refusedStagePointer(let event, let device):\n                refuseStagePointer(event, from: device)").count == 3
+             && injector.contains("left.rejectedDowns.allowsUp(from: device, owner: left.owner, stageSuccessorOf: stageSuccessorOf)")
+             && injector.contains("right.rejectedDowns.allowsUp(from: device, owner: right.owner, stageSuccessorOf: stageSuccessorOf)"),
              "During a handoff, new input waits for its capture, unclassified windows stay put, and a rejected up leaves another device's drag held.")
 print("Handoff fixture: tab and dialog kept, stale stage input blocked, and each drag keeps its own release.")
 
@@ -126,9 +126,15 @@ print("Handoff fixture: tab and dialog kept, stale stage input blocked, and each
 do {
     let successor = NSObject()
     let nextRoute = ObjectIdentifier(successor)
-    var repeatPress = RejectedStageButtonDowns()
-    repeatPress.rejected(dragOwner)
-    repeatPress.transfer(from: dragOwner, to: nextRoute)
+    var earlyPress = RejectedStageButtonDowns()
+    earlyPress.rejected(dragOwner)
+    earlyPress.rejected(nextRoute)
+    var latePress = earlyPress
+    let earlyUp = earlyPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == dragOwner }
+    latePress.transfer(from: dragOwner, to: nextRoute)
+    let lateUp = latePress.allowsUp(from: nextRoute, owner: nextRoute) { _ in
+        preconditionFailure("After departure, the successor owns the drag directly.")
+    }
     precondition(StageCaptureWindows.fencesInput(switchingToWindow: true, stageEnabled: true, exact: false)
                  && !StageCaptureWindows.fencesInput(switchingToWindow: true, stageEnabled: false, exact: false)
                  && !StageCaptureWindows.fencesInput(switchingToWindow: false, stageEnabled: true, exact: false)
@@ -137,21 +143,45 @@ do {
                  && StageCaptureWindows.mayAdoptTab(exact: true, sharedTabGroup: true)
                  && StageCaptureWindows.mayAdoptTab(exact: false, sharedTabGroup: false)
                  && StageCaptureWindows.mayEvictSameOwner(id: document.id, selectedOnStage: true, independent: [document.id])
-                 && repeatPress.allowsUp(from: nextRoute, owner: nextRoute),
+                 && earlyUp && lateUp
+                 && StageCaptureWindows.allowsDrag(from: nextRoute, owner: nextRoute, sameCapture: true),
                  "A verified exact stage can go live, follow a proven tab, and let the successor finish its own drag.")
-    print("Mixed stage main path: switch fence, capture publication, verified tab and authenticated drag release.")
+    let landingStart = coordinator.range(of: "private func stagePointerProbePosition")!.lowerBound
+    let landingEnd = coordinator.range(of: "private func raiseIfInteracting", range: landingStart..<coordinator.endIndex)!.lowerBound
+    let landing = coordinator[landingStart..<landingEnd]
+    precondition(landing.contains("if case .pointer(.move, let x, let y) = event, injector.isDragging")
+                 && landing.contains("applyStagePointerUp(event, in: onStage ? rect : .null, from: device)")
+                 && landing.contains("guard exactStageInputReady, !rect.isNull, rect == stage.captureRectOnScreen")
+                 && landing.contains("!injector.ownsStageDrag(from: device, epoch: installed.epoch)")
+                 && landing.contains("guard let cover = Self.frontWindow(at: point, requiring: (selected.windowID, selected.pid, rect))")
+                 && injector.contains("var isDragging: Bool { left.isDown || right.isDown }")
+                 && injector.contains("let button = left.isDown ? left : right")
+                 && injector.contains("state.stageEpoch = stageEpoch"),
+                 "A hover skips the drag probe, a release can go at the pointer, and an installed drag uses the live crop and hit.")
+    print("Mixed stage main path: safe hover, installed owner drag, and authenticated release before or after departure.")
 }
 
 // Failure path: an ambiguous new surface may neither take ownership nor receive pointer input.
 do {
     let successor = NSObject()
     let nextRoute = ObjectIdentifier(successor)
+    let unrelated = NSObject()
+    let otherRoute = ObjectIdentifier(unrelated)
     let elevatedPanel = Window(id: 26, owner: second, onStage: true)
     var refusedPress = RejectedStageButtonDowns()
     refusedPress.rejected(refused)
+    refusedPress.rejected(refused)
+    let earlyForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == refused }
     refusedPress.transfer(from: refused, to: nextRoute)
-    let foreignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner)
-    precondition(!foreignUp && refusedPress.allowsUp(from: dragOwner, owner: dragOwner)
+    let lateForeignUp = refusedPress.allowsUp(from: nextRoute, owner: dragOwner) { $0 == refused }
+    let unrelatedUp = refusedPress.allowsUp(from: otherRoute, owner: dragOwner) { _ in false }
+    let unmatchedUp = refusedPress.allowsUp(from: nextRoute, owner: nil) { _ in
+        preconditionFailure("A successor cannot release a button with no held owner.")
+    }
+    precondition(!earlyForeignUp && !lateForeignUp && !unrelatedUp && !unmatchedUp
+                 && refusedPress.allowsUp(from: dragOwner, owner: dragOwner) { _ in false }
+                 && !StageCaptureWindows.allowsDrag(from: otherRoute, owner: dragOwner, sameCapture: true)
+                 && !StageCaptureWindows.allowsDrag(from: dragOwner, owner: dragOwner, sameCapture: false)
                  && !StageCaptureWindows.mayPublish(sameAcquisition: true, samePlacement: true, liveDisplay: false,
                                                     liveSelectedOwner: true, boundCrop: true, installedStream: true)
                  && !StageCaptureWindows.mayAdoptTab(exact: true, sharedTabGroup: false)
@@ -166,7 +196,34 @@ do {
                  && coordinator.contains("guard staged, stage.adoptTab(nextW, exact: true) else")
                  && injector.contains("left.rejectedDowns.transfer(from: device, to: successor)")
                  && injector.contains("right.rejectedDowns.transfer(from: device, to: successor)")
+                 && coordinator.contains("routes[owner]?.encrypted == true, routes[owner]?.fingerprint == key")
+                 && coordinator.contains("handoff.key == key, handoff.lock == lockGate.snapshot")
+                 && coordinator.contains("return buttonHandoffSuccessor(excluding: owner, key: key) === successor")
                  && sizer.contains("(modal as? Bool) == false"),
                  "The live paths check the acquisition, frontmost hit, AX proof, and verified route transfer.")
-    print("Mixed stage failure path: display loss, ambiguous AX relationship, elevated cover and migrated rejection.")
+    let retryStart = coordinator.range(of: "if let token = stageCaptureToken, let owner = stageOwner, let w = picked")!.lowerBound
+    let retryEnd = coordinator.range(of: "} else if picture == .placeholder", range: retryStart..<coordinator.endIndex)!.lowerBound
+    let retry = coordinator[retryStart..<retryEnd]
+    let realStart = fallback.lowerBound
+    let realEnd = coordinator.range(of: "case .desktop:", range: realStart..<coordinator.endIndex)!.lowerBound
+    let real = coordinator[realStart..<realEnd]
+    let raiseStart = coordinator.range(of: "private func activateAndRaise")!.lowerBound
+    let raiseEnd = coordinator.range(of: "private func fallbackOwner", range: raiseStart..<coordinator.endIndex)!.lowerBound
+    let raise = coordinator[raiseStart..<raiseEnd]
+    precondition(real.contains("SCContentFilter(desktopIndependentWindow: w)")
+                 && retry.contains("SCContentFilter(desktopIndependentWindow: w)")
+                 && real.contains("activateAndRaise(window: w, exactOwner: exactFallbackOwner)")
+                 && retry.contains("activateAndRaise(window: w, exactOwner: exactFallbackOwner)")
+                 && real.contains("fitToViewport(w, exactOwner: exactFallbackOwner)")
+                 && retry.contains("guard owner.ownsLiveWindow(w)")
+                 && retry.contains("exactFallbackOwner: exactFallbackOwner")
+                 && raise.range(of: "guard let element = exactStageFallbackElement(for: w, owner: exactOwner) else { return }")!.lowerBound
+                    < raise.range(of: "guard activate(pid: pid)")!.lowerBound
+                 && coordinator.contains("guard let element = exactStageFallbackElement(for: window, owner: exactOwner) else { return nil }\n            result = sizer.fit(element, of: window, to: target, exactIdentity: true)")
+                 && coordinator.contains("fitToViewport(w, exactOwner: fallbackOwner(for: id))")
+                 && coordinator.contains("exactStageFallbackElement(for: window, owner: owner) else { return }")
+                 && coordinator.contains("WindowSizer.scopedElement(windowID: window.windowID, pid: owner.pid, title: window.title, bounds: live)")
+                 && sizer.contains("guard (name == title) == isSelected else { return nil }"),
+                 "Both exact fallbacks keep the picked capture, and a missing exact match stops AX mutation on select and follow-up.")
+    print("Mixed stage failure path: foreign drag and releases refused, and ambiguous AX leaves both exact fallbacks in place.")
 }

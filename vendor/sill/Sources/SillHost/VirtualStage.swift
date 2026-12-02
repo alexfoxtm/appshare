@@ -391,10 +391,10 @@ final class VirtualStage {
     }
 
     func requiresExactOrdinaryTab() -> Bool {
-        ordinaryPlacementOwner.map(hasDuplicate) ?? false
+        ordinaryPlacementOwner.map(requiresExactOrdinaryPlacement) ?? false
     }
 
-    private func hasDuplicate(_ owner: StageOwner) -> Bool {
+    func requiresExactOrdinaryPlacement(_ owner: StageOwner) -> Bool {
         let app = StageCaptureWindows.Application(pid: owner.pid, bundleID: owner.bundleID)
         let content = catalog.stageCaptureLook?.content
         let listedOwners = (content?.windows ?? []).compactMap { $0.owningApplication.map(Self.captureApplication) }
@@ -525,7 +525,7 @@ final class VirtualStage {
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
-        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow || ordinaryOwner.map(hasDuplicate) == true) {
+        } else if let fresh = sizer.placement(for: window, uniqueFrame: exactWindow || ordinaryOwner.map(requiresExactOrdinaryPlacement) == true) {
             p = home.map { fresh.homed(at: $0) } ?? fresh
         } else {
             throw Failure.axWindowNotFound

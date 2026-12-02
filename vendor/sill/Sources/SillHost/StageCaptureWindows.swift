@@ -23,6 +23,10 @@ enum StageCaptureWindows: Equatable {
         exact || (switchingToWindow && stageEnabled)
     }
 
+    static func allowsDrag(from device: ObjectIdentifier, owner: ObjectIdentifier?, sameCapture: Bool) -> Bool {
+        sameCapture && owner == device
+    }
+
     static func mayAdoptTab(exact: Bool, sharedTabGroup: Bool) -> Bool {
         !exact || sharedTabGroup
     }
@@ -71,8 +75,13 @@ struct RejectedStageButtonDowns {
         if devices.remove(device) != nil { devices.insert(successor) }
     }
 
-    mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?) -> Bool {
+    mutating func allowsUp(from device: ObjectIdentifier, owner: ObjectIdentifier?,
+                           stageSuccessorOf: ((ObjectIdentifier) -> Bool)? = nil) -> Bool {
         let rejected = devices.remove(device) != nil
+        if let stageSuccessorOf {
+            guard let owner else { return false }
+            return owner == device || stageSuccessorOf(owner)
+        }
         return owner == device || !rejected
     }
 }
