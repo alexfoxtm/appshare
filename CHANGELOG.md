@@ -4,6 +4,16 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 181 for Mac
+
+Installed on Mac Studio on 2026-12-02. [Mac release v0.6.2-181](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-181)
+
+### Fixed
+
+- When two instances of an app share the same identifier, Virtual Display follows the selected window and its verified attached dialogs.
+- Capture switches release held mouse buttons at the current pointer. A queued release must match the viewer that holds the button or its verified successor.
+- If Virtual Display falls back to capturing a window in place, AppShare verifies the window’s identity before sending input or running a window action.
+
 ## [0.6.2] — build 180 for iOS
 
 Installed on iPhone Duo on 2026-12-02. [iOS release v0.6.2-180](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-180)
