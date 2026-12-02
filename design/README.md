@@ -98,9 +98,9 @@ Tokens make the screens look alike; `design/surfaces.json` makes them *say and o
 | --- | --- |
 | `chooser` | Your Macs: title, list/tile switch, status, platform permission guidance when available, Mac rows, AppShare Network card (status, Sign In / Sign Out / Cancel, hint, peer rows, Cancel Connection), Search Nearby, Add a Mac… |
 | `session.header` | Over a shared window: identity heading, the app's menus, Compose, Session controls |
-| `session.more` | Session controls grouped by app selection, view, settings and updates, and window actions. Disconnect is last. |
+| `session.more` | Session controls grouped by app selection, view, settings and updates, and window actions. The standard sequence ends with Disconnect. |
 
-On iPhone, the scoped Session controls menu uses a compact presentation when the usable page is under 500 pt tall, including the Duo's tabletop controls page. Disconnect appears first and Settings stays at the top level. App, window, view, and Mac actions use native submenus. Capture the full-height menu to compare the standard `session.more` sequence.
+On iPhone, Disconnect is the first action in the scoped Session controls menu at every viewport size. When the usable page is under 500 pt tall, including the Duo’s tabletop controls page, Settings stays at the top level and secondary actions use native submenus. The standard `session.more` sequence applies to iPad and Galaxy capture comparisons.
 
 The Mac is the host, not a viewer, so its screens aren't compared slot by slot. Viewer text that points at a Mac control uses the Mac's own words (`host.terms`: AppShare Network, Pair Device, Stop Sharing). Native gestures, hit sizes, sheets and system menus stay native. The contract sets order, words and conditions, not rendering.
 

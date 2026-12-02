@@ -4,6 +4,14 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 180 for iOS
+
+Installed on iPhone Duo on 2026-12-02. [iOS release v0.6.2-180](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-180)
+
+### Fixed
+
+- Disconnect is the first action in the shared window’s three-dot Session controls menu on every iPhone layout, including the Duo’s unfolded display. Selecting it opens the confirmation for the current connection.
+
 ## [0.6.2] — build 179 for Mac
 
 Installed on Mac Studio on 2026-12-02. [Mac release v0.6.2-179](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-179)
