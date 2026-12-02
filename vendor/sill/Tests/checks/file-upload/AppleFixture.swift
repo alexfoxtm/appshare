@@ -156,6 +156,73 @@ func checkAppleStaging(_ root: URL) throws {
 
 
 @MainActor
+func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
+    let viewer = StreamClient(), scene = UIWindowScene()
+    viewer.connection = socket
+    viewer.attachFileScene(scene)
+    let sender = viewer.fileSender
+    let source = root.appendingPathComponent("picture-drop-provider.txt")
+    let bytes = Data("picture drop".utf8)
+    try bytes.write(to: source)
+
+    func delayedProvider() -> (NSItemProvider, DispatchSemaphore, DispatchSemaphore) {
+        let provider = NSItemProvider()
+        provider.suggestedName = "from-picture.txt"
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier, fileOptions: [], visibility: .all) { complete in
+            started.signal()
+            DispatchQueue.global().async {
+                precondition(release.wait(timeout: .now() + 6) == .success)
+                complete(source, false, nil)
+            }
+            return Progress(totalUnitCount: 1)
+        }
+        return (provider, started, release)
+    }
+
+    let (provider, started, release) = delayedProvider()
+    let owner = viewer.uploadOwner()!
+    require(!sender.canDrop(in: UIWindowScene()), "drop accepted by a foreign scene")
+    sender.drop(provider, type: AppleFileSender.dropType(for: provider)!, in: scene)
+    try await until("drop provider requested") { started.wait(timeout: .now()) == .success }
+    require(sender.busy && !sender.needsConfirmation && viewer.sent.isEmpty, "drop failed to reserve the sender while loading")
+    scene.activationState = .foregroundInactive
+    release.signal()
+    try await until("drop confirmation") { sender.needsConfirmation }
+    sender.confirm()
+    require(sender.needsConfirmation && viewer.sent.isEmpty, "drop sent before the original scene was active")
+    scene.activationState = .foregroundActive
+    require(viewer.canUpload(owner), "fixture changed the original owner")
+    sender.confirm()
+    try await until("drop offer") { !viewer.sent.isEmpty }
+    guard case .offer(let offer) = viewer.sent[0], offer.name == "from-picture.txt", offer.sha256 == digest(bytes)
+    else { fatalError("drop did not offer the staged file through the Apple sender") }
+    sender.clear()
+    print("PASS picture drop reserves the original owner and offers the staged bytes after active confirmation")
+
+    let link = NSItemProvider()
+    for type in [UTType.url, .plainText] {
+        link.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { _ in
+            fatalError("an unsupported web link asked the provider for data")
+        }
+    }
+    require(AppleFileSender.dropType(for: link) == nil, "web link accepted as a file")
+
+    let (stale, staleStarted, staleRelease) = delayedProvider()
+    let offerCount = viewer.sent.count
+    sender.drop(stale, type: AppleFileSender.dropType(for: stale)!, in: scene)
+    try await until("revoked drop provider requested") { staleStarted.wait(timeout: .now()) == .success }
+    viewer.uploadWireRevision &+= 1
+    require(!viewer.canUpload(owner) && viewer.uploadOwner() != nil, "fixture did not replace the upload grant")
+    staleRelease.signal()
+    try await until("revoked drop discarded") { !sender.busy }
+    sender.confirm()
+    require(sender.status == nil && !sender.needsConfirmation && viewer.sent.count == offerCount,
+            "stale drop reached confirmation or sent a frame under the new grant")
+    print("PASS grant replacement during provider resolution discards the drop")
+}
+
+@MainActor
 final class ConsentFixture {
     struct Route { let fingerprint: Data }
     let server: StreamServer

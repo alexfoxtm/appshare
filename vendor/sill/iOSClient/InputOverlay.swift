@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+import UniformTypeIdentifiers
 import GameController
 import StreamProtocol
 
@@ -25,6 +26,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// Pixel size of the streamed frame. Zero until the host's parameter sets arrive; input is
     /// ignored until then, since there is nothing on screen to aim at.
     var videoSize: CGSize = .zero
+    weak var pictureDropSender: AppleFileSender?
     var send: (InputEvent) -> Void = { _ in }
     var scopedWindow = false {
         didSet {
@@ -186,6 +188,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         isOpaque = false
         isMultipleTouchEnabled = true
+        addInteraction(UIDropInteraction(delegate: self))
 
         // Every finger recognizer is direct-touch only. Two reasons: a Pencil drag must never also
         // scroll, and a recognizer that does not track a touch does not cancel it, so Pencil touches
@@ -2489,6 +2492,39 @@ final class KeyboardFrameMonitor: ObservableObject {
     #endif
 }
 
+extension InputOverlayView: UIDropInteractionDelegate {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        guard let scene = window?.windowScene, pictureDropSender?.canDrop(in: scene) == true else { return false }
+        return pictureDropItem(in: session) != nil
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        guard session.items.count == 1, let scene = pictureDropScene(at: session.location(in: self)),
+              pictureDropSender?.canDrop(in: scene) == true else { return UIDropProposal(operation: .cancel) }
+        return UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard let scene = pictureDropScene(at: session.location(in: self)), let (provider, type) = pictureDropItem(in: session)
+        else { return }
+        pictureDropSender?.drop(provider, type: type, in: scene)
+    }
+
+    private func pictureDropScene(at point: CGPoint) -> UIWindowScene? {
+        // Controls can cover the input view while the pointer is moving during a drag.
+        guard let window, acceptsNewPointer(), bounds.contains(point), presentedVideoRect.contains(point),
+              window.hitTest(convert(point, to: window), with: nil) === self
+        else { return nil }
+        return window.windowScene
+    }
+
+    private func pictureDropItem(in session: UIDropSession) -> (NSItemProvider, UTType)? {
+        guard session.localDragSession == nil, session.items.count == 1, let provider = session.items.first?.itemProvider,
+              let type = AppleFileSender.dropType(for: provider) else { return nil }
+        return (provider, type)
+    }
+}
+
 struct InputOverlay: UIViewRepresentable {
     let videoSize: CGSize
     let send: (InputEvent) -> Void
@@ -2516,6 +2552,7 @@ struct InputOverlay: UIViewRepresentable {
     var readPresentedVideoRect: ((UIView) -> CGRect?)? = nil
     var acceptsNewPointer: () -> Bool = { true }
     var inputGrantToken: () -> String? = { "default" }
+    var pictureDropSender: AppleFileSender? = nil
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -2526,6 +2563,7 @@ struct InputOverlay: UIViewRepresentable {
 
     func updateUIView(_ uiView: InputOverlayView, context: Context) {
         uiView.videoSize = videoSize
+        uiView.pictureDropSender = pictureDropSender
         uiView.send = send
         uiView.setOwnPointer = setOwnPointer
         uiView.latchedModifiers = latchedModifiers

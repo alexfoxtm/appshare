@@ -1468,6 +1468,10 @@ struct StreamScreen: View {
         terminalInputBlocked || client.macTerminal != nil || !client.sceneInFront
     }
 
+    private var pictureDropSender: AppleFileSender? {
+        pictureReady && !modalInputBlocked && windowMenu == nil && !scaleOpen ? fileSender : nil
+    }
+
     private var canFocusInlineField: Bool {
         fileReceiver.export == nil && client.inlineFieldCanEdit && !client.scopedSecureFocused && scenePhase == .active && !settingsOpen && !overlayShown
             && !tourOwnsInput && !drawerOpen && !menusOpen && !windowPickerPresented
@@ -2421,6 +2425,7 @@ struct StreamScreen: View {
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
+                             pictureDropSender: pictureDropSender,
                              showChrome: { showChrome(by: "an assistive technology") })
     }
 
@@ -2468,7 +2473,8 @@ struct StreamScreen: View {
                                  { client.displayView.displayedVideoRect(in: $0) }
                              },
                              acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer },
-                             inputGrantToken: { client.liveInputGrantToken })
+                             inputGrantToken: { client.liveInputGrantToken },
+                             pictureDropSender: pictureDropSender)
                     .padding(.bottom, scopedPane?.inset ?? 0)
                     .id(client.hostScopedWindow ? client.active : .none)
             }

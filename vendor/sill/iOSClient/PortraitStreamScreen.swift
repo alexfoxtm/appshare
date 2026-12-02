@@ -196,6 +196,7 @@ struct PortraitStreamScreen: View {
     var preview = false
     /// How the controls go and come as the interface hides and shows (StreamScreen's `chromeTransition`).
     var chromeTransition: AnyTransition = .identity
+    var pictureDropSender: AppleFileSender? = nil
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
@@ -649,7 +650,8 @@ struct PortraitStreamScreen: View {
                              sendScopedHardwareText: { client.sendScopedHardwareText($0, isoFallback: $1) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
-                             inputGrantToken: { client.liveInputGrantToken })
+                             inputGrantToken: { client.liveInputGrantToken },
+                             pictureDropSender: pictureDropSender)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
         }

@@ -39,7 +39,7 @@ with out.open("w") as target:
     emit("extension StreamClient {")
     emit(declaration(client, "var sceneInFront:"))
     for name in ["attachFileScene", "detachFileScene", "endFileSceneLifetime", "setFileSceneBackground", "syncWholeMacFileScene",
-                 "uploadOwner", "pairedUploadOwner", "canUpload", "sendSavedPath", "sendUpload",
+                 "uploadOwner", "pictureDropOwner", "pairedUploadOwner", "canUpload", "sendSavedPath", "sendUpload",
                  "fileSessionEligible", "canReceiveFile"]:
         emit(declaration(client, "func " + name + "(").replace("private func", "func", 1))
     emit("}")

@@ -1998,6 +1998,11 @@ final class StreamClient: ObservableObject {
         return pairedUploadOwner()
     }
 
+    func pictureDropOwner(in scene: UIWindowScene) -> AppleFileSender.Owner? {
+        guard fileViewerScene === scene, owningViewerScene === scene else { return nil }
+        return uploadOwner()
+    }
+
     private func pairedUploadOwner() -> AppleFileSender.Owner? {
         guard fileViewerScene != nil, hostFileReceiveOffered, freshPictureWait == nil, let socket = connection,
               let pairing = currentMacTerminalPairing, let launch = sessionHost,

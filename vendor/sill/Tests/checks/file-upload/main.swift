@@ -359,6 +359,7 @@ func run() async throws {
     require(viewer.copied == nil && viewer.relayed.isEmpty, "retry must remain explicit")
     sender.copy()
     require(viewer.relayed.count == 1, "Copy Path did not relay once")
+    try await checkPictureDrop(root, socket: a)
     try checkAppleStaging(root)
     checkPicker()
     print("PASS Copy Path preserved both clipboards during receipt, delayed paste and queued input")

@@ -4,9 +4,10 @@ import Network
 import os
 import StreamProtocol
 import UIKit
+import UniformTypeIdentifiers
 
 /// Owned by a single viewer window. The socket, pairing generation and host launch are captured before
-/// opening a picker or accepting a handoff, and checked again after every asynchronous operation.
+/// opening a picker, resolving a drop or accepting a handoff, and checked again after asynchronous work.
 final class AppleFileSender: ObservableObject {
     enum SceneRequirement { case active, foreground, attached }
     struct Owner: Equatable {
@@ -35,11 +36,18 @@ final class AppleFileSender: ObservableObject {
     private var paths = [String]()
     private(set) var generation = UUID()
     private var pending = false
+    private var dropProgress: Progress?
     @Published var picking = false
     @Published private(set) var status: String?
     @Published private(set) var saved = false
     var needsConfirmation: Bool { pending }
     init(_ client: StreamClient) { self.client = client }
+
+    deinit {
+        cancellation.withLock { $0 = true }
+        dropProgress?.cancel()
+        removeOutbox()
+    }
 
     func pick() {
         guard !busy, let owner = client?.uploadOwner() else { return }
@@ -63,12 +71,128 @@ final class AppleFileSender: ObservableObject {
         urls = files.map(\.url)
         outbox = files[0].url.deletingLastPathComponent()
         if immediately && current(.active) { prepare() }
-        else {
-            pending = true
-            status = "Send \(files.count == 1 ? files[0].name : "\(files.count) files") to \(client?.hostName ?? "Mac")?"
-            arm(60)
-        }
+        else { queueConfirmation(files.count == 1 ? files[0].name : "\(files.count) files") }
         return true
+    }
+
+    func canDrop(in scene: UIWindowScene) -> Bool { dropOwner(in: scene) != nil }
+
+    private func dropOwner(in scene: UIWindowScene) -> Owner? {
+        guard !busy else { return nil }
+        return client?.pictureDropOwner(in: scene)
+    }
+
+    // Claim the representation before UIDropInteraction's performDrop returns.
+    func drop(_ provider: NSItemProvider, type: UTType, in scene: UIWindowScene) {
+        guard let owner = dropOwner(in: scene) else { return }
+        clear()
+        self.owner = owner
+        let flag = cancellation
+        let suggested = provider.suggestedName
+        let finish: @MainActor @Sendable (Result<URL, FileTransferIO.PrepareError>) -> Void = { [weak self] result in
+            if let self, !flag.withLock({ $0 }) {
+                self.dropProgress = nil
+                if self.current(.foreground) {
+                    switch result {
+                    case .failure(let error): self.fail(error.userMessage)
+                    case .success(let staged):
+                        self.outbox = staged.deletingLastPathComponent()
+                        self.urls = [staged]
+                        self.queueConfirmation(staged.lastPathComponent)
+                    }
+                    return
+                }
+                self.clear()
+            }
+            if case .success(let staged) = result {
+                try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+            }
+        }
+        let resolve: @Sendable (URL?) -> Void = { source in
+            guard !flag.withLock({ $0 }) else { return }
+            let result = source.map { Self.stageDrop($0, suggested: suggested, type: type, cancelled: { flag.withLock { $0 } }) }
+                ?? .failure(.unreadable)
+            DispatchQueue.main.async { finish(result) }
+        }
+        if type.conforms(to: .fileURL) {
+            dropProgress = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                resolve(object as? URL)
+            }
+        } else {
+            dropProgress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                resolve(url)
+            }
+        }
+        status = "Preparing dropped file…"
+        arm(FileTransfer.offerTimeout)
+    }
+
+    // Keep the provider's first concrete file type. A preview may be registered after the original.
+    static func dropType(for provider: NSItemProvider) -> UTType? {
+        let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        guard !types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .livePhoto) })
+        else { return nil }
+        let hasLink = types.contains { $0.conforms(to: .url) && !$0.conforms(to: .fileURL) }
+        return types.first {
+            $0 != .data && $0.conforms(to: .data) && !$0.conforms(to: .url) && !(hasLink && $0.conforms(to: .text))
+        } ?? types.first { $0.conforms(to: .fileURL) }
+    }
+
+    // The provider can delete its temporary URL as soon as the completion returns.
+    private static func stageDrop(_ url: URL, suggested: String?, type: UTType,
+                                  cancelled: () -> Bool) -> Result<URL, FileTransferIO.PrepareError> {
+        guard url.isFileURL else { return .failure(.notRegularFile) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .failure(.unreadable) }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_size >= 0 else { return .failure(.unreadable) }
+        guard (metadata.st_mode & S_IFMT) == S_IFREG else { return .failure(.notRegularFile) }
+        guard UInt64(metadata.st_size) <= UploadWire.maxFileSize else { return .failure(.tooLarge(maxBytes: UploadWire.maxFileSize)) }
+
+        let base = suggested?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = base.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent
+        let ext = type.preferredFilenameExtension ?? url.pathExtension
+        let stemExtension = (stem as NSString).pathExtension
+        let stemType = UTType(filenameExtension: stemExtension)
+        let hasExtension = stemExtension.caseInsensitiveCompare(ext) == .orderedSame
+            || stemType.map { type.conforms(to: $0) || $0.conforms(to: type) } == true
+        let name = UploadNames.clean(ext.isEmpty || hasExtension ? stem : "\(stem).\(ext)")
+
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("appshare-drop-\(UUID().uuidString)", isDirectory: true)
+        let target = folder.appendingPathComponent(name)
+        var staged = false
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { if !staged { try? fm.removeItem(at: folder) } }
+            let out = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard out >= 0 else { return .failure(.unreadable) }
+            let output = FileHandle(fileDescriptor: out, closeOnDealloc: true)
+            var remaining = UInt64(metadata.st_size)
+            while remaining > 0 {
+                guard !cancelled() else { return .failure(.cancelled) }
+                guard let chunk = try input.read(upToCount: Int(min(remaining, UInt64(FileTransfer.chunkSize)))), !chunk.isEmpty
+                else { return .failure(.changedDuringRead) }
+                try output.write(contentsOf: chunk)
+                remaining -= UInt64(chunk.count)
+            }
+            guard !cancelled() else { return .failure(.cancelled) }
+            guard try input.read(upToCount: 1)?.isEmpty != false else { return .failure(.changedDuringRead) }
+            try output.close()
+            staged = true
+            return .success(target)
+        } catch {
+            return .failure(.unreadable)
+        }
+    }
+
+    private func queueConfirmation(_ name: String) {
+        pending = true
+        status = "Send \(name) to \(client?.hostName ?? "Mac")?"
+        arm(60)
     }
 
     private func current(_ scene: SceneRequirement) -> Bool {
@@ -76,7 +200,7 @@ final class AppleFileSender: ObservableObject {
         return client?.canUpload(owner, scene) == true
     }
 
-    var busy: Bool { picking || pending || !urls.isEmpty }
+    var busy: Bool { picking || dropProgress != nil || pending || !urls.isEmpty }
     func confirm() {
         guard pending, current(.active) else { return }
         pending = false
@@ -216,6 +340,8 @@ final class AppleFileSender: ObservableObject {
         if let s = session, let owner { _ = client?.sendUpload(.cancel(.init(id: s.id, reason: "cancelled")), owner) }
         generation = UUID()
         cancellation.withLock { $0 = true }
+        dropProgress?.cancel()
+        dropProgress = nil
         cancellation = OSAllocatedUnfairLock(initialState: false)
         clock?.cancel()
         clock = nil
