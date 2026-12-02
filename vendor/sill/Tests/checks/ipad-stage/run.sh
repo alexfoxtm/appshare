@@ -166,7 +166,7 @@ check "  the stamp carries the shared build" [ "$(sed -n 's/^build=//p' "$t/shar
 check "  and no counter is consumed" [ ! -e "$t/shared-state/ipad.txt" ]
 
 # The fast path must not skip a shared-number change: an existing store with a different shared
-# number rebuilds, a matching one skips, and an invalid one fails without --force.
+# number rebuilds, a matching one skips, and an invalid or empty one fails without --force.
 before_shared="$(cat "$COUNT")"
 check "a shared number different from the stamp rebuilds without --force" env APPSHARE_BUILD_NUMBER=251 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
 check "  the stamp carries the new shared build" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "251" ]
@@ -175,6 +175,8 @@ check "a matching shared number skips without --force" env APPSHARE_BUILD_NUMBER
 check "  without building" [ "$(cat "$COUNT")" = "$((before_shared + 1))" ]
 check "an invalid shared number fails without --force" fails env APPSHARE_BUILD_NUMBER=0250 APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
 check "  and keeps the stored stamp" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "251" ]
+check "an empty shared number fails without --force" fails env APPSHARE_BUILD_NUMBER= APPSHARE_BUILD_STATE_DIR="$t/shared-state" "$repo/scripts/stage-ipad-app.sh" --out "$t/shared-store" 2>"$log"
+check "  and keeps the stamp after the empty number" [ "$(sed -n 's/^build=//p' "$t/shared-store/AppShare.ipa.stamp")" = "251" ]
 
 git -C "$repo" rm -rq vendor/sill/Sources/StreamProtocol; commit "an input gone"
 check "a missing input fails" fails stage

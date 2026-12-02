@@ -151,11 +151,12 @@ take_lock
 
 # Up to date: the same inputs and Xcode, and the IPA's bytes still the stamp's. A shared build
 # number must also be valid and match the stamp: an invalid one fails, a different one rebuilds.
+# `+x` is presence: an empty APPSHARE_BUILD_NUMBER is set and must fail, same as the allocator.
 if [[ "$force" == 0 && -f "$ipa" && -f "$stamp" ]]; then
     if [[ "$(stamp_value inputs "$stamp")" == "$input_hash" && "$(stamp_value toolchain "$stamp")" == "$toolchain" && "$(stamp_value go "$stamp")" == "$go_version" \
           && "$(shasum -a 256 "$ipa" | awk '{print $1}')" == "$(stamp_value sha256 "$stamp")" ]]; then
         shared_ok=1
-        if [[ -n "${APPSHARE_BUILD_NUMBER:-}" ]]; then
+        if [[ -n "${APPSHARE_BUILD_NUMBER+x}" ]]; then
             allocator="$(mktemp "${TMPDIR:-/tmp}/appshare-allocator.XXXXXX")"
             git -C "$root" show HEAD:scripts/next-build-number.py > "$allocator"
             shared="$(python3 "$allocator" ipad --peek)" || { rm -f "$allocator"; die "could not resolve APPSHARE_BUILD_NUMBER"; }
