@@ -174,10 +174,14 @@ final class AppleFileSender: ObservableObject {
             var remaining = UInt64(metadata.st_size)
             while remaining > 0 {
                 guard !cancelled() else { return .failure(.cancelled) }
-                guard let chunk = try input.read(upToCount: Int(min(remaining, UInt64(FileTransfer.chunkSize)))), !chunk.isEmpty
-                else { return .failure(.changedDuringRead) }
-                try output.write(contentsOf: chunk)
-                remaining -= UInt64(chunk.count)
+                let limit = Int(min(remaining, UInt64(FileTransfer.chunkSize)))
+                let copied = try autoreleasepool { () throws -> Int in
+                    guard let chunk = try input.read(upToCount: limit), !chunk.isEmpty else { return 0 }
+                    try output.write(contentsOf: chunk)
+                    return chunk.count
+                }
+                guard copied > 0 else { return .failure(.changedDuringRead) }
+                remaining -= UInt64(copied)
             }
             guard !cancelled() else { return .failure(.cancelled) }
             guard try input.read(upToCount: 1)?.isEmpty != false else { return .failure(.changedDuringRead) }
