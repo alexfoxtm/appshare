@@ -52,6 +52,8 @@ final class VirtualStage {
         case moveRefused(AXError)
         case notOnDisplay(CGRect)
         case windowMissing
+        case captureContentUnavailable
+        case captureTargetLost
         /// Stop or a revoked grant arrived while the display was coming up. Not a creation failure.
         case superseded
         /// This Mac read locked as the display was about to be made (LockPolicy: no virtual display while
@@ -73,6 +75,8 @@ final class VirtualStage {
             case .moveRefused(let e): return "moveRefused (\(WindowSizer.axErrorName(e)))"
             case .notOnDisplay(let r): return String(format: "notOnDisplay (the window stayed at %.0f,%.0f %.0f×%.0f; fullscreen Space or clamped origin?)", r.minX, r.minY, r.width, r.height)
             case .windowMissing: return "windowMissing (the window vanished while being staged)"
+            case .captureContentUnavailable: return "captureContentUnavailable (could not read the staged app's capture windows)"
+            case .captureTargetLost: return "captureTargetLost (the original staged window could not be confirmed)"
             case .superseded: return "superseded (the share ended while the display was coming up)"
             case .unableToFit: return "unableToFit (the window was not resized to fit the stage)"
             }
@@ -91,6 +95,8 @@ final class VirtualStage {
             case .moveRefused: return "the app refused the move"
             case .notOnDisplay: return "the window didn’t move"
             case .windowMissing: return "the window went away"
+            case .captureContentUnavailable: return "the capture windows could not be read"
+            case .captureTargetLost: return "the original staged window is unavailable"
             case .superseded: return "sharing stopped"
             case .locked: return "this Mac is locked"
             case .unableToFit: return "The shared window doesn’t fit the stage, and it was left at its own size."
@@ -141,6 +147,22 @@ final class VirtualStage {
     /// Set when staging must not be attempted again this run (API missing, repeated failures).
     var disabledReason: String?
     private var creationFailures = 0
+
+    private struct StageOwner {
+        let pid: pid_t
+        let launch: WindowOwnerLaunch
+
+        func matches(_ window: SCWindow) -> Bool {
+            window.owningApplication?.processID == pid && isRunning
+        }
+
+        var isRunning: Bool {
+            NSRunningApplication(processIdentifier: pid).map(launch.matches) == true
+        }
+    }
+
+    private var ordinaryPlacementOwner: StageOwner?
+    private var ordinaryCapture: (filter: StageCaptureWindows, startedAt: ContinuousClock.Instant)?
 
     /// Host-local Try Again after interrupted creates or the system removing the display.
     /// A missing private API stays missing. This does not record a viewer grant.
@@ -322,6 +344,74 @@ final class VirtualStage {
 
     // MARK: Staging
 
+    private func ordinaryOwner(of window: SCWindow) throws -> StageOwner {
+        if placement?.windowID == window.windowID, let owner = ordinaryPlacementOwner {
+            guard owner.matches(window) else { throw Failure.captureTargetLost }
+            return owner
+        }
+        guard let listed = window.owningApplication, listed.processID != WindowCatalog.ownPID,
+              let app = NSRunningApplication(processIdentifier: listed.processID),
+              app.bundleIdentifier.map({ $0 == listed.bundleIdentifier }) ?? true,
+              let launch = WindowOwnerLaunch(app: app) else { throw Failure.captureContentUnavailable }
+        return StageOwner(pid: listed.processID, launch: launch)
+    }
+
+    private func captureWindows(_ selected: SCWindow, application: SCRunningApplication,
+                                in content: SCShareableContent, stageBounds: CGRect) -> StageCaptureWindows {
+        func app(_ value: SCRunningApplication) -> StageCaptureWindows.Application {
+            .init(pid: value.processID, bundleID: value.bundleIdentifier)
+        }
+        let owner = app(application)
+        // LaunchServices also sees a duplicate whose windows are all off screen.
+        let running = owner.bundleID.isEmpty ? [] : NSRunningApplication.runningApplications(withBundleIdentifier: owner.bundleID)
+        let applications = content.applications.map(app) + running.lazy.filter { !$0.isTerminated }.map {
+            StageCaptureWindows.Application(pid: $0.processIdentifier, bundleID: owner.bundleID)
+        }
+        return StageCaptureWindows(selectedID: selected.windowID, owner: owner,
+                                   applications: applications,
+                                   windows: content.windows.compactMap { window in
+            window.owningApplication.map {
+                .init(id: window.windowID, owner: app($0),
+                      onStage: window.isOnScreen && window.frame.intersects(stageBounds))
+            }
+        })
+    }
+
+    /// A successful look newer than preparation may change the running allowlist.
+    func ordinaryCaptureRefresh(windowID: CGWindowID) -> StreamSource? {
+        guard let current = ordinaryCapture, let owner = ordinaryPlacementOwner,
+              placement?.windowID == windowID, let d = display, d.isAlive else { return nil }
+        guard owner.isRunning else { return StreamSource.none }
+        guard let look = catalog.stageCaptureLook, look.startedAt > current.startedAt,
+              let selected = look.content.windows.first(where: { $0.windowID == windowID }),
+              let app = selected.owningApplication else { return nil }
+        guard app.processID == owner.pid else { return StreamSource.none }
+        let filter = captureWindows(selected, application: app, in: look.content, stageBounds: CGDisplayBounds(d.displayID))
+        return filter == current.filter ? nil : .window(windowID)
+    }
+
+    private func ordinaryFilter(windowID: CGWindowID, owner: StageOwner, on d: VirtualDisplay) async throws -> SCContentFilter {
+        let token = stageToken
+        let startedAt = ContinuousClock.now
+        let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3)
+        guard stageToken == token, display === d, d.isAlive, placement?.windowID == windowID,
+              let scDisplay, scDisplay.displayID == d.displayID else { throw Failure.superseded }
+        guard owner.isRunning else { throw Failure.captureTargetLost }
+        guard let content else { throw Failure.captureContentUnavailable }
+        guard let selected = content.windows.first(where: { $0.windowID == windowID }) else { throw Failure.captureTargetLost }
+        guard let app = selected.owningApplication else { throw Failure.captureContentUnavailable }
+        guard app.processID == owner.pid else { throw Failure.captureTargetLost }
+        let plan = captureWindows(selected, application: app, in: content, stageBounds: CGDisplayBounds(d.displayID))
+        ordinaryCapture = (plan, startedAt)
+        switch plan {
+        case .application:
+            return SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+        case .windows(let ids):
+            let windows = content.windows.filter { ids.contains($0.windowID) && $0.owningApplication?.processID == owner.pid }
+            return SCContentFilter(display: scDisplay, including: windows)
+        }
+    }
+
     /// Puts `window` on the virtual display at `wanted` points (creating or growing the display to
     /// `envelope` if needed) and returns the filter and crop to capture it with. Fails fast before
     /// touching anything if Accessibility is off or the window cannot be matched; every later
@@ -345,6 +435,7 @@ final class VirtualStage {
         // unauthorized process once a virtual display exists, so never create one without it.
         guard AXIsProcessTrusted() else { throw Failure.accessibilityOff }
         guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }
+        let ordinaryOwner = try exactWindow ? nil : self.ordinaryOwner(of: window)
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
@@ -401,6 +492,7 @@ final class VirtualStage {
             throw Failure.superseded
         }
         guard let acquiredDisplay = ownedDisplay else { throw Failure.neverOnline }
+        if let ordinaryOwner, ordinaryOwner.pid != p.pid || !ordinaryOwner.isRunning { throw Failure.captureTargetLost }
 
         // (4b) A home on the virtual display is no home (a window left there by an earlier run
         // would be "restored" right back): give it one on the main display instead.
@@ -433,6 +525,7 @@ final class VirtualStage {
 
         func recordPlacement() {
             placement = p
+            ordinaryPlacementOwner = ordinaryOwner
             EmergencySnapshot.set((p.element, p.originalFrame, p.positionOnly))
             catalog.stagedWindowID = p.windowID
         }
@@ -473,19 +566,22 @@ final class VirtualStage {
             askedSize = wanted
             fullScreen = true
             Stats.shared.bump("vd.fullScreen")
-            let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
-            // Stop or a withdrawal took the release during that lookup: the placement is retired, and the
-            // caller lets that way home finish instead of capturing the display it is removing.
-            if exactWindow, !ownsReturned() { throw Failure.superseded }
-            // No releaseWindow here: a full-screen window cannot be put back mid-Space anyway.
-            guard let scDisplay, let alive = display, alive.isAlive else { throw Failure.notListedBySCK }
-            print("\(p.appName) — \(p.title) is full screen on virtual display \(alive.displayID); capturing \(Self.fmt(crop)) of it")
-            let filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
-                ?? SCContentFilter(display: scDisplay, including: [fresh])
+            let filter: SCContentFilter
+            if let ordinaryOwner {
+                filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: acquiredDisplay)
+            } else {
+                let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
+                // A withdrawal during the lookup owns the way home.
+                guard ownsReturned() else { throw Failure.superseded }
+                guard let scDisplay, acquiredDisplay.isAlive else { throw Failure.notListedBySCK }
+                filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
+                    ?? SCContentFilter(display: scDisplay, including: [fresh])
+            }
+            print("\(p.appName) — \(p.title) is full screen on virtual display \(acquiredDisplay.displayID); capturing \(Self.fmt(crop)) of it")
             // The band is the display's width, twice the panel's: encode at the panel's size.
             let output = CGSize(width: min(crop.width, wanted.width), height: min(crop.height, wanted.height))
             return Prepared(filter: filter, sourceRect: crop,
-                            describe: "\(p.appName) — \(p.title) full screen on virtual display \(alive.displayID)",
+                            describe: "\(p.appName) — \(p.title) full screen on virtual display \(acquiredDisplay.displayID)",
                             outputSize: output)
         }
         fullScreen = false
@@ -516,6 +612,7 @@ final class VirtualStage {
         var dest = CGRect.zero
         for attempt in 0..<2 {
             if exactWindow, !ownsReturned() { throw Failure.superseded }
+            if let ordinaryOwner, !ordinaryOwner.isRunning { throw Failure.captureTargetLost }
             guard let d = display else { releaseWindow(); throw Failure.neverOnline }
             displayBounds = CGDisplayBounds(d.displayID)
             let usable = Self.usableArea(of: d.displayID) ?? displayBounds.divided(atDistance: menuInset, from: .minYEdge).remainder
@@ -670,7 +767,7 @@ final class VirtualStage {
         let handedDisplay = ownedDisplay
         let handedGeneration = ownedGeneration
         let handedToken = ownedToken
-        let fresh = await catalog.resolveWindow(id: p.windowID) ?? window
+        let fresh = if ordinaryOwner == nil { await catalog.resolveWindow(id: p.windowID) ?? window } else { window }
         // The grow path returns the display it acquired. A replacement's display is not this one, and is not cleaned.
         let handedStillOurs = HeadlessWindowPolicy.mayCleanOwned(
             acquiredToken: handedToken, stageToken: stageToken,
@@ -688,12 +785,13 @@ final class VirtualStage {
         }
         print("Capturing \(Self.fmt(crop)) of virtual display \(d.displayID) for \(p.appName) — \(p.title)")
         let describe = "\(p.appName) — \(p.title) on virtual display \(d.displayID) (\(d.widthPt)×\(d.heightPt) pt @\(d.scale)×)"
-        // The whole app on this display, not just the window: menus, popovers, sheets and tooltips
-        // are their own windows and were missing from the stream (Messages' filter popover,
-        // 2026-09-23). Nothing else lives on the virtual display, so this shows exactly the app.
-        // Whatever lies outside the window's rectangle is still cut by the crop.
-        let filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
-            ?? SCContentFilter(display: scDisplay, including: [fresh])
+        let filter: SCContentFilter
+        if let ordinaryOwner {
+            filter = try await ordinaryFilter(windowID: p.windowID, owner: ordinaryOwner, on: d)
+        } else {
+            filter = fresh.owningApplication.map { SCContentFilter(display: scDisplay, including: [$0], exceptingWindows: []) }
+                ?? SCContentFilter(display: scDisplay, including: [fresh])
+        }
         return Prepared(filter: filter, sourceRect: crop, describe: describe)
     }
 
@@ -900,7 +998,7 @@ final class VirtualStage {
     /// synchronous teardowns (Ctrl-C) cannot wait and let the window server place the window.
     func leaveFullScreenIfNeeded(ownedWindow: UInt32? = nil) async {
         guard let p = placement, ownedWindow == nil || p.windowID == ownedWindow,
-              WindowSizer.isFullScreen(p.element) else { return }
+              ordinaryPlacementOwner?.isRunning ?? true, WindowSizer.isFullScreen(p.element) else { return }
         _ = WindowSizer.perform(.fullScreen, element: p.element)
         let deadline = Date().addingTimeInterval(2.0)
         while Date() < deadline {
@@ -908,6 +1006,10 @@ final class VirtualStage {
             try? await Task.sleep(for: .milliseconds(100))
         }
         fullScreen = false
+    }
+
+    func matchesOrdinaryOwner(_ window: SCWindow) -> Bool {
+        ordinaryPlacementOwner?.matches(window) ?? true
     }
 
     /// The staged window switched to another native tab (`window`, issue #366): same app, already on
@@ -928,7 +1030,10 @@ final class VirtualStage {
 
     /// Puts the staged window back where it was and forgets it. The display stays.
     func releaseWindow() {
-        if let p = placement {
+        ordinaryCapture = nil
+        let owner = ordinaryPlacementOwner
+        ordinaryPlacementOwner = nil
+        if let p = placement, owner?.isRunning ?? true {
             let ok = sizer.restore(p)
             print(ok ? "Restored \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame))"
                      : "Could not restore \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame)); it is on a real display but not where it was")
@@ -968,6 +1073,7 @@ final class VirtualStage {
     /// goes exactly where it was instead of wherever the window server dumps it; `releaseHome` also
     /// waits for the window to have left. `note` ends the line ("Google Chrome home after 38 ms").
     func destroyDisplay(note: String? = nil) {
+        ordinaryCapture = nil
         if let d = display {
             let id = d.displayID
             display = nil

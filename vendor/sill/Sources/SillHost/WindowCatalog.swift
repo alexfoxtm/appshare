@@ -20,6 +20,8 @@ final class WindowCatalog {
     private(set) var windows: [SCWindow] = []
     private(set) var infos: [WindowInfo] = []
     private(set) var display: SCDisplay?
+    /// The raw ordinary stage look still has overlays the picker deliberately omits.
+    private(set) var stageCaptureLook: (content: SCShareableContent, startedAt: ContinuousClock.Instant)?
     private(set) var installedApps: [AppInfo] = []
     /// This process as ScreenCaptureKit lists it, from the last look: the Desktop stream leaves it
     /// out, so Sill's own windows (the pairing code above all) never reach a device. Nil when it
@@ -363,6 +365,7 @@ final class WindowCatalog {
     func refreshWindows() async {
         refreshSeq += 1
         let seq = refreshSeq
+        let startedAt = ContinuousClock.now
         guard !Self.screenless else { return }      // TEST ONLY: ScreenCaptureKit never asked
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
         // An app's own windows only (CatalogWindows): no widgets, wallpaper or backstop, nothing of
@@ -377,15 +380,18 @@ final class WindowCatalog {
         // SCShareableContent call per poll, and only then. Fetched before the sequence check so its await
         // cannot let an older refresh overwrite a newer one.
         var pinned: SCWindow? = nil
+        var stageContent = content
         if let id = stagedWindowID,
            CatalogWindows.mergedSwaps(existing: tabSwaps, next: swaps, onScreen: onScreen, streaming: activeWindowID)[id] == nil,
            !content.windows.contains(where: { $0.windowID == id }),
            let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) {
+            stageContent = all
             pinned = all.windows.first { $0.windowID == id && !Self.isOwn($0) }
             if pinned != nil { print("Catalog: the staged window \(id) is not in the on-screen list; pinned it from the full list.") }
         }
         guard seq > appliedSeq else { return }      // a newer refresh already landed; don't go backwards
         appliedSeq = seq
+        stageCaptureLook = !localWindowsOnly && stagedWindowID != nil ? (stageContent, startedAt) : nil
         lookedAt = .now
         ownApplication = content.applications.first { $0.processID == Self.ownPID }
         lookedDisplays = content.displays

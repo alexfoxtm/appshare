@@ -3214,12 +3214,20 @@ package final class StreamCoordinator {
                     size = prepared.outputSize ?? prepared.sourceRect.size
                     describe = prepared.describe + (useSoftwareEncoder ? " (software encoder)" : "")
                     status.update { $0.lastStageFailure = nil }
+                } catch VirtualStage.Failure.captureTargetLost {
+                    await stage.leaveFullScreenIfNeeded()
+                    await stage.releaseHome()
+                    status.update { $0.lastStageFailure = VirtualStage.Failure.captureTargetLost.summary }
+                    active = .none
+                    broadcastList()
+                    return
                 } catch {
                     // Locked while the window was being staged: no display was made (or it goes now), and
                     // nothing of the window streams in its place (LockPolicy).
                     if !lockAllowed.windows { await lockedMidSwitch(source); return }
                     print("Virtual display fallback for \(w.owningApplication?.applicationName ?? "?"): \(error). Streaming the real window instead.")
                     Stats.shared.bump("vd.fallback")
+                    if stage.fullScreen { await stage.leaveFullScreenIfNeeded() }
                     await stage.releaseHome()
                     // For the menu: why this window streams in place, and whether the stage gave up
                     // for the run (it does after repeated display creation failures).
@@ -4331,8 +4339,19 @@ package final class StreamCoordinator {
             Task { @MainActor in _ = await self.followTabSwap(for: id) }
             return
         }
-        guard !switching, !shuttingDown, case .window(let id) = active, !(virtualDisplay && stage.isStaged),
-              let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
+        guard !switching, !shuttingDown, case .window(let id) = active else { return }
+        if virtualDisplay, stage.isStaged {
+            let token = stage.acquisitionToken
+            Task { @MainActor in
+                guard !self.switching, !self.shuttingDown, self.catalog.clientCount > 0,
+                      self.lockAllowed.virtualDisplay, self.target.virtualDisplay, self.active == .window(id),
+                      self.stage.acquisitionToken == token, self.catalog.tabSwaps[id] == nil,
+                      let source = self.stage.ordinaryCaptureRefresh(windowID: id) else { return }
+                await self.select(source)
+            }
+            return
+        }
+        guard let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
         Task { @MainActor in
             guard !self.switching, self.active == .window(id) else { return }
             await self.select(.window(id))
@@ -5232,6 +5251,10 @@ package final class StreamCoordinator {
         catalog.tabSwaps.removeValue(forKey: id)
         print("Tab switched in \(nextW.owningApplication?.applicationName ?? "?"): window \(id) → \(nextID) (\(nextW.title ?? "")).")
         if virtualDisplay, stage.isStaged, stage.placement?.windowID == id {
+            guard stage.matchesOrdinaryOwner(nextW) else {
+                await select(.none)
+                return true
+            }
             _ = stage.adoptTab(nextW)
         }
         if fits.record(id) != nil, let nextPlacement = sizer.placement(for: nextW) {
