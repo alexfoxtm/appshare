@@ -10155,12 +10155,13 @@ extension StreamCoordinator {
                     guard wanted() else { return }
                     let listed = includesAllApps ? await self.appPickerIncludingInstalled(sources) : sources
                     guard wanted() else { return }
-                    let icons = includesIcons ? Self.pickerIcons(for: listed) : [:]
+                    let icons = includesIcons ? Self.pickerIcons(for: listed) : (pids: [:], bundles: [:])
                     let installedIcons = includesAllApps && includesIcons ? await Task.detached(priority: .utility) {
                         Self.installedPickerIcons(for: listed)
                     }.value : [:]
                     guard wanted(),
-                          self.pickerBroker.fill(lookup, sources: listed, iconsByPID: icons,
+                          self.pickerBroker.fill(lookup, sources: listed, iconsByPID: icons.pids,
+                                                 iconsByBundle: icons.bundles,
                                                  closedAppIcon: includesIcons ? closedAppIcon : nil,
                                                  installedIcons: installedIcons,
                                                  now: self.pickerNow) != nil else { return }
@@ -10332,9 +10333,7 @@ extension StreamCoordinator {
     }
 
     private static func pickerAgentApp(_ source: WindowPickerBroker.Source) -> Bool {
-        guard !source.isClosedApp,
-              let app = NSRunningApplication(processIdentifier: source.pid),
-              source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app)) else { return false }
+        guard !source.isClosedApp, let app = application(matching: source) else { return false }
         if app.activationPolicy == .accessory { return true }
         let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
         return ScopedPopupClick.isAgent(from: bundle?.object(forInfoDictionaryKey: "LSUIElement"))
@@ -10414,55 +10413,78 @@ extension StreamCoordinator {
         guard wanted() else { return ([], nil) }
         let own = WindowCatalog.ownPID
         // Sample the processes before the query. An app with no process identifier (Claude Desktop
-        // reports pid -1) is still a running app: it is identified by bundle id.
+        // reports pid -1) is still a running app, identified by bundle id. pid 0 is not that case.
+        // A terminated app is not listed. A pid greater than 0 stays even with no bundle id.
         let sampled = NSWorkspace.shared.runningApplications.compactMap { app -> RunningApps.App? in
-            guard (app.activationPolicy == .regular || isScopedOwner(app)), app.processIdentifier != own,
-                  let id = app.bundleIdentifier, !id.isEmpty else { return nil }
-            let name = app.localizedName ?? id
+            guard !app.isTerminated, app.processIdentifier != own,
+                  (app.activationPolicy == .regular || isScopedOwner(app)) else { return nil }
+            let id = app.bundleIdentifier ?? ""
+            let name = app.localizedName ?? (id.isEmpty ? "App" : id)
             if app.processIdentifier > 0 {
                 guard let launched = WindowOwnerLaunch(app: app) else { return nil }
                 return .init(pid: app.processIdentifier, bundleID: id, name: name,
                              isRegular: app.activationPolicy == .regular, isHidden: app.isHidden,
                              isScopedOwner: isScopedOwner(app), launched: launched)
             }
-            guard app.activationPolicy == .regular else { return nil }
-            return .init(pid: app.processIdentifier, bundleID: id, name: name,
-                         isRegular: true, isHidden: app.isHidden, isScopedOwner: false, launched: nil)
+            guard app.processIdentifier == -1, !id.isEmpty, app.activationPolicy == .regular else { return nil }
+            return .init(pid: -1, bundleID: id, name: name, isRegular: true, isHidden: app.isHidden,
+                         isScopedOwner: false, launched: nil)
         }
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: wanted)
         guard wanted() else { return ([], nil) }
-        // Do not attach a result to an app that reused a pid meanwhile. An app with no process
-        // identifier is re-checked by bundle id: that is the identity macOS still reports.
-        let apps = sampled.filter { app in
+        // Read hidden, activation policy, and name from the app after the window list. A pid greater
+        // than 0 must still be the same launch. A pid -1 app is the same bundle still reporting no
+        // process, not a different live copy of that bundle.
+        let apps = sampled.compactMap { app -> RunningApps.App? in
             if app.pid > 0 {
                 guard let launched = app.launched,
                       let current = NSRunningApplication(processIdentifier: app.pid),
-                      launched.matches(current),
-                      (current.activationPolicy == .regular || isScopedOwner(current)) else { return false }
-                return true
+                      !current.isTerminated, launched.matches(current),
+                      (current.activationPolicy == .regular || isScopedOwner(current)) else { return nil }
+                let name = current.localizedName ?? current.bundleIdentifier ?? "App"
+                return .init(pid: current.processIdentifier, bundleID: current.bundleIdentifier ?? "",
+                             name: name, isRegular: current.activationPolicy == .regular,
+                             isHidden: current.isHidden, isScopedOwner: isScopedOwner(current),
+                             launched: launched)
             }
-            return NSWorkspace.shared.runningApplications.contains { running in
-                running.bundleIdentifier == app.bundleID && !running.isTerminated
-                    && running.activationPolicy == .regular && running.processIdentifier != own
-            }
+            guard app.pid == -1 else { return nil }
+            let id = app.bundleID.lowercased()
+            guard let current = NSWorkspace.shared.runningApplications.first(where: { running in
+                !running.isTerminated && running.processIdentifier == -1
+                    && running.activationPolicy == .regular
+                    && (running.bundleIdentifier ?? "").lowercased() == id
+            }) else { return nil }
+            let bundle = current.bundleIdentifier ?? app.bundleID
+            return .init(pid: -1, bundleID: bundle, name: current.localizedName ?? bundle,
+                         isRegular: true, isHidden: current.isHidden, isScopedOwner: false, launched: nil)
         }
         guard wanted() else { return ([], nil) }
         let windows = (content?.windows ?? [])
             .filter { CatalogWindows.lists(WindowCatalog.plain($0), ownPID: own) }
             .map { window in
-                RunningApps.Window(windowID: window.windowID,
-                                   pid: window.owningApplication?.processID ?? -1,
-                                   bundleID: window.owningApplication?.bundleIdentifier,
-                                   appName: window.owningApplication?.applicationName,
-                                   title: window.title, isOnScreen: window.isOnScreen)
+                let pid = window.owningApplication?.processID ?? -1
+                let launched: WindowOwnerLaunch? = {
+                    guard pid > 0, let owner = NSRunningApplication(processIdentifier: pid),
+                          !owner.isTerminated else { return nil }
+                    return WindowOwnerLaunch(app: owner)
+                }()
+                return RunningApps.Window(windowID: window.windowID, pid: pid,
+                                          bundleID: window.owningApplication?.bundleIdentifier,
+                                          appName: window.owningApplication?.applicationName,
+                                          title: window.title, isOnScreen: window.isOnScreen,
+                                          launched: launched)
             }
         var cancelled = false
         var sources = RunningApps.sources(apps: apps, windows: windows, ownPID: own,
                                           ownBundleID: Bundle.main.bundleIdentifier,
                                           minimized: { app in
-                                              guard app.pid > 0 else { return [] }
+                                              guard app.pid > 0, let launched = app.launched else { return [] }
                                               guard !cancelled, wanted() else { cancelled = true; return [] }
-                                              return ScopedReveal.uniquelyMinimizedTitles(pid: app.pid)
+                                              let titles = ScopedReveal.uniquelyMinimizedTitles(pid: app.pid)
+                                              // The AX call can outlive the process. Do not list it under a reused pid.
+                                              guard let current = NSRunningApplication(processIdentifier: app.pid),
+                                                    launched.matches(current) else { return nil }
+                                              return titles
                                           })
         if cancelled || !wanted() { return ([], nil) }
         var preferredBundleID: String?
@@ -10485,18 +10507,65 @@ extension StreamCoordinator {
     }
 
     /// Resolve only the exact running instances that can appear in this paired session's offer.
-    private static func pickerIcons(for sources: [WindowPickerBroker.Source]) -> [Int32: Data] {
-        var visited: Set<Int32> = []
-        var icons: [Int32: Data] = [:]
-        for source in sources.prefix(WindowPickerBroker.maxListed) where !source.isClosedApp {
-            guard visited.insert(source.pid).inserted,
-                  let app = NSRunningApplication(processIdentifier: source.pid),
-                  source.launched.matches(app), let image = app.icon,
-                  let png = WindowCatalog.png(image, size: WindowPickerIcon.pixels),
-                  png.count <= WindowPickerIcon.maxPNGBytes else { continue }
-            icons[source.pid] = png
+    /// A pid greater than 0 is keyed by that process. A pid of -1 is keyed by bundle id, and its icon
+    /// is not looked up with `NSRunningApplication(processIdentifier:)`, which is nil for -1.
+    private static func pickerIcons(for sources: [WindowPickerBroker.Source]) -> (pids: [Int32: Data], bundles: [String: Data]) {
+        var seen: Set<String> = []
+        var pids: [Int32: Data] = [:]
+        var bundles: [String: Data] = [:]
+        for source in sources.prefix(WindowPickerBroker.maxListed) {
+            guard let key = WindowPickerBroker.iconKey(for: source) else { continue }
+            switch key {
+            case .pid(let pid):
+                guard seen.insert("pid:\(pid)").inserted,
+                      let app = NSRunningApplication(processIdentifier: pid),
+                      source.launched.matches(app), let image = app.icon,
+                      let png = WindowCatalog.png(image, size: WindowPickerIcon.pixels),
+                      png.count <= WindowPickerIcon.maxPNGBytes else { continue }
+                pids[pid] = png
+            case .bundle(let id):
+                guard seen.insert("bundle:\(id)").inserted,
+                      let image = iconForUnidentifiedApp(bundleID: id),
+                      let png = WindowCatalog.png(image, size: WindowPickerIcon.pixels),
+                      png.count <= WindowPickerIcon.maxPNGBytes else { continue }
+                bundles[id] = png
+            }
         }
-        return icons
+        return (pids, bundles)
+    }
+
+    /// The icon of a running app that has no process id. The running-applications list still has the
+    /// app object; `NSRunningApplication(processIdentifier: -1)` does not.
+    private static func iconForUnidentifiedApp(bundleID: String) -> NSImage? {
+        let id = bundleID.lowercased()
+        guard !id.isEmpty else { return nil }
+        if let app = NSWorkspace.shared.runningApplications.first(where: {
+            !$0.isTerminated && $0.processIdentifier == -1 && ($0.bundleIdentifier ?? "").lowercased() == id
+        }) {
+            if let icon = app.icon { return icon }
+            if let url = app.bundleURL { return NSWorkspace.shared.icon(forFile: url.path) }
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return nil
+    }
+
+    /// The running app a choice names. pid greater than 0 is that process and launch. pid -1 is the
+    /// regular app with that bundle still reporting no process id, taken from the running list.
+    private static func application(matching source: WindowPickerBroker.Source) -> NSRunningApplication? {
+        if source.pid > 0 {
+            guard let app = NSRunningApplication(processIdentifier: source.pid),
+                  source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app))
+            else { return nil }
+            return app
+        }
+        guard source.pid == -1, !source.bundleID.isEmpty else { return nil }
+        let id = source.bundleID.lowercased()
+        return NSWorkspace.shared.runningApplications.first { app in
+            !app.isTerminated && app.processIdentifier == -1 && app.activationPolicy == .regular
+                && (app.bundleIdentifier ?? "").lowercased() == id
+        }
     }
 
     private static func exactPickerWindow(in windows: [SCWindow], id: UInt32, pid: pid_t, title: String?) -> SCWindow? {
@@ -10557,10 +10626,10 @@ extension StreamCoordinator {
         guard source.windowID != 0 else { return (nil, nil) }
         let (content, failure) = await lookupPickerContent(timeout: timeout, wanted: wanted)
         guard wanted(), let content, let owner = NSRunningApplication(processIdentifier: source.pid),
-              source.launched.matches(owner), (owner.bundleIdentifier ?? "") == source.bundleID, !owner.isHidden,
+              source.launched.matches(owner), source.ownsProcess(bundle: owner.bundleIdentifier), !owner.isHidden,
               let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
                                                  title: source.title),
-              (window.owningApplication?.bundleIdentifier ?? "") == source.bundleID else { return (nil, failure) }
+              source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier) else { return (nil, failure) }
         return (ScopedWindowChoice(info: WindowCatalog.info(window), owner: owner, launched: source.launched), nil)
     }
 
@@ -10764,12 +10833,28 @@ extension StreamCoordinator {
         case .app: true
         default: false
         }
-        guard let app = NSRunningApplication(processIdentifier: source.pid),
-              source.matchesOwner(bundle: app.bundleIdentifier, launchMatches: source.launched.matches(app))
-        else { return (nil, gone) }
+        // pid -1 has no `NSRunningApplication(processIdentifier:)`. The running list still has the app.
+        guard let app = Self.application(matching: source) else { return (nil, gone) }
         func sameInstance() -> Bool {
-            guard !app.isTerminated, let current = NSRunningApplication(processIdentifier: source.pid) else { return false }
-            return source.matchesOwner(bundle: current.bundleIdentifier, launchMatches: source.launched.matches(current))
+            if source.pid > 0 {
+                guard !app.isTerminated, let current = NSRunningApplication(processIdentifier: source.pid) else { return false }
+                return source.matchesOwner(bundle: current.bundleIdentifier, launchMatches: source.launched.matches(current))
+            }
+            return Self.application(matching: source) != nil
+        }
+        /// The process that owns `window` for this choice. A folded helper is that helper, not the
+        /// pid -1 row the window is grouped under.
+        func choiceForWindow(_ window: SCWindow) -> (NSRunningApplication, WindowOwnerLaunch)? {
+            let pid = window.owningApplication?.processID ?? 0
+            let bundle = window.owningApplication?.bundleIdentifier
+            if source.pid > 0, pid == source.pid, source.ownsProcess(bundle: bundle) {
+                return (app, source.launched)
+            }
+            guard source.pid == -1, pid > 0,
+                  let owner = NSRunningApplication(processIdentifier: pid),
+                  let launched = WindowOwnerLaunch(app: owner),
+                  source.ownsProcess(bundle: owner.bundleIdentifier) else { return nil }
+            return (owner, launched)
         }
         func current() -> Bool { wanted() && sameInstance() && lockReading == .unlocked }
         let staleWindow = AgentAppReveal.Failure("That window is no longer available.", .staleWindow)
@@ -10831,9 +10916,7 @@ extension StreamCoordinator {
                 guard let content else {
                     return AppLook(failure: failure, retryLookup: first == .reopen && captureAllowed())
                 }
-                let mine = content.windows.filter {
-                    $0.owningApplication?.processID == source.pid && ($0.owningApplication?.bundleIdentifier ?? "") == source.bundleID
-                }
+                let mine = content.windows.filter { choiceForWindow($0) != nil }
                 let visibleIDs = AgentAppReveal.visibleIDs(in: mine.map {
                     ($0.windowID, WindowCatalog.plain($0), $0.isOnScreen)
                 }, ownPID: WindowCatalog.ownPID)
@@ -10845,8 +10928,9 @@ extension StreamCoordinator {
                     let id = AgentAppReveal.chooseWindow(in: windows.map { ($0.windowID, $0.title ?? "") },
                                                          original: original, afterReveal: previous != nil,
                                                          preferredMainTitle: main)
-                    guard let window = windows.first(where: { $0.windowID == id }) else { return nil }
-                    return ScopedWindowChoice(info: WindowCatalog.info(window), owner: app, launched: source.launched)
+                    guard let window = windows.first(where: { $0.windowID == id }),
+                          let (owner, launched) = choiceForWindow(window) else { return nil }
+                    return ScopedWindowChoice(info: WindowCatalog.info(window), owner: owner, launched: launched)
                 }
                 if first == .finder {
                     if previous != nil && eligible.count != 1 { return AppLook() }
@@ -10995,7 +11079,7 @@ extension StreamCoordinator {
                 // The ticket's handoff already chose this window. The grant verifies its title, owner,
                 // launch, visibility and current bounds together, so skip the separate picker lookup.
                 if let owner = NSRunningApplication(processIdentifier: source.pid), source.launched.matches(owner),
-                   (owner.bundleIdentifier ?? "") == source.bundleID {
+                   source.ownsProcess(bundle: owner.bundleIdentifier) {
                     picked = ScopedWindowChoice(info: revealedWindow, owner: owner, launched: source.launched)
                 } else {
                     picked = nil
@@ -11456,7 +11540,7 @@ extension StreamCoordinator {
             guard virtualDesktopStill(fence, connection: connection),
                   let ownerApp = NSRunningApplication(processIdentifier: source.pid),
                   source.launched.matches(ownerApp),
-                  (ownerApp.bundleIdentifier ?? "") == source.bundleID,
+                  source.ownsProcess(bundle: ownerApp.bundleIdentifier),
                   ScopedReveal.unminimize(pid: source.pid, title: source.title) else {
                 return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
             }

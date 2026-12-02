@@ -17,9 +17,9 @@ func app(_ bundle: String, _ name: String, pid: Int32, regular: Bool = true, hid
                     isScopedOwner: scoped, launched: pid > 0 ? launched : nil)
 }
 func window(_ id: UInt32, pid: Int32, bundle: String?, title: String, app: String? = nil,
-            onScreen: Bool = true) -> RunningApps.Window {
+            onScreen: Bool = true, launched: WindowOwnerLaunch? = nil) -> RunningApps.Window {
     RunningApps.Window(windowID: id, pid: pid, bundleID: bundle, appName: app ?? title, title: title,
-                       isOnScreen: onScreen)
+                       isOnScreen: onScreen, launched: launched)
 }
 
 check(RunningApps.isService(bundleID: "com.apple.appkit.xpc.openAndSavePanelService"), "the open and save panel service is not an app")
@@ -49,10 +49,11 @@ let ownProcess = app("com.example.own", "Own", pid: ownPID)
 let accessory = app("com.example.stray", "Stray Helper", pid: 32, regular: false)
 
 let windows = [
-    window(2, pid: 1703, bundle: "com.anthropic.claudefordesktop.helper", title: "Chat", app: "Claude Helper"),
+    window(2, pid: 1703, bundle: "com.anthropic.claudefordesktop.helper", title: "Chat", app: "Claude Helper", launched: launch),
     window(1, pid: 20, bundle: "com.apple.Notes", title: "Note", app: "Notes"),
-    window(7, pid: 12, bundle: "com.example.app.plugin.helper", title: "Plugin tools", app: "Plugin Helper"),
-    window(3, pid: 99, bundle: "com.example.ghost.helper", title: "Ghost", app: "Ghost Helper"),
+    window(11, pid: 21, bundle: "com.apple.Notes", title: "Old note", app: "Notes"),
+    window(7, pid: 12, bundle: "com.example.app.plugin.helper", title: "Plugin tools", app: "Plugin Helper", launched: launch),
+    window(3, pid: 99, bundle: "com.example.ghost.helper", title: "Ghost", app: "Ghost Helper", launched: launch),
     window(4, pid: 31, bundle: "com.example.agent", title: "Agent", app: "Agent"),
     window(5, pid: 8, bundle: "com.apple.appkit.xpc.openAndSavePanelService", title: "Open", app: "Open and Save Panel Service"),
     window(6, pid: 9, bundle: "com.apple.virtualization.virtualmachine", title: "VM", app: "Virtual Machine Service"),
@@ -86,9 +87,12 @@ func row(_ bundle: String) -> Row? {
 let claudeRow = row("com.anthropic.claudefordesktop")
 check(claudeRow?.name == "Claude" && claudeRow?.windowIDs == [2] && claudeRow?.sources.count == 1,
       "a regular app with pid -1 and a helper window is one Running row for that app")
-check(claudeRow?.sources.first?.kind == .window && claudeRow?.sources.first?.title == "Chat"
-      && claudeRow?.sources.first?.pid == -1,
-      "the helper's on-screen window is a choice of the regular app")
+let claudeChoice = claudeRow?.sources.first
+check(claudeChoice?.kind == .window && claudeChoice?.title == "Chat" && claudeChoice?.pid == 1703
+      && claudeChoice?.launched == launch
+      && claudeChoice?.ownerBundleID == "com.anthropic.claudefordesktop.helper"
+      && claudeChoice?.bundleID == "com.anthropic.claudefordesktop",
+      "the helper window keeps its process and stays a choice of the regular app")
 check(row("com.example.ghost")?.name == "Ghost" && row("com.example.ghost")?.windowIDs == [3],
       "a second app with pid -1 is its own row")
 check(row("com.apple.Notes")?.name == "Notes" && row("com.apple.Notes")?.windowIDs == [1],
@@ -108,6 +112,68 @@ check(rows.allSatisfy { bannedIDs.isDisjoint(with: $0.windowIDs) }, "those servi
 check(rows.filter { $0.bundleID == "com.anthropic.claudefordesktop" }.count == 1
       && !rows.contains { $0.name == "Claude Helper" },
       "the helper is not a second Claude row")
+
+let notesMinimized = window(14, pid: 20, bundle: "com.apple.Notes", title: "Minimized note", onScreen: false)
+let helperOffScreen = window(13, pid: 1704, bundle: "com.anthropic.claudefordesktop.helper", title: "Docked",
+                            app: "Claude Helper", onScreen: false, launched: launch)
+let minimizedSources = RunningApps.sources(apps: [claude, helper, notes],
+                                          windows: [windows[0], notesMinimized, helperOffScreen],
+                                          ownPID: ownPID, ownBundleID: ownBundle,
+                                          minimized: { app in
+                                              app.pid == 20 ? ["Minimized note", "Docked"] : ["Docked"]
+                                          })
+check(minimizedSources.contains { $0.kind == .minimized && $0.title == "Minimized note" && $0.pid == 20 },
+      "the app's own minimized window stays a choice")
+check(!minimizedSources.contains { $0.kind == .minimized && $0.title == "Docked" },
+      "an off-screen helper window is not one of the app's minimized windows")
+
+let ended = RunningApps.sources(apps: [notes], windows: [notesMinimized], ownPID: ownPID,
+                               minimized: { _ in nil })
+check(ended.isEmpty, "an app whose launch identity changed during the minimized lookup is left out")
+
+let live = app("com.example.both", "Both", pid: 81)
+let shadow = app("com.example.both", "Both", pid: -1)
+let shadowAgain = app("COM.EXAMPLE.BOTH", "Both", pid: -1)
+check(RunningApps.listed(apps: [live, shadow, shadowAgain], ownPID: ownPID).map(\.pid) == [81],
+      "a pid -1 entry is dropped when that bundle has a live process")
+let only = app("com.example.only", "Only", pid: -1)
+check(RunningApps.listed(apps: [only, app("com.example.only", "Only", pid: -1)], ownPID: ownPID).count == 1,
+      "one pid -1 row for a bundle")
+check(RunningApps.listed(apps: [app("com.example.zero", "Zero", pid: 0)], ownPID: ownPID).isEmpty,
+      "pid 0 is not listed as an app with no process id")
+check(RunningApps.listed(apps: [app("", "Tool", pid: 55)], ownPID: ownPID).map(\.pid) == [55],
+      "a regular app with a positive pid and no bundle id stays")
+check(RunningApps.listed(apps: [app("Dev.AppShare.Mac", "AppShare", pid: 70)], ownPID: ownPID,
+                        ownBundleID: "dev.appshare.mac").isEmpty,
+      "AppShare's own bundle matches without regard to case")
+
+let mixed = app("Com.Example.Dup", "Dup", pid: 70)
+let mixedOther = app("com.example.dup", "dup", pid: 71)
+let mixedHelper = window(30, pid: 80, bundle: "com.example.dup.helper", title: "Helper", launched: launch)
+let mixedSources = RunningApps.sources(apps: [mixed, mixedOther], windows: [mixedHelper], ownPID: ownPID)
+check(!mixedSources.contains { $0.windowID == 30 },
+      "two copies of one bundle do not each take the helper window")
+
+let claudeApp = WindowPickerBroker.Source(windowID: 0, pid: -1,
+                                         launched: .launchServices(Date(timeIntervalSince1970: 0)),
+                                         app: "Claude", title: "", bundleID: "com.anthropic.claudefordesktop",
+                                         kind: .app(hidden: false))
+let ghostApp = WindowPickerBroker.Source(windowID: 0, pid: -1,
+                                        launched: .launchServices(Date(timeIntervalSince1970: 0)),
+                                        app: "Ghost", title: "", bundleID: "com.example.ghost",
+                                        kind: .app(hidden: false))
+let zeroApp = WindowPickerBroker.Source(windowID: 0, pid: 0,
+                                       launched: .launchServices(Date(timeIntervalSince1970: 0)),
+                                       app: "Zero", title: "", bundleID: "com.example.zero",
+                                       kind: .app(hidden: false))
+check(WindowPickerBroker.iconKey(for: claudeApp) == .bundle("com.anthropic.claudefordesktop")
+      && WindowPickerBroker.iconKey(for: ghostApp) == .bundle("com.example.ghost")
+      && WindowPickerBroker.iconKey(for: claudeApp) != WindowPickerBroker.iconKey(for: ghostApp),
+      "two apps with pid -1 do not share an icon key")
+check(WindowPickerBroker.iconKey(for: zeroApp) == nil, "pid 0 does not use the no-process icon key")
+if let notesChoice = row("com.apple.Notes")?.sources.first {
+    check(WindowPickerBroker.iconKey(for: notesChoice) == .pid(20), "a positive pid keeps its own icon key")
+}
 
 print("\(cases - failures) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

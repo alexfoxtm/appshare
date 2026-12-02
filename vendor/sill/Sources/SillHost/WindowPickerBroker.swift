@@ -93,11 +93,15 @@ package struct WindowPickerBroker {
         package let kind: Kind
         /// The label the device sees for `title` (" · 2" on a duplicate within the instance).
         package let label: String
+        /// The process that owns this choice when it is a helper folded under `bundleID`. Nil when
+        /// `bundleID` is that process. The row stays the regular app; the pick uses this bundle.
+        package let ownerBundleID: String?
         package init(windowID: UInt32, pid: Int32, launched: WindowOwnerLaunch, app: String, title: String, bundleID: String,
-                     kind: Kind = .window, label: String? = nil) {
+                     kind: Kind = .window, label: String? = nil, ownerBundleID: String? = nil) {
             self.windowID = windowID; self.pid = pid; self.launched = launched; self.app = app
             self.title = title; self.bundleID = bundleID; self.kind = kind
             self.label = label ?? Self.defaultLabel(kind: kind, title: title)
+            self.ownerBundleID = ownerBundleID
         }
 
         static func defaultLabel(kind: Kind, title: String) -> String {
@@ -111,7 +115,20 @@ package struct WindowPickerBroker {
         /// The activation policy can change while the chooser is open. Identity follows the launch.
         func matchesOwner(bundle: String?, launchMatches: Bool) -> Bool {
             if isClosedApp { return false }
-            return launchMatches && (bundle ?? "") == bundleID
+            return launchMatches && ownsProcess(bundle: bundle)
+        }
+
+        /// The live process owns this choice. A helper folded under the row matches `ownerBundleID`.
+        /// A row with no process id also owns a helper whose bundle extends the row.
+        func ownsProcess(bundle: String?) -> Bool {
+            let live = bundle ?? ""
+            if let ownerBundleID {
+                return live.compare(ownerBundleID, options: .caseInsensitive) == .orderedSame
+            }
+            if bundleID.isEmpty { return live.isEmpty }
+            if live == bundleID { return true }
+            guard pid == -1 else { return false }
+            return RunningApps.extends(live, parent: bundleID)
         }
 
         var detail: String? {
@@ -137,15 +154,41 @@ package struct WindowPickerBroker {
         }
 
         /// The same running instance of the same app (or the same verified closed app).
+        ///
+        /// A process id is one instance. An app macOS lists with none (pid -1) is one row per bundle id,
+        /// and helper windows folded under that row share it while each keeps its own process.
         func sameInstance(_ other: Source) -> Bool {
             if let a = launchPath, let b = other.launchPath {
                 return bundleID == other.bundleID && a == b
             }
             if isClosedApp || other.isClosedApp { return false }
+            if pid > 0, pid == other.pid, launched == other.launched { return true }
+            if ownerBundleID != nil, other.ownerBundleID != nil, bundleID == other.bundleID { return true }
+            if bundleID == other.bundleID,
+               (pid == -1 && other.ownerBundleID != nil) || (other.pid == -1 && ownerBundleID != nil) {
+                return true
+            }
             guard pid == other.pid, launched == other.launched else { return false }
-            // A process id is one instance. An app macOS lists with none (pid -1) is one row per bundle id.
             return pid > 0 || bundleID == other.bundleID
         }
+    }
+
+    /// Which icon slot a running choice uses. A pid greater than 0 is that process. A pid of -1 is the
+    /// bundle, so two such apps do not share one slot. pid 0 is not a running app.
+    package enum IconKey: Equatable, Sendable {
+        case pid(Int32)
+        case bundle(String)
+    }
+
+    package static func iconKey(for source: Source) -> IconKey? {
+        guard !source.isClosedApp else { return nil }
+        if source.pid > 0 { return .pid(source.pid) }
+        if source.pid == -1 {
+            let id = source.bundleID.lowercased()
+            guard !id.isEmpty else { return nil }
+            return .bundle(id)
+        }
+        return nil
     }
 
     /// A pick in flight: valid while it is the key's current one.
@@ -348,6 +391,7 @@ package struct WindowPickerBroker {
     /// The Mac listed its choices for `request`: the session gets a fresh offer, in this fixed order, capped.
     /// Returns the session whose state changed, nil when the request is gone (Stop, lock, revocation, a newer one).
     package mutating func fill(_ request: UUID, sources: [Source], iconsByPID: [Int32: Data] = [:],
+                               iconsByBundle: [String: Data] = [:],
                                closedAppIcon: Data? = nil, installedIcons: [String: Data] = [:],
                                now: TimeInterval) -> ObjectIdentifier? {
         guard let (session, entry) = entries.first(where: {
@@ -387,7 +431,12 @@ package struct WindowPickerBroker {
                 switch instance.source.kind {
                 case .closedApp: png = closedAppIcon
                 case .installedApp: png = installedIcons[instance.source.bundleID]
-                case .window, .minimized, .app: png = iconsByPID[instance.source.pid]
+                case .window, .minimized, .app:
+                    switch Self.iconKey(for: instance.source) {
+                    case .pid(let pid): png = iconsByPID[pid]
+                    case .bundle(let id): png = iconsByBundle[id]
+                    case nil: png = nil
+                    }
                 }
                 if let png, let icon = WindowPickerIcon.encode(png) {
                     icons[instance.id] = icon
@@ -764,7 +813,8 @@ package enum WindowPickerCatalog {
                 seenTitles[base] = n
                 out.append(.init(windowID: source.windowID, pid: source.pid, launched: source.launched, app: app,
                                  title: source.title, bundleID: source.bundleID, kind: source.kind,
-                                 label: n == 1 ? base : "\(base) · \(n)"))
+                                 label: n == 1 ? base : "\(base) · \(n)",
+                                 ownerBundleID: source.ownerBundleID))
             }
         }
         return out

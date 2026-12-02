@@ -7,11 +7,13 @@ import Foundation
 /// or the virtual machine service. A regular app stays listed even when its bundle id extends
 /// another's. An app with no process identifier (Claude Desktop reports pid -1) is still listed:
 /// it is identified by bundle id, and the windows of a helper whose bundle id extends its bundle id
-/// are its choices, not a row of their own.
+/// are choices of that row, not a row of their own. Each of those windows keeps the helper's process
+/// id, launch, and bundle, so a pick can match the window's owner. The row the device sees is still
+/// the regular app.
 package enum RunningApps {
     /// One running app, in the plain values the catalog judges it by.
     package struct App {
-        /// The process identifier, or -1 when the app has none.
+        /// The process identifier, or -1 when the app has none. 0 is not that case.
         package let pid: Int32
         package let bundleID: String
         package let name: String
@@ -35,10 +37,14 @@ package enum RunningApps {
         package let appName: String?
         package let title: String?
         package let isOnScreen: Bool
+        /// The owning process's launch, when the catalog has already read it. A folded helper uses this
+        /// so the choice is not stamped with the parent app's launch.
+        package let launched: WindowOwnerLaunch?
         package init(windowID: UInt32, pid: Int32, bundleID: String?, appName: String?,
-                     title: String?, isOnScreen: Bool) {
+                     title: String?, isOnScreen: Bool, launched: WindowOwnerLaunch? = nil) {
             self.windowID = windowID; self.pid = pid; self.bundleID = bundleID
             self.appName = appName; self.title = title; self.isOnScreen = isOnScreen
+            self.launched = launched
         }
     }
 
@@ -57,16 +63,34 @@ package enum RunningApps {
 
     /// The apps that are listed: regular (or the scoped owner of a live share), not this process,
     /// not this app, not a service, and not an accessory helper of a listed regular app.
+    ///
+    /// A pid greater than 0 stays even with an empty bundle id. Only pid -1 needs a bundle id, and
+    /// only one such entry per bundle. It is dropped when a live pid greater than 0 already has that
+    /// bundle. pid 0 is not an app with no process id.
     package static func listed(apps: [App], ownPID: Int32, ownBundleID: String? = nil) -> [App] {
         let eligible = apps.filter { app in
-            guard !app.bundleID.isEmpty, app.pid != ownPID, !isService(bundleID: app.bundleID) else { return false }
-            if let ownBundleID, app.bundleID == ownBundleID { return false }
+            guard app.pid != ownPID, !isService(bundleID: app.bundleID) else { return false }
+            if app.pid == -1 {
+                guard !app.bundleID.isEmpty else { return false }
+            } else if app.pid <= 0 {
+                return false
+            }
+            if let ownBundleID, !app.bundleID.isEmpty,
+               app.bundleID.lowercased() == ownBundleID.lowercased() { return false }
             return app.isRegular || app.isScopedOwner
         }
         let regularIDs = Set(eligible.filter(\.isRegular).map(\.bundleID))
-        return eligible.filter { app in
+        let kept = eligible.filter { app in
             if app.isRegular { return true }
             return !regularIDs.contains { extends(app.bundleID, parent: $0) }
+        }
+        let liveBundles = Set(kept.filter { $0.pid > 0 && !$0.bundleID.isEmpty }.map { $0.bundleID.lowercased() })
+        var seenNoPID: Set<String> = []
+        return kept.filter { app in
+            guard app.pid == -1 else { return true }
+            let key = app.bundleID.lowercased()
+            if liveBundles.contains(key) { return false }
+            return seenNoPID.insert(key).inserted
         }
     }
 
@@ -83,52 +107,88 @@ package enum RunningApps {
         return matches.max(by: { $0.bundleID.count < $1.bundleID.count })?.bundleID
     }
 
-    /// The windows folded into `app`. An ordinary app gets its own process's windows. A helper's
-    /// on-screen window, whose bundle id extends the app's, is a choice of that app (the longest
-    /// match), including when the app itself has no process id. It is not a row of its own.
+    /// The windows folded into `app`. An ordinary app with a positive pid gets only that process's
+    /// own-bundle windows. A helper whose bundle extends the app's is a choice of that app (the
+    /// longest match), including when the app itself has no process id. A second copy of the same
+    /// bundle does not take the helper.
     package static func windows(for app: App, in windows: [Window], listed: [App]) -> [Window] {
-        let siblings = listed.filter { $0.bundleID == app.bundleID }
+        let key = app.bundleID.lowercased()
+        let siblings = listed.filter { $0.bundleID.lowercased() == key }
         return windows.filter { window in
             if let owner = ownerBundle(of: window, listed: listed) {
-                guard owner == app.bundleID else { return false }
-                // The window's own process, or the one instance of this bundle (a pid -1 app, or a
-                // helper process that is not another copy of the app).
-                return window.pid == app.pid || siblings.count == 1
+                guard owner.lowercased() == key else { return false }
+                if window.pid == app.pid { return true }
+                let helper = window.bundleID.map { extends($0, parent: app.bundleID) } ?? false
+                guard helper || app.pid <= 0 else { return false }
+                return siblings.count == 1
             }
             return app.pid > 0 && window.pid == app.pid
         }
     }
 
+    /// The process a window choice is picked as. A window of the app itself uses the app. A folded
+    /// helper keeps its own pid, launch, and bundle. The choice's row bundle stays the app's.
+    private struct ChoiceIdentity {
+        var pid: Int32
+        var launched: WindowOwnerLaunch
+        var bundleID: String
+        var ownerBundleID: String?
+        var folded: Bool
+    }
+
+    private static func choiceIdentity(app: App, window: Window, apps: [App]) -> ChoiceIdentity? {
+        let folded = window.pid != app.pid
+        if !folded {
+            let launched = app.launched ?? .launchServices(Date(timeIntervalSince1970: 0))
+            return .init(pid: app.pid, launched: launched, bundleID: window.bundleID ?? app.bundleID,
+                         ownerBundleID: nil, folded: false)
+        }
+        guard window.pid > 0 else { return nil }
+        let owner = apps.first { $0.pid == window.pid && $0.pid > 0 }
+        guard let launched = window.launched ?? owner?.launched else { return nil }
+        guard let ownerBundle = window.bundleID ?? owner?.bundleID, !ownerBundle.isEmpty else { return nil }
+        return .init(pid: window.pid, launched: launched, bundleID: app.bundleID,
+                     ownerBundleID: ownerBundle, folded: true)
+    }
+
     /// The rows for one snapshot: the app's on-screen windows as choices, or the app row when there
     /// is none. `minimized` yields the app's minimized window titles (AX; empty for a pid -1 app).
+    /// Nil means the process's launch identity no longer matches, and that app is left out.
+    /// Off-screen helper windows are not the app's minimized windows.
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
-                                minimized: (App) -> Set<String> = { _ in [] }) -> [WindowPickerBroker.Source] {
+                                minimized: (App) -> Set<String>? = { _ in [] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
         var out: [WindowPickerBroker.Source] = []
         for app in rows {
-            // A pid -1 app has no launch identity. Rows of one bundle share the sentinel;
-            // `sameInstance` keeps a different bundle its own row.
             let launched = app.launched ?? .launchServices(Date(timeIntervalSince1970: 0))
             var choices: [WindowPickerBroker.Source] = []
             if !app.isHidden {
                 let mine = Self.windows(for: app, in: windows, listed: rows)
-                choices = mine.filter(\.isOnScreen).map { window in
-                    let folded = window.pid != app.pid
-                    return .init(windowID: window.windowID, pid: app.pid, launched: launched,
-                                 app: folded ? app.name : (window.appName ?? app.name),
+                choices = mine.filter(\.isOnScreen).compactMap { window in
+                    guard let identity = choiceIdentity(app: app, window: window, apps: apps) else { return nil }
+                    return .init(windowID: window.windowID, pid: identity.pid, launched: identity.launched,
+                                 app: identity.folded ? app.name : (window.appName ?? app.name),
                                  title: window.title ?? "",
-                                 bundleID: folded ? app.bundleID : (window.bundleID ?? app.bundleID))
+                                 bundleID: identity.bundleID, ownerBundleID: identity.ownerBundleID)
                 }
                 if WindowPickerBroker.Source.Kind.minimized.allowsOwner(isRegular: app.isRegular) {
-                    let offScreen = mine.filter { !$0.isOnScreen && !($0.title ?? "").isEmpty }
-                    let titles = offScreen.isEmpty ? [] : minimized(app)
+                    let offScreen = mine.filter {
+                        !$0.isOnScreen && !($0.title ?? "").isEmpty && $0.pid == app.pid && app.pid > 0
+                    }
+                    let titles: Set<String>
+                    if offScreen.isEmpty {
+                        titles = []
+                    } else if let found = minimized(app) {
+                        titles = found
+                    } else {
+                        continue
+                    }
                     for title in titles.sorted() {
                         let matches = offScreen.filter { $0.title == title }
                         guard matches.count == 1, let window = matches.first else { continue }
-                        let folded = window.pid != app.pid
                         choices.append(.init(windowID: window.windowID, pid: app.pid, launched: launched,
-                                             app: folded ? app.name : (window.appName ?? app.name),
-                                             title: title, bundleID: app.bundleID, kind: .minimized))
+                                             app: window.appName ?? app.name, title: title,
+                                             bundleID: app.bundleID, kind: .minimized))
                     }
                 }
             }
