@@ -165,11 +165,22 @@ func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
     let bytes = Data("picture drop".utf8)
     try bytes.write(to: source)
 
-    func delayedProvider() -> (NSItemProvider, DispatchSemaphore, DispatchSemaphore) {
+    let fm = FileManager.default, tmp = fm.temporaryDirectory
+    let abandoned = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)", isDirectory: true)
+    let dropLink = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)")
+    try fm.createDirectory(at: abandoned, withIntermediateDirectories: false)
+    defer {
+        try? fm.removeItem(at: abandoned)
+        try? fm.removeItem(at: dropLink)
+    }
+    try bytes.write(to: abandoned.appendingPathComponent("abandoned.txt"))
+    try fm.createSymbolicLink(at: dropLink, withDestinationURL: root)
+
+    func delayedProvider(_ type: UTType = .plainText) -> (NSItemProvider, DispatchSemaphore, DispatchSemaphore) {
         let provider = NSItemProvider()
         provider.suggestedName = "from-picture.txt"
         let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier, fileOptions: [], visibility: .all) { complete in
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { complete in
             started.signal()
             DispatchQueue.global().async {
                 precondition(release.wait(timeout: .now() + 6) == .success)
@@ -180,15 +191,18 @@ func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
         return (provider, started, release)
     }
 
-    let (provider, started, release) = delayedProvider()
+    let (provider, started, release) = delayedProvider(.data)
     let owner = viewer.uploadOwner()!
     require(!sender.canDrop(in: UIWindowScene()), "drop accepted by a foreign scene")
-    sender.drop(provider, type: AppleFileSender.dropType(for: provider)!, in: scene)
+    require(AppleFileSender.dropType(for: provider) == .data, "generic file representation was ignored")
+    sender.drop(provider, type: .data, in: scene)
     try await until("drop provider requested") { started.wait(timeout: .now()) == .success }
     require(sender.busy && !sender.needsConfirmation && viewer.sent.isEmpty, "drop failed to reserve the sender while loading")
     scene.activationState = .foregroundInactive
     release.signal()
     try await until("drop confirmation") { sender.needsConfirmation }
+    require(!fm.fileExists(atPath: abandoned.path) && fm.fileExists(atPath: source.path)
+            && fm.fileExists(atPath: dropLink.path), "drop sweep missed an orphan or followed a symlink")
     sender.confirm()
     require(sender.needsConfirmation && viewer.sent.isEmpty, "drop sent before the original scene was active")
     scene.activationState = .foregroundActive
@@ -198,18 +212,30 @@ func checkPictureDrop(_ root: URL, socket: NWConnection) async throws {
     guard case .offer(let offer) = viewer.sent[0], offer.name == "from-picture.txt", offer.sha256 == digest(bytes)
     else { fatalError("drop did not offer the staged file through the Apple sender") }
     sender.clear()
-    print("PASS picture drop reserves the original owner and offers the staged bytes after active confirmation")
+    print("PASS generic file drop reclaims abandoned staging and offers the original bytes after active confirmation")
 
     let link = NSItemProvider()
-    for type in [UTType.url, .plainText] {
+    for type in [UTType.url, .plainText, .data] {
         link.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { _ in
             fatalError("an unsupported web link asked the provider for data")
         }
     }
     require(AppleFileSender.dropType(for: link) == nil, "web link accepted as a file")
 
-    let (stale, staleStarted, staleRelease) = delayedProvider()
     let offerCount = viewer.sent.count
+    let (invalidName, invalidStarted, invalidRelease) = delayedProvider(.data)
+    invalidName.suggestedName = "../outside.txt"
+    sender.drop(invalidName, type: .data, in: scene)
+    try await until("invalid-name drop requested") { invalidStarted.wait(timeout: .now()) == .success }
+    invalidRelease.signal()
+    try await until("invalid-name drop rejected") { !sender.busy }
+    require(sender.status == FileTransferIO.PrepareError.invalidName.userMessage
+            && !sender.needsConfirmation && viewer.sent.count == offerCount,
+            "generic representation with an invalid filename reached confirmation")
+    sender.clear()
+    print("PASS generic file drop rejects a path instead of a filename")
+
+    let (stale, staleStarted, staleRelease) = delayedProvider()
     sender.drop(stale, type: AppleFileSender.dropType(for: stale)!, in: scene)
     try await until("revoked drop provider requested") { staleStarted.wait(timeout: .now()) == .success }
     viewer.uploadWireRevision &+= 1

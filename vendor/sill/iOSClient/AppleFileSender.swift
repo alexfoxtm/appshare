@@ -108,19 +108,24 @@ final class AppleFileSender: ObservableObject {
                 try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
             }
         }
-        let resolve: @Sendable (URL?) -> Void = { source in
+        let resolve: @Sendable (URL?, Bool) -> Void = { source, requiresSecurityScope in
             guard !flag.withLock({ $0 }) else { return }
-            let result = source.map { Self.stageDrop($0, suggested: suggested, type: type, cancelled: { flag.withLock { $0 } }) }
-                ?? .failure(.unreadable)
+            guard let source, source.isFileURL,
+                  !requiresSecurityScope || source.startAccessingSecurityScopedResource() else {
+                DispatchQueue.main.async { finish(.failure(.unreadable)) }
+                return
+            }
+            defer { if requiresSecurityScope { source.stopAccessingSecurityScopedResource() } }
+            let result = Self.stageDrop(source, suggested: suggested, type: type, cancelled: { flag.withLock { $0 } })
             DispatchQueue.main.async { finish(result) }
         }
         if type.conforms(to: .fileURL) {
-            dropProgress = provider.loadObject(ofClass: NSURL.self) { object, _ in
-                resolve(object as? URL)
+            dropProgress = provider.loadObject(ofClass: NSURL.self) { object, error in
+                resolve(error == nil ? object as? URL : nil, true)
             }
         } else {
-            dropProgress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                resolve(url)
+            dropProgress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                resolve(error == nil ? url : nil, false)
             }
         }
         status = "Preparing dropped file…"
@@ -136,14 +141,31 @@ final class AppleFileSender: ObservableObject {
         return types.first {
             $0 != .data && $0.conforms(to: .data) && !$0.conforms(to: .url) && !(hasLink && $0.conforms(to: .text))
         } ?? types.first { $0.conforms(to: .fileURL) }
+            ?? (!hasLink && types.contains(.data) ? .data : nil)
     }
 
     // The provider can delete its temporary URL as soon as the completion returns.
     private static func stageDrop(_ url: URL, suggested: String?, type: UTType,
                                   cancelled: () -> Bool) -> Result<URL, FileTransferIO.PrepareError> {
-        guard url.isFileURL else { return .failure(.notRegularFile) }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard !cancelled() else { return .failure(.cancelled) }
+        let base = suggested?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name: String
+        if type == .data {
+            let filename = base ?? url.lastPathComponent
+            name = UploadNames.clean(filename)
+            guard FileTransfer.isValidFileName(filename), name != UploadNames.fallback || filename == name else {
+                return .failure(.invalidName)
+            }
+        } else {
+            let stem = base.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent
+            let ext = type.preferredFilenameExtension ?? url.pathExtension
+            let stemExtension = (stem as NSString).pathExtension
+            let stemType = UTType(filenameExtension: stemExtension)
+            let hasExtension = stemExtension.caseInsensitiveCompare(ext) == .orderedSame
+                || stemType.map { type.conforms(to: $0) || $0.conforms(to: type) } == true
+            name = UploadNames.clean(ext.isEmpty || hasExtension ? stem : "\(stem).\(ext)")
+        }
+
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return .failure(.unreadable) }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -152,17 +174,10 @@ final class AppleFileSender: ObservableObject {
         guard (metadata.st_mode & S_IFMT) == S_IFREG else { return .failure(.notRegularFile) }
         guard UInt64(metadata.st_size) <= UploadWire.maxFileSize else { return .failure(.tooLarge(maxBytes: UploadWire.maxFileSize)) }
 
-        let base = suggested?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stem = base.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent
-        let ext = type.preferredFilenameExtension ?? url.pathExtension
-        let stemExtension = (stem as NSString).pathExtension
-        let stemType = UTType(filenameExtension: stemExtension)
-        let hasExtension = stemExtension.caseInsensitiveCompare(ext) == .orderedSame
-            || stemType.map { type.conforms(to: $0) || $0.conforms(to: type) } == true
-        let name = UploadNames.clean(ext.isEmpty || hasExtension ? stem : "\(stem).\(ext)")
-
+        // Static initialization finishes before any scene can create a drop directory.
+        _ = Self.sweepAbandonedDrops
         let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("appshare-drop-\(UUID().uuidString)", isDirectory: true)
+        let folder = fm.temporaryDirectory.appendingPathComponent("\(dropFolderPrefix)\(UUID().uuidString)", isDirectory: true)
         let target = folder.appendingPathComponent(name)
         var staged = false
         do {
@@ -192,6 +207,33 @@ final class AppleFileSender: ObservableObject {
             return .failure(.unreadable)
         }
     }
+
+    private static let dropFolderPrefix = "appshare-drop-"
+    static let sweepAbandonedDrops: Void = {
+        let root = FileManager.default.temporaryDirectory.path
+        let rootFD = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else { return }
+        defer { close(rootFD) }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root) else { return }
+        for entry in entries where entry.hasPrefix(dropFolderPrefix) {
+            let suffix = String(entry.dropFirst(dropFolderPrefix.count))
+            guard UUID(uuidString: suffix)?.uuidString == suffix else { continue }
+            let fd = openat(rootFD, entry, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            guard let dir = fdopendir(fd) else { close(fd); continue }
+            // Drops stage a flat directory. Remove entries without following links or recursing.
+            while let child = readdir(dir) {
+                withUnsafePointer(to: &child.pointee.d_name) { name in
+                    name.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) {
+                        guard strcmp($0, ".") != 0, strcmp($0, "..") != 0 else { return }
+                        _ = unlinkat(fd, $0, 0)
+                    }
+                }
+            }
+            closedir(dir)
+            _ = unlinkat(rootFD, entry, AT_REMOVEDIR)
+        }
+    }()
 
     private func queueConfirmation(_ name: String) {
         pending = true

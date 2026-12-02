@@ -1469,7 +1469,8 @@ struct StreamScreen: View {
     }
 
     private var pictureDropSender: AppleFileSender? {
-        pictureReady && !modalInputBlocked && windowMenu == nil && !scaleOpen ? fileSender : nil
+        // The full-screen reveal can cover the picture while its preview ignores hit testing.
+        pictureReady && !modalInputBlocked && windowMenu == nil && !scaleOpen && reveal == nil ? fileSender : nil
     }
 
     private var canFocusInlineField: Bool {
