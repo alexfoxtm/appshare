@@ -4,6 +4,14 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — build 184 for iPhone and iPad
+
+Installed on iPhone Duo and MJ iPad on 2026-12-02. [iOS release v0.6.2-184](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-184)
+
+### Added
+
+- Remove an individual local address from a saved Mac while keeping its pairing and advertised addresses. An address card closes if its pairing is replaced.
+
 ## [0.6.2] — build 182 for Mac, iPhone, and iPad
 
 Installed on Mac Studio, iPhone Duo, and MJ iPad on 2026-12-02. [Release v0.6.2-182](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-182)
