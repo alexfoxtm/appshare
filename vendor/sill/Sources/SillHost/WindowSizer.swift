@@ -212,6 +212,60 @@ final class WindowSizer {
         return matches.count == 1 ? matches[0] : nil
     }
 
+    /// Match both ends of an AX parent relationship to live window IDs by unambiguous frames.
+    /// Embedded sheets ride with their window. A separately backed surface without a match in
+    /// AXWindows (for example an app-wide panel or a transient popup) has no attachment proof here.
+    static func attachedStageWindows(to placement: Placement, candidates: Set<CGWindowID>,
+                                     stageBounds: CGRect) -> Set<CGWindowID> {
+        guard !candidates.isEmpty else { return [] }
+        let deadline = ContinuousClock.now + .milliseconds(80)
+        let app = AXUIElementCreateApplication(placement.pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var value: CFArray?
+        guard AXUIElementCopyAttributeValues(app, kAXWindowsAttribute as CFString, 0, 17, &value) == .success,
+              let windows = value as? [AXUIElement], windows.count <= 16 else { return [] }
+        var elements = [(element: AXUIElement, frame: CGRect)]()
+        for element in windows {
+            var pid: pid_t = 0
+            guard ContinuousClock.now < deadline,
+                  AXUIElementGetPid(element, &pid) == .success, pid == placement.pid else { return [] }
+            AXUIElementSetMessagingTimeout(element, 0.05)
+            guard let frame = Self.frame(of: element) else { return [] }
+            elements.append((element, frame))
+        }
+        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [] }
+        var live = [(id: CGWindowID, frame: CGRect, onStage: Bool)]()
+        for info in list where (info[kCGWindowOwnerPID as String] as? pid_t) == placement.pid {
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let raw = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return [] }
+            let onStage = (info[kCGWindowIsOnscreen as String] as? Bool) == true && frame.intersects(stageBounds)
+            live.append((id, frame, onStage))
+        }
+        func exactElement(for window: (id: CGWindowID, frame: CGRect, onStage: Bool)) -> AXUIElement? {
+            let matches = elements.filter { $0.frame == window.frame }
+            let sameFrame = live.filter { $0.frame == window.frame }.map(\.id)
+            guard HeadlessWindowPolicy.geometryWindowPick(selected: window.id, onScreen: window.onStage,
+                                                           allSpacesIDs: sameFrame, axCount: matches.count) == .exact
+            else { return nil }
+            return matches.first?.element
+        }
+        guard let selected = live.first(where: { $0.id == placement.windowID }),
+              let parent = exactElement(for: selected), CFEqual(parent, placement.element) else { return [] }
+        var attached: Set<CGWindowID> = []
+        for window in live where candidates.contains(window.id) {
+            guard ContinuousClock.now < deadline else { break }
+            guard let child = exactElement(for: window) else { continue }
+            var raw: CFTypeRef?
+            if AXUIElementCopyAttributeValue(child, kAXParentAttribute as CFString, &raw) == .success,
+               ContinuousClock.now < deadline, let raw, CFEqual(raw, parent) {
+                attached.insert(window.id)
+            }
+        }
+        return attached
+    }
+
     /// Moves a window's top-left corner (CG global points).
     static func setPosition(_ element: AXUIElement, _ origin: CGPoint) -> AXError { set(element, position: origin) }
 

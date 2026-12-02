@@ -3891,11 +3891,11 @@ package final class StreamCoordinator {
                                     proof: admitted?.proof ?? 0))
             return
         }
-        logClick(event, in: rect)
         if let admitted {
+            logClick(event, in: rect)
             applyVerifiedDesktopInput(event, in: rect, from: device, admitted: admitted)
         } else {
-            injector.apply(event, in: rect, from: device)
+            applyOrdinaryInput(event, in: rect, from: device)
         }
     }
 
@@ -3969,7 +3969,7 @@ package final class StreamCoordinator {
                                                               window: window, proof: proof))
                     continue
                 }
-                logClick(event, in: rect); injector.apply(event, in: rect, from: device)
+                applyOrdinaryInput(event, in: rect, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac
@@ -4098,6 +4098,18 @@ package final class StreamCoordinator {
         return .lands
     }
 
+    private func applyOrdinaryInput(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+        // A refused or delayed eviction can still leave an unrelated window under a new press.
+        // Releases of existing presses keep their normal path.
+        if virtualDisplay, stage.usesOrdinaryWindowAllowlist,
+           let point = interactionProbePoint(event, in: rect) {
+            guard let cover = Self.topmostWindow(at: point),
+                  stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) else { return }
+        }
+        logClick(event, in: rect)
+        injector.apply(event, in: rect, from: device)
+    }
+
     private func raiseIfInteracting(_ event: InputEvent) {
         // Nothing mid-switch, pick or restart: `active` names the old source until capture has
         // started, and by then a pick has already raised the new window. Raising or activating
@@ -4120,15 +4132,17 @@ package final class StreamCoordinator {
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
         lastRaiseCheck = now
         let staged = virtualDisplay && stage.isStaged
+        let exactStageInput = staged && stage.usesOrdinaryWindowAllowlist
         guard let pid = staged ? stage.placement?.pid : catalog.window(id: id)?.owningApplication?.processID else { return }
         // `NSWorkspace.frontmostApplication` is stale in a process without an AppKit run loop
         // (measured: it named an app that had not been active for minutes), so it is only used
         // under that loop (the app; the CLI's --virtual-display). Otherwise the active app is read
-        // off the window list: the owner of the topmost layer-0 window. Covered = another app's
-        // window under the click point.
-        let point = injectorProbePoint(event)
+        // off the window list: the owner of the topmost layer-0 window.
+        let point = currentSourceRect().flatMap { interactionProbePoint(event, in: $0) }
         let cover = point.flatMap { Self.topmostWindow(at: $0) }
-        let covered = cover != nil && cover?.id != id && !(staged && cover?.pid == pid)   // on the stage, the app's own sheet or new tab (#366) is not a stranger
+        let covered = cover.map {
+            $0.id != id && !(staged && stage.allowsOrdinaryWindow(id: $0.id, pid: $0.pid))
+        } ?? false
         // On the virtual display a cover is a stranger (a window left there by an earlier run):
         // move it off, then the click lands.
         if staged, covered { stage.evictForeignWindows() }
@@ -4152,13 +4166,16 @@ package final class StreamCoordinator {
             }
         }
         holdUntil = now + Self.activationTimeout
+        let allowsAppCover = staged && !exactStageInput
         Task { @MainActor in
             // Replay as soon as our window is the one under the click (usually 50–200 ms), or at
-            // the timeout. On the virtual display nothing can cover it: wait for activation only.
+            // the timeout. An allowlisted stage may still have an unrelated cover after eviction.
             let deadline = CFAbsoluteTimeGetCurrent() + Self.activationTimeout
             while CFAbsoluteTimeGetCurrent() < deadline {
                 let active = Self.activePID(trustAppKit: self.appKitLoop) == pid
-                let onTop = staged || point.flatMap { Self.topmostWindow(at: $0) }?.pid == pid
+                let onTop = allowsAppCover || (point.flatMap { Self.topmostWindow(at: $0) }.map {
+                    staged ? self.stage.allowsOrdinaryWindow(id: $0.id, pid: $0.pid) : $0.pid == pid
+                } ?? staged)
                 if active && onTop { break }
                 try? await Task.sleep(for: .milliseconds(20))
             }
@@ -4223,10 +4240,10 @@ package final class StreamCoordinator {
     }
 
     /// The screen point an interaction lands on (for the topmost-window check); nil for keys.
-    private func injectorProbePoint(_ event: InputEvent) -> CGPoint? {
-        guard let rect = currentSourceRect() else { return nil }
+    private func interactionProbePoint(_ event: InputEvent, in rect: CGRect) -> CGPoint? {
         switch event {
-        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y):
+        case .pointer(.leftDown, let x, let y), .pointer(.rightDown, let x, let y),
+             .scroll(let x, let y, _, _), .scrollGesture(.began, let x, let y):
             return InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
         default: return nil
         }

@@ -7,40 +7,49 @@ let first = App(pid: 101, bundleID: "test.appshare.fixture")
 let second = App(pid: 202, bundleID: first.bundleID)
 let selected = Window(id: 20, owner: second, onStage: true)
 let firstInstance = Window(id: 10, owner: first, onStage: true)
-let popover = Window(id: 21, owner: second, onStage: true)
+let dialog = Window(id: 21, owner: second, onStage: true)
 let offStage = Window(id: 22, owner: second, onStage: false)
 
-let windows = [firstInstance, selected, popover, offStage]
-let plan = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second], windows: windows)
+let windows = [firstInstance, selected, dialog, offStage]
+let plan = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second],
+                               windows: windows, returningHome: nil) { _ in [dialog.id, offStage.id] }
 let closed = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second],
-                                 windows: [offStage, selected, firstInstance])
-precondition(plan == .windows([20, 21]) && closed == .windows([20]),
-             "The second instance keeps only its selected window and current on-stage popover.")
-print("Duplicate fixture: second window and popover only, then just the second window.")
+                                 windows: [offStage, selected, firstInstance], returningHome: nil) { _ in [] }
+precondition(plan == .windows([selected.id, dialog.id]) && closed == .windows([selected.id])
+             && plan.allows(id: dialog.id, pid: dialog.owner.pid, ownerPID: second.pid, returningHome: nil),
+             "An on-stage dialog with confirmed attachment survives refresh and is treated as part of the selected window.")
+print("Duplicate fixture: selected window and verified dialog only, then selected window alone.")
 
-// Three movable layer-zero windows already overlap the stage: a modal, the other instance,
-// and a previously selected window of the same owner still listed while it goes home.
-let modal = Window(id: 23, owner: second, onStage: true)
+// The raw capture snapshot still sees both layer-zero windows after a delayed or refused return.
+// Even stale attachment evidence for the outgoing window cannot let it back into the filter.
+let document = Window(id: 23, owner: second, onStage: true)
 let returningHome = Window(id: 24, owner: second, onStage: true)
-let retained = [modal, firstInstance, returningHome].filter {
-    StageCaptureWindows.keepsWindowDuringRefresh(pid: $0.owner.pid, ownerPID: second.pid,
-                                                  returningHome: $0.id == returningHome.id)
+let obstructing = [document, returningHome, firstInstance]
+let failedReturn = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second],
+                                       windows: windows + [document, returningHome], returningHome: returningHome.id) { candidates in
+    precondition(candidates == [dialog.id, document.id], "Only on-stage same-owner candidates can be checked for attachment.")
+    return [dialog.id, returningHome.id, firstInstance.id]
 }
-let modalPlan = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [first, second],
-                                    windows: [selected, firstInstance] + retained)
-precondition(retained.map(\.id) == [modal.id] && modalPlan == .windows([selected.id, modal.id])
-             && !StageCaptureWindows.keepsWindowDuringRefresh(pid: second.pid, ownerPID: nil, returningHome: false),
-             "The exact owner's modal stays on stage and in capture without keeping the foreign or returning window.")
-print("Catalog refresh keeps a normal-layer modal from the exact owner, and the other instance stays excluded.")
+precondition(failedReturn == .windows([selected.id, dialog.id]) && obstructing.allSatisfy {
+    !failedReturn.allows(id: $0.id, pid: $0.owner.pid, ownerPID: second.pid, returningHome: returningHome.id)
+}, "An independent document and the returning window cannot be retained, captured, or treated as allowed covers.")
+print("Delayed return fixture: raw snapshot retains the same-PID document and outgoing window, and policy excludes both.")
 
 let firstIDMissing = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [second],
-                                         windows: [firstInstance, offStage])
+                                         windows: [firstInstance, offStage], returningHome: nil) { _ in [] }
 precondition(firstIDMissing == .windows([20]),
              "A duplicate omitted from the app list must not admit its window or drop the selected ID.")
 print("Incomplete app list: the first instance's raw window still forces an exact allowlist.")
 
+let single = StageCaptureWindows(selectedID: selected.id, owner: second, applications: [second],
+                                  windows: [selected, document], returningHome: nil) { _ in
+    preconditionFailure("Single-instance capture should not need attachment proof.")
+}
+precondition(single == .application, "Single-instance capture keeps the application filter.")
+
 let stage = try String(contentsOfFile: "Sources/SillHost/VirtualStage.swift", encoding: .utf8)
 let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+let sizer = try String(contentsOfFile: "Sources/SillHost/WindowSizer.swift", encoding: .utf8)
 let filterStart = stage.range(of: "private func ordinaryFilter")!.lowerBound
 let filterEnd = stage.range(of: "func prepare(window:", range: filterStart..<stage.endIndex)!.lowerBound
 let filter = stage[filterStart..<filterEnd]
@@ -55,12 +64,14 @@ let prepare = coordinator.range(of: "try await stage.prepare(", range: selectSta
 let fallback = coordinator.range(of: "if sourceRect == nil", range: prepare.upperBound..<coordinator.endIndex)!
 precondition(coordinator.contains("await self.select(source, refreshingStageCapture: source == .window(id))")
              && coordinator[prepare.upperBound..<fallback.lowerBound].contains("refreshingStageCapture: refreshingStageCapture")
-             && stage.contains("refreshingStageCapture && placement?.windowID == p.windowID ? ordinaryOwner?.pid : nil")
              && stage.contains("if let ordinaryOwner, ordinaryOwner.pid != p.pid || !ordinaryOwner.isRunning")
-             && stage.contains("evictForeignWindows(keeping: p.windowID, keepingOwnerPID: keepingOwnerPID)")
-             && stage.contains("if StageCaptureWindows.keepsWindowDuringRefresh(pid: pid, ownerPID: keepingOwnerPID,")
-             && stage.contains("returningHome: id == lastReleased?.windowID) { continue }"),
-             "Only a same-placement catalog refresh can exempt an exact owner's normal-layer modal from eviction.")
+             && stage.contains("retention = captureWindows(for: p, application: app, in: look.content,")
+             && stage.contains("retained?.allows(id: id, pid: pid, ownerPID: p.pid,")
+             && stage.contains("windows: windows, returningHome: lastReleased?.windowID")
+             && sizer.contains("CFEqual(parent, placement.element)")
+             && sizer.contains("let raw, CFEqual(raw, parent)")
+             && coordinator.contains("stage.allowsOrdinaryWindow(id: cover.id, pid: cover.pid) else { return }"),
+             "Ordinary stage retention, capture, and input coverage use the exact attachment policy.")
 let stageCatch = coordinator[prepare.upperBound..<fallback.lowerBound]
 let release = stageCatch.range(of: "await stage.releaseHome()")!
 precondition(filter.contains("guard owner.matches(selected) else { throw Failure.captureTargetLost }")
