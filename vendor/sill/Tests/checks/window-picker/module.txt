@@ -1,3 +1,4 @@
+Sources/SillHost/RunningApps.swift
 Sources/SillHost/WindowPickerBroker.swift
 Sources/SillHost/LastSharedAppStore.swift
 Sources/SillHost/ScopedPublication.swift

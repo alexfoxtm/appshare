@@ -10507,8 +10507,10 @@ extension StreamCoordinator {
     }
 
     /// Resolve only the exact running instances that can appear in this paired session's offer.
-    /// A pid greater than 0 is keyed by that process. A pid of -1 is keyed by bundle id, and its icon
-    /// is not looked up with `NSRunningApplication(processIdentifier:)`, which is nil for -1.
+    /// A folded helper is keyed by the row's bundle id, not by the helper's process. A pid greater
+    /// than 0 with no owner bundle is keyed by that process. A pid of -1 is keyed by bundle id.
+    /// Neither path looks up `NSRunningApplication(processIdentifier:)` for -1, or for a helper pid
+    /// when the choice names an owner bundle.
     private static func pickerIcons(for sources: [WindowPickerBroker.Source]) -> (pids: [Int32: Data], bundles: [String: Data]) {
         var seen: Set<String> = []
         var pids: [Int32: Data] = [:]
@@ -10924,7 +10926,8 @@ extension StreamCoordinator {
                 let eligible = app.isHidden ? [] : mine.filter { newIDs.contains($0.windowID) }
                 func pick(_ windows: [SCWindow]) -> ScopedWindowChoice? {
                     let original = recoverExact ? (source.windowID, source.title) : nil
-                    let main = original == nil && windows.count > 1 ? ScopedReveal.mainWindowTitle(pid: source.pid) : nil
+                    let main = original == nil && windows.count > 1 && source.pid > 0
+                        ? ScopedReveal.mainWindowTitle(pid: source.pid) : nil
                     let id = AgentAppReveal.chooseWindow(in: windows.map { ($0.windowID, $0.title ?? "") },
                                                          original: original, afterReveal: previous != nil,
                                                          preferredMainTitle: main)
@@ -10947,11 +10950,12 @@ extension StreamCoordinator {
                 if first == .reopen {
                     // A real AX standard window can be minimized or on another Space. A
                     // menu-bar element or a retained off-screen WindowServer surface cannot prove that.
-                    hasWindow = !visibleIDs.isEmpty || (checkDocument && ScopedReveal.hasDocumentWindow(
+                    // pid -1 is not an Accessibility application element.
+                    hasWindow = !visibleIDs.isEmpty || (checkDocument && source.pid > 0 && ScopedReveal.hasDocumentWindow(
                         pid: source.pid, until: min(revealDeadline, pickerNow + 0.15)) == true)
                 } else {
                     hasWindow = windowLike.contains { $0.isOnScreen || $0.title?.isEmpty == false }
-                        || (!windowLike.isEmpty && ScopedReveal.hasAXWindows(pid: source.pid) != false)
+                        || (!windowLike.isEmpty && source.pid > 0 && ScopedReveal.hasAXWindows(pid: source.pid) != false)
                 }
                 var activityWindow: WindowPickerBroker.Source?
                 if source.bundleID == "com.apple.ActivityMonitor", let name = app.localizedName, !name.isEmpty {
@@ -11020,11 +11024,16 @@ extension StreamCoordinator {
                     return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: canReveal)
                 case .reopen:
                     guard canReveal(), captureAllowed() else { return false }
+                    if source.pid == -1 {
+                        guard let url = app.bundleURL else { return false }
+                        return ScopedReveal.reopen(bundleID: source.bundleID, bundleURL: url)
+                    }
                     let document = ScopedReveal.hasDocumentWindow(pid: source.pid, until: min(revealDeadline, pickerNow + 0.3))
                     guard ScopedReveal.canOpenWindow(app, hasDocument: document, agentApp: agentApp),
                           canReveal(), captureAllowed() else { return false }
                     return ScopedReveal.reopen(app, launched: source.launched)
                 case .statusMenu:
+                    guard source.pid > 0 else { return false }
                     return ScopedReveal.showStatusItemWindow(app, until: revealDeadline - AgentAppReveal.Budget.pollInterval,
                                                              agentApp: agentApp, allowed: { canReveal() && captureAllowed() })
                 }
@@ -11513,9 +11522,16 @@ extension StreamCoordinator {
         }
         var placedPID = revealed == nil ? source.pid : Int32(0)
         // The launch the pick named goes with the PID to the placement, which reads it again before it
-        // moves anything. A row with no process has none.
+        // moves anything. A row with no process has none until the helper that owns its window is known.
         var placedLaunch: WindowOwnerLaunch? = revealed == nil && source.pid > 0 ? source.launched : nil
-        if let url, exactWindow == 0 {
+        if let url, exactWindow == 0, source.pid == -1 {
+            // Opening may return the pid -1 app. launchedProcess does not accept that pid.
+            // The helper that owns the window is resolved when the window is placed.
+            _ = await openApprovedApp(url)
+            guard virtualDesktopStill(fence, connection: connection) else {
+                return .denied(String(describing: VirtualDesktopMode.Reason.staleOwner))
+            }
+        } else if let url, exactWindow == 0 {
             guard let app = await openApprovedApp(url),
                   VirtualDesktopMode.launchedProcess(bundleURL: url, returnedURL: app.bundleURL,
                                                     pid: app.processIdentifier, terminated: app.isTerminated,
@@ -11695,16 +11711,28 @@ extension StreamCoordinator {
             virtualDesktopPresented = (title: title, app: bundle, bundle: bundle)
             return PlacedVirtualWindow(windowID: virtualDesktopWindow.id, local: local)
         }
-        guard let snaps = virtualDesktopHost.inventory(),
-              let window = VirtualDesktopMode.sourceWindow(snaps, approved: bundle, exact: exact == 0 ? nil : exact, pid: pid == 0 ? nil : pid),
+        guard let snaps = virtualDesktopHost.inventory() else { return nil }
+        var ownerPID = pid
+        var ownerLaunch = launch
+        if ownerPID == -1 {
+            // The choice names an app with no process id. The window belongs to the helper, and that
+            // process is resolved before sourceWindow and placementOwner. launchedProcess is not asked
+            // to accept pid -1, and NSRunningApplication(processIdentifier: -1) is not used.
+            guard let resolved = VirtualDesktopMode.windowProcess(snaps, approved: bundle, exact: exact),
+                  let app = NSRunningApplication(processIdentifier: resolved),
+                  let resolvedLaunch = WindowOwnerLaunch(app: app) else { return nil }
+            ownerPID = resolved
+            ownerLaunch = resolvedLaunch
+        }
+        guard let window = VirtualDesktopMode.sourceWindow(snaps, approved: bundle, exact: exact == 0 ? nil : exact, pid: ownerPID == 0 ? nil : ownerPID),
               let element = WindowSizer.uniqueAXWindow(pid: window.pid, frame: window.frame) else { return nil }
         // The launch the pick verified came here with the PID, through any wait. It is read again now, and
         // nothing below suspends before the Accessibility move. The same PID from another launch is refused,
         // on a first placement as on a later one. With no launch carried, the process whose window is
         // already placed still has to be the launch that was recorded for it.
-        let carried = launch ?? (window.pid == virtualDesktopPID ? virtualDesktopLaunch : nil)
+        let carried = ownerLaunch ?? (window.pid == virtualDesktopPID ? virtualDesktopLaunch : nil)
         let owner = NSRunningApplication(processIdentifier: window.pid)
-        guard VirtualDesktopMode.placementOwner(expectedPID: pid, windowPID: window.pid, launchCarried: carried != nil,
+        guard VirtualDesktopMode.placementOwner(expectedPID: ownerPID, windowPID: window.pid, launchCarried: carried != nil,
                                                 launchMatches: carried.map { known in owner.map { known.matches($0) } ?? false } ?? false) else { return nil }
         let holding = Self.displayID(containing: window.frame)
         let destination = VirtualDesktopMode.placed(window.frame, from: CGDisplayBounds(holding), to: display)

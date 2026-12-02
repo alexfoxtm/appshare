@@ -102,7 +102,9 @@ package enum RunningApps {
         let id = raw.lowercased()
         let matches = listed.filter { app in
             let base = app.bundleID.lowercased()
-            return id == base || id.hasPrefix(base + ".")
+            // The same empty-base guard as extends: "" + "." is ".", which would match every
+            // bundle that starts with a dot.
+            return !base.isEmpty && (id == base || id.hasPrefix(base + "."))
         }
         return matches.max(by: { $0.bundleID.count < $1.bundleID.count })?.bundleID
     }

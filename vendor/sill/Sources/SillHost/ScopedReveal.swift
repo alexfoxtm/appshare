@@ -36,7 +36,7 @@ enum ScopedReveal {
     }
 
     private static func elements(pid: pid_t) -> [AXUIElement]? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard pid > 0, AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         return value(app, kAXWindowsAttribute) as? [AXUIElement]
@@ -64,7 +64,7 @@ enum ScopedReveal {
 
     /// The title of the app's main (else focused) window, as Accessibility names it.
     static func mainWindowTitle(pid: pid_t) -> String? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard pid > 0, AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         for attribute in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
@@ -82,7 +82,7 @@ enum ScopedReveal {
     /// WindowServer can retain an ordered-out surface after an agent closes its window.
     /// A same-owner AX standard window still represents an open window, even on another Space.
     static func hasDocumentWindow(pid: pid_t, until: TimeInterval) -> Bool? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard pid > 0, AXIsProcessTrusted() else { return nil }
         let root = AXUIElementCreateApplication(pid)
         return hasDocumentWindow(root, pid: pid) { element, attribute in
             let remaining = until - ProcessInfo.processInfo.systemUptime
@@ -126,6 +126,27 @@ enum ScopedReveal {
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
         guard launched.matches(app) else { return false }
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
+        return true
+    }
+
+    /// Reopens an app macOS lists with no process id. The running-applications list still has its
+    /// bundle and URL. `NSRunningApplication(processIdentifier: -1)` is not used, and Accessibility
+    /// is not asked to create an application element for pid -1.
+    static func reopen(bundleID: String, bundleURL: URL) -> Bool {
+        let id = bundleID.lowercased()
+        guard !id.isEmpty else { return false }
+        let running = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && ($0.bundleIdentifier ?? "").lowercased() == id
+        }
+        guard running.count == 1, let app = running.first, let url = app.bundleURL,
+              url.resolvingSymlinksInPath() == bundleURL.resolvingSymlinksInPath() else { return false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.createsNewApplicationInstance = false
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.addsToRecentItems = false
+        configuration.promptsUserIfNeeded = false
         NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
         return true
     }
@@ -218,6 +239,7 @@ enum ScopedReveal {
     static func showStatusItemWindow(_ app: NSRunningApplication, until: TimeInterval, agentApp: Bool,
                                      allowed: () -> Bool) -> Bool {
         let pid = app.processIdentifier
+        guard pid > 0 else { return false }
         let end = min(until, ProcessInfo.processInfo.systemUptime + AgentAppReveal.Budget.menuReadLimit)
         func isCurrent(windowless: @autoclosure () -> Bool = true) -> Bool {
             ProcessInfo.processInfo.systemUptime < end
@@ -289,7 +311,7 @@ enum ScopedReveal {
             allowed() && !IsSecureEventInputEnabled() && launched.matches(app)
                 && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
-        guard AXIsProcessTrusted(), isCurrent() else { return false }
+        guard pid > 0, AXIsProcessTrusted(), isCurrent() else { return false }
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, timeout)
         guard let menuBar = value(root, kAXMenuBarAttribute), CFGetTypeID(menuBar) == AXUIElementGetTypeID() else { return false }

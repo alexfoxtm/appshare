@@ -156,25 +156,37 @@ package struct WindowPickerBroker {
         /// The same running instance of the same app (or the same verified closed app).
         ///
         /// A process id is one instance. An app macOS lists with none (pid -1) is one row per bundle id,
-        /// and helper windows folded under that row share it while each keeps its own process.
+        /// and helper windows folded under that row share it while each keeps its own process. A window
+        /// of the app itself (no owner bundle) and a folded helper of that same bundle are that one row.
+        /// Two positive-pid windows that are not a folded helper of each other stay separate.
+        /// Bundle comparisons use the same case folding as `RunningApps.extends`.
         func sameInstance(_ other: Source) -> Bool {
+            func sameBundle(_ left: String, _ right: String) -> Bool {
+                let base = left.lowercased()
+                return !base.isEmpty && base == right.lowercased()
+            }
             if let a = launchPath, let b = other.launchPath {
-                return bundleID == other.bundleID && a == b
+                return sameBundle(bundleID, other.bundleID) && a == b
             }
             if isClosedApp || other.isClosedApp { return false }
             if pid > 0, pid == other.pid, launched == other.launched { return true }
-            if ownerBundleID != nil, other.ownerBundleID != nil, bundleID == other.bundleID { return true }
-            if bundleID == other.bundleID,
-               (pid == -1 && other.ownerBundleID != nil) || (other.pid == -1 && ownerBundleID != nil) {
-                return true
+            if sameBundle(bundleID, other.bundleID) {
+                if ownerBundleID != nil, other.ownerBundleID != nil { return true }
+                if (pid == -1 && other.ownerBundleID != nil) || (other.pid == -1 && ownerBundleID != nil) {
+                    return true
+                }
+                let ownWindow = pid > 0 && ownerBundleID == nil
+                let otherOwn = other.pid > 0 && other.ownerBundleID == nil
+                if (ownWindow && other.ownerBundleID != nil) || (otherOwn && ownerBundleID != nil) { return true }
             }
             guard pid == other.pid, launched == other.launched else { return false }
-            return pid > 0 || bundleID == other.bundleID
+            return pid > 0 || sameBundle(bundleID, other.bundleID)
         }
     }
 
-    /// Which icon slot a running choice uses. A pid greater than 0 is that process. A pid of -1 is the
-    /// bundle, so two such apps do not share one slot. pid 0 is not a running app.
+    /// Which icon slot a running choice uses. A folded helper is keyed by the row's bundle id, so the
+    /// helper process's icon is not loaded. A pid greater than 0 with no owner bundle is that process.
+    /// A pid of -1 is the bundle, so two such apps do not share one slot. pid 0 is not a running app.
     package enum IconKey: Equatable, Sendable {
         case pid(Int32)
         case bundle(String)
@@ -182,6 +194,11 @@ package struct WindowPickerBroker {
 
     package static func iconKey(for source: Source) -> IconKey? {
         guard !source.isClosedApp else { return nil }
+        if source.ownerBundleID != nil {
+            let id = source.bundleID.lowercased()
+            guard !id.isEmpty else { return nil }
+            return .bundle(id)
+        }
         if source.pid > 0 { return .pid(source.pid) }
         if source.pid == -1 {
             let id = source.bundleID.lowercased()

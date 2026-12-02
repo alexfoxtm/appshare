@@ -175,5 +175,40 @@ if let notesChoice = row("com.apple.Notes")?.sources.first {
     check(WindowPickerBroker.iconKey(for: notesChoice) == .pid(20), "a positive pid keeps its own icon key")
 }
 
+let notesHelper = app("com.apple.Notes.helper", "Notes Helper", pid: 201, regular: false)
+let notesWithHelper = RunningApps.sources(
+    apps: [notes, notesHelper],
+    windows: [
+        window(1, pid: 20, bundle: "com.apple.Notes", title: "Note", app: "Notes"),
+        window(15, pid: 201, bundle: "com.apple.Notes.helper", title: "Tools", app: "Notes Helper", launched: launch),
+    ],
+    ownPID: ownPID)
+let notesArranged = WindowPickerCatalog.arrange(notesWithHelper)
+check(notesArranged.count == 2 && notesArranged.allSatisfy { $0.app == "Notes" }
+      && !notesArranged.contains { $0.app.contains("(2)") },
+      "a positive-pid app and its folded helper stay one row")
+if let foldedChoice = notesArranged.first(where: { $0.ownerBundleID != nil }) {
+    check(WindowPickerBroker.iconKey(for: foldedChoice) == .bundle("com.apple.notes")
+          && WindowPickerBroker.iconKey(for: foldedChoice) != .pid(201),
+          "a folded helper window uses the regular app's icon key")
+}
+let notesOwn = WindowPickerBroker.Source(windowID: 1, pid: 20, launched: launch, app: "Notes", title: "Note",
+                                        bundleID: "com.apple.Notes")
+let notesOther = WindowPickerBroker.Source(windowID: 11, pid: 21, launched: launch, app: "Notes", title: "Old note",
+                                          bundleID: "com.apple.Notes")
+let foldedCase = WindowPickerBroker.Source(windowID: 16, pid: 202, launched: launch, app: "Notes", title: "Tools",
+                                          bundleID: "COM.APPLE.NOTES", ownerBundleID: "com.apple.notes.helper")
+check(notesOwn.sameInstance(foldedCase) && foldedCase.sameInstance(notesOwn),
+      "a folded helper matches the app bundle without regard to case")
+check(!notesOwn.sameInstance(notesOther) && !notesOther.sameInstance(notesOwn),
+      "two positive-pid windows that are not a folded helper of each other stay separate")
+
+let nameless = app("", "Tool", pid: 55)
+let dotted = window(90, pid: 91, bundle: ".helper", title: "Dot")
+check(RunningApps.ownerBundle(of: dotted, listed: [nameless]) == nil,
+      "an empty listed bundle does not own a window bundle that starts with a dot")
+check(RunningApps.ownerBundle(of: windows[0], listed: [claude, nameless]) == "com.anthropic.claudefordesktop",
+      "a helper window still belongs to the app it extends")
+
 print("\(cases - failures) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

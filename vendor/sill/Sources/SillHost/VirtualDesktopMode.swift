@@ -916,11 +916,39 @@ package enum VirtualDesktopMode {
         return inside.contains(point) ? point : nil
     }
 
+    /// A window belongs to the approved app when its bundle is that app, or a helper whose bundle
+    /// extends it the way `RunningApps.extends` does: case-insensitive, the parent is not empty,
+    /// and the window bundle is the parent plus a dot suffix. An empty bundle, an unrelated
+    /// bundle, and a bundle that only shares a prefix are not the app.
+    package static func approves(_ windowBundle: String, approved: String) -> Bool {
+        let id = windowBundle.lowercased()
+        let base = approved.lowercased()
+        guard !base.isEmpty, !id.isEmpty else { return false }
+        return id == base || id.hasPrefix(base + ".")
+    }
+
+    /// The process placed for a choice macOS listed with no process id. The window's own pid is
+    /// used when that window belongs to the approved app. pid -1 is never returned. Several
+    /// processes, or none, is not one window.
+    package static func windowProcess(_ windows: [WindowSnap], approved: String, exact: UInt32 = 0) -> Int32? {
+        let rows = windows.filter { window in
+            Self.approves(window.bundleID, approved: approved) && window.pid > 0 && window.layer == 0
+                && window.id != 0 && !window.frame.isNull && !window.frame.isInfinite
+                && window.frame.width >= 40 && window.frame.height >= 40
+                && window.frame.origin.x.isFinite && window.frame.origin.y.isFinite
+        }
+        if exact != 0 { return rows.first { $0.id == exact }?.pid }
+        let pids = Set(rows.map(\.pid))
+        guard pids.count == 1, let pid = pids.first else { return nil }
+        return pid
+    }
+
     /// The window the ticket named, on whichever display currently contains it.
     /// A window that only exists on the destination cannot be the source of the move.
+    /// A helper whose bundle extends the approved app is that app's window, and it keeps its own pid.
     package static func sourceWindow(_ windows: [WindowSnap], approved: String, exact: UInt32?, pid: Int32? = nil) -> WindowSnap? {
         let rows = windows.filter { window in
-            window.bundleID == approved && window.layer == 0 && window.id != 0
+            Self.approves(window.bundleID, approved: approved) && window.layer == 0 && window.id != 0
                 && (pid == nil || pid == 0 || window.pid == pid)
                 && !window.frame.isNull && !window.frame.isInfinite
                 && window.frame.width >= 40 && window.frame.height >= 40
@@ -982,8 +1010,8 @@ package enum VirtualDesktopMode {
     }
 
     /// Windows on the dedicated display, every layer. An approved window must exist.
-    /// An empty owner, unknown geometry, or any other bundle is a refusal. AppShare's own
-    /// windows are not the picture.
+    /// An empty owner, unknown geometry, or any other bundle is a refusal. A helper whose
+    /// bundle extends the approved app is that app. AppShare's own windows are not the picture.
     package static func contentsAllowed(_ windows: [WindowSnap], approved: String, ownBundle: String,
                                         on display: CGRect, exact: UInt32 = 0) -> Bool {
         guard bundleID(approved) != nil else { return false }
@@ -993,7 +1021,7 @@ package enum VirtualDesktopMode {
             guard geometryKnown(window.frame, on: display) else { return false }
             if window.bundleID == ownBundle { continue }
             if window.bundleID.isEmpty { return false }
-            if window.bundleID != approved { return false }
+            if !Self.approves(window.bundleID, approved: approved) { return false }
             approvedCount += 1
             if exact != 0, window.id == exact, window.layer == 0 { exactFound = true }
         }
@@ -1005,7 +1033,7 @@ package enum VirtualDesktopMode {
     package static func oneWindow(_ windows: [WindowSnap], approved: String, exact: UInt32?,
                                   on display: CGRect) -> WindowSnap? {
         let rows = windows.filter {
-            $0.bundleID == approved && $0.layer == 0 && geometryKnown($0.frame, on: display)
+            Self.approves($0.bundleID, approved: approved) && $0.layer == 0 && geometryKnown($0.frame, on: display)
         }
         if let exact, exact != 0 { return rows.first { $0.id == exact } }
         return rows.count == 1 ? rows[0] : nil
@@ -1064,7 +1092,7 @@ package enum VirtualDesktopMode {
     package static func openPlan(_ windows: [WindowSnap], approved: String, from: CGRect, to: CGRect) -> (moves: [Move], homes: [UInt32: CGRect]) {
         var moves: [Move] = []
         var homes: [UInt32: CGRect] = [:]
-        for window in windows where window.bundleID == approved {
+        for window in windows where Self.approves(window.bundleID, approved: approved) {
             homes[window.id] = window.frame
             moves.append(Move(id: window.id, frame: placed(window.frame, from: from, to: to)))
         }

@@ -12,7 +12,7 @@ mutants = [
     ("a physical display is dedicated", "if physical.contains(id) { return .physical(id) }", "if false { return .physical(id) }"),
     ("the main display is dedicated", "if id == main { return .main(id) }", "if false { return .main(id) }"),
     ("a missing id is dedicated", "guard id != 0 else { return .missing }", "guard true else { return .missing }"),
-    ("a stranger window is allowed", "if window.bundleID != approved { return false }", "if false { return false }"),
+    ("a stranger window is allowed", "if !Self.approves(window.bundleID, approved: approved) { return false }", "if false { return false }"),
     ("flush placement uses the wrong edge", "return destFree * fraction", "return destFree * (1 - fraction)"),
     ("a changed object still publishes", "observation.objectID == binding.objectID", "observation.objectID != 0"),
     ("a mirrored display still publishes", "&& !observation.mirrored && !observation.headlessMain", "&& true && !observation.headlessMain"),
