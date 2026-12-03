@@ -91,6 +91,7 @@ internal object GalaxyChrome {
         keyboardInput: Boolean = false,
         maxWidthDp: Int = if (sheet) 480 else 420,
         keepKeyboardInPane: Boolean = false,
+        alignEndOnWidePane: Boolean = false,
     ): AlertDialog {
         val firstShow = !dialog.isShowing
         if (firstShow) dialog.show()
@@ -106,7 +107,7 @@ internal object GalaxyChrome {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.let { action(it, Tone.TEXT) }
         }
         var current = workspace?.invoke() ?: pane
-        position(dialog, sheet, anchor, current, keyboardInput, maxWidthDp, keepKeyboardInPane)
+        position(dialog, sheet, anchor, current, keyboardInput, maxWidthDp, keepKeyboardInPane, alignEndOnWidePane)
         if (firstShow && workspace != null && anchor != null) {
             val initialObserver = anchor.viewTreeObserver
             var anchorWidth = anchor.width
@@ -120,7 +121,7 @@ internal object GalaxyChrome {
                     anchorWidth = anchor.width
                     anchorHeight = anchor.height
                     density = anchor.resources.configuration.densityDpi
-                    position(dialog, sheet, anchor, next, keyboardInput, maxWidthDp, keepKeyboardInPane)
+                    position(dialog, sheet, anchor, next, keyboardInput, maxWidthDp, keepKeyboardInPane, alignEndOnWidePane)
                 }
             }
             initialObserver.addOnGlobalLayoutListener(listener)
@@ -139,7 +140,7 @@ internal object GalaxyChrome {
 
     private fun position(
         dialog: AlertDialog, sheet: Boolean, anchor: View?, pane: Rect?, keyboardInput: Boolean, maxWidthDp: Int,
-        keepKeyboardInPane: Boolean,
+        keepKeyboardInPane: Boolean, alignEndOnWidePane: Boolean,
     ) {
         val window = dialog.window ?: return
         val context = dialog.context
@@ -180,7 +181,11 @@ internal object GalaxyChrome {
             window.decorView.measuredHeight.coerceIn(1, maxHeight)
         } else ViewGroup.LayoutParams.WRAP_CONTENT
         val gravity = (if (sheet) Gravity.BOTTOM else Gravity.CENTER_VERTICAL) or Gravity.CENTER_HORIZONTAL
-        val x = region.centerX() - safe.centerX()
+        val centerX = if (alignEndOnWidePane && region.width() >= dp(context, 600)) {
+            if (anchor?.layoutDirection == View.LAYOUT_DIRECTION_RTL) region.left + sideMargin + width / 2
+            else region.right - sideMargin - width / 2
+        } else region.centerX()
+        val x = centerX - safe.centerX()
         val y = if (sheet) safe.bottom - region.bottom + gap else region.centerY() - safe.centerY()
         val params = window.attributes
         if (params.width == width && params.height == height && params.gravity == gravity && params.x == x && params.y == y) return

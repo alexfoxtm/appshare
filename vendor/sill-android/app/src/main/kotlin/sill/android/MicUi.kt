@@ -28,14 +28,14 @@ class MicConsentRow(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = GalaxyChrome.surface(context)
         val gutter = dp(DesignTokens.Layout.GUTTER_DP)
         val verticalInset = dp(DesignTokens.Space.MD_DP)
         setPadding(gutter, verticalInset, gutter, verticalInset)
         minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
 
         val text = LinearLayout(context).apply { orientation = VERTICAL }
-        DiscoveryStyle.styleStatus(title)
+        title.textSize = 16f
+        title.setTextColor(DesignTokens.Neutral.TEXT)
         DiscoveryStyle.styleMuted(detail)
         detail.setPadding(0, dp(DesignTokens.Space.XS_DP), 0, 0)
         text.addView(title)
@@ -52,6 +52,7 @@ class MicConsentRow(
         }
         addView(text, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
+        SessionSheet.styleSwitch(toggle)
         toggle.setOnCheckedChangeListener { _, checked ->
             if (!rendering) onConsent(checked)
         }

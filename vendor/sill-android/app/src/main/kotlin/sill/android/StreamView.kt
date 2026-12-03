@@ -2081,31 +2081,24 @@ class StreamView(
             if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
             if (frameOffer != null) add("fullFrameRate")
         }
-        val body = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val gap = dp(DesignTokens.Space.SM_DP)
-            setPadding(0, gap, 0, gap)
-        }
-        val sheet = AlertDialog.Builder(context).setView(ScrollView(context).apply { addView(body) }).create()
+        val panel = SessionSheet(context)
+        val sheet = AlertDialog.Builder(context).setView(panel).create()
         fun current() = hostList?.launchID == list?.launchID &&
             hostList?.active == list?.active && hostList?.scopedWindowSwitch == list?.scopedWindowSwitch &&
             hostList?.locked == list?.locked && hostList?.offConsole == list?.offConsole
-        fun row(label: String, icon: ViewerGlyph, action: () -> Unit): Button {
-            val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                text = label
-                contentDescription = label
-                GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                val glyph = viewerIcon(icon).apply { setBounds(0, 0, dp(24), dp(24)) }
-                setCompoundDrawablesRelative(glyph, null, null, null)
-                compoundDrawablePadding = dp(DesignTokens.Layout.ICON_GAP_DP)
-                setOnClickListener {
-                    if (controlsMenu !== sheet || !sheet.isShowing) return@setOnClickListener
-                    sheet.dismiss()
-                    action()
-                }
+        fun perform(action: () -> Unit) {
+            if (controlsMenu === sheet && sheet.isShowing) {
+                sheet.dismiss()
+                action()
             }
-            body.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        fun row(parent: LinearLayout, label: String, icon: ViewerGlyph, nav: Boolean = false,
+                primary: Boolean = false, tile: Boolean = false, action: () -> Unit): Button {
+            val tone = if (primary) GalaxyChrome.Tone.FILLED else GalaxyChrome.Tone.TEXT
+            val button = panel.command(label, icon, nav, tone, tile) {
+                perform(action)
+            }
+            parent.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             return button
         }
         fun windowChoices() {
@@ -2139,9 +2132,10 @@ class StreamView(
             picker.setOnDismissListener { if (controlsMenu === picker) controlsMenu = null }
             GalaxyChrome.show(picker, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
         }
+        val overflow = panel.group()
         val overflowRows = listOf(menusButton to ViewerGlyph.APP_MENU, keyboardButton to ViewerGlyph.KEYBOARD,
             macTerminalButton to ViewerGlyph.TERMINAL).map { (button, glyph) ->
-            button to row(button.contentDescription.toString(), glyph) {
+            button to row(overflow, button.contentDescription.toString(), glyph) {
                 if (current() && fieldStamp == renderedStamp && bar.visibility == VISIBLE &&
                     button.visibility == GONE && button in offeredHeaderActions && button.isEnabled) {
                     if (button === keyboardButton) toggleKeyboard { current() && fieldStamp == renderedStamp }
@@ -2158,80 +2152,67 @@ class StreamView(
                     item.contentDescription = button.contentDescription
                 }
             }
+            overflow.visibility = if (overflowRows.any { it.second.visibility == VISIBLE }) VISIBLE else GONE
         }
-        var previousGroup: Int? = null
-        for (slot in Surfaces.visible(Surfaces.SESSION_MORE, caps)) {
-            if (previousGroup != null && previousGroup != slot.group) {
-                body.addView(View(context).apply {
-                    setBackgroundColor(DesignTokens.Neutral.DIVIDER)
-                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)).apply {
-                    val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-                    marginStart = gutter
-                    marginEnd = gutter
-                    topMargin = dp(DesignTokens.Space.XS_DP)
-                    bottomMargin = dp(DesignTokens.Space.XS_DP)
-                })
-            }
-            previousGroup = slot.group
-            when (slot.id) {
-                "chooseWindow" -> row(slot.label, ViewerGlyph.WINDOW, onChooseWindow)
-                "switchWindow" -> row(slot.label, ViewerGlyph.WINDOW, ::windowChoices)
-                "fitWindow" -> row(slot.label, ViewerGlyph.FIT, ::resetZoom)
-                "zoomIn" -> row(slot.label, ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
-                "zoomOut" -> row(slot.label, ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
-                "showTrackpad", "hideTrackpad" -> row(slot.label, ViewerGlyph.TRACKPAD, ::toggleTrackpad)
-                "fullFrameRate" -> if (frameOffer != null) {
-                    val toggle = android.widget.CheckBox(context).apply {
-                        text = slot.label
-                        contentDescription = slot.label
-                        textSize = 16f
-                        setTextColor(DesignTokens.Neutral.TEXT)
-                        buttonTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
-                        isChecked = frameOffer.full
-                        minHeight = dp(DesignTokens.MinTarget.ANDROID)
-                        val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-                        setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
-                        setOnClickListener {
-                            if (!current()) { sheet.dismiss(); return@setOnClickListener }
-                            sheet.dismiss()
-                            onFullFrameRate(frameOffer, !frameOffer.full)
+        val groups = Surfaces.visible(Surfaces.SESSION_MORE, caps).groupBy { it.group }
+        for (slots in groups.values) {
+            if (slots.any { it.id == "disconnect" } && list?.virtualDesktop == 1) {
+                val sizes = panel.group("Virtual display size")
+                fun sizeRow(label: String, width: Double?, height: Double?) {
+                    row(sizes, label, ViewerGlyph.WINDOW) {
+                        if (current()) {
+                            virtualDesktopCustomWidth = width
+                            virtualDesktopCustomHeight = height
+                            onVirtualDesktopCustom?.invoke(width, height)
                         }
                     }
-                    body.addView(toggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                 }
-                "settings" -> row(slot.label, ViewerGlyph.SETTINGS, ::showSettings)
-                "update" -> row(slot.label, ViewerGlyph.DOWNLOAD, onUpdateFromMac)
-                "closeWindow" -> row(slot.label, ViewerGlyph.CLOSE) {
-                    if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
-                }
-                "quitApp" -> row(slot.label, ViewerGlyph.POWER) {
-                    if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
-                }
-                "disconnect" -> row(slot.label, ViewerGlyph.DISCONNECT, onDisconnect)
+                sizeRow("Fit the panel", null, null)
+                sizeRow("1280×800", 1280.0, 800.0)
+                sizeRow("1600×900", 1600.0, 900.0)
+                sizeRow("1920×1080", 1920.0, 1080.0)
             }
-        }
-        if (hostList?.virtualDesktop == 1) {
-            fun sizeRow(label: String, width: Double?, height: Double?) {
-                val button = android.widget.Button(context).apply {
-                    text = label
-                    contentDescription = label
-                    GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    setOnClickListener {
-                        if (!current()) { sheet.dismiss(); return@setOnClickListener }
-                        virtualDesktopCustomWidth = width
-                        virtualDesktopCustomHeight = height
-                        sheet.dismiss()
-                        onVirtualDesktopCustom?.invoke(width, height)
+            if (slots.singleOrNull()?.id == "disconnect") {
+                panel.disconnectFooter(slots.single().label) { perform(onDisconnect) }
+                continue
+            }
+            val group = panel.group()
+            // Keep the primary app choice above any displaced toolbar commands.
+            if (slots.any { it.id == "chooseWindow" || it.id == "switchWindow" }) {
+                panel.body.removeView(overflow)
+                panel.body.addView(overflow)
+            }
+            var strip: LinearLayout? = null
+            for (slot in slots) {
+                val tile = slot.id in setOf("fitWindow", "zoomIn", "zoomOut", "closeWindow", "quitApp")
+                val parent = if (tile) strip ?: panel.commandStrip(group).also { strip = it } else group
+                when (slot.id) {
+                    "chooseWindow", "switchWindow" -> row(parent, slot.label, ViewerGlyph.WINDOW,
+                        nav = true, primary = slot == slots.first(),
+                        action = if (slot.id == "chooseWindow") onChooseWindow else ::windowChoices)
+                    "fitWindow" -> row(parent, slot.label, ViewerGlyph.FIT, tile = true, action = ::resetZoom)
+                    "zoomIn" -> row(parent, slot.label, ViewerGlyph.ZOOM_IN, tile = true) { changeZoom(1.25f) }
+                    "zoomOut" -> row(parent, slot.label, ViewerGlyph.ZOOM_OUT, tile = true) { changeZoom(0.8f) }
+                    "showTrackpad", "hideTrackpad" -> {
+                        panel.divider(group)
+                        row(parent, slot.label, ViewerGlyph.TRACKPAD, action = ::toggleTrackpad)
+                    }
+                    "fullFrameRate" -> if (frameOffer != null) {
+                        panel.divider(group, DesignTokens.Layout.TEXT_RAIL_DP)
+                        group.addView(panel.toggle(slot.label, frameOffer.full, ViewerGlyph.FRAME_RATE) { full ->
+                            perform { if (current()) onFullFrameRate(frameOffer, full) }
+                        })
+                    }
+                    "settings" -> row(parent, slot.label, ViewerGlyph.SETTINGS, nav = true, action = ::showSettings)
+                    "update" -> row(parent, slot.label, ViewerGlyph.DOWNLOAD, action = onUpdateFromMac)
+                    "closeWindow" -> row(parent, slot.label, ViewerGlyph.CLOSE, tile = true) {
+                        if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
+                    }
+                    "quitApp" -> row(parent, slot.label, ViewerGlyph.POWER, tile = true) {
+                        if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
                     }
                 }
-                body.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
-            sizeRow("Fit the panel", null, null)
-            sizeRow("1280×800", 1280.0, 800.0)
-            sizeRow("1600×900", 1600.0, 900.0)
-            sizeRow("1920×1080", 1920.0, 1080.0)
         }
         controlsMenu = sheet
         refreshOverflowRows = refreshRows
@@ -2240,7 +2221,7 @@ class StreamView(
             if (controlsMenu === sheet) controlsMenu = null
             if (refreshOverflowRows === refreshRows) refreshOverflowRows = null
         }
-        GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
+        GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace, alignEndOnWidePane = true)
     }
 
     fun chooseAppFromSettings() {
@@ -2254,67 +2235,29 @@ class StreamView(
         val list = hostList?.takeUnless { it.locked == true }
         val picture = hasPicture()
         val canControl = picture && (wholeHost || menuReady || allowsText || field.pin != null)
-        val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-        val body = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(gutter, dp(DesignTokens.Space.XS_DP), gutter, gutter)
-        }
-
-        fun caption(title: String, heading: Boolean = false) = TextView(context).apply {
-            text = title
-            textSize = if (heading) 14f else 13f
-            setTextColor(if (heading) DesignTokens.Neutral.TEXT else DesignTokens.Neutral.SUPPORTING)
-            if (heading) setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isAccessibilityHeading = heading
-            setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.SM_DP))
-        }
-
-        fun section(title: String, content: LinearLayout.() -> Unit): LinearLayout {
-            val rows = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                background = GalaxyChrome.surface(context, outlined = true)
-            }
-            rows.content()
-            if (rows.childCount > 0) {
-                body.addView(caption(title, heading = true), editorItem())
-                body.addView(rows, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            }
-            return rows
-        }
-
-        fun LinearLayout.item(title: String, action: () -> Unit) {
-            val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                text = title
-                GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-                setTextColor(DesignTokens.Neutral.TEXT)
-                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
-                setOnClickListener {
-                    settingsDialog?.dismiss()
-                    action()
-                }
-            }
-            addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-
-        fun LinearLayout.setting(title: String, checked: Boolean, action: (Boolean) -> Unit) {
-            val toggle = android.widget.Switch(context).apply {
-                text = title
-                textSize = 16f
-                isChecked = checked
-                thumbTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
-                trackTintList = ColorStateList.valueOf(DesignTokens.Neutral.DIVIDER)
-                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-                setTextColor(DesignTokens.Neutral.TEXT)
-                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
-                setOnCheckedChangeListener { _, enabled -> action(enabled) }
-            }
-            addView(toggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-
+        val panel = SessionSheet(context)
         val mac = SafeText.label(hostList?.macName.orEmpty()).ifBlank { "Mac" }
-        body.addView(caption(mac))
+        val dialog = AlertDialog.Builder(context).setView(panel).create()
+        panel.settingsHeader(mac, dialog::dismiss)
+
+        fun section(label: String, content: LinearLayout.() -> Unit): LinearLayout {
+            val headingIndex = panel.body.childCount
+            val group = panel.group(label)
+            group.content()
+            if (group.childCount == 0) panel.body.removeViews(headingIndex, 2)
+            return group
+        }
+        fun LinearLayout.item(title: String, nav: Boolean = false, action: () -> Unit) {
+            panel.divider(this)
+            addView(panel.command(title, nav = nav) {
+                dialog.dismiss()
+                action()
+            })
+        }
+        fun LinearLayout.setting(title: String, checked: Boolean, action: (Boolean) -> Unit) {
+            panel.divider(this)
+            addView(panel.toggle(title, checked, action = action))
+        }
         val audioSection = section("Audio & Microphone") {
             val audioState = appAudio
             val grant = audioState.grant
@@ -2329,17 +2272,18 @@ class StreamView(
             }
             if (picture && (list?.scopedWindow == true || list?.microphone == 1) && accessory.childCount != 0) {
                 (accessory.parent as? ViewGroup)?.removeView(accessory)
+                panel.divider(this)
                 addView(accessory, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
         }
         section("Clipboard") {
             if (picture && ClipboardWire.hostTakes(list?.clipboard)) {
-                onClipboardOptions?.let { item("Clipboard Options", it) }
-                item("Paste from Device", onPaste)
+                onClipboardOptions?.let { item("Clipboard Options", nav = true, action = it) }
+                item("Paste from Device", action = onPaste)
             }
         }
         section("Input") {
-            if (wholeHost && list != null) item("Switch Window", onWindows)
+            if (wholeHost && list != null) item("Switch Window", nav = true, action = onWindows)
             if (canControl) {
                 setting("Draw mode", drawMode) { drawMode = it; onDrawModeChange(it) }
                 item("Scroll Up") { scrollStep(0.2) }
@@ -2350,20 +2294,20 @@ class StreamView(
                 onMacShortcutsChange(it)
             }
         }
-        if (body.childCount == 1) {
-            body.addView(caption("Choose a shared window on the Mac to see its controls."), editorItem())
+        if (panel.body.childCount == 0) {
+            panel.body.addView(panel.caption("Choose a shared window on the Mac to see its controls."))
         }
         val version = BuildInfo.version(context)
-        body.addView(caption("AppShare $version (${BuildInfo.BUILD})"), editorItem())
-        val scroller = ScrollView(context).apply { addView(body) }
-        val dialog = AlertDialog.Builder(context).setTitle("Settings").setView(scroller)
-            .setPositiveButton("Done", null).create()
+        panel.body.addView(panel.caption("AppShare $version (${BuildInfo.BUILD})").apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(DesignTokens.Space.LG_DP), 0, dp(DesignTokens.Space.XS_DP))
+        })
         settingsDialog = dialog
         dialog.setOnDismissListener {
             if (accessory.parent === audioSection) audioSection.removeView(accessory)
             if (settingsDialog === dialog) settingsDialog = null
         }
-        GalaxyChrome.show(dialog, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
+        GalaxyChrome.show(dialog, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace, alignEndOnWidePane = true)
     }
 
     private fun scrollStep(dy: Double) {

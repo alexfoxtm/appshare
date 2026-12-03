@@ -10,11 +10,11 @@ import sill.protocol.DesignTokens
 import kotlin.math.min
 
 /** Glyphs for the shared session actions. Their buttons supply the accessible names and hit bounds. */
-internal enum class ViewerGlyph { WINDOW, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT }
+internal enum class ViewerGlyph { WINDOW, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
 
-internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int) : Drawable() {
+internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int, private val ink: Int = DesignTokens.Neutral.TEXT) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = DesignTokens.Neutral.TEXT
+        color = ink
         strokeWidth = 1.55f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -114,6 +114,12 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
                 canvas.drawArc(4.5f, 5f, 19.5f, 20f, -57f, 294f, false, paint)
                 line(12f, 3.5f, 12f, 11f)
             }
+            ViewerGlyph.FRAME_RATE -> {
+                canvas.drawArc(3.5f, 5f, 20.5f, 22f, 150f, 240f, false, paint)
+                line(12f, 14f, 16f, 9f)
+                dot(12f, 14f)
+            }
+            ViewerGlyph.NEXT -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
             ViewerGlyph.DISCONNECT -> { ring(12f, 12f, 8.6f); cross() }
         }
         canvas.restore()
