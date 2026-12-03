@@ -237,3 +237,39 @@ enum StreamKeyFocus {
         !wasFirstResponder && !takerOpen
     }
 }
+
+/// What `InputOverlayView` does with one hardware press while UIKit may still deliver it
+/// to a focused overlay that no longer owns the Mac's keyboard (Sill #471). The Apps
+/// drawer and Menus leave the person's own hold (`.own`) as first responder, so handing
+/// the press to `super` would insert it through this same view. A new down is admitted
+/// only while this view is the stream's first responder and no taker is open. An up of a
+/// key already forwarded, consumed, or swallowed (an Escape a key command already sent)
+/// uses that bookkeeping. Anything else is dropped while this view is still first
+/// responder, or handed to UIKit once it is not. Teardown is `ForwardedKeys.releaseAll`,
+/// which also clears `swallowed`.
+enum HardwareKeyGate {
+    enum Route: Equatable {
+        /// The existing down path: terminal keys, modifiers, and `ForwardedKeys`.
+        case admit
+        /// The existing up or cancel of a key this overlay already took.
+        case settle
+        /// Do not send it and do not call `super`. This view would type it.
+        case drop
+        /// `super`: this view is not first responder, so the next one can take it.
+        case system
+    }
+
+    /// `tracked`: the usage is in the forwarded downs, the consumed set, or `swallowed`.
+    /// `admits`: current stream first responder, and no keyboard taker.
+    static func route(down: Bool, tracked: Bool, admits: Bool, firstResponder: Bool) -> Route {
+        if !down && tracked { return .settle }
+        if admits { return down ? .admit : .system }
+        return firstResponder ? .drop : .system
+    }
+
+    /// Whether this press is already in the overlay's bookkeeping. A swallowed Escape is
+    /// included: its up must settle, not fall through to UIKit, even while keys are admitted.
+    static func tracks(down: [UInt16], consumed: Set<UInt16>, swallowed: Set<UInt16>, usage: UInt16) -> Bool {
+        down.contains(usage) || consumed.contains(usage) || swallowed.contains(usage)
+    }
+}

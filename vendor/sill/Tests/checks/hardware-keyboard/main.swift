@@ -553,5 +553,27 @@ do {
             && !StreamKeyFocus.claim(wasFirstResponder: false, takerOpen: true))
 }
 
+do {
+    // The Apps drawer or Menus can leave `.own` first responder, and UIKit can keep delivering
+    // presses to the focused overlay. HardwareKeyGate.tracks and route are what
+    // InputOverlayView.forward uses. A swallowed Escape (the key command already sent it) is
+    // tracked, so its up settles instead of reaching UIKit while the overlay still admits keys.
+    // Teardown of those keys is ForwardedKeys.releaseAll, which also clears swallowed.
+    // While a taker is open and this view is still first responder, a new down is dropped
+    // rather than insertText. After the taker closes, a new down is admitted. After resign,
+    // UIKit gets the down.
+    let escape: UInt16 = 0x29
+    let swallowed = HardwareKeyGate.tracks(down: [], consumed: [], swallowed: [escape], usage: escape)
+    check("a taker fences a focused overlay, and a swallowed Escape up still settles",
+          swallowed
+            && HardwareKeyGate.route(down: false, tracked: swallowed, admits: true, firstResponder: true) == .settle
+            && !HardwareKeyGate.tracks(down: [], consumed: [], swallowed: [], usage: escape)
+            && HardwareKeyGate.route(down: true, tracked: false, admits: false, firstResponder: true) == .drop
+            && HardwareKeyGate.route(down: false, tracked: false, admits: false, firstResponder: true) == .drop
+            && HardwareKeyGate.route(down: false, tracked: true, admits: false, firstResponder: true) == .settle
+            && HardwareKeyGate.route(down: true, tracked: false, admits: true, firstResponder: true) == .admit
+            && HardwareKeyGate.route(down: true, tracked: false, admits: false, firstResponder: false) == .system)
+}
+
 print(fails == 0 ? "ok: \(passes) checks" : "FAILED: \(fails) of \(passes + fails) checks")
 exit(fails == 0 ? 0 : 1)

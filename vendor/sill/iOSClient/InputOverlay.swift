@@ -991,12 +991,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override var canBecomeFirstResponder: Bool { true }
 
-    /// Eligible while this view is first responder and no taker has the keyboard.
-    /// A failed `resignFirstResponder` leaves the view first responder, so it stays
-    /// eligible. The drawer, Menus, Settings and a field do not.
-    override var canBecomeFocused: Bool {
-        isFirstResponder && keyboardProxy?.keyFocusTaken != true
-    }
+    /// Same ownership as `admitsHardwareKeys`. A retired view, whose proxy now points at
+    /// another input view, is not eligible even if UIKit still asks it.
+    override var canBecomeFocused: Bool { admitsHardwareKeys }
 
     /// None of iPadOS's three-finger editing gestures (undo and redo, copy, cut and paste, the edit
     /// bar): three fingers here are the Mac's (docs/trackpad-gestures-plan.md §6.5). This view is the
@@ -1289,8 +1286,30 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             commitComposition("resigned")
             keyboardProxy?.resigned(self)
             KeyboardFrameMonitor.shared.holds(self, false)
+            reevaluateHardwareFocus()
         }
         return resigned
+    }
+
+    /// A taker opened, including the Apps drawer or Menus while `.own` stays first responder.
+    /// Keys already sent to the Mac go up once. Focus moves only if this view is still the
+    /// focused item, so a control that already took focus is left alone.
+    func hardwareFenceClosed() {
+        guard keyboardProxy?.view === self else { return }
+        releaseForwardedKeys()
+        reevaluateHardwareFocus()
+    }
+
+    /// The focused item is this view and it can no longer take keyboard focus. Ask the
+    /// window to choose again. Do not point the update at this view, and do nothing if
+    /// this view is no longer the stream's or focus has already moved.
+    private func reevaluateHardwareFocus() {
+        guard let window, window.windowScene != nil, keyboardProxy?.view === self else { return }
+        guard !canBecomeFocused else { return }
+        guard let system = UIFocusSystem.focusSystem(for: self) else { return }
+        guard let focused = system.focusedItem as? UIView, focused === self else { return }
+        window.setNeedsFocusUpdate()
+        window.updateFocusIfNeeded()
     }
 
     /// Nothing drawn while the hardware keyboard holds the keyboard: an empty input view (iPadOS then
@@ -1335,12 +1354,19 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         return command
     }
 
-    /// This view takes Esc: it is first responder (it holds the keyboard), and no EscapeKey is on screen
-    /// in its window (the tour, the pairing overlay, the Settings panel, whose Esc closes them). Only its
-    /// own window's: Settings open in another Sill window, behind this one, never sees a key pressed
-    /// here. A leaf view is in the responder chain only while it is first responder, so this says again
-    /// what the chain does.
-    private var takesEscape: Bool { isFirstResponder && !composition.isComposing && !EscapeKey.onScreen(in: window) }
+    /// This view takes Esc: it admits hardware keys, and no EscapeKey is on screen in its window
+    /// (the tour, the pairing overlay, the Settings panel, whose Esc closes them). Only its own
+    /// window's: Settings open in another Sill window, behind this one, never sees a key pressed
+    /// here. A focused overlay that a taker has fenced off does not take Esc either: the command
+    /// can still be delivered through a stale focus item.
+    private var takesEscape: Bool { admitsHardwareKeys && !composition.isComposing && !EscapeKey.onScreen(in: window) }
+
+    /// New hardware keys reach the Mac only from the stream's current input view, while it is
+    /// first responder and no taker has the keyboard. Focus alone is not enough: UIKit can keep
+    /// delivering presses after `canBecomeFocused` has turned false.
+    private var admitsHardwareKeys: Bool {
+        isFirstResponder && keyboardProxy?.view === self && keyboardProxy?.keyFocusTaken != true
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         guard takesEscape else { return super.keyCommands }
@@ -1442,10 +1468,37 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// its down went.
     private func forward(_ presses: Set<UIPress>, down: Bool, via channel: String, typing: KeyTyping = .text) -> Set<UIPress> {
         var unhandled: Set<UIPress> = []
+        let admits = admitsHardwareKeys
         for press in presses {
             guard let key = press.key else { unhandled.insert(press); continue }
             let usage = UInt16(key.keyCode.rawValue)
             let modifiers = UInt64(key.modifierFlags.rawValue)
+            let tracked = HardwareKeyGate.tracks(down: forwarded.down, consumed: consumedHardwareKeys,
+                                                 swallowed: forwarded.swallowed, usage: usage)
+            switch HardwareKeyGate.route(down: down, tracked: tracked, admits: admits, firstResponder: isFirstResponder) {
+            case .drop:
+                Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "stopped: this view would type it")
+                continue
+            case .system:
+                unhandled.insert(press)
+                continue
+            case .settle:
+                if consumedHardwareKeys.remove(usage) != nil { continue }
+                switch forwarded.released(usage) {
+                case .send(let event):
+                    send(event)
+                    Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "to the Mac")
+                case .text:
+                    // Not actually tracked by the time the bookkeeping ran. While this view is
+                    // still first responder and the fence is closed, super would type it here.
+                    if admits || !isFirstResponder { unhandled.insert(press) }
+                case .swallow:
+                    Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "the key command sent it")
+                }
+                continue
+            case .admit:
+                break
+            }
             #if DEBUG
             // `-SillEscViaCommand 1`: this view leaves Esc to the text system, as a device that keeps it
             // from pressesBegan does, so the simulator's Esc fires the key command instead.
@@ -1462,8 +1515,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             // down, which on a Mac stops the key repeating before it: the keys held down on the Mac but
             // the modifiers come up now (ForwardedKeys.keyboardSwitch), or a letter held across the switch
             // went on repeating there, as ⌃P while ⌃ was down.
-            if down, TextInputRules.isKeyboardSwitch(usage: usage, modifiers: modifiers,
-                                                     keyboards: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage)) {
+            if TextInputRules.isKeyboardSwitch(usage: usage, modifiers: modifiers,
+                                               keyboards: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage)) {
                 let ups = forwarded.keyboardSwitch()
                 ups.forEach(send)
                 Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "iPadOS's keyboard switch",
@@ -1472,7 +1525,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                 unhandled.insert(press)
                 continue
             }
-            if !down, consumedHardwareKeys.remove(usage) != nil { continue }
             var pressTyping = typing
             if down, usesTerminalKeys() {
                 let flags = KeyModifiers(rawValue: modifiers)
@@ -1533,12 +1585,16 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         // A hardware key hides this device's pointer, as typing does (`setOwnPointer`).
-        if presses.contains(where: { $0.key != nil }) { setOwnPointer(nil, .none) }
+        // Not while the fence is closed: the press is not this view's typing.
+        let admits = admitsHardwareKeys
+        if admits, presses.contains(where: { $0.key != nil }) { setOwnPointer(nil, .none) }
         // Who types the characters, as these keys go down (KeyTyping). While an input method composes,
         // every key is its own: the arrows move through its candidates, Return chooses, Esc does what that
         // input method does with it. None reaches the Mac until the composition is chosen.
+        // The same fence as other new keys: a taker that left this view first responder must not
+        // receive the press through this view's text system.
         let typing = keyTyping
-        if typing == .composing {
+        if admits, typing == .composing {
             #if DEBUG
             for press in presses {
                 guard let key = press.key else { continue }
@@ -1607,9 +1663,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if !unhandled.isEmpty { super.pressesCancelled(unhandled, with: event) }
     }
 
-    /// Every hardware key still down on the Mac comes up: this view no longer takes keys (the Settings
-    /// panel took the keyboard, the tour showed) or is leaving the screen, and UIKit sends it no
-    /// release for them.
+    /// Every hardware key still down on the Mac comes up, once: this view no longer takes keys
+    /// (a taker opened, including the drawer or Menus while the person's keyboard stays, the
+    /// Settings panel took the keyboard, the tour showed) or is leaving the screen, and UIKit
+    /// may send no release. `ForwardedKeys.releaseAll` is that teardown: last pressed first,
+    /// and it clears a swallowed Escape so a later up is not handed to UIKit. A second call
+    /// sends nothing. Consumed downs were text, not keys, so they are not released.
     private func releaseForwardedKeys() {
         consumedHardwareKeys.removeAll()
         for up in forwarded.releaseAll() { send(up) }
@@ -1918,12 +1977,16 @@ final class InputOverlayProxy {
     func update(attached: Bool) { change(attached ? "a keyboard attached" : "the keyboard went") { $0.keyboard(attached: attached) } }
     /// What is open over the stream that takes the keyboard (StreamScreen).
     func update(takers: Set<HardwareKeyboardPolicy.Taker>) {
+        let opening = !keyFocusTaken && !takers.isEmpty
         if !takers.isEmpty {
             view?.cancelHold()
             view?.discardPendingReturn()
             view?.cancelFloatingScrub(spendLatch: true)
         }
         change(takers.isEmpty ? "nothing open" : takers.map(\.rawValue).sorted().joined(separator: ", ") + " open") { $0.takers(takers) }
+        // After the rule runs. `.automatic` has resigned and released its keys; `.own` has not.
+        // The fence releases whatever is still down, once, and moves focus only if this view still has it.
+        if opening { view?.hardwareFenceClosed() }
     }
     /// Something that may move the Mac's caret is going to the Mac, from anywhere on the stream screen
     /// (StreamClient.onCaretMayMove, before it goes out: the portrait trackpad's clicks, the key row's
