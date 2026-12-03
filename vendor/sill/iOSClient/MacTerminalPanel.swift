@@ -15,6 +15,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         let pairing: MacTerminalSessionStore.Pairing
         let session: UUID
         let reattaching: Bool
+        let scene: String?
     }
     @Published private(set) var ready = false
     @Published private(set) var inputSuspended = false

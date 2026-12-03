@@ -1901,6 +1901,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var macTerminalOffered = false
     @Published private(set) var macTerminalResumeOffered = false
     @Published private(set) var macTerminalPersistenceOffered = false
+    @Published private(set) var macTerminalScene: String?
     private let macTerminalSessions = MacTerminalSessionStore()
     @Published private(set) var macTerminal: MacTerminalPanelSession? {
         didSet { if macTerminal?.id != oldValue?.id { inputGrantRevision &+= 1 } }
@@ -1935,6 +1936,7 @@ final class StreamClient: ObservableObject {
         if fileViewerScene !== scene {
             if !fileSceneObservers.isEmpty { detachFileScene() }
             fileViewerScene = scene
+            macTerminalScene = scene.session.persistentIdentifier
             for name in [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification, UIScene.didActivateNotification] {
                 let observer = NotificationCenter.default.addObserver(forName: name, object: scene, queue: .main) { [weak self, weak scene] _ in
                     guard let self, let scene, self.fileViewerScene === scene else { return }
@@ -1961,6 +1963,7 @@ final class StreamClient: ObservableObject {
         fileSceneObservers.forEach(NotificationCenter.default.removeObserver)
         fileSceneObservers.removeAll()
         fileViewerScene = nil
+        macTerminalScene = nil
         fileSceneInBackground = true
         syncWholeMacFileScene()
     }
@@ -2201,14 +2204,15 @@ final class StreamClient: ObservableObject {
             guard let pairing = currentMacTerminalPairing else { return }
             do {
                 if restoring {
-                    guard let saved = try macTerminalSessions.visibleSession(for: pairing) else { return }
-                    persistence = .init(pairing: pairing, session: saved, reattaching: true)
+                    guard let scene = macTerminalScene,
+                          let saved = try macTerminalSessions.visibleSession(for: pairing, in: scene) else { return }
+                    persistence = .init(pairing: pairing, session: saved, reattaching: true, scene: scene)
                 } else {
                     let existing = try macTerminalSessions.session(for: pairing)
                     let saved = existing ?? UUID()
                     // Save before sending Start so immediate process death cannot lose the shell ID.
-                    try macTerminalSessions.save(saved, for: pairing, visible: true)
-                    persistence = .init(pairing: pairing, session: saved, reattaching: existing != nil)
+                    try macTerminalSessions.save(saved, for: pairing, visibleScene: macTerminalScene)
+                    persistence = .init(pairing: pairing, session: saved, reattaching: existing != nil, scene: macTerminalScene)
                 }
             } catch {
                 macTerminalNotice = "Couldn’t save the Terminal session on this device."
@@ -2254,11 +2258,11 @@ final class StreamClient: ObservableObject {
     }
 
     private func hideMacTerminalIntent() {
-        if let saved = macTerminal?.persistence {
-            try? macTerminalSessions.hide(saved.session, for: saved.pairing)
-        } else if let pairing = currentMacTerminalPairing,
-                  let saved = try? macTerminalSessions.visibleSession(for: pairing) {
-            try? macTerminalSessions.hide(saved, for: pairing)
+        if let saved = macTerminal?.persistence, let scene = saved.scene {
+            try? macTerminalSessions.hide(saved.session, for: saved.pairing, in: scene)
+        } else if let pairing = currentMacTerminalPairing, let scene = macTerminalScene,
+                  let saved = try? macTerminalSessions.visibleSession(for: pairing, in: scene) {
+            try? macTerminalSessions.hide(saved, for: pairing, in: scene)
         }
     }
 

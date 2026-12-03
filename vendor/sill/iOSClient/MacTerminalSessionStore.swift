@@ -41,7 +41,7 @@ struct MacTerminalSessionStore {
     private struct Record: Codable {
         let pairing: Pairing
         let session: UUID
-        let visible: Bool?
+        let visibleScene: String?
     }
 
     private struct DecodedRecord: Decodable {
@@ -63,22 +63,22 @@ struct MacTerminalSessionStore {
         return record?.pairing == pairing ? record?.session : nil
     }
 
-    func visibleSession(for pairing: Pairing) throws -> UUID? {
+    func visibleSession(for pairing: Pairing, in scene: String) throws -> UUID? {
         let record = try read().records[pairing.macID]
-        return record?.pairing == pairing && record?.visible == true ? record?.session : nil
+        return record?.pairing == pairing && record?.visibleScene == scene ? record?.session : nil
     }
 
-    func save(_ session: UUID, for pairing: Pairing, visible: Bool? = nil) throws {
+    func save(_ session: UUID, for pairing: Pairing, visibleScene: String? = nil) throws {
         var records = try read().records
-        records[pairing.macID] = Record(pairing: pairing, session: session, visible: visible)
+        records[pairing.macID] = Record(pairing: pairing, session: session, visibleScene: visibleScene)
         try write(records)
     }
 
-    func hide(_ session: UUID, for pairing: Pairing) throws {
+    func hide(_ session: UUID, for pairing: Pairing, in scene: String) throws {
         var records = try read().records
         guard let record = records[pairing.macID], record.pairing == pairing,
-              record.session == session, record.visible == true else { return }
-        records[pairing.macID] = Record(pairing: pairing, session: session, visible: nil)
+              record.session == session, record.visibleScene == scene else { return }
+        records[pairing.macID] = Record(pairing: pairing, session: session, visibleScene: nil)
         try write(records)
     }
 

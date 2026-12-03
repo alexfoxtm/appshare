@@ -1471,7 +1471,7 @@ struct StreamScreen: View {
 
     private var canRestoreMacTerminal: Bool {
         !terminalInputBlocked && client.lockWhy == nil && client.lockShade == nil && client.macSignIn == nil
-            && client.macTerminalPersistenceOffered && client.macTerminal == nil
+            && client.macTerminalPersistenceOffered && client.macTerminalScene != nil && client.macTerminal == nil
     }
 
     private var modalInputBlocked: Bool {
