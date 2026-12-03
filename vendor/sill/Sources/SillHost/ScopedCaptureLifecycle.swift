@@ -25,31 +25,33 @@ struct ScopedCaptureRecovery {
     mutating func recovered(now: TimeInterval) { recoveredAt = now.isFinite ? now : nil }
 }
 
-/// The two completion-handler calls used by a scoped capture.
+/// The completion-handler calls shared by ordinary and scoped window capture.
 protocol ScopedCaptureStream: AnyObject, Sendable {
     func startCapture(completionHandler: (@Sendable (Error?) -> Void)?)
     func stopCapture(completionHandler: (@Sendable (Error?) -> Void)?)
 }
 
 extension ScopedCaptureStream {
-    func startScopedCapture(until deadline: ContinuousClock.Instant) async throws {
+    func startBoundedCapture(until requestedDeadline: ContinuousClock.Instant? = nil) async throws {
+        let deadline = requestedDeadline ?? ContinuousClock.now + .seconds(5)
         do {
             try await ScopedCaptureWait.run(until: deadline, begin: { completion in
                 if ContinuousClock.now < deadline { self.startCapture(completionHandler: completion) }
-            }, lateSuccess: { [weak self] in self?.retireScopedCapture() })
+            }, lateSuccess: { [weak self] in self?.retireCapture() })
         } catch let error as ScopedCaptureWait.TimedOut {
             // Even if the framework never reports the result, try to stop this stream. A start
             // that succeeds later gets another stop because the first can precede that success.
-            retireScopedCapture()
+            retireCapture()
             throw error
         }
     }
 
-    func stopScopedCapture(until deadline: ContinuousClock.Instant) async {
+    func stopBoundedCapture(until requestedDeadline: ContinuousClock.Instant? = nil) async {
+        let deadline = requestedDeadline ?? ContinuousClock.now + .seconds(3)
         try? await ScopedCaptureWait.run(until: deadline, begin: { self.stopCapture(completionHandler: $0) })
     }
 
-    private func retireScopedCapture() {
+    private func retireCapture() {
         DispatchQueue.global().async { self.stopCapture(completionHandler: nil) }
     }
 }

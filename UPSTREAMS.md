@@ -23,6 +23,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-12-03 — Adapted the ordinary Mac host capture deadlines from [Saffsanity/sill#453](https://github.com/Saffsanity/sill/pull/453), commit [`cc65471443abed501ee22d5c6bbf4427dca8a448`](https://github.com/Saffsanity/sill/commit/cc65471443abed501ee22d5c6bbf4427dca8a448). The host waits up to 5 seconds for ScreenCaptureKit to start and 3 seconds for it to stop. A start that succeeds after its deadline retires its own stream.
+
 - 2026-12-02 — Adapted saved typed-address removal from Sill `d23fc920ed28e5aafc896fd8a73137e9016ea68f` in [Saffsanity/sill#446](https://github.com/Saffsanity/sill/pull/446), head `12619f5b16b9c44fd34ed7cc0241f7236395409b`. The Apple viewer lists typed addresses in Add a Local Address. The card closes when its opening pairing is replaced. Remove keeps other saved entries and checks the selected address and its effective port against the current record. AppShare’s existing duplicate check and LAN dial order still apply.
 
 - 2026-12-02 — Adapted mvanhorn’s [Saffsanity/sill#350](https://github.com/Saffsanity/sill/pull/350), head `2ae78baad13dc636ecbf12cdd471c1b12050541f`. The ordinary whole-host Virtual Display uses explicit window IDs when two running processes share a bundle ID. The selected process is bound by PID and launch identity. The existing catalog poll picks up changes to its auxiliary windows on the stage.

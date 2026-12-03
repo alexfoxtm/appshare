@@ -8,10 +8,12 @@ final class FakeStream: ScopedCaptureStream, @unchecked Sendable {
     private var start: Completion?
     private var stop: Completion?
     private var retirements = 0
+    private var stops = 0
 
     init(delayed: Bool = false) { self.delayed = delayed }
 
     var retirementCount: Int { lock.withLock { retirements } }
+    var stopCount: Int { lock.withLock { stops } }
     var stopPending: Bool { lock.withLock { stop != nil } }
 
     func startCapture(completionHandler: (@Sendable (Error?) -> Void)?) {
@@ -25,6 +27,7 @@ final class FakeStream: ScopedCaptureStream, @unchecked Sendable {
     }
 
     func stopCapture(completionHandler: (@Sendable (Error?) -> Void)?) {
+        lock.withLock { stops += 1 }
         guard let completionHandler else {
             lock.withLock { retirements += 1 }
             return
@@ -70,31 +73,36 @@ for attempt in 0..<6 {
 precondition(flapping.nextDelay(current: true, now: 12) == nil)
 flapping.recovered(now: 13)
 precondition(flapping.nextDelay(current: true, now: 13 + ScopedCaptureRecovery.stableDuration) == 0.25)
-let active = FakeStream()
-try await active.startScopedCapture(until: clock.now + .seconds(1))
-await active.stopScopedCapture(until: clock.now + .seconds(1))
-precondition(active.retirementCount == 0)
+for scoped in [true, false] {
+    let active = FakeStream()
+    try await active.startBoundedCapture(until: scoped ? clock.now + .seconds(1) : nil)
+    await active.stopBoundedCapture(until: scoped ? clock.now + .seconds(1) : nil)
+    precondition(active.stopCount == 1 && active.retirementCount == 0)
 
-// Start itself is blocked and the stop completion never comes while the caller waits.
-// Both waits return by their monotonic deadline. Late results refer only to the old stream.
-let old = FakeStream(delayed: true)
-let began = clock.now
-do {
-    try await old.startScopedCapture(until: clock.now + .milliseconds(120))
-    preconditionFailure("A hung start succeeded")
-} catch {}
-precondition(began.duration(to: clock.now) < .seconds(1))
-let stopBegan = clock.now
-await old.stopScopedCapture(until: clock.now + .milliseconds(120))
-precondition(stopBegan.duration(to: clock.now) < .seconds(1) && old.stopPending)
+    // The start call blocks and the stop does not complete before its deadline.
+    let old = FakeStream(delayed: true)
+    let began = clock.now
+    do {
+        try await old.startBoundedCapture(until: scoped ? began + .milliseconds(120) : nil)
+        preconditionFailure("A hung start succeeded")
+    } catch {}
+    let startElapsed = began.duration(to: clock.now)
+    precondition(scoped ? startElapsed < .seconds(1) : startElapsed >= .seconds(5) && startElapsed < .seconds(7))
 
-let successor = FakeStream()
-try await successor.startScopedCapture(until: clock.now + .seconds(1))
-old.finishStart()
-old.finishStop()
-let retirementDeadline = clock.now + .seconds(1)
-while old.retirementCount < 2 && clock.now < retirementDeadline {
-    try await Task.sleep(for: .milliseconds(5))
+    let stopBegan = clock.now
+    await old.stopBoundedCapture(until: scoped ? stopBegan + .milliseconds(120) : nil)
+    let stopElapsed = stopBegan.duration(to: clock.now)
+    precondition(scoped ? stopElapsed < .seconds(1) : stopElapsed >= .seconds(3) && stopElapsed < .seconds(5))
+    precondition(old.stopPending && old.retirementCount == 1)
+
+    let successor = FakeStream()
+    try await successor.startBoundedCapture(until: scoped ? clock.now + .seconds(1) : nil)
+    old.finishStart()
+    old.finishStop()
+    let retirementDeadline = clock.now + .seconds(1)
+    while old.retirementCount < 2 && clock.now < retirementDeadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    precondition(old.retirementCount == 2 && old.stopCount == 3 && successor.stopCount == 0)
+    print("\(scoped ? "Scoped" : "Ordinary") capture: normal return, hung start and stop, and fenced late completions passed.")
 }
-precondition(old.retirementCount == 2 && successor.retirementCount == 0)
-print("Scoped capture: normal return, hung start and stop, and fenced late completions passed.")

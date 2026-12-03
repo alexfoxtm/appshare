@@ -1,7 +1,8 @@
 # `scoped-capture`
 
-**Checks:** Scoped capture start and stop return within their monotonic deadlines, including when
-start blocks and stop never calls its completion. Duplicate completions resume each wait once.
+**Checks:** Scoped capture uses the supplied deadlines and ordinary capture uses the 5-second
+start and 3-second stop defaults, including when start blocks and stop never calls its completion.
+Duplicate completions resume each wait once.
 A start that succeeds after its deadline retires its old stream, while a successor stream stays
 active. The fixture verifies both the initial timeout retirement and the late-success retirement.
 

@@ -230,11 +230,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             adaptive = adaptiveOptions.map { AdaptiveCapture(stream: stream, options: $0, fps: fps) }
         }
         do {
-            if let scopedDeadline {
-                try await stream.startScopedCapture(until: scopedDeadline)
-            } else {
-                try await stream.startCapture()
-            }
+            try await stream.startBoundedCapture(until: scopedDeadline)
         } catch {
             stateLock.withLock {
                 if self.stream === stream {
@@ -248,11 +244,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
             throw error
         }
-        // A later start reserved the slot while this stream was starting. It stopped this stream by
-        // identity, but a stop that lands before a start has finished can leave the stream running.
-        // The loser stops its own stream again and leaves the successor's slot and callback alone.
-        let overtaken = stateLock.withLock { () -> Bool in
-            guard !reservation.owns(ticket) else { return false }
+        // A newer reservation or a stop during an ordinary start can leave this stream detached
+        // when ScreenCaptureKit reports success. Retire only this stream before returning.
+        let lostOwnership = stateLock.withLock { () -> Bool in
+            guard !reservation.owns(ticket) || (scopedDeadline == nil && self.stream !== stream) else { return false }
             if self.stream === stream {
                 self.stream = nil
                 self.onFrame = nil
@@ -262,7 +257,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             return true
         }
-        if overtaken {
+        if lostOwnership {
             await halt(stream, scoped: scopedUnavailable != nil)
             throw CancellationError()
         }
@@ -292,11 +287,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func halt(_ stream: SCStream?, scoped: Bool) async {
         if let stream {
-            if scoped {
-                await stream.stopScopedCapture(until: ContinuousClock.now + .seconds(2))
-            } else {
-                try? await stream.stopCapture()
-            }
+            await stream.stopBoundedCapture(until: scoped ? ContinuousClock.now + .seconds(2) : nil)
         }
         // stopCapture returning does not mean the sample-handler queue has drained. Wait for it,
         // so no late frame reaches the next encoder at the old size.
