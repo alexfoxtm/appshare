@@ -1279,7 +1279,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         if context.nextFocusedItem as? UIView === self { focusEffect = nil }
-        noteFenceFocus(context.nextFocusedView)
+        noteFenceFocus(context.nextFocusedItem)
     }
 
     override func resignFirstResponder() -> Bool {
@@ -1299,7 +1299,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// Where focus should return if this fence moved it. Nil when focus was already
     /// elsewhere, after a real resign, after the view leaves its window, or once the
     /// return has been used. `recorded` is the focused item the fence landed on.
-    /// Nil means that landing had no focused item. A later move retires the return.
+    /// Nil means that landing had no focused item. An observed move away retires the return.
     private struct FenceFocus {
         weak var window: UIWindow?
         weak var scene: UIWindowScene?
@@ -1358,18 +1358,19 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         return ObjectIdentifier(item as AnyObject)
     }
 
-    private func noteFenceFocus(_ next: UIView?) {
+    private func noteFenceFocus(_ item: UIFocusItem?) {
         guard var fence = fenceFocus else { return }
+        let next = Self.focusIdentity(item)
+        let overlay = ObjectIdentifier(self)
         if fence.waitingForLanding {
-            if next !== self {
-                fence.recorded = next.map { ObjectIdentifier($0) }
+            if next != overlay {
+                fence.recorded = next
                 fence.waitingForLanding = false
                 fenceFocus = fence
             }
             return
         }
-        let nextId = next.map { ObjectIdentifier($0) }
-        if nextId != fence.recorded && next !== self { fenceFocus = nil }
+        if next != fence.recorded && next != overlay { fenceFocus = nil }
     }
 
     /// The focused item is this view and it can no longer take keyboard focus. Ask the
