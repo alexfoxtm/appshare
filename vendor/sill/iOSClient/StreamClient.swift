@@ -1913,6 +1913,12 @@ final class StreamClient: ObservableObject {
     private let macTerminalDeliverySlots = DispatchSemaphore(value: 256)
     private let macTerminalOverflowSlot = DispatchSemaphore(value: 1)
 
+    func attachMacTerminalScene(_ scene: UIWindowScene?) {
+        guard let scene, scene.activationState != .unattached else { return }
+        let identifier = scene.session.persistentIdentifier
+        if macTerminalScene != identifier { macTerminalScene = identifier }
+    }
+
     private(set) lazy var fileSender = AppleFileSender(self)
     @Published private(set) var hostFileReceiveOffered = false
     private var uploadWireOwner: ObjectIdentifier?
@@ -1936,7 +1942,6 @@ final class StreamClient: ObservableObject {
         if fileViewerScene !== scene {
             if !fileSceneObservers.isEmpty { detachFileScene() }
             fileViewerScene = scene
-            macTerminalScene = scene.session.persistentIdentifier
             for name in [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification, UIScene.didActivateNotification] {
                 let observer = NotificationCenter.default.addObserver(forName: name, object: scene, queue: .main) { [weak self, weak scene] _ in
                     guard let self, let scene, self.fileViewerScene === scene else { return }
@@ -1963,7 +1968,6 @@ final class StreamClient: ObservableObject {
         fileSceneObservers.forEach(NotificationCenter.default.removeObserver)
         fileSceneObservers.removeAll()
         fileViewerScene = nil
-        macTerminalScene = nil
         fileSceneInBackground = true
         syncWholeMacFileScene()
     }

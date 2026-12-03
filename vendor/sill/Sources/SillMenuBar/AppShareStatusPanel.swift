@@ -461,6 +461,8 @@ struct AppShareStatusPanel: View {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
                     ProgressView(value: fraction)
                         .progressViewStyle(.linear)
+                        .tint(AppShareAppearance.action)
+                        .accessibilityLabel("File transfer progress")
                     Button("Cancel") { perform(.cancelFileTransfer) }
                         .buttonStyle(CompactPanelAction(primary: false))
                         .accessibilityIdentifier("appshare-menu-cancel-file")

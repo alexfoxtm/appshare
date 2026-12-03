@@ -122,6 +122,7 @@ final class WindowSessionObserverView: UIView {
 
     private func report() {
         guard let client else { return }
+        client.attachMacTerminalScene(window?.windowScene)
         client.attachFileScene(window?.windowScene)
         MacMenuHub.shared.session(client, window: window)
         DeviceIdleTimer.shared.session(client, window: window)     // auto-lock across windows (PR #230)
