@@ -8559,7 +8559,7 @@ extension StreamCoordinator {
             server.retireForWindowSwitch(share.connection, followingSibling: pickerHandoffRoute?.controls != nil)
         } else if cutConnection {
             if let closingNotice, connections[id] === share.connection, !revoked.contains(id), sessionPaired(id) {
-                server.goodbye(closingNotice, to: share.connection)
+                server.retireScopedRecipient(share.connection, goodbye: closingNotice)
             } else {
                 share.connection.cancel()
             }

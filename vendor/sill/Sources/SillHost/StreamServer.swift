@@ -1520,10 +1520,15 @@ final class StreamServer {
 
     // MARK: Goodbye (kind 22)
 
-    /// AppShare window switch: marks the live recipient revoked in this queue turn (nothing more of it
-    /// lands but what lets go of a held key or button), then tells it "windowSwitch" and closes it once
-    /// that is handed to the network, or after 0.5 s. Thread-safe.
     func retireForWindowSwitch(_ connection: NWConnection, followingSibling: Bool = false) {
+        let reason = followingSibling
+            ? Goodbye(reason: Goodbye.siblingFollow, message: "Switching to another window of the shared app…")
+            : Goodbye.switchingWindow()
+        retireScopedRecipient(connection, goodbye: reason, within: 0.5)
+    }
+
+    /// Fence the exact recipient on the network queue before sending the final goodbye. Thread-safe.
+    func retireScopedRecipient(_ connection: NWConnection, goodbye reason: Goodbye, within: TimeInterval = 0.25) {
         let id = ObjectIdentifier(connection)
         queue.async { [self] in
             guard let client = clients[id], client.connection === connection, connection.state == .ready else {
@@ -1534,10 +1539,7 @@ final class StreamServer {
             client.viewerForeground.withLock { $0 = nil }
             failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
-            let reason = followingSibling
-                ? Goodbye(reason: Goodbye.siblingFollow, message: "Switching to another window of the shared app…")
-                : Goodbye.switchingWindow()
-            goodbye(reason, to: connection, within: 0.5)
+            goodbye(reason, to: connection, within: within)
         }
     }
 
