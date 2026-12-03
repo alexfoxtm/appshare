@@ -4108,7 +4108,10 @@ class MainActivity : Activity() {
             }
             is MenuUpdate.Items -> {
                 val title = menus.rows.firstOrNull { it.id == update.id }?.title ?: "Menu"
-                showMenu(title, update.rows, top = false)
+                val emptyMessage = if (update.rows.isEmpty()) {
+                    update.note ?: if (update.more > 0) "${update.more} more on the Mac" else MacMenus.NO_ITEMS
+                } else null
+                showMenu(title, update.rows, top = false, emptyMessage = emptyMessage)
             }
             is MenuUpdate.Message -> tell(update.text)
             is MenuUpdate.Pressed -> if (!update.ok) tell(update.note ?: "That item did not run.")
@@ -4116,7 +4119,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showMenu(title: String, rows: List<MenuRow>, top: Boolean) {
+    private fun showMenu(title: String, rows: List<MenuRow>, top: Boolean, emptyMessage: String? = null) {
         val renderedSession = session
         val renderedScope = if (listedSession === renderedSession) windowList?.scopedWindowSwitch else null
         menuDialog?.dismiss()
@@ -4124,11 +4127,27 @@ class MainActivity : Activity() {
         listView.orientation = LinearLayout.VERTICAL
         val scroll = ScrollView(this)
         scroll.addView(listView)
-        val dialog = AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(title)
             .setView(scroll)
             .setNegativeButton(if (top) "Close" else "Back", null)
-            .create()
+        if (emptyMessage != null) {
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            builder.setCustomTitle(TextView(this).apply {
+                text = title
+                textSize = 20f
+                typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+                setTextColor(DesignTokens.Neutral.TEXT)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.MD_DP), gutter, 0)
+                isAccessibilityHeading = true
+            })
+            listView.addView(TextView(this).apply {
+                text = emptyMessage
+                DiscoveryStyle.styleBody(this)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.MD_DP))
+            })
+        }
+        val dialog = builder.create()
         for (row in rows) {
             if (row.separator) {
                 listView.addView(View(this).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
