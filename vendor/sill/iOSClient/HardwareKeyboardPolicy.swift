@@ -244,8 +244,9 @@ enum StreamKeyFocus {
 /// the press to `super` would insert it through this same view. A new down is admitted
 /// only while this view is the stream's first responder and no taker is open. An up of a
 /// key already forwarded, consumed, or swallowed (an Escape a key command already sent)
-/// uses that bookkeeping. Anything else is dropped while this view is still first
-/// responder, or handed to UIKit once it is not. Teardown is `ForwardedKeys.releaseAll`,
+/// uses that bookkeeping. An up UIKit owned before the taker, which this overlay never
+/// tracked, still goes to `super`. A new down is dropped while this view is first
+/// responder, so it cannot become remote text. Teardown is `ForwardedKeys.releaseAll`,
 /// which also clears `swallowed`.
 enum HardwareKeyGate {
     enum Route: Equatable {
@@ -255,15 +256,18 @@ enum HardwareKeyGate {
         case settle
         /// Do not send it and do not call `super`. This view would type it.
         case drop
-        /// `super`: this view is not first responder, so the next one can take it.
+        /// `super`. An untracked up or cancel, or a down when this view is not first responder.
         case system
     }
 
     /// `tracked`: the usage is in the forwarded downs, the consumed set, or `swallowed`.
     /// `admits`: current stream first responder, and no keyboard taker.
+    /// A tracked up settles before anything else. An untracked up goes to UIKit even
+    /// while this view is first responder and a taker is open. A new down does not.
     static func route(down: Bool, tracked: Bool, admits: Bool, firstResponder: Bool) -> Route {
         if !down && tracked { return .settle }
-        if admits { return down ? .admit : .system }
+        if !down { return .system }
+        if admits { return .admit }
         return firstResponder ? .drop : .system
     }
 
@@ -271,5 +275,24 @@ enum HardwareKeyGate {
     /// included: its up must settle, not fall through to UIKit, even while keys are admitted.
     static func tracks(down: [UInt16], consumed: Set<UInt16>, swallowed: Set<UInt16>, usage: UInt16) -> Bool {
         down.contains(usage) || consumed.contains(usage) || swallowed.contains(usage)
+    }
+}
+
+/// The one return when the last taker closes (Sill #471). The person's own keyboard
+/// (`.own`) does not resign, so closing Apps or Menus does not become first responder
+/// again and does not claim focus. The overlay remembers a return only after it has
+/// seen that it itself was the focused item and has moved focus. `closing` restores
+/// once, only while this overlay still owns input, in the same window and scene, and
+/// the live focused item is the same non-nil item the fence landed on. A missing
+/// landing and a missing live item do not match.
+enum FocusReturn {
+    enum Close: Equatable { case restore, leave }
+
+    /// The last taker closed. `recorded` and `live` are focus-item identities.
+    /// Nil is not an identity. `ownsInput` is the current overlay still admitting
+    /// hardware keys. `sameScene` is this window and scene.
+    static func closing(recorded: ObjectIdentifier?, live: ObjectIdentifier?, ownsInput: Bool, sameScene: Bool) -> Close {
+        guard ownsInput, sameScene, let recorded, let live, recorded == live else { return .leave }
+        return .restore
     }
 }

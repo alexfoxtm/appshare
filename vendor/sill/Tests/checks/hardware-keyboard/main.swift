@@ -560,8 +560,8 @@ do {
     // tracked, so its up settles instead of reaching UIKit while the overlay still admits keys.
     // Teardown of those keys is ForwardedKeys.releaseAll, which also clears swallowed.
     // While a taker is open and this view is still first responder, a new down is dropped
-    // rather than insertText. After the taker closes, a new down is admitted. After resign,
-    // UIKit gets the down.
+    // rather than insertText. An up this overlay never tracked still goes to UIKit.
+    // After the taker closes, a new down is admitted. After resign, UIKit gets the down.
     let escape: UInt16 = 0x29
     let swallowed = HardwareKeyGate.tracks(down: [], consumed: [], swallowed: [escape], usage: escape)
     check("a taker fences a focused overlay, and a swallowed Escape up still settles",
@@ -569,10 +569,30 @@ do {
             && HardwareKeyGate.route(down: false, tracked: swallowed, admits: true, firstResponder: true) == .settle
             && !HardwareKeyGate.tracks(down: [], consumed: [], swallowed: [], usage: escape)
             && HardwareKeyGate.route(down: true, tracked: false, admits: false, firstResponder: true) == .drop
-            && HardwareKeyGate.route(down: false, tracked: false, admits: false, firstResponder: true) == .drop
+            && HardwareKeyGate.route(down: false, tracked: false, admits: false, firstResponder: true) == .system
             && HardwareKeyGate.route(down: false, tracked: true, admits: false, firstResponder: true) == .settle
             && HardwareKeyGate.route(down: true, tracked: false, admits: true, firstResponder: true) == .admit
             && HardwareKeyGate.route(down: true, tracked: false, admits: false, firstResponder: false) == .system)
+}
+
+do {
+    // `.own` stays first responder, so closing Apps or Menus does not claim focus again.
+    // FocusReturn.closing is what restoreFencedFocus uses. The fence records the item it
+    // landed on. The last close restores once when the live item is that same item.
+    // A nested taker does not record another. No return when nothing is focused (two
+    // nils), focus moved, the owner is invalid, or the scene changed.
+    let landedOn = NSObject()
+    let movedTo = NSObject()
+    let landed = ObjectIdentifier(landedOn)
+    let elsewhere = ObjectIdentifier(movedTo)
+    check("focused .own returns once when the fence's takers close, and not from elsewhere",
+          FocusReturn.closing(recorded: landed, live: landed, ownsInput: true, sameScene: true) == .restore
+            && FocusReturn.closing(recorded: nil, live: nil, ownsInput: true, sameScene: true) == .leave
+            && FocusReturn.closing(recorded: landed, live: nil, ownsInput: true, sameScene: true) == .leave
+            && FocusReturn.closing(recorded: nil, live: landed, ownsInput: true, sameScene: true) == .leave
+            && FocusReturn.closing(recorded: landed, live: elsewhere, ownsInput: true, sameScene: true) == .leave
+            && FocusReturn.closing(recorded: landed, live: landed, ownsInput: false, sameScene: true) == .leave
+            && FocusReturn.closing(recorded: landed, live: landed, ownsInput: true, sameScene: false) == .leave)
 }
 
 print(fails == 0 ? "ok: \(passes) checks" : "FAILED: \(fails) of \(passes + fails) checks")

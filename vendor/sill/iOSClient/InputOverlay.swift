@@ -758,7 +758,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { dividerPan.stop(); cancelHold() }
-        if window == nil { momentum.stop(); releaseForwardedKeys(); cancelFloatingScrub(); commitComposition("left its window"); pencilTouching = false }
+        if window == nil {
+            fenceFocus = nil
+            momentum.stop(); releaseForwardedKeys(); cancelFloatingScrub(); commitComposition("left its window"); pencilTouching = false
+        }
         // A session's start, a rotation's other layout, a reconnect's new screen: the proxy takes the
         // keyboard for a hardware keyboard (on the next turn, once this view is settled in the window).
         if window != nil { keyboardProxy?.joined(self) } else { keyboardProxy?.left(self) }
@@ -1276,11 +1279,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         if context.nextFocusedItem as? UIView === self { focusEffect = nil }
+        noteFenceFocus(context.nextFocusedView)
     }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned {
+            fenceFocus = nil
             releaseForwardedKeys()
             cancelFloatingScrub(spendLatch: true)
             commitComposition("resigned")
@@ -1291,13 +1296,80 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         return resigned
     }
 
+    /// Where focus should return if this fence moved it. Nil when focus was already
+    /// elsewhere, after a real resign, after the view leaves its window, or once the
+    /// return has been used. `recorded` is the focused item the fence landed on.
+    /// Nil means that landing had no focused item. A later move retires the return.
+    private struct FenceFocus {
+        weak var window: UIWindow?
+        weak var scene: UIWindowScene?
+        var recorded: ObjectIdentifier?
+        var waitingForLanding = true
+    }
+    private var fenceFocus: FenceFocus?
+
+    func retireFencedFocus() { fenceFocus = nil }
+
     /// A taker opened, including the Apps drawer or Menus while `.own` stays first responder.
     /// Keys already sent to the Mac go up once. Focus moves only if this view is still the
-    /// focused item, so a control that already took focus is left alone.
+    /// focused item, and only then is a return remembered.
     func hardwareFenceClosed() {
         guard keyboardProxy?.view === self else { return }
         releaseForwardedKeys()
-        reevaluateHardwareFocus()
+        guard let window, window.windowScene != nil, keyboardProxy?.view === self else { fenceFocus = nil; return }
+        guard let system = UIFocusSystem.focusSystem(for: self),
+              let focused = system.focusedItem as AnyObject?, focused === self else {
+            fenceFocus = nil
+            return
+        }
+        fenceFocus = FenceFocus(window: window, scene: window.windowScene, recorded: nil, waitingForLanding: true)
+        window.setNeedsFocusUpdate()
+        window.updateFocusIfNeeded()
+        guard var fence = fenceFocus, fence.waitingForLanding else { return }
+        let landed = Self.focusIdentity(UIFocusSystem.focusSystem(for: self)?.focusedItem)
+        if landed == ObjectIdentifier(self) {
+            fenceFocus = nil
+        } else {
+            fence.recorded = landed
+            fence.waitingForLanding = false
+            fenceFocus = fence
+        }
+    }
+
+    /// The last taker closed. Return focus once, only for the displacement this fence made.
+    func restoreFencedFocus() {
+        let fence = fenceFocus
+        fenceFocus = nil
+        guard let fence, !fence.waitingForLanding, let window, let scene = window.windowScene else { return }
+        guard keyboardProxy?.view === self else { return }
+        let live = Self.focusIdentity(UIFocusSystem.focusSystem(for: window)?.focusedItem)
+        let sameScene = window === fence.window && scene === fence.scene
+        guard FocusReturn.closing(recorded: fence.recorded, live: live, ownsInput: admitsHardwareKeys,
+                                 sameScene: sameScene) == .restore else { return }
+        guard let system = UIFocusSystem.focusSystem(for: self) else { return }
+        focusEffect = nil
+        system.requestFocusUpdate(to: self)
+        system.updateFocusIfNeeded()
+    }
+
+    /// Identity of a focus item. Nil when there is none. Two nils are not the same item.
+    private static func focusIdentity(_ item: UIFocusItem?) -> ObjectIdentifier? {
+        guard let item else { return nil }
+        return ObjectIdentifier(item as AnyObject)
+    }
+
+    private func noteFenceFocus(_ next: UIView?) {
+        guard var fence = fenceFocus else { return }
+        if fence.waitingForLanding {
+            if next !== self {
+                fence.recorded = next.map { ObjectIdentifier($0) }
+                fence.waitingForLanding = false
+                fenceFocus = fence
+            }
+            return
+        }
+        let nextId = next.map { ObjectIdentifier($0) }
+        if nextId != fence.recorded && next !== self { fenceFocus = nil }
     }
 
     /// The focused item is this view and it can no longer take keyboard focus. Ask the
@@ -1978,6 +2050,7 @@ final class InputOverlayProxy {
     /// What is open over the stream that takes the keyboard (StreamScreen).
     func update(takers: Set<HardwareKeyboardPolicy.Taker>) {
         let opening = !keyFocusTaken && !takers.isEmpty
+        let closingLast = keyFocusTaken && takers.isEmpty
         if !takers.isEmpty {
             view?.cancelHold()
             view?.discardPendingReturn()
@@ -1986,7 +2059,9 @@ final class InputOverlayProxy {
         change(takers.isEmpty ? "nothing open" : takers.map(\.rawValue).sorted().joined(separator: ", ") + " open") { $0.takers(takers) }
         // After the rule runs. `.automatic` has resigned and released its keys; `.own` has not.
         // The fence releases whatever is still down, once, and moves focus only if this view still has it.
+        // Nested takers do not fence again. The last one closing returns that focus once.
         if opening { view?.hardwareFenceClosed() }
+        if closingLast { view?.restoreFencedFocus() }
     }
     /// Something that may move the Mac's caret is going to the Mac, from anywhere on the stream screen
     /// (StreamClient.onCaretMayMove, before it goes out: the portrait trackpad's clicks, the key row's
@@ -2010,6 +2085,7 @@ final class InputOverlayProxy {
 
     func left(_ view: InputOverlayView) {
         guard view === self.view else { return }
+        view.retireFencedFocus()
         change("the input view left its window") { $0.left(); return [] }
     }
 
