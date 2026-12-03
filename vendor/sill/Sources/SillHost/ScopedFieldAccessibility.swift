@@ -22,15 +22,17 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
     private let boundField = OSAllocatedUnfairLock<UncheckedAXBox?>(initialState: nil)
     private let observer: AXObserver
     private var activation: NSObjectProtocol?
+    private var deactivation: NSObjectProtocol?
 
     init?(app: AXUIElement, window: AXUIElement, pid: pid_t) {
         self.app = app
         self.window = window
         self.pid = pid
         var observerReference: AXObserver?
-        let result = AXObserverCreate(pid, { _, _, _, context in
+        let result = AXObserverCreate(pid, { _, element, name, context in
             guard let context else { return }
-            Unmanaged<ScopedFieldFocusObservation>.fromOpaque(context).takeUnretainedValue().handleFocusNotification()
+            Unmanaged<ScopedFieldFocusObservation>.fromOpaque(context).takeUnretainedValue()
+                .handleFocusNotification(element, name: name as String)
         }, &observerReference)
         guard result == .success, let observer = observerReference else { return nil }
         self.observer = observer
@@ -45,11 +47,14 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
         ) { [weak self] note in
             guard let self else { return }
             let active = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            if active != self.pid {
-                self.epoch.advanced()
-            } else {
-                self.handleFocusNotification()
-            }
+            if active != self.pid { self.epoch.advanced() }
+        }
+        deactivation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            guard let self else { return }
+            let inactive = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            if inactive == self.pid { self.epoch.advanced() }
         }
     }
 
@@ -57,30 +62,43 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
         boundField.withLock { $0 = field.map(UncheckedAXBox.init) }
     }
 
-    /// Ignore redundant same-field focus notifications (common in Chromium, Electron and AppKit
-    /// while typing the first character or opening inline completions). Advance the epoch the
-    /// instant focus leaves the bound editor, shared window or app.
     private static let logger = Logger(subsystem: "dev.appshare.mac", category: "inline")
 
-    private func handleFocusNotification() {
-        guard let target = boundField.withLock({ $0?.element }) else {
+    private func handleFocusNotification(_ element: AXUIElement, name: String) {
+        guard let field = boundField.withLock({ $0?.element }) else {
             epoch.advanced()
             return
         }
-        if !stillFocused(in: target) {
-            Self.logger.notice("focus.epochAdvanced reason=leftField")
+        guard appOwnsFocus else {
+            Self.logger.notice("focus.epochAdvanced reason=appOrSecureInput")
             epoch.advanced()
+            return
         }
+        let notification: ScopedFieldFocusNotification<AXUIElement>
+        switch name {
+        case kAXFocusedUIElementChangedNotification: notification = .editor(element)
+        case kAXFocusedWindowChangedNotification: notification = .window(element)
+        default: return
+        }
+        guard notification.preservesEpoch(
+            field: field, window: window,
+            focusedWindow: { Self.focusSample(app, attribute: kAXFocusedWindowAttribute) },
+            focusedElement: { Self.focusSample(app, attribute: kAXFocusedUIElementAttribute) },
+            belongsToEditor: { self.belongsToBoundEditor($0, field: field) }
+        ), appOwnsFocus else {
+            Self.logger.notice("focus.epochAdvanced reason=focusUnproved")
+            epoch.advanced()
+            return
+        }
+        // Preserving the epoch is separate from live authorization. ScopedFieldEditor.holdsFocus
+        // still requires the current exact window and editor before an edit can post or verify.
     }
 
-    private func stillFocused(in field: AXUIElement) -> Bool {
-        guard !IsSecureEventInputEnabled(),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let focusedWindow = Self.readElement(app, attribute: kAXFocusedWindowAttribute),
-              CFEqual(focusedWindow, window),
-              let focused = Self.readElement(app, attribute: kAXFocusedUIElementAttribute) else {
-            return false
-        }
+    private var appOwnsFocus: Bool {
+        !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    private func belongsToBoundEditor(_ focused: AXUIElement, field: AXUIElement) -> Bool {
         // Fast path: the focused element is literally the bound editor already verified under `window`.
         if CFEqual(focused, field) {
             var owner: pid_t = 0
@@ -111,17 +129,25 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
         AXUIElementSetMessagingTimeout(element, 0.025) == .success
     }
 
-    private static func readElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
-        guard prepare(element) else { return nil }
+    private static func focusSample(_ element: AXUIElement, attribute: String)
+        -> ScopedFieldFocusNotification<AXUIElement>.Sample {
+        guard prepare(element) else { return .unavailable }
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return unsafeBitCast(value, to: AXUIElement.self)
+        let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        if status == .cannotComplete { return .messagingFailed }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable }
+        return .element(unsafeBitCast(value, to: AXUIElement.self))
+    }
+
+    private static func readElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+        guard case .element(let value) = focusSample(element, attribute: attribute) else { return nil }
+        return value
     }
 
     deinit {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        if let deactivation { NSWorkspace.shared.notificationCenter.removeObserver(deactivation) }
     }
 }
 

@@ -42,7 +42,7 @@ enum InlineFieldCheck {
 
         var string: String { String(decoding: value, as: UTF16.self) }
 
-        func makeEditor() -> InlineFieldEditor<Int> {
+        func makeEditor(ownsFocus: ((Int, UInt64) -> Bool)? = nil) -> InlineFieldEditor<Int> {
             let keyboard: InlineFieldEditor<Int>.Keyboard? = kind == .rich || composerKeys ? .init(
                 qualifies: { _ in true },
                 selectedText: { _ in
@@ -143,7 +143,7 @@ enum InlineFieldCheck {
                     if expected.isEmpty || expected == [0x0a] { return .empty }
                     return .uniform(fontSize: self.fontSize, foreground: [1, 1, 1, 1])
                 }
-            ), keyboard: keyboard, ownsFocus: { field, epoch in field == 7 && self.focused && epoch == self.epoch })
+            ), keyboard: keyboard, ownsFocus: ownsFocus ?? { field, epoch in field == 7 && self.focused && epoch == self.epoch })
         }
     }
 
@@ -196,6 +196,7 @@ enum InlineFieldCheck {
         await literalInput()
         await inlineAutocomplete()
         await rich()
+        await searchFocusNotifications()
         await richUnicodeAndStructuralLine()
         await negatives()
         await backspace()
@@ -273,6 +274,85 @@ enum InlineFieldCheck {
         let movedCaret = await send(editor, 3, "two")
         check(movedCaret?.outcome == .unknown && editor.grant == nil && field.string == "preCHIPtpost" &&
               field.selection == (0, 0), "rich burst stops after the same-field caret moves")
+    }
+
+    @MainActor
+    static func searchFocusNotifications() async {
+        let sharedWindow = 1
+        let search = 7
+        let otherEditor = 8
+        for redirected in [false, true] {
+            let field = Field(.rich, "", caret: 0)
+            let focusedWindow = sharedWindow
+            var focusedElement: Int? = search
+            let scoped = ScopedFieldEditor(window: sharedWindow, pid: 9, accessibility: .init(
+                owner: { _ in 9 },
+                parent: { $0 == sharedWindow ? nil : sharedWindow },
+                isUnprotected: { _ in true },
+                isEditor: { $0 == search || $0 == otherEditor },
+                focused: { focusedWindow == sharedWindow ? focusedElement : nil },
+                focus: { _ in false },
+                focusEpoch: { field.epoch },
+                writeMode: { _ in nil },
+                write: { _, _, _ in false },
+                verified: { _, _, _ in false }
+            ))
+            let editor = field.makeEditor(ownsFocus: scoped.holdsFocus)
+            editor.bind(search, epoch: field.epoch)
+            guard let token = editor.grant?.token else { fatalError("search grant missing") }
+
+            func notify(_ destination: Int, windowTimesOut: Bool = false) {
+                var firstWindowRead = windowTimesOut
+                let event = ScopedFieldFocusNotification.editor(destination)
+                if !event.preservesEpoch(
+                    field: search, window: sharedWindow,
+                    focusedWindow: {
+                        if firstWindowRead {
+                            firstWindowRead = false
+                            return .messagingFailed
+                        }
+                        return .element(focusedWindow)
+                    },
+                    focusedElement: { focusedElement.map { .element($0) } ?? .messagingFailed },
+                    belongsToEditor: { element in
+                        if case .editor(let resolved) = scoped.editor(at: element) { return resolved == search }
+                        return false
+                    }
+                ) {
+                    field.epoch += 1
+                }
+            }
+
+            field.afterKey = {
+                field.afterKey = nil
+                if redirected {
+                    // Both events are delivered after focus returns to the search editor.
+                    notify(otherEditor)
+                } else {
+                    focusedElement = nil
+                    notify(search, windowTimesOut: true)
+                    check(field.epoch == 1 && !scoped.holdsFocus(search, epoch: 1),
+                          "redundant notification preserves epoch while live focus is unavailable")
+                    focusedElement = search
+                }
+                notify(search)
+            }
+
+            let edit = await send(editor, 0, redirected ? "ab" : "a", token: token)
+            if redirected {
+                check(edit?.outcome == .unknown && editor.grant == nil && field.string == "a",
+                      "queued away-and-back event stops the second key and revokes the grant")
+                let replay = await send(editor, 0, "ab", token: token)
+                check(replay?.outcome == .refused && field.string == "a" && field.writes.count == 1,
+                      "an already posted key is never retried after a redirect")
+            } else {
+                check(edit?.outcome == .applied && field.string == "a" && editor.grant?.token == token,
+                      "first character verifies after a redundant search notification with AX messaging failure")
+                let next = await send(editor, 1, "ab", token: token)
+                check(next?.outcome == .applied && field.string == "ab" && field.writes == ["keys:a", "keys:b"],
+                      "the next edit posts only its delta after fresh live focus proof")
+            }
+        }
     }
 
     @MainActor

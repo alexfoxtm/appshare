@@ -5,3 +5,8 @@ Sources/StreamProtocol/ScopedFieldEdit.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/StreamProtocol/ScopedDivider.swift
+Sources/SillHost/ScopedFieldFocusNotification.swift
+Sources/SillHost/ScopedFieldEditor.swift
+Sources/SillHost/ScopedAXPath.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/ScopedFieldTap.swift
