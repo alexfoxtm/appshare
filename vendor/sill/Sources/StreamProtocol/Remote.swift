@@ -245,6 +245,10 @@ public struct Goodbye: Codable, Sendable, Equatable {
 
     public static let siblingFollow = "siblingFollow"
 
+    public static func sleeping() -> Goodbye {
+        Goodbye(reason: "sleep", message: "The Mac went to sleep.", reconnect: true)
+    }
+
     public static func switchingWindow() -> Goodbye {
         Goodbye(reason: windowSwitch, message: "Switching to the window you picked…", reconnect: true)
     }

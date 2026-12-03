@@ -8021,7 +8021,7 @@ extension StreamCoordinator {
         closeScopedLockedRecipient()
         cancelPicker()
         stopScopedShare(reason: "mac.stop", windowSwitch: false, processExiting: processExiting,
-                        closingNotice: sleeping ? Goodbye(reason: "sleep", message: "The Mac went to sleep.") : nil)
+                        closingNotice: sleeping ? .sleeping() : nil)
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,

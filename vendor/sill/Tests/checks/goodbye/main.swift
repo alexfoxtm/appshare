@@ -26,6 +26,11 @@ check(!GoodbyePolicy.acceptsWindowHandoff(Goodbye.siblingFollow, hasSelection: t
 // No goodbye: the connection just ended.
 check(out(nil, saved: true) == O(text: "Mac mini disconnected. AppShare will reconnect when it can reach it.", reconnect: true, remoteAllowed: true, isNotice: false), "none, saved")
 check(out(nil) == O(text: "Mac mini disconnected. It will reconnect when the Mac is back.", reconnect: true, remoteAllowed: false, isNotice: false), "none, unsaved")
+let sleepGoodbye = Wire.decode(Goodbye.self, from: Wire.encode(Goodbye.sleeping()))
+check(sleepGoodbye?.reason == "sleep"
+      && out(sleepGoodbye, saved: true) == O(text: "The Mac went to sleep.", reconnect: true, remoteAllowed: true, isNotice: true)
+      && out(sleepGoodbye).reconnect && !out(sleepGoodbye).remoteAllowed,
+      "sleep keeps automatic reconnect without broadening the allowed route")
 // Today's five, their words and reconnects unchanged.
 check(out(g("quit"), saved: true) == O(text: "Mac mini quit AppShare. This iPad reconnects when it’s back.", reconnect: true, remoteAllowed: true, isNotice: false), "quit, saved")
 check(out(g("quit"), device: "iPhone").text == "Mac mini quit AppShare. This iPhone reconnects when it’s back." && !out(g("quit")).remoteAllowed, "quit, an unsaved iPhone")
