@@ -2768,5 +2768,14 @@ do {
     print("device: \(sessions) sessions (the Mac typing in \(macTyped), \(switched) keyboard switches); checks reported in \(reported[.modifierUps] ?? 0) of 500 on a Mac ignoring modifier keys' ups and \(reported[.keyUps] ?? 0) of 500 ignoring other keys' ups")
 }
 
+do {
+    var modifiers = StreamModifiers()
+    modifiers.toggleLock(.command)
+    modifiers.tap(.shift)
+    modifiers.consume()
+    check(modifiers.active == .command, "spending a one-shot cap retains the locked modifier")
+    modifiers.unlock()
+    check(modifiers.active.isEmpty, "ending a locked cap does not leave a modifier pending")
+}
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

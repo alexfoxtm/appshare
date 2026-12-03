@@ -20,6 +20,7 @@ struct Trackpad: View {
     /// Fingers on the pad (`StreamClient.trackpadFingers`); only Q1's flip reads them.
     let onFingers: (Int) -> Void
     let latched: KeyModifiers
+    var locked: KeyModifiers = []
     let onModifiersConsumed: () -> Void
     /// What the pad's vertical motion is measured against: nil is its own height (see
     /// `TrackpadSurface.verticalSpan`).
@@ -35,7 +36,7 @@ struct Trackpad: View {
             Palette.trackpad
             DotGrid().allowsHitTesting(false)
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
-                         latched: latched, onModifiersConsumed: onModifiersConsumed,
+                         latched: latched, locked: locked, onModifiersConsumed: onModifiersConsumed,
                          verticalSpan: verticalSpan, sendGesture: sendGesture, acceptsNewPointer: acceptsNewPointer)
             VStack {
                 Spacer(minLength: 0)
@@ -83,6 +84,7 @@ struct TrackpadView: UIViewRepresentable {
     let feed: () -> (anchor: CGPoint?, reseeds: Int)
     let onFingers: (Int) -> Void
     let latched: KeyModifiers
+    var locked: KeyModifiers = []
     let onModifiersConsumed: () -> Void
     var verticalSpan: CGFloat? = nil
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
@@ -104,6 +106,7 @@ struct TrackpadView: UIViewRepresentable {
         uiView.feed = feed
         uiView.onFingers = onFingers
         uiView.latchedModifiers = latched
+        uiView.lockedModifiers = locked
         uiView.verticalSpan = verticalSpan
         uiView.sendGesture = sendGesture
         uiView.acceptsNewPointer = acceptsNewPointer
@@ -128,6 +131,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var onFingers: (Int) -> Void = { _ in }
     /// Modifiers the key row is holding for the next click. Cleared here when one is spent.
     var latchedModifiers: KeyModifiers = []
+    var lockedModifiers: KeyModifiers = []
     var onModifiersConsumed: (() -> Void)?
     /// How far a finger travels down the pad for the share of the frame that the pad's width is
     /// across: nil is the pad's own height. A phone's pad is far taller than the picture's shape,
@@ -592,7 +596,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
 
     private func consumeLatch() {
         guard !latchedModifiers.isEmpty else { return }
-        latchedModifiers = []
+        latchedModifiers = lockedModifiers
         onModifiersConsumed?()
     }
 

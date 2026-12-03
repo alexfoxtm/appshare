@@ -67,6 +67,17 @@ internal class WindowChoiceDialog(
     private var onPage: (Int, String) -> Unit = { _, _ -> }
     private var note: String? = null
     private var recentBundleID: String? = null
+    private var favoriteApps: Set<String> = emptySet()
+    private var favoritesEnabled = false
+    private var favoritesChanged = false
+    private var toggleFavorite: (String, String) -> Unit = { _, _ -> }
+
+    fun setFavorites(ids: Set<String>, enabled: Boolean, onToggle: (String, String) -> Unit) {
+        favoritesChanged = favoritesChanged || favoriteApps != ids || favoritesEnabled != enabled
+        favoriteApps = ids
+        favoritesEnabled = enabled
+        toggleFavorite = onToggle
+    }
     private var supportsReopenLast = false
     private var installed = false
     private var supportsAllApps = false
@@ -257,7 +268,7 @@ internal class WindowChoiceDialog(
             drill = null
             queryField?.setText("")
         }
-        val same = this.inline == inline && this.phase == phase && rows == next &&
+        val same = !favoritesChanged && this.inline == inline && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
             this.requestedPage == requestedPage && this.note == note &&
             this.recentBundleID == pinnedRecent && this.supportsReopenLast == reopen &&
@@ -284,6 +295,7 @@ internal class WindowChoiceDialog(
         this.searching = searching
         this.searchFailure = searchFailure
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
+        favoritesChanged = false
         if (same) return
         present()
     }
@@ -614,16 +626,23 @@ internal class WindowChoiceDialog(
         val groups = WindowPicker.groups(rows)
         val recent = RecentSharedApp.suggested(groups, recentBundleID, page = page,
             supportsReopenLast = supportsReopenLast)
+        val (favorites, rest) = groups.filter { it.key != recent?.key }.partition { group ->
+            favoriteBundle(group) in favoriteApps
+        }
         if (recent != null) {
             body.addView(sectionHeader("Last Shared", topSpace = DesignTokens.Space.XS_DP))
             body.addView(card(listOf(appRow(recent, capturedOffer))))
-            val rest = groups.filter { it.key != recent.key }
-            if (rest.isNotEmpty()) {
-                body.addView(sectionHeader(WindowPicker.RUNNING_SECTION, topSpace = DesignTokens.Space.SM_DP))
-                body.addView(card(rest.map { appRow(it, capturedOffer) }))
+        }
+        if (favorites.isNotEmpty()) {
+            body.addView(sectionHeader("Favorites", topSpace = DesignTokens.Space.SM_DP))
+            body.addView(card(favorites.map { appRow(it, capturedOffer) }))
+        }
+        if (rest.isNotEmpty()) {
+            if (recent != null || favorites.isNotEmpty()) {
+                body.addView(sectionHeader(if (installed) "All Apps" else WindowPicker.RUNNING_SECTION,
+                    topSpace = DesignTokens.Space.SM_DP))
             }
-        } else {
-            body.addView(card(groups.map { appRow(it, capturedOffer) }))
+            body.addView(card(rest.map { appRow(it, capturedOffer) }))
         }
         if (pageCount > 1 && capturedOffer != null) body.addView(pager(capturedOffer))
     }
@@ -757,10 +776,13 @@ internal class WindowChoiceDialog(
         }
     }
 
+    private fun favoriteBundle(group: WindowPicker.AppGroup): String? =
+        group.windows.firstNotNullOfOrNull(WindowPicker.Choice::bundleID)
+
     private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
         val only = group.windows.singleOrNull()?.id
         val key = group.key
-        return row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)), accessory = only == null) {
+        val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)), accessory = only == null) {
             if (only != null) {
                 val token = capturedOffer ?: return@row
                 choose(only, token)
@@ -768,6 +790,24 @@ internal class WindowChoiceDialog(
                 drill = key
                 present()
             }
+        }
+        val bundle = favoriteBundle(group)
+        if (!favoritesEnabled || bundle == null || capturedOffer == null) return action
+        val selected = bundle in favoriteApps
+        if (!selected && favoriteApps.size >= 12) return action
+        val target = dp(DesignTokens.MinTarget.ANDROID)
+        val button = ImageButton(activity).apply {
+            setImageResource(if (selected) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off)
+            setColorFilter(DesignTokens.Neutral.TEXT)
+            contentDescription = if (selected) "Remove ${group.name} from favorites" else "Add ${group.name} to favorites"
+            background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+            setOnClickListener { toggleFavorite(bundle, capturedOffer) }
+        }
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(action, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(button, LinearLayout.LayoutParams(target, target))
         }
     }
 

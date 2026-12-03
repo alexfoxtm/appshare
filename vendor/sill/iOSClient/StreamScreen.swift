@@ -221,11 +221,11 @@ struct StreamScreen: View {
     private var confirmDisconnect: Bool { disconnectOwner != nil }
     /// Modifiers held down by the portrait key row until the next key, character or click uses
     /// them. Lives up here so rotating the iPad does not drop a half-typed shortcut.
-    @State private var latched: KeyModifiers = []
+    @State private var modifiers = StreamModifiers()
     /// The bar's Keyboard button drives the overlay's first responder through this.
     @State private var overlay = InputOverlayProxy()
     /// The Aa control's text scale, device points per Mac point; nil means the Mac window has never
-    /// been asked to fit (the control shows 1× for it). Up here, like `latched`, so it survives
+    /// been asked to fit (the control shows 1× for it). Up here, like the key row, so it survives
     /// rotation and both layouts share it.
     @State private var textScale: Double? = nil
     /// The Aa slider is unfolded (finger down): the bars fade their other buttons meanwhile.
@@ -266,6 +266,7 @@ struct StreamScreen: View {
     /// would redraw this whole screen at every step of a pinch): only the picture's own view watches it
     /// (ZoomedStreamView).
     @State private var zoom = StreamZoomModel()
+    @AppStorage(StreamZoom.followPointerKey) private var followsTrackpadPointer = false
     @State private var resetZoomOnScopedPicture = false
     /// The viewport send waiting out its debounce, if any.
     @State private var pendingViewport: Task<Void, Never>? = nil
@@ -574,7 +575,7 @@ struct StreamScreen: View {
                 }
             }
             .onChange(of: client.terminalInputAvailable) { _, available in
-                latched = []
+                modifiers = StreamModifiers()
                 if !available {
                     overlay.setKeyboard(shown: false)
                     if case .terminal = composerTarget {
@@ -817,6 +818,7 @@ struct StreamScreen: View {
             if phase != .active { cancelTourHandoff() }
             // A gesture cut short by a scene change never ends: put the transient UI away.
             if phase != .active {
+                modifiers = StreamModifiers()
                 scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false
                 overlay.view?.discardPendingReturn()
                 overlay.view?.cancelFloatingScrub()
@@ -857,7 +859,7 @@ struct StreamScreen: View {
         .onChange(of: client.scopedWindowSwitch) { _, _ in
             overlay.view?.discardPendingReturn()
             overlay.view?.cancelFloatingScrub()
-            latched = []
+            modifiers = StreamModifiers()
             keyboardAfterMenus = false
             menusClosed()
         }
@@ -872,7 +874,7 @@ struct StreamScreen: View {
             overlay.view?.cancelHold()
             overlay.view?.discardPendingReturn()
             overlay.view?.cancelFloatingScrub()
-            latched = []
+            modifiers = StreamModifiers()
             if client.scopedWindowSwitch != nil, menusOpen {
                 keyboardAfterMenus = false
                 menusClosed()
@@ -909,7 +911,7 @@ struct StreamScreen: View {
             } else {
                 overlay.view?.discardPendingReturn()
                 overlay.view?.cancelFloatingScrub()
-                latched = []
+                modifiers = StreamModifiers()
                 composerTarget = nil
             }
         }
@@ -924,7 +926,14 @@ struct StreamScreen: View {
             overlay.update(attached: $0)
             hardwareKeyboardAttached = $0
         }
-        .onChange(of: keyboardTakers, initial: true) { _, takers in overlay.update(takers: takers) }
+        .onChange(of: keyboardTakers, initial: true) { _, takers in
+            if !takers.isEmpty { modifiers = StreamModifiers() }
+            overlay.update(takers: takers)
+        }
+        .onChange(of: chromeHidden) { _, hidden in
+            if hidden { modifiers = StreamModifiers() }
+        }
+        .onChange(of: client.liveInputGrantToken) { _, _ in modifiers = StreamModifiers() }
         .onChange(of: client.macTerminal == nil) { _, closed in
             if closed { sendViewport(after: 0.25) }
             else { pendingViewport?.cancel() }
@@ -2143,6 +2152,7 @@ struct StreamScreen: View {
         let changed = tourLayout != nil && layout != tourLayout
         tourLayout = layout
         if changed {
+            modifiers.unlock()
             layoutAt = ProcessInfo.processInfo.systemUptime
             carryTour(reason: "a turn")
         }
@@ -2239,7 +2249,7 @@ struct StreamScreen: View {
             // A scoped replay must not carry a field responder or held modifier into another share.
             inlineFieldKeyboard = false
             scopedFieldKeyboard = false
-            latched = []
+            modifiers = StreamModifiers()
         }
         tourKeyboardAfter = !usesScopedViewer && keyboard
         withAnimation(.easeOut(duration: 0.25)) { tour = run }
@@ -2422,7 +2432,7 @@ struct StreamScreen: View {
                              keyboardShown: $keyboardShown,
                              inlineFieldKeyboard: inlineFieldKeyboard || scopedFieldKeyboard,
                              textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
-                             latched: $latched, overlay: overlay,
+                             modifiers: $modifiers, overlay: overlay,
                              toggleStreamKeyboard: toggleStreamKeyboard,
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
@@ -2437,6 +2447,7 @@ struct StreamScreen: View {
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
                              pictureDropSender: pictureDropSender,
+                             trackpadPointerMoved: followTrackpadPointer,
                              showChrome: { showChrome(by: "an assistive technology") })
     }
 
@@ -2468,8 +2479,8 @@ struct StreamScreen: View {
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
-                             latchedModifiers: latched,
-                             onModifiersConsumed: { latched = [] },
+                             latchedModifiers: modifiers.active, lockedModifiers: modifiers.locked,
+                             onModifiersConsumed: { modifiers.consume() },
                              sendGesture: { client.sendGesture($0, fingers: $1) },
                              scopedWindow: client.hostScopedWindow,
                              makeScopedScrollInput: { client.makeScopedScrollInput() },
@@ -2653,7 +2664,7 @@ struct StreamScreen: View {
         inlineFieldKeyboard = false
         scopedFieldKeyboard = false
         composerTarget = nil
-        latched = []
+        modifiers = StreamModifiers()
     }
 
     private func scopedViewer(size: CGSize, origin: CGPoint, hidden: Bool, room: CGRect,
@@ -2713,9 +2724,10 @@ struct StreamScreen: View {
     }
 
     private func scopedPad(width: CGFloat, height: CGFloat) -> some View {
-        ScopedPointerPanel(client: client, latched: $latched, width: width,
+        ScopedPointerPanel(client: client, modifiers: $modifiers, width: width,
                            height: min(150, max(84, height * 0.2)),
-                           compose: toggleStreamKeyboard, close: toggleScopedTrackpad)
+                           compose: toggleStreamKeyboard, close: toggleScopedTrackpad,
+                           trackpadPointerMoved: followTrackpadPointer)
             .frame(width: width)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .opacity(inlineFieldKeyboard ? 0 : 1)
@@ -2865,9 +2877,17 @@ struct StreamScreen: View {
         }
     }
 
+    private func followTrackpadPointer(_ point: CGPoint) {
+        guard followsTrackpadPointer, scenePhase == .active, keyboardTakers.isEmpty,
+              !chromeHidden, client.displayView.acceptsNewPointer else { return }
+        var state = zoom.zoom
+        state.followPointer(point, in: client.displayView.fittedVideoRect)
+        zoom.set(state)
+    }
+
     private func toggleScopedTrackpad() {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { scopedTrackpadShown.toggle() }
-        if !scopedTrackpadShown { latched = [] }
+        if !scopedTrackpadShown { modifiers = StreamModifiers() }
         client.noteAction()
     }
 
@@ -3854,32 +3874,65 @@ private struct ScopedWindowPicker: View {
         let suggested = showsInstalledApps ? nil : reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
             apps.first(where: { $0.bundleID == bundleID })
         }
-        let rest = suggested == nil ? apps : apps.filter { $0.id != suggested?.id }
-        return PickerRows(items: rest, id: \.id, columns: columns, heading: suggested == nil ? nil : "Running Apps") { app in
-            appButton(app, offer: offer, names: names)
+        let remaining = apps.filter { $0.id != suggested?.id }
+        let selected = client.favoriteSharedApps
+        let favorites = remaining.filter { app in app.bundleID.map(selected.contains) == true }
+        let rest = remaining.filter { app in app.bundleID.map(selected.contains) != true }
+        let hasPinned = suggested != nil || !favorites.isEmpty
+        return PickerRows(items: rest, id: \.id, columns: columns,
+                          heading: hasPinned && !rest.isEmpty ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
+            appButton(app, offer: offer, names: names, favorites: selected)
         } pinned: {
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                     PickerRowsHeading("Last Shared")
-                    appButton(suggested, offer: offer, names: names)
+                    appButton(suggested, offer: offer, names: names, favorites: selected)
                         .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                }
+            }
+            if !favorites.isEmpty {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    PickerRowsHeading("Favorites")
+                    VStack(spacing: 0) {
+                        ForEach(favorites) { app in
+                            appButton(app, offer: offer, names: names, favorites: selected)
+                        }
+                    }
+                    .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
         }
     }
 
-    private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]]) -> some View {
-        Button {
-            if app.windows.count == 1, let window = app.windows.first {
-                choose(window, offer: offer)
-            } else {
-                path.append(app.id)
+    private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]],
+                           favorites: Set<String>) -> some View {
+        HStack(spacing: AppShareDesign.Space.xs) {
+            Button {
+                if app.windows.count == 1, let window = app.windows.first {
+                    choose(window, offer: offer)
+                } else {
+                    path.append(app.id)
+                }
+            } label: {
+                pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
+                          icon: app.iconPNG, accessory: app.windows.count > 1)
             }
-        } label: {
-            pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
-                      icon: app.iconPNG, accessory: app.windows.count > 1)
+            .buttonStyle(.plain)
+            if client.canFavoriteSharedApps, let id = app.bundleID,
+               favorites.contains(id) || favorites.count < SavedMacs.favoriteAppLimit {
+                let selected = favorites.contains(id)
+                Button {
+                    client.toggleFavoriteSharedApp(id, offer: offer)
+                } label: {
+                    Image(systemName: selected ? "star.fill" : "star")
+                        .foregroundStyle(selected ? Palette.text : Palette.muted)
+                        .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selected ? "Remove \(app.name) from favorites" : "Add \(app.name) to favorites")
+            }
         }
-        .buttonStyle(.plain)
     }
 
     private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {

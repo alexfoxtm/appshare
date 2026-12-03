@@ -189,6 +189,19 @@ check("applyingLink: also when that kind 18 listed no addresses (Remote Access o
       SavedMacs.applyingLink(linkAddrs, port: 8455, to: refreshedEmpty, allowLoopback: false) == refreshedEmpty)
 
 // Last successfully shared Mac app: persisted per saved, paired Mac; revoked/unpaired/unsaved yield none.
+if let pinned = SavedMacs.togglingFavoriteApp("com.example.Editor", for: macs[0].macID, in: macs) {
+    check("a favorite only belongs to the paired Mac",
+          SavedMacs.favorites(for: macs[0].macID, in: pinned) == ["com.example.Editor"]
+              && SavedMacs.favorites(for: "another-host", in: pinned).isEmpty)
+    var revoked = pinned
+    revoked[0].revoked = true
+    check("revocation hides stored favorites and refuses updates",
+          SavedMacs.favorites(for: macs[0].macID, in: revoked).isEmpty
+              && SavedMacs.togglingFavoriteApp("com.example.Editor", for: macs[0].macID, in: revoked) == nil)
+} else {
+    check("a paired Mac can keep a favorite", false)
+}
+
 let remembered = SavedMacs.notingSharedApp("com.anthropic.claudefordesktop", for: macs[0].macID, paired: true, in: macs)
 check("recent shared app: records and suggests stable bundleID for a saved paired Mac",
       remembered != nil && SavedMacs.suggestedBundleID(for: macs[0].macID, paired: true, in: remembered!) == "com.anthropic.claudefordesktop")

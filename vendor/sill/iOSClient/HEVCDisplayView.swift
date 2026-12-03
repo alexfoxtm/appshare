@@ -113,6 +113,7 @@ final class HEVCDisplayView: UIView {
     private var animationCurve: UIView.AnimationOptions = .curveEaseInOut
     var onPresentedGeometryChange: (() -> Void)?
     var acceptsNewPointer: Bool { pointerVideoSize != .zero && fitTransition.acceptsNewPointer }
+    var fittedVideoRect: CGRect { pictureUnzoomedTarget }
     var displayedVideoRect: CGRect {
         if pictureLayer.animationKeys()?.isEmpty == false, let presented = pictureLayer.presentation() {
             return presented.convert(presented.bounds, to: layer.presentation() ?? layer)

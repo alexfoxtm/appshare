@@ -65,6 +65,30 @@ struct KeyModifiers: OptionSet {
     }
 }
 
+/// Modifier caps remember one-shot and explicitly locked keys separately. Each chord
+/// still sends its own down and up, so a locked cap never holds a key on the Mac.
+struct StreamModifiers: Equatable {
+    private(set) var pending: KeyModifiers = []
+    private(set) var locked: KeyModifiers = []
+    var active: KeyModifiers { pending.union(locked) }
+
+    mutating func tap(_ flag: KeyModifiers) {
+        if locked.contains(flag) {
+            locked.remove(flag)
+        } else {
+            pending.formSymmetricDifference(flag)
+        }
+    }
+
+    mutating func toggleLock(_ flag: KeyModifiers) {
+        pending.remove(flag)
+        locked.formSymmetricDifference(flag)
+    }
+
+    mutating func consume() { pending = [] }
+    mutating func unlock() { locked = [] }
+}
+
 enum KeyChord {
     /// One key with `modifiers`, as a keyboard sends it: each modifier's own key down, the key down
     /// and up carrying them all, each modifier's key up (`modifiersDown`, `modifiersUp`). With nothing

@@ -87,20 +87,20 @@ class Store(context: Context) {
     @Synchronized
     fun save(mac: PairedMac, verifiedNode: Boolean = false, newPairing: Boolean = false) {
         val edit = prefs.edit()
-        if (newPairing) edit.remove(terminalKey(mac.macID))
+        if (newPairing) edit.remove(terminalKey(mac.macID)).remove(favoriteKey(mac.macID))
         write(PairedMac.upsert(pairedMacs(), mac, verifiedNode), edit)
     }
 
     @Synchronized
     fun forget(macID: String) {
-        val edit = prefs.edit().remove("lastSharedApp.$macID").remove(terminalKey(macID))
+        val edit = prefs.edit().remove("lastSharedApp.$macID").remove(terminalKey(macID)).remove(favoriteKey(macID))
         write(pairedMacs().filter { it.macID != macID }, edit)
     }
 
     @Synchronized
     fun forgetAll() {
         val edit = prefs.edit()
-        prefs.all.keys.filter { it.startsWith("lastSharedApp.") || it.startsWith("terminalSession.") }
+        prefs.all.keys.filter { it.startsWith("lastSharedApp.") || it.startsWith("terminalSession.") || it.startsWith("favoriteApps.") }
             .forEach { edit.remove(it) }
         write(emptyList(), edit)
     }
@@ -145,6 +145,27 @@ class Store(context: Context) {
     fun rememberSharedApp(macID: String, bundleID: String) {
         if (!RecentSharedApp.validBundleID(bundleID) || pairedMacs().none { it.macID == macID }) return
         if (lastSharedApp(macID) != bundleID) prefs.edit().putString("lastSharedApp.$macID", bundleID).apply()
+    }
+
+    private fun favoriteKey(macID: String) = "favoriteApps.$macID"
+
+    @Synchronized
+    fun favoriteApps(macID: String): Set<String> {
+        if (pairedMacs().none { it.macID == macID && it.fingerprint.size == 32 }) return emptySet()
+        return prefs.getStringSet(favoriteKey(macID), emptySet()).orEmpty()
+            .filter(RecentSharedApp::validBundleID).take(12).toSet()
+    }
+
+    @Synchronized
+    fun toggleFavoriteApp(macID: String, bundleID: String) {
+        if (!RecentSharedApp.validBundleID(bundleID) ||
+            pairedMacs().none { it.macID == macID && it.fingerprint.size == 32 }) return
+        val selected = favoriteApps(macID)
+        val updated = if (bundleID in selected) selected - bundleID else {
+            if (selected.size >= 12) return
+            selected + bundleID
+        }
+        prefs.edit().putStringSet(favoriteKey(macID), updated).apply()
     }
 
     companion object { private const val KEY_ALIAS = "dev.appshare.android.device-key" }

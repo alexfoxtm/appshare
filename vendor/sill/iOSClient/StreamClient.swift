@@ -1326,6 +1326,30 @@ final class StreamClient: ObservableObject {
         return true
     }
 
+    private var favoritePickerMacID: String? {
+        guard connected, hostScopedWindow, lockWhy == nil, !switchingWindow,
+              let session, let macID = session.macID, let mac = savedMac(macID),
+              mac.fingerprintData != nil, mac.revoked != true, mac.newKey != true,
+              session.route.isRemote || Self.isPaired(session.home) else { return nil }
+        return macID
+    }
+
+    var canFavoriteSharedApps: Bool { favoritePickerMacID != nil }
+
+    var favoriteSharedApps: Set<String> {
+        guard let macID = favoritePickerMacID else { return [] }
+        return SavedMacs.favorites(for: macID, in: savedMacs)
+    }
+
+    func toggleFavoriteSharedApp(_ bundleID: String, offer: String) {
+        guard let macID = favoritePickerMacID, let picker = windowPicker,
+              picker.state == .ready, picker.offer == offer,
+              picker.choices?.contains(where: { $0.bundleID == bundleID }) == true,
+              let updated = SavedMacs.togglingFavoriteApp(bundleID, for: macID, in: savedMacs) else { return }
+        savedMacs = updated
+        storeSavedMacs()
+    }
+
     private func rememberSharedApp(windowID: UInt32, paired: Bool) {
         guard connected, hostScopedWindow, lockWhy == nil, !switchingWindow, active == .window(windowID),
               let window = windows.first(where: { $0.id == windowID }),

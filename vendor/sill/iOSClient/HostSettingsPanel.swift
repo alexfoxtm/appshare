@@ -48,6 +48,7 @@ struct HostSettingsPanel: View {
     @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
     @AppStorage(SoftNewlines.switchKey) private var softNewlines = SoftNewlines.defaultOn
     @AppStorage(PhoneKeyboardLift.switchKey) private var hideThumbnailsWhileTyping = PhoneKeyboardLift.defaultOn
+    @AppStorage(StreamZoom.followPointerKey) private var followTrackpadPointer = false
     @AppStorage(TouchHold.key) private var holdThenDrag = TouchHold.defaultOn
     @AppStorage(StreamClient.reverseScrollKey) private var reverseScroll = false
     /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
@@ -1057,6 +1058,13 @@ struct HostSettingsPanel: View {
         }
         .id(Self.reverseScrollRowID)
         Footnote(text: Self.reverseScrollFooter(device: device))
+        Rows {
+            Toggle("Follow Trackpad Pointer", isOn: $followTrackpadPointer)
+                .foregroundStyle(Palette.text)
+                .rowFrame()
+        }
+        Footnote(text: "Pan a zoomed picture when its trackpad pointer approaches an edge.")
+
         // How long a thumbnail is held before its window's lights show and it can be dragged (issue #113;
         // Noah, 2026-10-29).
         Rows {

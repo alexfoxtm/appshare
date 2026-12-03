@@ -4,7 +4,8 @@ import Foundation
 /// Pinch to zoom on the stream picture (issue #65; Noah's decisions of 2026-10-19 and 2026-10-20): two
 /// fingers on the picture zoom it from 1× to 5×, centred on the pinch (the midpoint between the
 /// fingers) as a photo in Photos is, and move it with that midpoint; no slider, and the Mac's pointer
-/// is not involved (no zoom about the cursor, no view following it). A slight pinch out leaves the
+/// does not affect the pinch. An optional trackpad setting pans a zoomed picture near its edges.
+/// A slight pinch out leaves the
 /// picture where it is; only a pinch all the way out gives back the whole picture. The zoom is this
 /// device's alone: nothing is sent, and the Mac's window and the viewport stay as they are.
 ///
@@ -65,6 +66,26 @@ struct StreamZoom: Equatable, Sendable {
             width: min(maxX, max(-maxX, rawX)),
             height: min(maxY, max(-maxY, rawY))
         )
+    }
+
+    static let followPointerKey = "AppShare.followTrackpadPointer"
+
+    /// Keep the trackpad pointer inside a small edge margin without changing zoom.
+    /// Fractions are relative to the fitted video, not the surrounding pane.
+    mutating func followPointer(_ pointer: CGPoint, in picture: CGRect) {
+        guard isZoomed, pane.width > 0, pane.height > 0,
+              !picture.isEmpty, (0...1).contains(pointer.x), (0...1).contains(pointer.y) else { return }
+        let point = CGPoint(x: picture.minX + pointer.x * picture.width,
+                            y: picture.minY + pointer.y * picture.height)
+        let shown = zoomedPoint(point, in: pane)
+        func correction(_ position: CGFloat, extent: CGFloat) -> CGFloat {
+            let margin = min(36, 0.18 * extent)
+            let safe = min(extent - margin, max(margin, position))
+            return safe - position
+        }
+        let shift = CGPoint(x: correction(shown.x, extent: pane.width),
+                            y: correction(shown.y, extent: pane.height))
+        if shift != .zero { pinch(factor: 1, from: .zero, to: shift, in: pane) }
     }
 
     /// The stroke that zoomed is over: a picture left within `wholeBelow` of the whole is the whole one.

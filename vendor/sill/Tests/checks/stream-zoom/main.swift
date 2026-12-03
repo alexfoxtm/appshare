@@ -595,5 +595,18 @@ do {
     check("20,000 random strokes: two fingers in parallel on the whole picture are never the picture's", i7)
 }
 
+do {
+    let size = CGSize(width: 200, height: 100)
+    let center = CGPoint(x: 100, y: 50)
+    let picture = CGRect(origin: .zero, size: size)
+    var zoom = StreamZoom()
+    zoom.pinch(factor: 2, from: center, to: center, in: size)
+    zoom.followPointer(CGPoint(x: 0.85, y: 0.5), in: picture)
+    check("following a trackpad pointer pans it to the edge margin without changing scale",
+          near(zoom.scale, 2) && near(zoom.zoomedPoint(CGPoint(x: 170, y: 50), in: size), CGPoint(x: 164, y: 50)))
+    let before = zoom
+    zoom.followPointer(CGPoint(x: -0.2, y: 0.5), in: picture)
+    check("an invalid trackpad position does not move the picture", zoom == before)
+}
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

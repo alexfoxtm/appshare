@@ -161,7 +161,8 @@ struct PortraitStreamScreen: View {
     @Binding var textScale: Double?
     @Binding var scaleOpen: Bool
     @Binding var windowMenu: UInt32?
-    @Binding var latched: KeyModifiers
+    @Binding var modifiers: StreamModifiers
+    private var latched: KeyModifiers { modifiers.active }
     let overlay: InputOverlayProxy
     let toggleStreamKeyboard: () -> Void
     /// Settings is owned by `StreamScreen` (see its `setSettings`).
@@ -197,6 +198,7 @@ struct PortraitStreamScreen: View {
     /// How the controls go and come as the interface hides and shows (StreamScreen's `chromeTransition`).
     var chromeTransition: AnyTransition = .identity
     var pictureDropSender: AppleFileSender? = nil
+    var trackpadPointerMoved: (CGPoint) -> Void = { _ in }
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
@@ -343,7 +345,7 @@ struct PortraitStreamScreen: View {
     /// The key row's caps as they are, the Keyboard cap among them (lit while the keyboard is up, a tap
     /// takes it down), at the row's height and gaps. No tour target: the tour takes the keyboard down.
     private func rowAlone(_ rect: CGRect) -> some View {
-        KeyRow(metrics: metrics.keyboardRow(caps: rect.height), keys: .full, latched: $latched, keyboardShown: keyboardShown || inlineFieldKeyboard,
+        KeyRow(metrics: metrics.keyboardRow(caps: rect.height), keys: .full, modifiers: $modifiers, keyboardShown: keyboardShown || inlineFieldKeyboard,
                send: { client.sendFromKeyRow($0) },
                inputGrantToken: { client.liveInputGrantToken },
                toggleKeyboard: toggleStreamKeyboard,
@@ -638,8 +640,8 @@ struct PortraitStreamScreen: View {
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
-                             latchedModifiers: latched,
-                             onModifiersConsumed: { latched = [] },
+                             latchedModifiers: latched, lockedModifiers: modifiers.locked,
+                             onModifiersConsumed: { modifiers.consume() },
                              sendGesture: { client.sendGesture($0, fingers: $1) },
                              scopedWindow: client.hostScopedWindow,
                              makeScopedScrollInput: { client.makeScopedScrollInput() },
@@ -679,7 +681,7 @@ struct PortraitStreamScreen: View {
 
     /// A key row key keeps what the sprite shows (StreamClient.sendFromKeyRow).
     private func keyRow(_ keys: KeyRow.Keys, hidden: Bool = false) -> some View {
-        KeyRow(metrics: metrics, keys: keys, latched: $latched, keyboardShown: keyboardShown,
+        KeyRow(metrics: metrics, keys: keys, modifiers: $modifiers, keyboardShown: keyboardShown,
                send: { client.sendFromKeyRow($0) },
                inputGrantToken: { client.liveInputGrantToken },
                toggleKeyboard: toggleStreamKeyboard,
@@ -704,11 +706,14 @@ struct PortraitStreamScreen: View {
 
     private func liveTrackpad(verticalSpan: CGFloat?) -> some View {
         Trackpad(send: { client.sendInput($0) },
-                 setPointer: { client.setOwnPointer($0, from: .trackpad) },
+                 setPointer: { point in
+                     client.setOwnPointer(point, from: .trackpad)
+                     trackpadPointerMoved(point)
+                 },
                  feed: { let f = client.pointerFeedState; return (f.anchor, f.reseeds) },
                  onFingers: { client.trackpadFingers($0) },
-                 latched: latched,
-                 onModifiersConsumed: { latched = [] },
+                 latched: latched, locked: modifiers.locked,
+                 onModifiersConsumed: { modifiers.consume() },
                  verticalSpan: verticalSpan,
                  sendGesture: { client.sendGesture($0, fingers: $1) })
             .tourTarget(.trackpad)
@@ -946,11 +951,13 @@ private enum Key {
 /// Optional relative pointer controls for the iPad's scoped window viewer.
 struct ScopedPointerPanel: View {
     @ObservedObject var client: StreamClient
-    @Binding var latched: KeyModifiers
+    @Binding var modifiers: StreamModifiers
+    private var latched: KeyModifiers { modifiers.active }
     let width: CGFloat
     let height: CGFloat
     let compose: () -> Void
     let close: () -> Void
+    var trackpadPointerMoved: (CGPoint) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -966,16 +973,19 @@ struct ScopedPointerPanel: View {
                 .buttonStyle(.borderless)
             }
             if client.terminalInputAvailable {
-                KeyRow(metrics: width < 640 ? .compact : .regular, keys: .full, latched: $latched,
+                KeyRow(metrics: width < 640 ? .compact : .regular, keys: .full, modifiers: $modifiers,
                        keyboardShown: false, send: { client.sendFromKeyRow($0) },
                        inputGrantToken: { client.liveInputGrantToken }, toggleKeyboard: compose,
                        showSpotlight: false, scoped: true, terminalComposer: true,
                        composerLabel: client.scopedComposerLabel)
             }
-            Trackpad(send: { client.sendInput($0) }, setPointer: { client.setOwnPointer($0, from: .trackpad) },
+            Trackpad(send: { client.sendInput($0) }, setPointer: { point in
+                     client.setOwnPointer(point, from: .trackpad)
+                     trackpadPointerMoved(point)
+                 },
                      feed: { let state = client.pointerFeedState; return (state.anchor, state.reseeds) },
-                     onFingers: { client.trackpadFingers($0) }, latched: latched,
-                     onModifiersConsumed: { latched = [] }, sendGesture: { client.sendGesture($0, fingers: $1) },
+                     onFingers: { client.trackpadFingers($0) }, latched: latched, locked: modifiers.locked,
+                     onModifiersConsumed: { modifiers.consume() }, sendGesture: { client.sendGesture($0, fingers: $1) },
                      acceptsNewPointer: { client.displayView.acceptsNewPointer })
                 .frame(height: height)
         }
@@ -1001,7 +1011,8 @@ private struct KeyRow: View {
 
     let metrics: PortraitMetrics
     let keys: Keys
-    @Binding var latched: KeyModifiers
+    @Binding var modifiers: StreamModifiers
+    private var latched: KeyModifiers { modifiers.active }
     let keyboardShown: Bool
     let send: (InputEvent) -> Void
     let inputGrantToken: () -> String?
@@ -1126,7 +1137,7 @@ private struct KeyRow: View {
         if let scrubGrant, scrubGrant == inputGrantToken() {
             ArrowScrub.completedPresses(result.events, terminal: scoped && terminalComposer).forEach(send)
         }
-        if result.spendsLatch { latched = [] }
+        if result.spendsLatch { modifiers.consume() }
         if result.ticks > 0 {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastScrubHapticAt >= 0.018 {
@@ -1177,7 +1188,7 @@ private struct KeyRow: View {
         guard down else { heldCap.touchUp(usage, at: now).forEach(send); return }
         let events = heldCap.touchDown(usage, latched: latched, at: now)
         events.forEach(send)
-        if HeldCap.spendsLatch(events) { latched = [] }
+        if HeldCap.spendsLatch(events) { modifiers.consume() }
     }
 
     /// Escape's, tab's or an arrow's action: nothing after a finger's touch (its key went down and up
@@ -1186,7 +1197,7 @@ private struct KeyRow: View {
     private func activate(_ usage: UInt16) {
         let events = heldCap.activated(usage, latched: latched, at: ProcessInfo.processInfo.systemUptime)
         events.forEach(send)
-        if HeldCap.spendsLatch(events) { latched = [] }
+        if HeldCap.spendsLatch(events) { modifiers.consume() }
     }
 
     /// What a tap on each cap does (escape, tab and the arrows: a whole press at once, as an assistive
@@ -1196,13 +1207,13 @@ private struct KeyRow: View {
         case .press(_, let usage, _), .arrow(_, let usage, _):
             press(usage)
         case .modifier(_, let flag, _):
-            latched.formSymmetricDifference(flag)
+            modifiers.tap(flag)
         case .keyboard:
             toggleKeyboard()
         case .spotlight:
             // Latched modifiers do not join ⌘Space, but the tap still spends them.
             Spotlight.press(send: send)
-            latched = []
+            modifiers.consume()
         }
     }
 
@@ -1316,12 +1327,19 @@ private struct KeyRow: View {
     /// A latching modifier: it stays lit until something uses it, or until it is tapped again.
     private func latchKey(_ key: Key, _ title: String, _ flag: KeyModifiers, label: String) -> some View {
         let on = latched.contains(flag)
-        return cap(open: on,
-                   label: on ? "\(label), held. Tap to release." : "\(label), hold for the next key",
-                   largeContent: title, action: { tap(key) }) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(on ? Palette.accent : Palette.text)
+        let locked = modifiers.locked.contains(flag)
+        let lockAction = locked ? "Unlock \(label)" : "Lock \(label)"
+        return cap(open: on, label: label, largeContent: title, action: { tap(key) }) {
+            HStack(spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                if locked { Image(systemName: "lock.fill").imageScale(.small) }
+            }
+            .foregroundStyle(on ? Palette.accent : Palette.text)
+        }
+        .accessibilityValue(locked ? "Locked" : on ? "For the next key" : "Off")
+        .accessibilityAction(named: Text(lockAction)) { modifiers.toggleLock(flag) }
+        .contextMenu {
+            Button(lockAction, systemImage: locked ? "lock.open" : "lock") { modifiers.toggleLock(flag) }
         }
     }
 
@@ -1329,7 +1347,7 @@ private struct KeyRow: View {
     /// spent — ⌥← is one tap on opt then one on the left arrow.
     private func press(_ usage: UInt16) {
         KeyChord.press(usage, with: latched).forEach(send)
-        latched = []
+        modifiers.consume()
     }
 
     #if DEBUG

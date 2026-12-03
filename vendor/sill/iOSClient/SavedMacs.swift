@@ -110,6 +110,7 @@ struct SavedMac: Codable, Hashable, Identifiable {
     /// The last app whose scoped picture this paired Mac successfully delivered.
     /// Only its stable bundle ID is persisted; a new session still chooses from a fresh offer.
     var lastSharedBundleID: String? = nil
+    var favoriteBundleIDs: [String]? = nil
 
     var id: String { macID }
     var fingerprintData: Data? { Base64URL.decode(fingerprint).flatMap { $0.count == 32 ? $0 : nil } }
@@ -159,6 +160,31 @@ enum SavedMacs {
         var updated = list
         updated[index].lastSharedBundleID = clean
         return updated
+    }
+
+    static let favoriteAppLimit = 12
+
+    static func favorites(for macID: String, in list: [SavedMac]) -> Set<String> {
+        guard let mac = list.first(where: { $0.macID == macID }),
+              mac.fingerprintData != nil, mac.revoked != true, mac.newKey != true else { return [] }
+        return Set((mac.favoriteBundleIDs ?? []).compactMap(WindowPickerState.Choice.validBundleID)
+            .prefix(favoriteAppLimit))
+    }
+
+    static func togglingFavoriteApp(_ bundleID: String, for macID: String,
+                                   in list: [SavedMac]) -> [SavedMac]? {
+        guard let clean = WindowPickerState.Choice.validBundleID(bundleID),
+              let index = list.firstIndex(where: { $0.macID == macID }),
+              list[index].fingerprintData != nil, list[index].revoked != true,
+              list[index].newKey != true else { return nil }
+        var selected = favorites(for: macID, in: list)
+        if selected.remove(clean) == nil {
+            guard selected.count < favoriteAppLimit else { return nil }
+            selected.insert(clean)
+        }
+        var next = list
+        next[index].favoriteBundleIDs = selected.isEmpty ? nil : selected.sorted()
+        return next
     }
 
     /// UserDefaults key, JSON text. `-Sill.savedMacs '<JSON>'` seeds a run (the argument domain is

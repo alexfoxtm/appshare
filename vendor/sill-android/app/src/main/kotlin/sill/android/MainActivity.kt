@@ -3483,6 +3483,22 @@ class MainActivity : Activity() {
             listedSession === session && RecentSharedApp.canSuggest(windowList)
         val recent = if (canSuggest) sessionMac?.let(store::lastSharedApp) else null
         val reopen = windowChoice.supportsReopenLast && canSuggest
+        val favoriteSession = session
+        val favoriteMac = sessionMac?.takeIf {
+            favoriteSession?.target?.pin != null && favoriteSession.target.plain == false &&
+                listedSession === favoriteSession && windowList?.scopedWindow == true && windowList?.locked != true
+        }
+        choiceDialog.setFavorites(favoriteMac?.let(store::favoriteApps).orEmpty(), enabled = favoriteMac != null) { bundleID, capturedOffer ->
+            val current = SystemClock.uptimeMillis()
+            if (favoriteMac != null && session === favoriteSession && listedSession === favoriteSession &&
+                inForeground && !stopped && windowList?.locked != true && sessionMac == favoriteMac &&
+                capturedOffer == windowChoice.offer(current) &&
+                windowChoice.choices(current).any { it.bundleID == bundleID }) {
+                store.toggleFavoriteApp(favoriteMac, bundleID)
+                refreshOpenChooser(current)
+            }
+        }
+
         val onChoose = { id: String, offer: String -> onChoicePicked(id, offer) }
         val onRequest = { onChoiceRequest() }
         val onPage = { page: Int, offer: String -> onChoicePage(page, offer) }
