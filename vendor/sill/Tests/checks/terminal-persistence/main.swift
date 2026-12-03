@@ -118,7 +118,11 @@ import StreamProtocol
                            recognitionKey: "", remotePort: 0, addresses: [], infoIssuedAt: 0,
                            pairedAt: Date(timeIntervalSinceReferenceDate: 811_234_567.1234567), method: "code")
         let pairing = MacTerminalSessionStore.Pairing(macID: mac.macID, fingerprint: mac.fingerprint, pairedAt: mac.pairedAt)
-        try MacTerminalSessionStore(directory: scratch).save(f.token, for: pairing)
+        let initial = MacTerminalSessionStore(directory: scratch)
+        try initial.save(f.token, for: pairing)
+        let legacyVisible = try initial.visibleSession(for: pairing)
+        precondition(legacyVisible == nil)
+        try initial.save(f.token, for: pairing, visible: true)
         let records = scratch.appendingPathComponent("sessions.json")
         var json = try JSONSerialization.jsonObject(with: Data(contentsOf: records)) as! [String: Any]
         json["damaged-neighbour"] = ["pairing": false]
@@ -146,6 +150,13 @@ import StreamProtocol
         let persisted = try reopened.session(for: reopenedPairing)
         let wrongPairing = try reopened.session(for: differentPairing)
         precondition(persisted == f.token && wrongPairing == nil)
+        let visible = try reopened.visibleSession(for: reopenedPairing)
+        let wrongVisible = try reopened.visibleSession(for: differentPairing)
+        precondition(visible == f.token && wrongVisible == nil)
+        try reopened.hide(f.token, for: reopenedPairing)
+        let hidden = try reopened.visibleSession(for: reopenedPairing)
+        let stillSaved = try reopened.session(for: reopenedPairing)
+        precondition(hidden == nil && stillSaved == f.token)
         try reopened.prune(keeping: [reopenedPairing])
         let pruned = try JSONSerialization.jsonObject(with: Data(contentsOf: records)) as! [String: Any]
         precondition(pruned.keys.count == 1 && pruned["damaged-neighbour"] == nil)

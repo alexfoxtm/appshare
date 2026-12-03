@@ -108,20 +108,27 @@ class Store(context: Context) {
     private fun terminalKey(macID: String) = "terminalSession.$macID"
 
     @Synchronized
-    fun terminalSession(mac: PairedMac): UUID? {
+    fun terminalSession(mac: PairedMac, visibleOnly: Boolean = false): UUID? {
         val text = prefs.getString(terminalKey(mac.macID), null) ?: return null
         val prefix = "${B64u.encode(mac.fingerprint)}:"
-        if (!text.startsWith(prefix)) return null
-        val token = text.removePrefix(prefix)
+        if (!text.startsWith(prefix) || (visibleOnly && !text.endsWith(":visible"))) return null
+        val token = text.removePrefix(prefix).removeSuffix(":visible")
         return try { UUID.fromString(token).takeIf { it.toString() == token } }
         catch (_: IllegalArgumentException) { null }
     }
 
     @Synchronized
-    fun saveTerminalSession(mac: PairedMac, session: UUID): Boolean {
+    fun saveTerminalSession(mac: PairedMac, session: UUID, visible: Boolean): Boolean {
         if (pairedMacs().none { it.macID == mac.macID && it.fingerprint.contentEquals(mac.fingerprint) }) return false
         // Commit before sending Start, so killing the process immediately after cannot lose the ID.
-        return prefs.edit().putString(terminalKey(mac.macID), "${B64u.encode(mac.fingerprint)}:$session").commit()
+        val visibility = if (visible) ":visible" else ""
+        return prefs.edit().putString(terminalKey(mac.macID), "${B64u.encode(mac.fingerprint)}:$session$visibility").commit()
+    }
+
+    @Synchronized
+    fun hideTerminalSession(mac: PairedMac) {
+        val id = terminalSession(mac, visibleOnly = true) ?: return
+        saveTerminalSession(mac, id, visible = false)
     }
 
     @Synchronized

@@ -41,6 +41,7 @@ struct MacTerminalSessionStore {
     private struct Record: Codable {
         let pairing: Pairing
         let session: UUID
+        let visible: Bool?
     }
 
     private struct DecodedRecord: Decodable {
@@ -62,9 +63,22 @@ struct MacTerminalSessionStore {
         return record?.pairing == pairing ? record?.session : nil
     }
 
-    func save(_ session: UUID, for pairing: Pairing) throws {
+    func visibleSession(for pairing: Pairing) throws -> UUID? {
+        let record = try read().records[pairing.macID]
+        return record?.pairing == pairing && record?.visible == true ? record?.session : nil
+    }
+
+    func save(_ session: UUID, for pairing: Pairing, visible: Bool? = nil) throws {
         var records = try read().records
-        records[pairing.macID] = Record(pairing: pairing, session: session)
+        records[pairing.macID] = Record(pairing: pairing, session: session, visible: visible)
+        try write(records)
+    }
+
+    func hide(_ session: UUID, for pairing: Pairing) throws {
+        var records = try read().records
+        guard let record = records[pairing.macID], record.pairing == pairing,
+              record.session == session, record.visible == true else { return }
+        records[pairing.macID] = Record(pairing: pairing, session: session, visible: nil)
         try write(records)
     }
 

@@ -822,7 +822,7 @@ struct StreamScreen: View {
             }
             if phase == .background {
                 composerTarget = nil
-                client.closeMacTerminal()
+                client.closeMacTerminal(preserveVisibility: true)
             }
             if phase == .active {
                 if usesScopedViewer { sendViewport() }
@@ -931,6 +931,12 @@ struct StreamScreen: View {
         .onChange(of: terminalInputBlocked, initial: true) { _, blocked in
             client.macTerminal?.suspendInput(blocked)
         }
+        .onChange(of: canRestoreMacTerminal, initial: true) { _, allowed in
+            if allowed {
+                client.openMacTerminal(restoring: true)
+                if client.macTerminal != nil { prepareMacTerminalInput() }
+            }
+        }
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in if !usesScopedViewer { sendViewport(after: 0.25) } }
         // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
@@ -1016,7 +1022,7 @@ struct StreamScreen: View {
     private func streamDisappeared() {
         cancelTourHandoff()
         client.invalidateQuitSharedApp()
-        client.closeMacTerminal()
+        client.closeMacTerminal(preserveVisibility: true)
         client.clearPendingScopedSwitch()
         pendingViewport?.cancel()
         pendingViewport = nil
@@ -1462,6 +1468,11 @@ struct StreamScreen: View {
 
     private var terminalInputBlocked: Bool {
         sessionModalOpen || scenePhase != .active || settingsOpen || tourOwnsInput
+    }
+
+    private var canRestoreMacTerminal: Bool {
+        !terminalInputBlocked && client.lockWhy == nil && client.lockShade == nil && client.macSignIn == nil
+            && client.macTerminalPersistenceOffered && client.macTerminal == nil
     }
 
     private var modalInputBlocked: Bool {
@@ -2632,15 +2643,18 @@ struct StreamScreen: View {
             client.closeMacTerminal()
         } else {
             guard !terminalInputBlocked else { return }
-            overlay.setKeyboard(shown: false)
-            overlay.update(takers: keyboardTakers.union([.terminalComposer]))
-            inlineFieldKeyboard = false
-            scopedFieldKeyboard = false
-            composerTarget = nil
-            latched = []
             client.openMacTerminal()
-            if client.macTerminal == nil { overlay.update(takers: keyboardTakers) }
+            if client.macTerminal != nil { prepareMacTerminalInput() }
         }
+    }
+
+    private func prepareMacTerminalInput() {
+        overlay.setKeyboard(shown: false)
+        overlay.update(takers: keyboardTakers.union([.terminalComposer]))
+        inlineFieldKeyboard = false
+        scopedFieldKeyboard = false
+        composerTarget = nil
+        latched = []
     }
 
     private func scopedViewer(size: CGSize, origin: CGPoint, hidden: Bool, room: CGRect,

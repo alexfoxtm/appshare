@@ -63,6 +63,8 @@ internal class MacTerminalPane(
 ) : LinearLayout(context) {
     private val requestId = UUID.randomUUID()
     private val resumable = session.canResumeMacTerminal()
+    val persistent = attachment != null
+    private var inputForeground = true
     // The reader queues history before Opened. Delay the normal drain until replay is consumed.
     private var liveOutputReady = !resumable
     private val main = Handler(Looper.getMainLooper())
@@ -262,6 +264,17 @@ internal class MacTerminalPane(
 
     fun hideKeyboard() = terminal.hideKeyboard()
 
+    fun setInputForeground(foreground: Boolean) {
+        inputForeground = foreground
+        session.setMacTerminalInputForeground(foreground)
+        if (!foreground) {
+            terminal.hideKeyboard()
+            terminal.clearFocus()
+            control = false
+            updateControl()
+        }
+    }
+
     fun isCurrent() = requestedSize == null || session.isMacTerminalCurrent(requestId)
 
     /** Called on the reader. Keep a single pending UI drain and cap undrawn terminal bytes. */
@@ -393,12 +406,13 @@ internal class MacTerminalPane(
     }
 
     private fun write(bytes: ByteArray) {
-        if (opened && !closed && !session.inputMacTerminal(requestId, bytes) && !session.hasMacTerminalExited(requestId)) {
+        if (opened && !closed && inputForeground && !session.inputMacTerminal(requestId, bytes) &&
+            !session.hasMacTerminalExited(requestId)) {
             onFinished(this, MacTerminal.EndReason.FAILURE)
         }
     }
 
-    private fun textActionsAllowed() = opened && !closed && isCurrent()
+    private fun textActionsAllowed() = opened && !closed && inputForeground && isCurrent()
 
     private fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
@@ -1188,7 +1202,8 @@ internal class MacTerminalPane(
             }
         }
 
-        override fun onCheckIsTextEditor() = !closed && hasWindowFocus() && !session.hasMacTerminalExited(requestId)
+        override fun onCheckIsTextEditor() = !closed && inputForeground && hasWindowFocus() &&
+            !session.hasMacTerminalExited(requestId)
 
         override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection? {
             if (!onCheckIsTextEditor()) return null
@@ -1199,7 +1214,7 @@ internal class MacTerminalPane(
             info.initialSelStart = 0
             info.initialSelEnd = 0
             return object : BaseInputConnection(this, true) {
-                private fun current() = input === this && !closed && hasFocus() && hasWindowFocus()
+                private fun current() = input === this && !closed && inputForeground && hasFocus() && hasWindowFocus()
                     && !session.hasMacTerminalExited(requestId)
 
                 override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {

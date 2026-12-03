@@ -350,6 +350,7 @@ class MainActivity : Activity() {
         decoder.setForeground(true)
         streamView?.setFieldForeground(true)
         signInForeground = true
+        macTerminalPane?.setInputForeground(true)
         syncSignIn()
         syncMacTerminal()
         inForeground = true
@@ -378,6 +379,12 @@ class MainActivity : Activity() {
             syncPickerSurface(now)
             maybeRequestCatalog(now)
         }
+        restoreMacTerminal()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) restoreMacTerminal()
     }
 
     @Deprecated("Scanner result")
@@ -417,7 +424,8 @@ class MainActivity : Activity() {
     override fun onPause() {
         quitForegroundEpoch++
         dismissQuitConfirm()
-        closeMacTerminal()
+        val terminal = macTerminalPane
+        if (terminal?.persistent == true) terminal.setInputForeground(false) else closeMacTerminal()
         decoder.setForeground(false)
         pausePicker()
         signInForeground = false
@@ -585,6 +593,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        closeMacTerminal()
         micPermission = null
         discovery.stop()
         found = emptyList()
@@ -709,7 +718,7 @@ class MainActivity : Activity() {
             return
         }
         macTerminalPane?.let {
-            if (!it.hideKeyboard()) closeMacTerminal()
+            if (!it.hideKeyboard()) closeMacTerminal(hide = true)
             return
         }
         if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
@@ -2476,8 +2485,9 @@ class MainActivity : Activity() {
                 val previous = windowList
                 listedSession = self()
                 windowList = list
-                if (!MacTerminal.offered(list) || (previous != null && previous.launchID != list.launchID)) {
-                    closeMacTerminal()
+                if (!MacTerminal.offered(list) || (previous != null && previous.launchID != list.launchID) ||
+                    (macTerminalPane?.persistent == true && !MacTerminal.persistent(list))) {
+                    closeMacTerminal(hide = true)
                 }
                 syncMacTerminal()
                 val previousScope = previous?.scopedWindowSwitch
@@ -2492,6 +2502,7 @@ class MainActivity : Activity() {
                 directWindowAction?.let { if (!windowActionIsCurrent(it)) cancelWindowAction() }
                 reconnectAttempt = 0
                 onList(list)
+                restoreMacTerminal()
                 if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")
                 renderAudio()
                 publishViewport()
@@ -2621,6 +2632,7 @@ class MainActivity : Activity() {
         releaseBridge()
         val revoked = error is Session.Refused ||
             goodbye?.reason == Goodbye.REMOVED || goodbye?.reason == Goodbye.PAIRING_REQUIRED
+        if (revoked) hideMacTerminalIntent()
         if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(null)
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(null, revoked = revoked)
         val c = current
@@ -2837,7 +2849,7 @@ class MainActivity : Activity() {
         stopMic()
         detachAudio()
         releaseSignIn(ScreenSignInLink.Cause.CANCEL)
-        closeMacTerminal()
+        closeMacTerminal(hide = byUser)
         releaseBridge()
         if (notifyHost) session?.closeWithGoodbye("disconnect") else session?.close()
         noteSession(null)
@@ -3004,52 +3016,68 @@ class MainActivity : Activity() {
 
     private fun syncMacTerminal() {
         val bound = session
-        val available = signInForeground && bound != null && listedSession === bound &&
+        val offered = bound != null && listedSession === bound &&
             MacTerminal.offered(windowList) && bound.canOpenMacTerminal()
         val pane = macTerminalPane
-        if (pane != null && (!available || pane.session !== bound || !pane.isCurrent())) closeMacTerminal()
-        streamView?.setMacTerminalAvailable(available)
+        if (pane != null && (!offered || pane.session !== bound || !pane.isCurrent())) closeMacTerminal()
+        streamView?.setMacTerminalAvailable(signInForeground && offered)
     }
 
     private fun toggleMacTerminal() {
         if (macTerminalPane != null) {
-            closeMacTerminal()
+            closeMacTerminal(hide = true)
             return
         }
         openMacTerminal()
     }
 
-    private fun openMacTerminal(retryMissing: Boolean = true) {
+    private fun terminalMac(bound: Session) = current?.mac?.let(::savedMac)?.takeIf {
+        bound.macFingerprint?.contentEquals(it.fingerprint) == true &&
+            bound.target.pin?.contentEquals(it.fingerprint) == true
+    }
+
+    private fun hideMacTerminalIntent() {
+        val bound = session ?: return
+        terminalMac(bound)?.let(store::hideTerminalSession)
+    }
+
+    private fun restoreMacTerminal() {
+        if (!signInForeground || !hasWindowFocus() || chooserOpen || windowChoice.opening ||
+            windowChoice.handoffPin != null || signIn?.isOpen == true) return
+        openMacTerminal(restoring = true)
+    }
+
+    private fun openMacTerminal(restoring: Boolean = false) {
         val bound = session ?: return
         val view = streamView ?: return
         if (!signInForeground || listedSession !== bound || !MacTerminal.offered(windowList) ||
-            !bound.canOpenMacTerminal() || macTerminalPane != null) return
-        val mac = current?.mac?.let(::savedMac)?.takeIf {
-            bound.macFingerprint?.contentEquals(it.fingerprint) == true &&
-                bound.target.pin?.contentEquals(it.fingerprint) == true
-        } ?: return
+            !bound.canOpenMacTerminal() || macTerminalPane != null ||
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return
+        val mac = terminalMac(bound) ?: return
         val attachment = if (bound.canPersistMacTerminal()) {
-            val existing = store.terminalSession(mac)
+            val existing = store.terminalSession(mac, visibleOnly = restoring)
+            if (restoring && existing == null) return
             val id = existing ?: UUID.randomUUID()
-            if (existing == null && !store.saveTerminalSession(mac, id)) {
+            if (!restoring && !store.saveTerminalSession(mac, id, visible = true)) {
                 tell("Couldn’t save the Terminal session on this device.")
                 return
             }
             MacTerminal.Attachment(id, reattach = existing != null)
-        } else null
+        } else {
+            if (restoring) return
+            null
+        }
         MacTerminalPane(this, bound, attachment, onExited = { pane ->
             if (macTerminalPane === pane && session === bound && attachment != null) {
                 store.clearTerminalSession(mac, attachment.session)
             }
         }) { pane, reason ->
             if (macTerminalPane !== pane || session !== bound) return@MacTerminalPane
-            closeMacTerminal()
-            if (!signInForeground) return@MacTerminalPane
-            if (reason == MacTerminal.EndReason.MISSING && retryMissing && attachment?.reattach == true &&
-                store.clearTerminalSession(mac, attachment.session)) {
-                openMacTerminal(retryMissing = false)
-                return@MacTerminalPane
+            if (reason == MacTerminal.EndReason.MISSING && attachment?.reattach == true) {
+                store.clearTerminalSession(mac, attachment.session)
             }
+            closeMacTerminal(hide = reason != MacTerminal.EndReason.DISCONNECTED)
+            if (!signInForeground) return@MacTerminalPane
             val message = when (reason) {
                 null -> null
                 MacTerminal.EndReason.EXITED -> "The Terminal session ended."
@@ -3064,12 +3092,14 @@ class MainActivity : Activity() {
             if (message != null) tell(message)
         }.also {
             sharedKeysRetiredForTerminal.addAll(view.releaseSharedKeysForTerminal())
+            it.setInputForeground(true)
             macTerminalPane = it
             view.setMacTerminalPane(it)
         }
     }
 
-    private fun closeMacTerminal() {
+    private fun closeMacTerminal(hide: Boolean = false) {
+        if (hide) hideMacTerminalIntent()
         val pane = macTerminalPane ?: return
         macTerminalPane = null
         keysDownInCurrentTerminal.clear()

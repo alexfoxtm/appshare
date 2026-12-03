@@ -108,6 +108,8 @@ class Session(
     private val ended = AtomicBoolean(false)
     private val macTerminalLock = Any()
     private val macTerminalWrites = Semaphore(32)
+    private var macTerminalInputEpoch = 0L
+    private var macTerminalInputForeground = true
     private class TerminalRequest(val id: UUID, val resumable: Boolean, val attachment: MacTerminal.Attachment?) {
         var openSent = false
         var opened = false
@@ -436,12 +438,23 @@ class Session(
             if (terminalWriteAllowed(request)) writeMacTerminal(MacTerminal.resize(id, size))
         }
 
-    fun inputMacTerminal(id: UUID, data: ByteArray): Boolean {
+    fun setMacTerminalInputForeground(foreground: Boolean) = synchronized(macTerminalLock) {
+        if (macTerminalInputForeground != foreground) {
+            macTerminalInputForeground = foreground
+            macTerminalInputEpoch++
+        }
+    }
+
+    fun inputMacTerminal(id: UUID, data: ByteArray): Boolean = synchronized(macTerminalLock) {
         if (data.isEmpty()) return true
         if (data.size > 16 * MacTerminal.MAX_DATA) return false
-        return sendToMacTerminal(id) { request ->
+        if (!macTerminalInputForeground) return false
+        val epoch = macTerminalInputEpoch
+        sendToMacTerminal(id) { request ->
             var offset = 0
-            while (offset < data.size && terminalWriteAllowed(request)) {
+            while (offset < data.size && synchronized(macTerminalLock) {
+                macTerminalInputForeground && macTerminalInputEpoch == epoch && terminalWriteAllowed(request)
+            }) {
                 val limit = minOf(data.size, offset + MacTerminal.MAX_DATA)
                 writeMacTerminal(MacTerminal.input(id, data.copyOfRange(offset, limit)))
                 offset = limit

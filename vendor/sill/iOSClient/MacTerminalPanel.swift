@@ -106,7 +106,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
             ready = true
             view.keyboardReady = !inputSuspended
             sendResize()
-            _ = view.becomeFirstResponder()
+            if !inputSuspended { _ = view.becomeFirstResponder() }
         case .output(let bytes) where ready || resumable:
             if !ready {
                 guard replayBytes <= 2 * 1024 * 1024 - bytes.count else {
@@ -129,7 +129,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
                 notice = "Terminal session ended."
             case .missing:
                 guard persistence?.reattaching == true, !ready else { return }
-                client?.replaceMissingMacTerminal(self)
+                client?.missingMacTerminal(self)
                 return
             case .unavailable: notice = "Terminal is unavailable on this Mac."
             case .busy: notice = "The Mac already has a Terminal session."
