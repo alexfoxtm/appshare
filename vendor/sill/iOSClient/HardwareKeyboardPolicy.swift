@@ -219,3 +219,21 @@ struct PointerScroll {
         total = CGPoint(x: total.x + reading.x, y: total.y + reading.y)
     }
 }
+
+/// Whether the stream's input view asks the focus system to move to it (Sill #471, an open
+/// report with no published patch). The focus system delivers a key to the focused item
+/// before the first responder. A bar button it focused on its own turns Space into a press,
+/// the Apps drawer opens, and `pressesBegan` never sees the key.
+///
+/// UIKit's `becomeFirstResponder` returns true when the view is already first responder,
+/// and the hardware-keyboard rule's `take` calls it every time. Only a transition from
+/// not first responder asks for focus, so a repeated take does not pull focus off a
+/// control Full Keyboard Access has moved to. A taker that has the keyboard (the drawer,
+/// Menus, Settings, a field) is not asked either.
+enum StreamKeyFocus {
+    /// Ask for keyboard focus. `wasFirstResponder` is the view's state before
+    /// `becomeFirstResponder`. `takerOpen` is the hardware-keyboard rule's takers.
+    static func claim(wasFirstResponder: Bool, takerOpen: Bool) -> Bool {
+        !wasFirstResponder && !takerOpen
+    }
+}

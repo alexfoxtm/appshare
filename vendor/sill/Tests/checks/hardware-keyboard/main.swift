@@ -541,5 +541,17 @@ do {
     check("10,000 random scrolls (\(events) later events): at the pointer, UIKit's own total, each reading sent as it came", bad == 0)
 }
 
+do {
+    // Sill #471. Space activates a focused bar button before the first responder sees it.
+    // InputOverlayView asks for focus only on a transition into first responder
+    // (StreamKeyFocus.claim, the snapshot taken before becomeFirstResponder).
+    // A repeated take, while the view is already first responder, does not ask again.
+    check("a transition into first responder with nothing open claims keyboard focus",
+          StreamKeyFocus.claim(wasFirstResponder: false, takerOpen: false))
+    check("already first responder, or a taker open, does not claim keyboard focus",
+          !StreamKeyFocus.claim(wasFirstResponder: true, takerOpen: false)
+            && !StreamKeyFocus.claim(wasFirstResponder: false, takerOpen: true))
+}
+
 print(fails == 0 ? "ok: \(passes) checks" : "FAILED: \(fails) of \(passes + fails) checks")
 exit(fails == 0 ? 0 : 1)

@@ -991,6 +991,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override var canBecomeFirstResponder: Bool { true }
 
+    /// Eligible while this view is first responder and no taker has the keyboard.
+    /// A failed `resignFirstResponder` leaves the view first responder, so it stays
+    /// eligible. The drawer, Menus, Settings and a field do not.
+    override var canBecomeFocused: Bool {
+        isFirstResponder && keyboardProxy?.keyFocusTaken != true
+    }
+
     /// None of iPadOS's three-finger editing gestures (undo and redo, copy, cut and paste, the edit
     /// bar): three fingers here are the Mac's (docs/trackpad-gestures-plan.md §6.5). This view is the
     /// one responder Sill makes first, in every layout, and holds no text of its own; the Mac's undo
@@ -1227,6 +1234,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override func becomeFirstResponder() -> Bool {
         // Before UIKit reads `inputView`: what this holding is, asked or (UIKit's own) as the rule says.
+        // UIKit returns true from becomeFirstResponder when this view is already first responder.
+        // `take` calls it every time, so the snapshot is what distinguishes a real transition.
+        let wasFirst = isFirstResponder
         let automatic = askedAutomatic ?? (keyboardProxy?.unpromptedKindIsAutomatic(for: self) ?? false)
         let before = holdsForHardwareKeyboard
         applyInputViews(automatic: automatic)
@@ -1239,12 +1249,36 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                            + "; a hardware keyboard's characters: " + typingNote(keyTyping))
             #endif
             keyboardProxy?.became(self, automatic: askedAutomatic)
+            // After `became`: a hold that is no longer wanted has already resigned.
+            if isFirstResponder,
+               StreamKeyFocus.claim(wasFirstResponder: wasFirst, takerOpen: keyboardProxy?.keyFocusTaken == true) {
+                claimHardwareKeyFocus()
+            }
             KeyboardFrameMonitor.shared.holds(self, true)
             KeyboardFrameMonitor.shared.modeChanged(to: textInputMode?.primaryLanguage)
         } else {
             applyInputViews(automatic: before)
         }
         return became
+    }
+
+    /// Move keyboard focus here so a hardware Space is a character for the Mac, not a press
+    /// of the bar button the focus system had selected. No focus ring on the picture.
+    /// Called only for a transition into first responder (StreamKeyFocus).
+    private func claimHardwareKeyFocus() {
+        guard window != nil, canBecomeFocused else { return }
+        focusEffect = nil
+        guard let system = UIFocusSystem.focusSystem(for: self) else { return }
+        system.requestFocusUpdate(to: self)
+        system.updateFocusIfNeeded()
+        #if DEBUG
+        print("keyboard: focus claimed, so a hardware key is not a bar button's press")
+        #endif
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        if context.nextFocusedItem as? UIView === self { focusEffect = nil }
     }
 
     override func resignFirstResponder() -> Bool {
@@ -1866,6 +1900,9 @@ final class InputOverlayProxy {
     weak var view: InputOverlayView?
     /// The rule, and what it was told.
     private(set) var policy = HardwareKeyboardPolicy(attached: HardwareKeyboardMonitor.shared.attached)
+    /// The drawer, Menus, Settings, a field or the tour has the keyboard. The input view
+    /// does not take keyboard focus from it (StreamKeyFocus).
+    var keyFocusTaken: Bool { !policy.takers.isEmpty }
     /// The person's own keyboard came up or went: the Keyboard button lights, the tour counts it.
     /// The hardware keyboard's holding never calls it.
     var onOwnChange: ((Bool) -> Void)?
