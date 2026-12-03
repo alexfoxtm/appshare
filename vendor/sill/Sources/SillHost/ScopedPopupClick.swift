@@ -198,12 +198,32 @@ enum ScopedPopupClick {
         var owner: String?
         var windowID: UInt32
         var pid: Int32?
-        init(rect: CGRect, alpha: Double, owner: String? = nil, windowID: UInt32 = 0, pid: Int32? = nil) {
+        var layer: Int?
+        var sharingState: UInt32?
+        init(rect: CGRect, alpha: Double, owner: String? = nil, windowID: UInt32 = 0, pid: Int32? = nil,
+             layer: Int? = nil, sharingState: UInt32? = nil) {
             self.rect = rect
             self.alpha = alpha
             self.owner = owner
             self.windowID = windowID
             self.pid = pid
+            self.layer = layer
+            self.sharingState = sharingState
+        }
+
+        func isNonblockingNotificationCenter(
+            sharedWindowID: CGWindowID, displayFrames: @autoclosure () -> [CGRect],
+            runningBundle: (Int32) -> (id: String?, path: String)?,
+            mouseDownWindow: () -> Int?
+        ) -> Bool {
+            // The fullscreen, non-shareable layer 23 window can appear above apps even
+            // when mouse-down passes through it. Require the exact live destination.
+            guard windowID != 0, sharedWindowID != 0, let pid, pid > 0,
+                  layer == 23, sharingState == CGWindowSharingType.none.rawValue,
+                  displayFrames().contains(rect),
+                  let bundle = runningBundle(pid), bundle.id == "com.apple.notificationcenterui",
+                  bundle.path == "/System/Library/CoreServices/NotificationCenter.app" else { return false }
+            return mouseDownWindow() == Int(sharedWindowID)
         }
     }
 
@@ -214,14 +234,15 @@ enum ScopedPopupClick {
     /// A window above the shared window covers `point`. An unreadable list fails closed.
     /// Dock and Window Server chrome do not cover a point that is already in a visible frame.
     static func occluded(_ point: CGPoint, by covers: [Cover], unreadable: Bool, visibleFrames: [CGRect] = [],
-                         curtains: [DarkenFacts.RaisedCurtain] = []) -> Bool {
+                         curtains: [DarkenFacts.RaisedCurtain] = [],
+                         nonblockingNotificationCenter: (Cover) -> Bool = { _ in false }) -> Bool {
         if unreadable || !point.x.isFinite || !point.y.isFinite { return true }
         let inVisible = visibleFrames.contains { $0.width > 0 && $0.height > 0 && $0.contains(point) }
         return covers.contains { cover in
             guard cover.alpha > 0, cover.rect.contains(point) else { return false }
             if DarkenFacts.isExactRaisedCurtain(windowID: cover.windowID, pid: cover.pid, curtains: curtains) { return false }
             if inVisible, let owner = cover.owner, systemChromeOwners.contains(owner) { return false }
-            return true
+            return !nonblockingNotificationCenter(cover)
         }
     }
 

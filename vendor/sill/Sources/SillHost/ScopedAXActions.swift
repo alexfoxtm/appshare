@@ -577,11 +577,11 @@ final class ScopedAXActions {
 
     /// `point` is strictly inside the shared window's live bounds and no window above it covers it.
     private func pointUncovered(_ point: CGPoint) -> Bool {
-        Self.pointUncovered(point, windowID: windowID, pid: pid)
+        Self.pointUncovered(point, windowID: windowID, pid: pid, checkNotificationCenterOverlay: true)
     }
 
     private static func pointUncovered(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
-                                       expectedBounds: CGRect? = nil) -> Bool {
+                                       expectedBounds: CGRect? = nil, checkNotificationCenterOverlay: Bool = false) -> Bool {
         guard let own = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
               let mine = own.first(where: { Self.windowNumber($0) == windowID }),
               Self.pid(mine) == pid,
@@ -594,10 +594,24 @@ final class ScopedAXActions {
         for info in above {
             guard let rect = Self.bounds(info) else { return false }
             covers.append(.init(rect: rect, alpha: Self.alpha(info), owner: info[kCGWindowOwnerName as String] as? String,
-                                windowID: Self.windowNumber(info) ?? 0, pid: Self.pid(info)))
+                                windowID: Self.windowNumber(info) ?? 0, pid: Self.pid(info),
+                                layer: info[kCGWindowLayer as String] as? Int,
+                                sharingState: info[kCGWindowSharingState as String] as? UInt32))
         }
         return !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames(),
-                                          curtains: RaisedCurtainRegistry.current())
+                                          curtains: RaisedCurtainRegistry.current()) { cover in
+            guard checkNotificationCenterOverlay else { return false }
+            return cover.isNonblockingNotificationCenter(sharedWindowID: windowID, displayFrames: WindowSizer.displayFrames(),
+                                                         runningBundle: { pid in
+                guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                      let url = app.bundleURL, url.isFileURL else { return nil }
+                return (app.bundleIdentifier, url.resolvingSymlinksInPath().path)
+            }, mouseDownWindow: {
+                guard let primary = NSScreen.screens.first else { return nil }
+                let appKitPoint = NSPoint(x: point.x, y: primary.frame.maxY - point.y)
+                return NSWindow.windowNumber(at: appKitPoint, belowWindowWithWindowNumber: 0)
+            })
+        }
     }
 
     /// Display visible frames in CG top-left points (menu bar and Dock excluded).

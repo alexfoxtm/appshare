@@ -131,6 +131,34 @@ check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [curtainCover, sett
 check(ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: [permissionCover], unreadable: false, curtains: [exactCurtain]),
       "a permission window with the curtain's id and another pid still occludes the point")
 
+let notificationOverlay = ScopedPopupClick.Cover(rect: dock.rect, alpha: 1, owner: "Notification Center",
+                                                windowID: 55, pid: 9, layer: 23, sharingState: 0)
+let notificationBundle = (id: "com.apple.notificationcenterui", path: "/System/Library/CoreServices/NotificationCenter.app")
+func notificationOccludes(_ covers: [ScopedPopupClick.Cover], ownerID: String? = notificationBundle.id,
+                          ownerPath: String = notificationBundle.path, hit: Int?) -> Bool {
+    ScopedPopupClick.occluded(CGPoint(x: 100, y: 200), by: covers, unreadable: false, visibleFrames: [visible]) { cover in
+        cover.isNonblockingNotificationCenter(sharedWindowID: 261, displayFrames: [dock.rect],
+                                               runningBundle: { $0 == 9 ? (ownerID, ownerPath) : nil },
+                                               mouseDownWindow: { hit })
+    }
+}
+check(!notificationOccludes([dock, notificationOverlay], hit: 261),
+      "the fullscreen system Notification Center overlay passes through to the exact shared window")
+var partialDisplay = notificationOverlay
+partialDisplay.rect.origin.x += 1
+var wrongLayer = notificationOverlay
+wrongLayer.layer = 24
+var unknownSharing = notificationOverlay
+unknownSharing.sharingState = nil
+check(notificationOccludes([partialDisplay], hit: 261)
+      && notificationOccludes([wrongLayer], hit: 261)
+      && notificationOccludes([unknownSharing], hit: 261)
+      && notificationOccludes([notificationOverlay], ownerID: "test.spoof", hit: 261)
+      && notificationOccludes([notificationOverlay], ownerPath: "/Applications/NotificationCenter.app", hit: 261)
+      && [nil, 0, 55, 262].allSatisfy { notificationOccludes([notificationOverlay], hit: $0) }
+      && notificationOccludes([notificationOverlay, other], hit: 261),
+      "unproved geometry, metadata, ownership or destination and a separate foreign cover still refuse")
+
 check(ScopedPopupClick.maxDepth >= 48, "the walk reaches depth 48 and beyond")
 check(ScopedPopupClick.maxNodes == 300, "the node budget stays 300")
 check(ScopedPopupClick.admit(depth: 48, visited: 48, hasTime: true), "depth 48 is inside the budget")
