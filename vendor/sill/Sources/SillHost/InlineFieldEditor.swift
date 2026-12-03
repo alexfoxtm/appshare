@@ -475,7 +475,8 @@ final class InlineFieldEditor<Element: Equatable> {
                 }
                 guard let (settledCaret, settledSpan) = text.selection(field),
                       settledCaret == end, settledSpan == 0 else { continue }
-                guard text.value(field) == observed, ownsFocus(field, current.epoch) else { break }
+                guard text.value(field) == observed, ownsFocus(field, current.epoch),
+                      allowsAction() else { break }
                 if observed != target {
                     if target.isEmpty, observed == [0x0a] || observed == [0x200b] {
                         binding?.suffix = observed

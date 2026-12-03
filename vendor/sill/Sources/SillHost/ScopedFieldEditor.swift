@@ -28,7 +28,7 @@ final class ScopedFieldEditor<Element: Equatable> {
         let verified: (Element, Write, String) -> Bool
         var collapseSelection: ((Element) -> Void)? = nil
         var prepareCaret: (@MainActor (Element, Bool) async -> Void)? = nil
-        var onBindingChange: ((Element?) -> Void)? = nil
+        var onBindingChange: (((field: Element, epoch: UInt64)?) -> Void)? = nil
     }
 
     private struct Binding {
@@ -160,7 +160,7 @@ final class ScopedFieldEditor<Element: Equatable> {
     private func finishSelection(_ field: Element, fieldTap: String?, moveCaretToEnd: Bool, allowsAction: @escaping () -> Bool) async {
         let epoch = ax.focusEpoch()
         guard allowsAction(), holdsFocus(field, epoch: epoch) else { return }
-        ax.onBindingChange?(field)
+        ax.onBindingChange?((field, epoch))
         // AppKit NSTextField, SwiftUI TextField and browser fields either select all text or place
         // the caret at offset 0 on AXFocused=true. Move to the end of existing text so Backspace
         // can delete existing characters and typing appends naturally.
@@ -222,7 +222,7 @@ final class ScopedFieldEditor<Element: Equatable> {
         let revision = self.revision
         defer {
             pending = nil
-            ax.onBindingChange?(self.binding?.field)
+            ax.onBindingChange?(self.binding.map { ($0.field, $0.epoch) })
             onSelectionChange?()
         }
         guard ScopedFieldEdit.isValidText(edit.text), allowsAction(),
@@ -246,7 +246,7 @@ final class ScopedFieldEditor<Element: Equatable> {
                holdsFocus(binding.field, epoch: binding.epoch), allowsAction() {
                 let nextToken = UUID().uuidString.lowercased()
                 self.binding = Binding(token: nextToken, field: binding.field, epoch: binding.epoch, fieldTap: nil)
-                ax.onBindingChange?(binding.field)
+                ax.onBindingChange?((binding.field, binding.epoch))
                 return .init(token: edit.token, outcome: .inserted, nextToken: offersContinuation ? nextToken : nil)
             }
             return .init(token: edit.token, outcome: .inserted)

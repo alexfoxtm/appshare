@@ -51,7 +51,7 @@ enum ScopedFieldCheck {
                 },
                 verified: { _, _, _ in self.verified },
                 collapseSelection: { self.collapsed.append($0) },
-                onBindingChange: { self.boundTrack.append($0) }
+                onBindingChange: { self.boundTrack.append($0?.field) }
             ))
         }
     }

@@ -1,15 +1,16 @@
-"""Mutants of InlineFieldEditor: each must make the inline-field check fail."""
+"""Mutants of inline editing and focus notification handling."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import module
 E = "Sources/SillHost/InlineFieldEditor.swift"
+F = "Sources/SillHost/ScopedFieldFocusNotification.swift"
 module.mutate("inline-field", [
     ("blanket trim accepted", E, "        return observed == wanted\n", "        return observed == wanted || observed.dropLast() == wanted[...]\n"),
     ("any readback accepted", E, "        if observed == target { return true }", "        return true"),
     ("baseline LF discarded", E, "        let target = prefix + wanted + current.suffix\n", "        let target = prefix + wanted\n"),
     ("revision not advanced", E, "            binding?.revision &+= 1\n            return reply(.applied, edit.revision &+ 1)\n        }\n        // A binding made", "            return reply(.applied, edit.revision &+ 1)\n        }\n        // A binding made"),
     ("stale accepted", E, "              edit.revision == current.revision else { return reply(.refused) }", "              true else { return reply(.refused) }"),
-    ("Mac change overwritten", E, "        guard text.value(field) == current.confirmed, selectionIntact(current) else {", "        guard selectionIntact(current) else {"),
+    ("Mac change overwritten", E, "        guard valueMatches, selectionIntact(current) else {", "        guard selectionIntact(current) else {"),
     ("no rotation", E, "            rotate(current)\n            return reply(.refused)", "            revoke()\n            return reply(.refused)"),
     ("duplicate answered", E, "        if inflight == request { return nil }\n", ""),
     ("unknown keeps grant", E, "        if self.generation == generation { revoke() }\n        return reply(.unknown)", "        return reply(.unknown)"),
@@ -21,8 +22,8 @@ module.mutate("inline-field", [
     ("trailing-LF draft granted", E, "        guard let last = value.last, last != 0x0a else { return false }", "        guard value.last != nil else { return false }"),
     ("object replacement granted", E, " && $0 != 0xfffc)", ")"),
     ("single LF doubled in existing drafts", E, "        let target = prefix + wanted + current.suffix\n", "        var target = prefix + wanted + current.suffix\n        if case .wholeValue(let baseline) = current.backend, !Self.pristine(baseline), target.last == 0x0a { target.append(0x0a) }\n"),
-    ("local caret move ignored", E, "        return location == binding.prefix.count + binding.owned.count", "        if case .wholeValue = binding.backend { return true }\n        return location == binding.prefix.count + binding.owned.count"),
-    ("caret not restored", E, "ownsFocus(field, current.epoch),\n                          text.setSelection(field, end, 0) else { break }", "ownsFocus(field, current.epoch),\n                          true else { break }"),
+    ("local caret move ignored", E, "        return location == binding.autocompletePrefix + binding.prefix.count + binding.owned.count", "        if case .wholeValue = binding.backend { return true }\n        return location == binding.autocompletePrefix + binding.prefix.count + binding.owned.count"),
+    ("caret not restored", E, "text.setSelection(field, end, 0) else { break }\n                        restoringKeyboardCaret", "true else { break }\n                        restoringKeyboardCaret"),
     ("LF everywhere", E, "        guard InlineFieldEdit.isValidText(segment, multiline: current.multiline)", "        guard InlineFieldEdit.isValidText(segment, multiline: true)"),
     ("Backspace not negotiated", E, "            guard allowsBackspace, (1...InlineFieldEdit.maxBackspace).contains(count)", "            guard (1...InlineFieldEdit.maxBackspace).contains(count)"),
     ("Backspace unbounded", E, "            guard allowsBackspace, (1...InlineFieldEdit.maxBackspace).contains(count)", "            guard allowsBackspace, count > 0 || count <= 0"),
@@ -42,4 +43,30 @@ module.mutate("inline-field", [
     ("replaces on click", E, "        install(field, epoch: epoch, replacing: nil, fieldTap: fieldTap)", "        install(field, epoch: epoch, replacing: binding, fieldTap: fieldTap)"),
     ("replaces not negotiated", E, "                                replaces: backspace ? binding.replaces : nil)", "                                replaces: binding.replaces)"),
     ("in-flight click revoked", E, "        if self.generation == generation { revoke() }\n        return reply(.unknown)", "        revoke()\n        return reply(.unknown)"),
+    ("AX focus: reread editor protections after cannotComplete", F,
+     "            // The reference matched the previously verified binding. Do no more AX messaging.",
+     "            _ = editorRelation(field)"),
+    ("AX focus: ignore callback PID", F,
+     "guard hasExpectedPID(element) else", "guard hasExpectedPID(element) || element == field else"),
+    ("AX focus: inspect app-element as editor", F,
+     "guard element != app else", "guard element != app || element != field else"),
+    ("AX focus: ignore redirected editor", F,
+     "guard decision.callback == .descendant else", "guard decision.callback != .unchecked else"),
+    ("AX focus: ignore redirected window", F,
+     "guard element == window else", "guard element == window || element != app else"),
+    ("AX focus: accept other focused window", F,
+     "guard decision.window == .matched else", "guard decision.window == .matched || decision.window == .differentWindow else"),
+    ("AX focus: trust descendant after cannotComplete", F,
+     "reason = decision.callback == .exactEditor ? .matchingEditorCannotComplete : .editorSampleRejected",
+     "reason = .matchingEditorCannotComplete"),
+    ("AX focus: treat unavailable as cannotComplete", F,
+     "decision.editor = .unavailable\n            reason = .editorSampleRejected",
+     "decision.editor = .unavailable\n            reason = .matchingEditorCannotComplete"),
+    ("AX focus: skip final foreground and secure check", F,
+     "decision.appFocus == .frontmost ? reason : .appFocusAfter", "reason"),
+    ("AX focus: overwrite intervening epoch", F,
+     "guard $0 == expected else { return .alreadyAdvanced }", "$0 = expected"),
+    ("AX focus: acknowledge after control revocation", E,
+     "guard text.value(field) == observed, ownsFocus(field, current.epoch),\n                      allowsAction() else { break }",
+     "guard text.value(field) == observed, ownsFocus(field, current.epoch) else { break }"),
 ], sys.argv[1])

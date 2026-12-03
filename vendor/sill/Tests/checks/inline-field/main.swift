@@ -278,81 +278,188 @@ enum InlineFieldCheck {
 
     @MainActor
     static func searchFocusNotifications() async {
-        let sharedWindow = 1
-        let search = 7
-        let otherEditor = 8
-        for redirected in [false, true] {
+        typealias Event = ScopedFieldFocusNotification<Int>
+        let app = 1, sharedWindow = 2, otherWindow = 3
+        let search = 7, otherEditor = 8, searchChild = 9, unknown = 10
+        struct Scenario {
+            let name: String
+            let event: Event
+            let reason: Event.Reason
+            let callback: Event.CallbackRelation
+            var windows: [Event.Sample]? = nil
+            var editorSample: Event.Sample = .cannotComplete
+            var samePID = true
+            var before: Event.AppFocus = .frontmost
+            var after: Event.AppFocus = .frontmost
+            var deactivates = false
+            var restoresLiveFocus = false
+            var revokesControl = false
+        }
+        let scenarios = [
+            Scenario(name: "same editor timeout recovers", event: .editor(search),
+                     reason: .matchingEditorCannotComplete, callback: .exactEditor,
+                     windows: [.cannotComplete, .element(sharedWindow)], restoresLiveFocus: true),
+            Scenario(name: "live focus stays unavailable", event: .editor(search),
+                     reason: .matchingEditorCannotComplete, callback: .exactEditor),
+            Scenario(name: "control revoked during live proof", event: .editor(search),
+                     reason: .matchingEditorCannotComplete, callback: .exactEditor, restoresLiveFocus: true,
+                     revokesControl: true),
+            Scenario(name: "workspace deactivation advances epoch during reads", event: .editor(search),
+                     reason: .matchingEditorCannotComplete, callback: .exactEditor, deactivates: true),
+            Scenario(name: "different editor before focus returned", event: .editor(otherEditor),
+                     reason: .callbackMismatch, callback: .differentEditor, editorSample: .element(search)),
+            Scenario(name: "different window before focus returned", event: .window(otherWindow),
+                     reason: .callbackMismatch, callback: .otherWindow, editorSample: .element(search)),
+            Scenario(name: "app-element callback", event: .editor(app),
+                     reason: .callbackMismatch, callback: .appElement),
+            Scenario(name: "unknown element callback", event: .editor(unknown),
+                     reason: .callbackMismatch, callback: .editorUnproved),
+            Scenario(name: "exact window callback with editor timeout", event: .window(sharedWindow),
+                     reason: .editorSampleRejected, callback: .exactWindow),
+            Scenario(name: "descendant callback with editor timeout", event: .editor(searchChild),
+                     reason: .editorSampleRejected, callback: .descendant),
+            Scenario(name: "callback PID unavailable or wrong", event: .editor(search),
+                     reason: .callbackPIDUnproved, callback: .pidUnproved, samePID: false),
+            Scenario(name: "live focused window differs", event: .editor(search),
+                     reason: .windowSampleRejected, callback: .exactEditor, windows: [.element(otherWindow)]),
+            Scenario(name: "focused window never answers", event: .editor(search),
+                     reason: .windowSampleRejected, callback: .exactEditor, windows: [.cannotComplete, .cannotComplete]),
+            Scenario(name: "focused window unavailable", event: .editor(search),
+                     reason: .windowSampleRejected, callback: .exactEditor, windows: [.unavailable]),
+            Scenario(name: "focused editor unavailable", event: .editor(search),
+                     reason: .editorSampleRejected, callback: .exactEditor, editorSample: .unavailable),
+            Scenario(name: "live editor instead differs", event: .editor(search),
+                     reason: .editorSampleRejected, callback: .exactEditor, editorSample: .element(otherEditor)),
+            Scenario(name: "secure input already active", event: .editor(search),
+                     reason: .appFocusBefore, callback: .unchecked, before: .secureInput),
+            Scenario(name: "secure input starts during reads", event: .editor(search),
+                     reason: .appFocusAfter, callback: .exactEditor, after: .secureInput),
+            Scenario(name: "shared app leaves foreground during reads", event: .editor(search),
+                     reason: .appFocusAfter, callback: .exactEditor, after: .notFrontmost)
+        ]
+
+        for scenario in scenarios {
             let field = Field(.rich, "", caret: 0)
-            let focusedWindow = sharedWindow
+            let epoch = ScopedFieldFocusEpoch()
             var focusedElement: Int? = search
+            var observedBinding: (field: Int, epoch: UInt64)?
+            var revokeOnFocusRead = false
+            var allowsControl = true
             let scoped = ScopedFieldEditor(window: sharedWindow, pid: 9, accessibility: .init(
                 owner: { _ in 9 },
-                parent: { $0 == sharedWindow ? nil : sharedWindow },
+                parent: { element in
+                    switch element {
+                    case search, otherEditor: return sharedWindow
+                    case searchChild: return search
+                    default: return nil
+                    }
+                },
                 isUnprotected: { _ in true },
                 isEditor: { $0 == search || $0 == otherEditor },
-                focused: { focusedWindow == sharedWindow ? focusedElement : nil },
+                focused: {
+                    if revokeOnFocusRead { allowsControl = false }
+                    return focusedElement
+                },
                 focus: { _ in false },
-                focusEpoch: { field.epoch },
+                focusEpoch: { epoch.current },
                 writeMode: { _ in nil },
                 write: { _, _, _ in false },
-                verified: { _, _, _ in false }
+                verified: { _, _, _ in false },
+                onBindingChange: { observedBinding = $0 }
             ))
             let editor = field.makeEditor(ownsFocus: scoped.holdsFocus)
-            editor.bind(search, epoch: field.epoch)
-            guard let token = editor.grant?.token else { fatalError("search grant missing") }
-
-            func notify(_ destination: Int, windowTimesOut: Bool = false) {
-                var firstWindowRead = windowTimesOut
-                let event = ScopedFieldFocusNotification.editor(destination)
-                if !event.preservesEpoch(
-                    field: search, window: sharedWindow,
-                    focusedWindow: {
-                        if firstWindowRead {
-                            firstWindowRead = false
-                            return .messagingFailed
-                        }
-                        return .element(focusedWindow)
-                    },
-                    focusedElement: { focusedElement.map { .element($0) } ?? .messagingFailed },
-                    belongsToEditor: { element in
-                        if case .editor(let resolved) = scoped.editor(at: element) { return resolved == search }
-                        return false
-                    }
-                ) {
-                    field.epoch += 1
-                }
+            scoped.onBound = { editor.bind($0, epoch: $1, fieldTap: $2) }
+            scoped.select(search, allowsAction: { allowsControl })
+            for _ in 0..<30 where editor.grant == nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard let token = editor.grant?.token, let binding = observedBinding else {
+                check(false, "\(scenario.name): missing click-bound editor")
+                continue
             }
 
             field.afterKey = {
                 field.afterKey = nil
-                if redirected {
-                    // Both events are delivered after focus returns to the search editor.
-                    notify(otherEditor)
-                } else {
+                var calls: [String] = []
+                let windowSamples = scenario.windows ?? [.element(sharedWindow)]
+                var samples = windowSamples
+                let decision = scenario.event.evaluate(
+                    boundEditor: binding.field, app: app, window: sharedWindow,
+                    appFocus: {
+                        calls.append("appFocus")
+                        if calls.count == 1 { return scenario.before }
+                        if scenario.deactivates { epoch.advance() }
+                        return scenario.after
+                    },
+                    hasExpectedPID: { element in
+                        calls.append("pid")
+                        return element == search && scenario.samePID
+                    },
+                    focusedWindow: {
+                        calls.append("window")
+                        return samples.isEmpty ? .unavailable : samples.removeFirst()
+                    },
+                    focusedElement: {
+                        calls.append("editor")
+                        return scenario.editorSample
+                    },
+                    editorRelation: { element in
+                        calls.append("relation")
+                        if case .editor(let resolved) = scoped.editor(at: element) {
+                            return resolved == binding.field ? .sameEditor : .differentEditor
+                        }
+                        return .unproved
+                    }
+                )
+                check(decision.reason == scenario.reason && decision.callback == scenario.callback,
+                      "\(scenario.name): decision identifies the callback relation and fence")
+                if scenario.reason == .matchingEditorCannotComplete {
+                    let windows = Array(repeating: "window", count: windowSamples.count)
+                    check(calls == ["appFocus", "pid"] + windows + ["editor", "appFocus"],
+                          "\(scenario.name): timeout never reads editor protections or retries editor focus")
+                    check(decision.window == .matched && decision.editor == .cannotComplete &&
+                          decision.retriedWindow == (windows.count == 2),
+                          "\(scenario.name): timeout diagnostics identify the verified window sample")
                     focusedElement = nil
-                    notify(search, windowTimesOut: true)
-                    check(field.epoch == 1 && !scoped.holdsFocus(search, epoch: 1),
-                          "redundant notification preserves epoch while live focus is unavailable")
-                    focusedElement = search
                 }
-                notify(search)
+                let outcome = epoch.record(preserving: decision.preservesEpoch, ifCurrent: binding.epoch)
+                if scenario.deactivates {
+                    check(outcome == .alreadyAdvanced && epoch.current == binding.epoch + 1,
+                          "\(scenario.name): callback cannot undo deactivation or advance it again")
+                } else {
+                    check(outcome == (decision.preservesEpoch ? .retained : .advanced),
+                          "\(scenario.name): applies the production epoch decision")
+                }
+                if outcome == .retained {
+                    check(epoch.current == binding.epoch && !scoped.holdsFocus(search, epoch: binding.epoch),
+                          "\(scenario.name): retained epoch alone does not prove live focus")
+                } else {
+                    focusedElement = search
+                    check(!scoped.holdsFocus(search, epoch: binding.epoch),
+                          "\(scenario.name): restored focus cannot revive the old binding")
+                }
+                if scenario.restoresLiveFocus { focusedElement = search }
+                revokeOnFocusRead = scenario.revokesControl
             }
 
-            let edit = await send(editor, 0, redirected ? "ab" : "a", token: token)
-            if redirected {
-                check(edit?.outcome == .unknown && editor.grant == nil && field.string == "a",
-                      "queued away-and-back event stops the second key and revokes the grant")
-                let replay = await send(editor, 0, "ab", token: token)
-                check(replay?.outcome == .refused && field.string == "a" && field.writes.count == 1,
-                      "an already posted key is never retried after a redirect")
-            } else {
+            let completes = scenario.restoresLiveFocus && !scenario.revokesControl
+            let singleKey = scenario.restoresLiveFocus || (scenario.reason == .matchingEditorCannotComplete && !scenario.deactivates)
+            let edit = await editor.receive(message(token, 0, singleKey ? "a" : "ab"), allowsAction: { allowsControl })
+            if completes {
                 check(edit?.outcome == .applied && field.string == "a" && editor.grant?.token == token,
-                      "first character verifies after a redundant search notification with AX messaging failure")
+                      "first character verifies after fresh focus, value and caret proof")
                 let next = await send(editor, 1, "ab", token: token)
                 check(next?.outcome == .applied && field.string == "ab" && field.writes == ["keys:a", "keys:b"],
-                      "the next edit posts only its delta after fresh live focus proof")
+                      "the next edit posts only its delta")
+            } else {
+                check(edit?.outcome == .unknown && editor.grant == nil && field.string == "a",
+                      "\(scenario.name): no applied receipt or second key")
+                let replay = await send(editor, 0, "ab", token: token)
+                check(replay?.outcome == .refused && field.string == "a" && field.writes.count == 1,
+                      "\(scenario.name): no replay of the posted key")
             }
         }
+        print("Scoped focus notifications: \(scenarios.count) click-to-edit scenarios checked.")
     }
 
     @MainActor

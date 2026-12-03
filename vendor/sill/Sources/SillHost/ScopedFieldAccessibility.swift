@@ -3,15 +3,9 @@ import ApplicationServices
 import Carbon
 import os
 
-private struct UncheckedAXBox: @unchecked Sendable {
+private struct ObservedField: @unchecked Sendable {
     let element: AXUIElement
-}
-
-private final class ScopedFieldFocusEpoch: Sendable {
-    private let version = OSAllocatedUnfairLock(initialState: UInt64(0))
-
-    var current: UInt64 { version.withLock { $0 } }
-    func advanced() { version.withLock { $0 &+= 1 } }
+    let epoch: UInt64
 }
 
 private final class ScopedFieldFocusObservation: @unchecked Sendable {
@@ -19,7 +13,7 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
     private let app: AXUIElement
     private let window: AXUIElement
     private let pid: pid_t
-    private let boundField = OSAllocatedUnfairLock<UncheckedAXBox?>(initialState: nil)
+    private let boundField = OSAllocatedUnfairLock<ObservedField?>(initialState: nil)
     private let observer: AXObserver
     private var activation: NSObjectProtocol?
     private var deactivation: NSObjectProtocol?
@@ -47,82 +41,93 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
         ) { [weak self] note in
             guard let self else { return }
             let active = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            if active != self.pid { self.epoch.advanced() }
+            if active != self.pid { self.epoch.advance() }
         }
         deactivation = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: nil
         ) { [weak self] note in
             guard let self else { return }
             let inactive = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            if inactive == self.pid { self.epoch.advanced() }
+            if inactive == self.pid { self.epoch.advance() }
         }
     }
 
-    func setBoundField(_ field: AXUIElement?) {
-        boundField.withLock { $0 = field.map(UncheckedAXBox.init) }
+    func setBoundField(_ binding: (field: AXUIElement, epoch: UInt64)?) {
+        boundField.withLock { $0 = binding.map { ObservedField(element: $0.field, epoch: $0.epoch) } }
     }
 
+    private typealias FocusNotification = ScopedFieldFocusNotification<AXUIElement>
     private static let logger = Logger(subsystem: "dev.appshare.mac", category: "inline")
+    private let nextRetentionLog = OSAllocatedUnfairLock(initialState: 0.0)
 
     private func handleFocusNotification(_ element: AXUIElement, name: String) {
-        guard let field = boundField.withLock({ $0?.element }) else {
-            epoch.advanced()
-            return
-        }
-        guard appOwnsFocus else {
-            Self.logger.notice("focus.epochAdvanced reason=appOrSecureInput")
-            epoch.advanced()
-            return
-        }
-        let notification: ScopedFieldFocusNotification<AXUIElement>
+        let notification: FocusNotification
         switch name {
         case kAXFocusedUIElementChangedNotification: notification = .editor(element)
         case kAXFocusedWindowChangedNotification: notification = .window(element)
         default: return
         }
-        guard notification.preservesEpoch(
-            field: field, window: window,
-            focusedWindow: { Self.focusSample(app, attribute: kAXFocusedWindowAttribute) },
-            focusedElement: { Self.focusSample(app, attribute: kAXFocusedUIElementAttribute) },
-            belongsToEditor: { self.belongsToBoundEditor($0, field: field) }
-        ), appOwnsFocus else {
-            Self.logger.notice("focus.epochAdvanced reason=focusUnproved")
-            epoch.advanced()
+        let expectedEpoch = epoch.current
+        guard let binding = boundField.withLock({ $0 }), binding.epoch == expectedEpoch else {
+            epoch.record(preserving: false, ifCurrent: expectedEpoch)
             return
         }
-        // Preserving the epoch is separate from live authorization. ScopedFieldEditor.holdsFocus
-        // still requires the current exact window and editor before an edit can post or verify.
+        let decision = notification.evaluate(
+            boundEditor: binding.element, app: app, window: window,
+            appFocus: { self.appFocus }, hasExpectedPID: { self.hasExpectedPID($0) },
+            focusedWindow: { Self.focusSample(app, attribute: kAXFocusedWindowAttribute) },
+            focusedElement: { Self.focusSample(app, attribute: kAXFocusedUIElementAttribute) },
+            editorRelation: { self.editorRelation($0, field: binding.element) }
+        )
+
+        let outcome = epoch.record(preserving: decision.preservesEpoch, ifCurrent: expectedEpoch)
+        if outcome == .retained {
+            guard decision.reason == .matchingEditorCannotComplete || decision.retriedWindow else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard nextRetentionLog.withLock({ next in
+                guard now >= next else { return false }
+                next = now + 1
+                return true
+            }) else { return }
+        }
+        Self.logger.notice("""
+            focus.notification event=\(notification.kind, privacy: .public) callback=\(decision.callback.rawValue, privacy: .public) \
+            window=\(decision.window.rawValue, privacy: .public) windowRetried=\(decision.retriedWindow) \
+            editor=\(decision.editor.rawValue, privacy: .public) appFocus=\(decision.appFocus.rawValue, privacy: .public) \
+            reason=\(decision.reason.rawValue, privacy: .public) epoch=\(outcome.rawValue, privacy: .public)
+            """)
     }
 
-    private var appOwnsFocus: Bool {
-        !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    private var appFocus: FocusNotification.AppFocus {
+        if IsSecureEventInputEnabled() { return .secureInput }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid ? .frontmost : .notFrontmost
     }
 
-    private func belongsToBoundEditor(_ focused: AXUIElement, field: AXUIElement) -> Bool {
-        // Fast path: the focused element is literally the bound editor already verified under `window`.
+    private func hasExpectedPID(_ element: AXUIElement) -> Bool {
+        var owner: pid_t = 0
+        return AXUIElementGetPid(element, &owner) == .success && owner == pid
+    }
+
+    private func editorRelation(_ focused: AXUIElement, field: AXUIElement) -> FocusNotification.EditorRelation {
         if CFEqual(focused, field) {
-            var owner: pid_t = 0
-            return Self.prepare(focused) && AXUIElementGetPid(focused, &owner) == .success && owner == pid
-                && ScopedAXAccess.unprotected(focused, prepare: Self.prepare)
+            return hasExpectedPID(focused) && ScopedAXAccess.unprotected(focused, prepare: Self.prepare)
+                ? .sameEditor : .unproved
         }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.12
         let withinBudget = { ProcessInfo.processInfo.systemUptime < deadline }
         guard let path = ScopedAXPath.resolve(
             from: focused, through: window, withinBudget: withinBudget,
             allowed: { element in
-                AXUIElementSetMessagingTimeout(element, 0.025)
-                var owner: pid_t = 0
-                return AXUIElementGetPid(element, &owner) == .success && owner == pid
-                    && ScopedAXAccess.unprotected(element, prepare: Self.prepare)
+                self.hasExpectedPID(element) && ScopedAXAccess.unprotected(element, prepare: Self.prepare)
             },
             parent: { Self.readElement($0, attribute: kAXParentAttribute) }
-        ) else { return false }
+        ) else { return .unproved }
         for candidate in path.dropLast() {
             guard withinBudget(), let isEditor = ScopedAXAccess.textEditor(candidate, prepare: Self.prepare),
-                  withinBudget() else { return false }
-            if isEditor { return CFEqual(candidate, field) }
+                  withinBudget() else { return .unproved }
+            if isEditor { return CFEqual(candidate, field) ? .sameEditor : .differentEditor }
         }
-        return false
+        return .unproved
     }
 
     private static func prepare(_ element: AXUIElement) -> Bool {
@@ -130,11 +135,11 @@ private final class ScopedFieldFocusObservation: @unchecked Sendable {
     }
 
     private static func focusSample(_ element: AXUIElement, attribute: String)
-        -> ScopedFieldFocusNotification<AXUIElement>.Sample {
+        -> FocusNotification.Sample {
         guard prepare(element) else { return .unavailable }
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        if status == .cannotComplete { return .messagingFailed }
+        if status == .cannotComplete { return .cannotComplete }
         guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable }
         return .element(unsafeBitCast(value, to: AXUIElement.self))
     }
