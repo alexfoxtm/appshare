@@ -18,6 +18,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     }
     @Published private(set) var ready = false
     @Published private(set) var inputSuspended = false
+    private let restoring: Bool
     private var outputFilter = MacTerminal.OutputFilter()
     let view = AppShareTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
     private var grid: Grid?
@@ -31,10 +32,11 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
         let rows: Int
     }
 
-    init(owner: NWConnection, client: StreamClient, resumable: Bool, persistence: Persistence?) {
+    init(owner: NWConnection, client: StreamClient, resumable: Bool, persistence: Persistence?, restoring: Bool) {
         self.owner = owner
         self.resumable = resumable
         self.persistence = persistence
+        self.restoring = restoring
         self.client = client
         super.init()
         view.terminalDelegate = self
@@ -106,7 +108,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
             ready = true
             view.keyboardReady = !inputSuspended
             sendResize()
-            if !inputSuspended { _ = view.becomeFirstResponder() }
+            if !inputSuspended && !restoring { _ = view.becomeFirstResponder() }
         case .output(let bytes) where ready || resumable:
             if !ready {
                 guard replayBytes <= 2 * 1024 * 1024 - bytes.count else {
@@ -167,7 +169,7 @@ final class MacTerminalPanelSession: NSObject, ObservableObject, TerminalViewDel
     }
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard ready, !inputSuspended, source === view else { return }
+        guard ready, !inputSuspended, source === view, view.acceptsTerminalInput else { return }
         guard data.count <= AppShareTerminalView.maxPasteBytes else { return }
         view.endSelectionForInput()
         var remaining = data
@@ -270,6 +272,10 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
         keyboardReady && !isHidden && window?.windowScene?.activationState == .foregroundActive
     }
 
+    var acceptsTerminalInput: Bool {
+        canUseTextActions && textActionController?.presentingViewController == nil
+    }
+
     private func requestPaste(_ text: String) {
         let bracketed = getTerminal().bracketedPasteMode
         let markerBytes = bracketed ? 12 : 0
@@ -283,9 +289,9 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
                                           preferredStyle: .alert)
             let generation = textActionGeneration
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            alert.addAction(UIAlertAction(title: "Paste", style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: "Paste", style: .default) { [weak self, weak alert] _ in
                 guard let self, self.textActionGeneration == generation, self.canUseTextActions else { return }
-                self.sendPaste(text)
+                self.afterTextActionDismissal(alert) { [weak self] in self?.sendPaste(text) }
             })
             presentTextAction(alert)
         } else {
@@ -602,7 +608,8 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
                 ?? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
         }
         textActionController = controller
-        presenter.present(controller, animated: true)
+        _ = resignFirstResponder()
+        presenter.present(controller, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -861,6 +868,7 @@ struct MacTerminalPanel: View {
     let simulatedBookFold: CGRect?
     let backLabel: String
     let leadingInset: CGFloat
+    let inputBlocked: Bool
     let close: () -> Void
     @State private var endConfirmationPresented = false
 
@@ -883,7 +891,9 @@ struct MacTerminalPanel: View {
                             .minimumScaleFactor(0.75)
                             .accessibilityAddTraits(.isHeader)
                         if !session.ready {
-                            ProgressView().controlSize(.small).accessibilityLabel("Opening Terminal")
+                            ProgressView().controlSize(.small).accessibilityLabel(
+                                session.persistence?.reattaching == true ? "Restoring Terminal" : "Opening Terminal"
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -931,6 +941,9 @@ struct MacTerminalPanel: View {
         .foregroundStyle(Palette.text)
         .background(.black)
         .clipped()
+        .onChange(of: inputBlocked || endConfirmationPresented, initial: true) { _, blocked in
+            session.suspendInput(blocked)
+        }
         .confirmationDialog("End Terminal?", isPresented: $endConfirmationPresented, titleVisibility: .visible) {
             Button("End Terminal", role: .destructive) { session.endTerminal() }
             Button("Cancel", role: .cancel) {}

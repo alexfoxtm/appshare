@@ -2049,7 +2049,7 @@ class StreamView(
     var onFullFrameRate: (ScopedFrameRate, Boolean) -> Unit = { _, _ -> }
 
     /** A window change is in flight, so a cadence toggle would name a grant that is leaving. */
-    fun frameRateChangeAllowed(): Boolean = !switching && !opening && pendingScopedSwitch == null
+    fun changingSharedWindow(): Boolean = switching || opening || pendingScopedSwitch != null
 
     private fun sessionSheetWorkspace(): Rect? {
         val rowWidth = GalaxyChrome.dp(context, DesignTokens.MinTarget.ANDROID)
@@ -2067,7 +2067,7 @@ class StreamView(
         val renderedStamp = fieldStamp
         val windows = WindowPicker.scopedWindows(list)
         val canSwitch = !switching && pendingScopedSwitch == null && list != null && windows.size > 1
-        val frameOffer = if (frameRateChangeAllowed()) frameRateOffer() else null
+        val frameOffer = if (!changingSharedWindow()) frameRateOffer() else null
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")

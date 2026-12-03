@@ -2219,7 +2219,8 @@ final class StreamClient: ObservableObject {
         }
         macTerminalNotice = nil
         macTerminal = MacTerminalPanelSession(owner: connection, client: self,
-                                             resumable: macTerminalResumeOffered, persistence: persistence)
+                                             resumable: macTerminalResumeOffered, persistence: persistence,
+                                             restoring: restoring)
     }
 
     private var currentMacTerminalPairing: MacTerminalSessionStore.Pairing? {

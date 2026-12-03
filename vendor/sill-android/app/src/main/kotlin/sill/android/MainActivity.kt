@@ -2433,7 +2433,7 @@ class MainActivity : Activity() {
             paired = bound.target.pin != null && !bound.target.plain,
             foreground = inForeground,
             listedHere = listedSession === bound,
-            switching = !view.frameRateChangeAllowed(),
+            switching = view.changingSharedWindow(),
             geometryReady = view.fitPicture() != null,
         )
     }
@@ -2458,7 +2458,7 @@ class MainActivity : Activity() {
             paired = paired,
             foreground = inForeground && !stopped,
             listedHere = true,
-            switching = !view.frameRateChangeAllowed(),
+            switching = view.changingSharedWindow(),
             geometryReady = true,
         )
         val fit = ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
@@ -3044,7 +3044,8 @@ class MainActivity : Activity() {
 
     private fun restoreMacTerminal() {
         if (!signInForeground || !hasWindowFocus() || chooserOpen || windowChoice.opening ||
-            windowChoice.handoffPin != null || signIn?.isOpen == true) return
+            windowChoice.handoffPin != null || signIn?.isOpen == true ||
+            streamView?.changingSharedWindow() != false) return
         openMacTerminal(restoring = true)
     }
 
@@ -3093,9 +3094,9 @@ class MainActivity : Activity() {
             if (message != null) tell(message)
         }.also {
             sharedKeysRetiredForTerminal.addAll(view.releaseSharedKeysForTerminal())
-            it.setInputForeground(true)
             macTerminalPane = it
             view.setMacTerminalPane(it)
+            it.setInputForeground(true)
         }
     }
 
@@ -3673,7 +3674,10 @@ class MainActivity : Activity() {
             resumeOverlayClear?.let { main.removeCallbacks(it) }
             val clear = Runnable {
                 resumeOverlayClear = null
-                if (windowChoice.handoffPin == null) streamView?.showSwitching(false)
+                if (windowChoice.handoffPin == null) {
+                    streamView?.showSwitching(false)
+                    restoreMacTerminal()
+                }
             }
             resumeOverlayClear = clear
             main.postDelayed(clear, 2_000L)

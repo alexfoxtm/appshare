@@ -168,6 +168,8 @@ struct AppShareStatusPanel: View {
                     Spacer()
                     Button("End Sessions") { perform(.stopMacTerminals) }
                         .buttonStyle(CompactPanelAction(primary: false))
+                        .help("End all Terminal sessions and their running commands")
+                        .accessibilityLabel("End all Terminal sessions")
                 }
             }
             if terminalEndProblem {
@@ -545,6 +547,7 @@ private struct CompactPanelAction: ButtonStyle {
             .frame(minHeight: AppShareDesign.MinTarget.mac)
             .background(isEnabled && primary ? AppShareAppearance.action : AppShareAppearance.control,
                         in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+            .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

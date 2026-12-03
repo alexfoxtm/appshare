@@ -703,7 +703,8 @@ struct StreamScreen: View {
                                          bookFold: fold.verticalBand,
                                          simulatedBookFold: simulatedBookFold,
                                          backLabel: scopedWindow == nil ? "Apps" : "Shared App",
-                                         leadingInset: scopedHeaderLeadingInset) {
+                                         leadingInset: scopedHeaderLeadingInset,
+                                         inputBlocked: terminalInputBlocked) {
                             client.closeMacTerminal()
                         }
                         .id(terminal.id)
@@ -711,10 +712,10 @@ struct StreamScreen: View {
                         .padding(.leading, page.minX)
                         .padding(.top, page.minY)
                     }
-                    .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen)
+                    .allowsHitTesting(!terminalInputBlocked)
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isModal)
-                    .accessibilityHidden(while: overlayShown || tourOwnsInput || settingsOpen)
+                    .accessibilityHidden(while: terminalInputBlocked)
                 }
                 if settingsOpen {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
@@ -807,7 +808,7 @@ struct StreamScreen: View {
                                  alwaysBelow: DuoLayout.drawsPhone)
             }
         }
-        .animation(.spring(duration: 0.25, bounce: 0.2), value: windowMenu)
+        .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.2), value: windowMenu)
         .onChange(of: client.pendingLink) { _, link in
             // An outside link while streaming: the panel and the keyboard go first, as for Pair This iPad….
             if link != nil { openLinkOverlay() }
@@ -927,9 +928,6 @@ struct StreamScreen: View {
         .onChange(of: client.macTerminal == nil) { _, closed in
             if closed { sendViewport(after: 0.25) }
             else { pendingViewport?.cancel() }
-        }
-        .onChange(of: terminalInputBlocked, initial: true) { _, blocked in
-            client.macTerminal?.suspendInput(blocked)
         }
         .onChange(of: canRestoreMacTerminal, initial: true) { _, allowed in
             if allowed {
@@ -1468,6 +1466,7 @@ struct StreamScreen: View {
 
     private var terminalInputBlocked: Bool {
         sessionModalOpen || scenePhase != .active || settingsOpen || tourOwnsInput
+            || client.connectionLinkPrompt != nil || client.macSignIn != nil || client.lockShade != nil
     }
 
     private var canRestoreMacTerminal: Bool {
@@ -4848,6 +4847,7 @@ struct WindowLightsMenu: View {
 }
 
 private struct WindowThumbnail: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let window: WindowInfo
     let image: UIImage?
     let icon: UIImage?
@@ -4895,11 +4895,11 @@ private struct WindowThumbnail: View {
             // so it only shrinks once, to 22 pt, on the outer display's smallest bar.
             .overlay(alignment: .bottomLeading) { appBadge.offset(x: -6, y: 6) }
             // Held: the Home Screen wiggle, until the submenu is dismissed. Lifted: bigger, with a shadow.
-            .rotationEffect(.degrees(menuOpen ? 1.8 : 0))
-            .offset(y: menuOpen ? -1 : 0)
-            .animation(menuOpen ? .easeInOut(duration: 0.13).repeatForever(autoreverses: true) : .easeOut(duration: 0.15),
+            .rotationEffect(.degrees(menuOpen && !reduceMotion ? 1.8 : 0))
+            .offset(y: menuOpen && !reduceMotion ? -1 : 0)
+            .animation(reduceMotion ? nil : menuOpen ? .easeInOut(duration: 0.13).repeatForever(autoreverses: true) : .easeOut(duration: 0.15),
                        value: menuOpen)
-            .scaleEffect(lifted ? 1.08 : (menuOpen ? 1.04 : 1))
+            .scaleEffect(reduceMotion ? 1 : lifted ? 1.08 : (menuOpen ? 1.04 : 1))
             .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: 10, y: 4)
             .anchorPreference(key: WindowMenuAnchorKey.self, value: .bounds) { menuOpen ? $0 : nil }
     }

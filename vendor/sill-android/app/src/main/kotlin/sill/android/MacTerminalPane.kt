@@ -84,7 +84,7 @@ internal class MacTerminalPane(
         visibility = GONE
     }
     private val sessionStatus = TextView(context).apply {
-        text = "Opening…"
+        text = if (attachment?.reattach == true) "Restoring…" else "Opening…"
         textSize = 12f
         setTextColor(DesignTokens.Neutral.SUPPORTING)
         isSingleLine = true
@@ -108,6 +108,7 @@ internal class MacTerminalPane(
     private var acceptsOutput = true
     private var textDialog: AlertDialog? = null
     private var textMenu: AlertDialog? = null
+    private var confirmedPaste: String? = null
     private var selectionActions: ActionMode? = null
     private var menuWorkspace: Rect? = null
     private var dialogWorkspace: Rect? = null
@@ -266,12 +267,28 @@ internal class MacTerminalPane(
 
     fun setInputForeground(foreground: Boolean) {
         inputForeground = foreground
-        session.setMacTerminalInputForeground(foreground)
+        updateInputFocus(hasWindowFocus())
         if (!foreground) {
+            confirmedPaste = null
             terminal.hideKeyboard()
             terminal.clearFocus()
             control = false
             updateControl()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        updateInputFocus(hasWindowFocus)
+    }
+
+    private fun updateInputFocus(focused: Boolean) {
+        if (closed) return
+        session.setMacTerminalInputForeground(inputForeground && focused)
+        if (inputForeground && focused) {
+            val paste = confirmedPaste ?: return
+            confirmedPaste = null
+            terminal.paste(paste)
         }
     }
 
@@ -349,6 +366,7 @@ internal class MacTerminalPane(
     fun retire() {
         closed = true
         opened = false
+        confirmedPaste = null
         textDialog?.dismiss()
         textDialog = null
         textMenu?.dismiss()
@@ -406,7 +424,8 @@ internal class MacTerminalPane(
     }
 
     private fun write(bytes: ByteArray) {
-        if (opened && !closed && inputForeground && !session.inputMacTerminal(requestId, bytes) &&
+        if (opened && !closed && inputForeground && hasWindowFocus() &&
+            !session.inputMacTerminal(requestId, bytes) &&
             !session.hasMacTerminalExited(requestId)) {
             onFinished(this, MacTerminal.EndReason.FAILURE)
         }
@@ -677,7 +696,12 @@ internal class MacTerminalPane(
         if ('\n' in paste || '\r' in paste) {
             showDialog(AlertDialog.Builder(context).setTitle("Paste Multiple Lines?")
                 .setMessage("Pasting line breaks can run commands in Terminal.")
-                .setPositiveButton("Paste") { _, _ -> terminal.paste(paste) }
+                .setPositiveButton("Paste") { _, _ ->
+                    if (textActionsAllowed()) {
+                        confirmedPaste = paste
+                        updateInputFocus(hasWindowFocus())
+                    }
+                }
                 .setNegativeButton("Cancel", null).create())
         } else terminal.paste(paste)
     }
