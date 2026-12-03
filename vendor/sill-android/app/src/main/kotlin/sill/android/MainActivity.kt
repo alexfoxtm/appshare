@@ -2849,6 +2849,7 @@ class MainActivity : Activity() {
         stopMic()
         detachAudio()
         releaseSignIn(ScreenSignInLink.Cause.CANCEL)
+        if (byUser && session == null) current?.mac?.let(::savedMac)?.let(store::hideTerminalSession)
         closeMacTerminal(hide = byUser)
         releaseBridge()
         if (notifyHost) session?.closeWithGoodbye("disconnect") else session?.close()
@@ -3032,7 +3033,7 @@ class MainActivity : Activity() {
     }
 
     private fun terminalMac(bound: Session) = current?.mac?.let(::savedMac)?.takeIf {
-        bound.macFingerprint?.contentEquals(it.fingerprint) == true &&
+        sessionMac == it.macID && bound.macFingerprint?.contentEquals(it.fingerprint) == true &&
             bound.target.pin?.contentEquals(it.fingerprint) == true
     }
 

@@ -114,6 +114,10 @@ struct MacTerminalSessionStore {
         var properties = URLResourceValues()
         properties.isExcludedFromBackup = true
         try directory.setResourceValues(properties)
-        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
+        var options: Data.WritingOptions = .atomic
+        #if os(iOS)
+        options.insert(.completeFileProtection)
+        #endif
+        try JSONEncoder().encode(records).write(to: file, options: options)
     }
 }

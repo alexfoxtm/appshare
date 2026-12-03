@@ -121,6 +121,27 @@ class MacTerminalTest {
         assertContentEquals(host(6, next), f.frames().last())
     }
 
+    @Test fun pauseDropsQueuedInputAndRetainsTheAttachment() = Fixture().use { f ->
+        assertTrue(f.session.openMacTerminal(id, size))
+        f.frames()
+        f.receive(host(2))
+        val unblock = CountDownLatch(1)
+        f.writer.execute { unblock.await(5, TimeUnit.SECONDS) }
+        try {
+            assertTrue(f.session.inputMacTerminal(id, byteArrayOf(1)))
+            f.session.setMacTerminalInputForeground(false)
+            assertFalse(f.session.inputMacTerminal(id, byteArrayOf(2)))
+            assertTrue(f.session.isMacTerminalCurrent(id))
+            f.session.setMacTerminalInputForeground(true)
+            assertTrue(f.session.inputMacTerminal(id, byteArrayOf(3)))
+        } finally {
+            unblock.countDown()
+        }
+        val frames = f.frames()
+        assertEquals(2, frames.size)
+        assertContentEquals(host(3, body = byteArrayOf(3)), frames.last())
+    }
+
     @Test fun persistenceUsesSavedShellIdOnAFreshConnectionAndFencesMisses() {
         val sessionId = UUID.fromString("fedcba98-7654-4321-9876-543210fedcba")
         val start = MacTerminal.Attachment(sessionId, reattach = false)
