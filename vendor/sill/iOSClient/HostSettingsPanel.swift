@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import StreamProtocol
+import UniformTypeIdentifiers
 
 /// In-session Settings for the connected Mac and this viewer.
 struct HostSettingsPanel: View {
@@ -923,6 +924,21 @@ struct HostSettingsPanel: View {
         if client.canPlayScopedAudio || showsMicrophoneSetting {
             settingsHeading("Audio & Microphone")
             scopedAudioRows
+            if client.canCheckSessionSound {
+                Rows {
+                    Button("Check Sound", action: client.checkSessionSound).rowFrame()
+                    if let result = client.soundCheckResult {
+                        RowDivider()
+                        Text(result).font(.footnote).foregroundStyle(Palette.text).rowFrame()
+                        RowDivider()
+                        Button("Copy Diagnostics") {
+                            UIPasteboard.general.setItems([[UTType.plainText.identifier: result]], options: [.localOnly: true])
+                        }
+                        .rowFrame()
+                    }
+                }
+                .padding(.bottom, AppShareDesign.Space.sm)
+            }
             microphoneRows
         }
     }

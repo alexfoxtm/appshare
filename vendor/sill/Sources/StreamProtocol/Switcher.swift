@@ -157,6 +157,7 @@ public struct WindowList: Codable {
     public var virtualDesktop: Int? = nil
     /// The permission to switch within this share and the scope of its window input.
     public var scopedWindowSwitch: String?
+    public var sessionCheck: Int?
     /// Available for the recipient of a live scoped grant when the Mac has enabled adaptive cadence.
     public var scopedFrameRate: ScopedFrameRate?
     /// A one-shot note for a peer that negotiated live switching.

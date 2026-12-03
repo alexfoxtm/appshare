@@ -76,6 +76,7 @@ object Kind {
     /** Both ways: explicit Mac → Galaxy one-file transfer, negotiated by Hello.fileReceive. */
     const val FILE_TRANSFER = 209
     const val MAC_TERMINAL = 210
+    const val SESSION_CHECK = 212
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

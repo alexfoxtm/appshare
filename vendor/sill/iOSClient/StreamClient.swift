@@ -1164,8 +1164,60 @@ final class StreamClient: ObservableObject {
         }
     }
     @Published private(set) var scopedWindowSwitch: String? {
-        didSet { if scopedWindowSwitch != oldValue { invalidateQuitSharedApp() } }
+        didSet {
+            if scopedWindowSwitch != oldValue {
+                invalidateQuitSharedApp()
+                sessionInputNotice = nil
+                soundCheckRequest = nil
+                soundCheckAppAudio = nil
+                soundCheckMicrophone = nil
+            }
+        }
     }
+    @Published private var sessionCheckOffered = false
+    @Published var sessionInputNotice: String?
+    @Published private var soundCheckAppAudio: String?
+    @Published private var soundCheckMicrophone: String?
+    private var soundCheckRequest: String?
+    private var inputNoticeRevision = 0
+
+    var canCheckSessionSound: Bool {
+        sessionCheckOffered && scopedWindowSwitch != nil && scopedTourPicture != nil
+    }
+
+    var soundCheckResult: String? {
+        guard canCheckSessionSound, let appAudio = soundCheckAppAudio, let microphone = soundCheckMicrophone else { return nil }
+        return [appAudio, microphone].joined(separator: "\n")
+    }
+
+    func checkSessionSound() {
+        guard canCheckSessionSound, let owner = connection, let scope = scopedWindowSwitch else { return }
+        let request = UUID().uuidString.lowercased()
+        soundCheckRequest = request
+        soundCheckAppAudio = nil
+        soundCheckMicrophone = nil
+        if scopedAudioPlaying, !soundMuted {
+            sound.recentScopedAudio(owner: ObjectIdentifier(owner), scope: scope) { [weak self] received in
+                DispatchQueue.main.async {
+                    guard let self, self.soundCheckRequest == request, self.canCheckSessionSound else { return }
+                    self.soundCheckAppAudio = switch received {
+                    case .some(true): "Recent shared app audio reached this device."
+                    case .some(false): "No recent app audio reached this device. Play sound in the shared app and check again."
+                    case nil: "Shared app audio is off or still connecting."
+                    }
+                }
+            }
+        } else {
+            soundCheckAppAudio = "Shared app audio is off on this device."
+        }
+        send(.sessionCheck, payload: Wire.encode(SessionCheck(scope: scope, code: .checkMic, request: request)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.soundCheckRequest == request, self.canCheckSessionSound,
+                  self.soundCheckMicrophone == nil else { return }
+            self.soundCheckMicrophone = "The Mac didn’t answer the microphone check. Try again."
+        }
+    }
+
     @Published private(set) var scopedPictureScope: String?
     var scopedTourPicture: ScopedTourPicture? {
         guard hostScopedWindow, connected, sceneInFront, !appInBackground, pairedMacIsCurrent,
@@ -3766,6 +3818,7 @@ final class StreamClient: ObservableObject {
         if paired {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
+            hello.sessionCheck = SessionCheck.version
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.compactQuality = 1
             hello.viewerCredit = 1
@@ -7732,6 +7785,7 @@ final class StreamClient: ObservableObject {
                     self.scopedFieldFocus = nil
                     self.scopedWindowSwitch = switchScope
                 }
+                self.sessionCheckOffered = pairedConnection && why == nil && switchScope != nil && list.sessionCheck == SessionCheck.version
                 let focusOffered = ScopedFieldFocus.offeredScope(in: list, paired: pairedConnection) != nil
                 if self.scopedFieldFocusOffered != focusOffered { self.scopedFieldFocusOffered = focusOffered }
                 if !focusOffered, self.scopedFieldFocus != nil { self.scopedFieldFocus = nil }
@@ -7885,6 +7939,24 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === from else { return }
                 self.receiveMacInfo(signed, endpoint: from?.endpoint, connectionKey: key)
+            }
+        case .sessionCheck:
+            guard pairedConnection, let status = SessionCheck.decode(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn, self.canCheckSessionSound,
+                      status.scope == self.scopedWindowSwitch else { return }
+                if let notice = status.code.inputNotice, self.scopedPictureScope == status.scope {
+                    self.sessionInputNotice = notice
+                    self.inputNoticeRevision &+= 1
+                    let revision = self.inputNoticeRevision
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                        guard let self, self.inputNoticeRevision == revision else { return }
+                        self.sessionInputNotice = nil
+                    }
+                } else if let request = status.request, self.soundCheckRequest == request, self.soundCheckMicrophone == nil,
+                          let result = status.code.micResult {
+                    self.soundCheckMicrophone = result
+                }
             }
         case .scopedFieldFocus:
             guard pairedConnection, let hint = ScopedFieldFocus.decode(data) else { return }

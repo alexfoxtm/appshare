@@ -77,6 +77,7 @@ internal class ScopedAudioOutput(
     private var permit = 0L
     private var format: AudioPlaybackWire.Format? = null
     private var generation = 0L
+    private var lastOutputAt: Long? = null
     private var pending = 0
     private var focus: AudioFocusRequest? = null
     private var receiverRegistered = false
@@ -301,8 +302,17 @@ internal class ScopedAudioOutput(
         modeWatch = null
     }
 
+    fun recentOutput(expected: String): Boolean? = synchronized(gate) {
+        val current = listening ?: return@synchronized null
+        if (!canPlay() || current.grant.token != expected || scope(session.windowList) != current.grant || muted) {
+            return@synchronized null
+        }
+        lastOutputAt?.let { SystemClock.elapsedRealtime() - it <= 2_000 } ?: false
+    }
+
     private fun resetMediaLocked() {
         generation++
+        lastOutputAt = null
         format = null
         pending = 0
         worker?.removeCallbacksAndMessages(null)
@@ -367,6 +377,7 @@ internal class ScopedAudioOutput(
         // The sink is bounded. On a burst, leave audio that cannot be written promptly behind.
         val byteCount = output.write(pcm, pcm.remaining(), AudioTrack.WRITE_NON_BLOCKING)
         check(byteCount >= 0 && byteCount % EldAudioDecoder.PCM_FRAME_BYTES == 0)
+        if (byteCount > 0) lastOutputAt = SystemClock.elapsedRealtime()
     }
 
     private fun openTrack(voice: Boolean): AudioTrack {

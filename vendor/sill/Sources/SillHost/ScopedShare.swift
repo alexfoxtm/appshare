@@ -73,6 +73,8 @@ final class ScopedWindowShare {
     var switchFailurePending = false
     var siblingClick: (windowOrder: [UInt32], focus: WindowSizer.Focus?)?
     var lastClick: TimeInterval = 0
+    var nextInputNotice: TimeInterval = 0
+    var nextSoundCheck: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
 
     init?(window: SCWindow, choice: ScopedWindowChoice, connection: NWConnection, clipboard: Bool, microphone: Bool, control: Bool,

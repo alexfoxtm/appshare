@@ -453,12 +453,15 @@ struct StreamScreen: View {
                 let terminalUnavailable = client.terminalInputUnavailable
                 let message = terminalUnavailable
                     ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
-                    : fieldInsertionMessage
+                    : (fieldInsertionMessage ?? client.sessionInputNotice)
                 if let message, scenePhase == .active, !settingsOpen, client.macTerminal == nil {
                     HStack(spacing: 12) {
                         Text(message).font(.callout)
                         if !terminalUnavailable {
-                            Button("Dismiss", systemImage: "xmark") { fieldInsertionMessage = nil }
+                            Button("Dismiss", systemImage: "xmark") {
+                                fieldInsertionMessage = nil
+                                client.sessionInputNotice = nil
+                            }
                                 .labelStyle(.iconOnly)
                         }
                     }
@@ -2055,7 +2058,7 @@ struct StreamScreen: View {
         if usesScopedViewer, tourTargets[.sessionControls] == nil || tourTargets[.stream] == nil {
             return "the scoped viewer was still opening"
         }
-        if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil {
+        if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil || client.sessionInputNotice != nil {
             return "a scoped input notice was on screen"
         }
         if client.macTerminal != nil || sessionModalOpen {

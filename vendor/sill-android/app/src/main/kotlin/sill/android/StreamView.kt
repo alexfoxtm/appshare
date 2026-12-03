@@ -160,6 +160,7 @@ class StreamView(
     private val onMenus: () -> Unit,
     private val onPaste: () -> Unit,
     private val onClipboardOptions: (() -> Unit)? = null,
+    private val onSoundCheck: () -> Unit = {},
     private val onAppAudio: (String, Boolean) -> Unit = { _, _ -> },
     /** Start (true) or Stop (false) combined voice chat for this audio grant. */
     private val onVoiceChat: (String, Boolean) -> Unit = { _, _ -> },
@@ -192,6 +193,8 @@ class StreamView(
     private var inlineAnchor: InlineAnchor? = null
     private val inlineNotice = TextView(context)
     private var inlineNoticeMessage: String? = null
+    private var sessionInputNotice: String? = null
+    private var inputNoticeRevision = 0L
     private var inlineTimeout: Runnable? = null
     private var fieldStamp = 0L
     private var writingComposer = false
@@ -1098,6 +1101,8 @@ class StreamView(
             }
         }
         hostList = list
+        if (fieldStamp != sessionStamp || previous?.scopedWindowSwitch != list.scopedWindowSwitch ||
+            list.locked == true || !list.sessionCheck) sessionInputNotice = null
         fieldStamp = sessionStamp
         inlineTap = inlineTap?.takeIf { it.current(sessionStamp, list) }
         setScope(list.scopedWindow == true, list.active == Source.None, HostScope.allowsText(list))
@@ -1631,10 +1636,22 @@ class StreamView(
         updateInputNotice()
     }
 
+    fun showSessionInputNotice(message: String) {
+        sessionInputNotice = message
+        val revision = ++inputNoticeRevision
+        updateInputNotice()
+        main.postDelayed({
+            if (inputNoticeRevision == revision) {
+                sessionInputNotice = null
+                updateInputNotice()
+            }
+        }, 4_000)
+    }
+
     private fun updateInputNotice() {
         val message = if (PhoneText.terminalInputUnavailable(hostList)) {
             "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
-        } else inlineNoticeMessage
+        } else inlineNoticeMessage ?: sessionInputNotice
         if (inlineNotice.text.toString() == message.orEmpty()) return
         inlineNotice.text = message.orEmpty()
         inlineNotice.visibility = if (message == null) GONE else VISIBLE
@@ -1697,6 +1714,7 @@ class StreamView(
         clearInlineField()
         field.disconnect()
         hostList = null
+        sessionInputNotice = null
         clearPendingScopedSwitch()
         updateInputNotice()
         menuReady = false
@@ -2259,6 +2277,7 @@ class StreamView(
             addView(panel.toggle(title, checked, action = action))
         }
         val audioSection = section("Audio & Microphone") {
+            if (picture && list?.sessionCheck == true) item("Check Sound", nav = true, action = onSoundCheck)
             val audioState = appAudio
             val grant = audioState.grant
             if (picture && grant != null) {

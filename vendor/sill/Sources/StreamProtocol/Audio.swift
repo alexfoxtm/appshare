@@ -219,3 +219,53 @@ public enum AudioMessage: Hashable, Sendable {
         }
     }
 }
+
+/// Fixed status codes only. A sound check observes an existing route without changing it.
+public struct SessionCheck: Codable, Sendable, Equatable {
+    public static let version = 1
+    public static let maxBytes = 256
+    public enum Code: String, Codable, Sendable {
+        case tapUnconfirmed, tapBlocked, windowNotReady, keyUnconfirmed
+        case checkMic, micOff, micWaiting, micReceived
+
+        public var inputNotice: String? {
+            switch self {
+            case .tapUnconfirmed: "The Mac couldn’t confirm that tap. Try another control in the shared window."
+            case .tapBlocked: "The Mac couldn’t reach that point. Check whether anything is covering the shared window."
+            case .windowNotReady: "Wait for the shared window to finish changing, then try again."
+            case .keyUnconfirmed: "The Mac couldn’t confirm the key. Tap an editable field in the shared window and try again."
+            default: nil
+            }
+        }
+
+        public var micResult: String? {
+            switch self {
+            case .micOff: "Microphone sharing is off for this window."
+            case .micWaiting: "No recent microphone audio reached the Mac. Check the shared app’s input, then speak and check again."
+            case .micReceived: "Recent microphone audio reached the Mac."
+            default: nil
+            }
+        }
+    }
+
+    public let scope: String
+    public let code: Code
+    public let request: String?
+
+    public init(scope: String, code: Code, request: String? = nil) {
+        self.scope = scope
+        self.code = code
+        self.request = request
+    }
+
+    public static func decode(_ data: Data) -> Self? {
+        guard data.count <= maxBytes, let value = Wire.decode(Self.self, from: data),
+              UUID(uuidString: value.scope)?.uuidString.lowercased() == value.scope else { return nil }
+        if value.code.inputNotice == nil {
+            guard let request = value.request, UUID(uuidString: request)?.uuidString.lowercased() == request else { return nil }
+        } else if value.request != nil {
+            return nil
+        }
+        return value
+    }
+}

@@ -88,6 +88,7 @@ final class AudioOutput {
     /// A session activation failed (a call): no start until the interruption ends or the app comes back.
     private var activationBlocked = false
     private var interruptionActive = false
+    private var lastScopedDecodeAt: Double?
     private var lastPacketAt: Double?
     /// When this queue last finished starting or stopping an engine: a packet that came before then
     /// waited for Sill, not the link, and the floor and the cover take when it came (rule 6).
@@ -348,6 +349,7 @@ final class AudioOutput {
             deadlineTimer = nil
         }
         _ = model.reset(.session)
+        lastScopedDecodeAt = nil
         kept = [:]
         decoder = nil
         playing = nil
@@ -513,6 +515,13 @@ final class AudioOutput {
         }
     }
 
+    func recentScopedAudio(owner: ObjectIdentifier, scope: String, reply: @escaping @Sendable (Bool?) -> Void) {
+        queue.async { [self] in
+            guard sessionOwner == owner, scopedSession, listening == scope, !locked else { reply(nil); return }
+            reply(lastScopedDecodeAt.map { CACurrentMediaTime() - $0 <= 2 } ?? false)
+        }
+    }
+
     /// For the stats sent to the Mac once a second (`ClientStats.audioBehindMs`, `audioLate`): the last
     /// closed second's median of how far the sound trailed the picture (nil: none played in it) and the
     /// packets too late to play since the last call; nil before anything played this session. The two
@@ -537,6 +546,7 @@ final class AudioOutput {
         guard model.format(epoch: epoch, framesPerPacket: frames, primingFrames: f.primingFrames ?? 0, cookie: cookie) else { return }
         let playable = AudioDecoder.codecs.contains(codec) && (f.sampleRate ?? 48_000) == 48_000 && (f.channels ?? 2) == 2
         decoder = playable ? try? AudioDecoder(framesPerPacket: frames, cookie: cookie) : nil
+        if playing?.epoch != epoch { lastScopedDecodeAt = nil }
         playing = (epoch, frames, codec, playable && decoder != nil)
         #if DEBUG
         if playable, decoder != nil {
@@ -567,6 +577,7 @@ final class AudioOutput {
                     let keep = fmt.framesPerPacket - plan.dropFront
                     if let (l, r) = decoded, l.count == fmt.framesPerPacket, r.count == fmt.framesPerPacket {
                         kept[id] = (Array(l.suffix(keep)), Array(r.suffix(keep)))
+                        if scopedSession, keep > 0 { lastScopedDecodeAt = now }
                     } else {
                         // Silence in its place; the decoder starts afresh at the next packet.
                         model.decodeFailed()

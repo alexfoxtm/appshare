@@ -104,7 +104,8 @@ final class ScopedAXActions {
     }
 
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
-               onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
+               onAccepted: () -> Void = {}, onRefused: @escaping (SessionCheck.Code) -> Void = { _ in },
+               allowsAction: @escaping () -> Bool) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -123,6 +124,10 @@ final class ScopedAXActions {
             return
         }
         guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        func report(_ refusal: ScopedPopupClick.Refusal? = nil) {
+            guard selectsField, allowsAction() else { return }
+            onRefused(refusal == .occluded ? .tapBlocked : .tapUnconfirmed)
+        }
         pendingPopupRetry?.cancel()
         pendingPopupRetry = nil
         var justFocusedWindow = false
@@ -142,6 +147,7 @@ final class ScopedAXActions {
               AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
               let hit, let path = access.path(from: hit, through: window, pid: pid, web: web) else {
             if selectsField { fieldEditor?.clear() }
+            report()
             return
         }
         let candidates = path.dropLast()
@@ -177,6 +183,7 @@ final class ScopedAXActions {
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
                 var waitedForFocus = activatedNow
+                var lastRefusal: ScopedPopupClick.Refusal?
                 for attempt in 0..<10 {
                     try? await Task.sleep(for: .milliseconds(attempt == 0 ? 45 : 35))
                     guard !Task.isCancelled, allowsAction() else { return }
@@ -199,13 +206,18 @@ final class ScopedAXActions {
                         finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                         return
                     }
-                    if refusal == .denied || refusal == .missingTarget { return }
+                    if refusal == .denied || refusal == .missingTarget {
+                        report(refusal)
+                        return
+                    }
+                    lastRefusal = refusal
                     if let refusal, !ScopedPopupClick.isTransientActivationRefusal(refusal, focusOnly: exactLeaf != nil) {
                         self.popupLog.notice("popup.retryStop refusal=\(refusal.rawValue, privacy: .public)")
                         break
                     }
                 }
-                guard exactLeaf == nil, !Task.isCancelled, allowsAction() else { return }
+                guard !Task.isCancelled, allowsAction() else { return }
+                guard exactLeaf == nil else { report(lastRefusal); return }
                 let retryAccess = ScopedAXAccess()
                 guard retryAccess.prepare(target) else { return }
                 _ = AXUIElementPerformAction(target, action as CFString)
@@ -246,7 +258,10 @@ final class ScopedAXActions {
                                              exactLeaf: exactLeaf)
                     return
                 }
-                if exactWebClick || refusal == .denied || refusal == .missingTarget { return }
+                if exactWebClick || refusal == .denied || refusal == .missingTarget {
+                    report(refusal)
+                    return
+                }
             }
             guard allowsAction(), access.prepare(target) else { return }
             let status = AXUIElementPerformAction(target, action as CFString)
@@ -324,7 +339,7 @@ final class ScopedAXActions {
             pressTarget(hit, along: path, exactHit: true)
             return
         }
-        guard let scroll, access.hasTime else { return }
+        guard let scroll, access.hasTime else { report(); return }
         for candidate in candidates {
             guard access.hasTime else { return }
             guard let bar = access.element(candidate, kAXVerticalScrollBarAttribute) else { continue }

@@ -96,6 +96,7 @@ data class WindowList(
     val fieldTap: String? = null,
     val fieldTapScope: String? = null,
     val scopedWindowSwitch: String? = null,
+    val sessionCheck: Boolean = false,
     val scopedWindowSwitchFailed: Boolean = false,
     val scopedFieldFocus: Int? = null,
     val macTerminal: Int? = null,
@@ -156,6 +157,7 @@ data class WindowList(
                 scopedWindowSwitchFailed = scopedWindow == true && locked != true && m.bool("scopedWindowSwitchFailed") == true,
                 scopedFieldFocus = ScopedFieldFocus.GENERATION.takeIf { m["scopedFieldFocus"] == it.toLong() },
                 scopedWindowSwitch = approvedGrant,
+                sessionCheck = approvedGrant != null && m["sessionCheck"] == 1L,
                 scopedFrameRate = ScopedFrameRate.advertised(
                     scopedWindow, locked, m.bool("offConsole"), active, approvedGrant, m.obj("scopedFrameRate"),
                 ),
@@ -339,9 +341,10 @@ object Payloads {
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
               compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
-              virtualDesktop: Boolean = false): Map<String, Any?> =
+              virtualDesktop: Boolean = false, sessionCheck: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
+            if (sessionCheck) put("sessionCheck", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
             if (compactQuality) {

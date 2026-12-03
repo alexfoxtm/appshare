@@ -88,6 +88,7 @@ import sill.protocol.ScopedFrameRate
 import sill.protocol.ScopedMicrophoneSetup
 import sill.protocol.ScreenSignInLink
 import sill.protocol.Session
+import sill.protocol.SessionCheck
 import sill.protocol.SessionListener
 import sill.protocol.Shortcuts
 import sill.protocol.Source
@@ -185,6 +186,8 @@ class MainActivity : Activity() {
     private var micRow: MicConsentRow? = null
     private val audioDecoderName by lazy { EldAudioDecoder.supportedDecoder() }
     @Volatile private var audio: ScopedAudioOutput? = null
+    private var soundCheckDialog: AlertDialog? = null
+    private var soundCheckReply: ((Session, SessionCheck) -> Unit)? = null
     private var audioForeground = false
     private class MicPermission(
         val bound: Session,
@@ -422,6 +425,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        soundCheckDialog?.dismiss()
         quitForegroundEpoch++
         dismissQuitConfirm()
         val terminal = macTerminalPane
@@ -2484,6 +2488,9 @@ class MainActivity : Activity() {
                 if (session !== self()) return@post
                 val previous = windowList
                 listedSession = self()
+                if (windowList?.scopedWindowSwitch != list.scopedWindowSwitch || list.locked == true || !list.sessionCheck) {
+                    soundCheckDialog?.dismiss()
+                }
                 windowList = list
                 if (!MacTerminal.offered(list) || (previous != null && previous.launchID != list.launchID) ||
                     (macTerminalPane?.persistent == true && !MacTerminal.persistent(list))) {
@@ -2519,6 +2526,14 @@ class MainActivity : Activity() {
             val bound = self()
             main.post {
                 if (session === bound && bound.scopedFieldFocusForPicture() == hint) streamView?.onScopedFieldFocus(hint)
+            }
+        }
+        override fun onSessionCheck(status: SessionCheck) {
+            val bound = self()
+            main.post {
+                if (!isSoundCheckCurrent(bound, status.scope)) return@post
+                status.inputNotice?.let { streamView?.showSessionInputNotice(it) }
+                if (status.microphoneResult != null) soundCheckReply?.invoke(bound, status)
             }
         }
         override fun onAudioFence() {
@@ -2893,6 +2908,7 @@ class MainActivity : Activity() {
             onMenus = { openMenus() },
             onPaste = { pasteFromDevice() },
             onClipboardOptions = { showClipboardDialog(thenPaste = false) },
+            onSoundCheck = ::checkSessionSound,
             onAppAudio = ::setAppAudio,
             onVoiceChat = { grant, on -> if (on) startVoiceChat(grant) else stopVoiceChat() },
             iconForApp = { bundle -> icons[bundle]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } },
@@ -4446,6 +4462,62 @@ class MainActivity : Activity() {
     }
 
     private fun AlertDialog.Builder.showSheet() = GalaxyChrome.show(create(), sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
+
+    private fun isSoundCheckCurrent(bound: Session, scope: String): Boolean =
+        session === bound && listedSession === bound && inForeground && !stopped &&
+            bound.sessionCheckScope() == scope && windowList?.scopedWindowSwitch == scope
+
+    private fun checkSessionSound() {
+        val bound = session ?: return
+        val scope = bound.sessionCheckScope() ?: return
+        if (!isSoundCheckCurrent(bound, scope)) return
+        val appAudio = when (audio?.takeIf { it.session === bound }?.recentOutput(scope)) {
+            true -> "Recent shared app audio reached this device."
+            false -> "No recent app audio reached this device. Play sound in the shared app and check again."
+            null -> "Shared app audio is off or still connecting."
+        }
+        val request = java.util.UUID.randomUUID().toString()
+        val checking = AlertDialog.Builder(this).setTitle("Sound Check")
+            .setMessage(appAudio + "\n\nChecking the Mac’s microphone route…")
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Copy Diagnostics", null)
+            .create()
+        soundCheckDialog?.dismiss()
+        soundCheckDialog = checking
+        GalaxyChrome.show(checking, sheet = true, anchor = window.decorView, workspace = ::dialogWorkspace)
+        val copy = checking.getButton(AlertDialog.BUTTON_POSITIVE)
+        copy.isEnabled = false
+        var verified: String? = null
+        val receive: (Session, SessionCheck) -> Unit = { owner, status ->
+            if (owner === bound && status.scope == scope && status.request == request && checking.isShowing) {
+                verified = status.microphoneResult
+                checking.setMessage(appAudio + "\n\n" + verified.orEmpty())
+                copy.isEnabled = verified != null
+            }
+        }
+        soundCheckReply = receive
+        checking.setOnDismissListener {
+            if (soundCheckDialog === checking) soundCheckDialog = null
+            if (soundCheckReply === receive) soundCheckReply = null
+        }
+        copy.setOnClickListener {
+            val mic = verified
+            if (mic != null && isSoundCheckCurrent(bound, scope)) {
+                getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("AppShare sound check", "$appAudio\n$mic"))
+            }
+            checking.dismiss()
+        }
+        bound.checkMicrophone(scope, request)
+        main.postDelayed({
+            if (checking.isShowing && verified == null) {
+                val result = if (isSoundCheckCurrent(bound, scope)) "The Mac didn’t answer the microphone check. Try again."
+                    else "The shared window changed. Run the check again."
+                checking.setMessage(appAudio + "\n\n" + result)
+                if (soundCheckReply === receive) soundCheckReply = null
+            }
+        }, 1_500)
+    }
 
     private fun tell(message: String) {
         AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).showSheet()

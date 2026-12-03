@@ -114,6 +114,11 @@ check(publication.activate(nextID) && publication.allows(.frame, to: connection,
       && !publication.allows(.frame, to: connection, generation: grantID)
       && !publication.allows(.frame, to: stranger, generation: nextID),
       "the live picture rotates generations on the same recipient connection")
+check(publication.allows(.sessionCheck, to: connection, generation: nextID),
+      "a session check reaches the current scoped recipient")
+check(!publication.allows(.sessionCheck, to: connection, generation: grantID)
+      && !publication.allows(.sessionCheck, to: stranger, generation: nextID),
+      "a session check cannot leave under an earlier generation or reach another peer")
 let click = InputEvent.pointer(.leftUp, x: 0.25, y: 0.75)
 let stampedClick = ScopedWindowSwitch.encode(Wire.encode(click), scope: scope)
 check(Wire.decode(InputEvent.self, from: stampedClick) == click && ScopedWindowSwitch.matches(stampedClick, scope: scope),

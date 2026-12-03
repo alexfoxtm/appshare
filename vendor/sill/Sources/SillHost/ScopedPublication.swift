@@ -22,7 +22,7 @@ final class ScopedPublication: @unchecked Sendable {
             case .clipboard: return clipboard
             case .microphone: return microphone
             case .scopedAudioListen: return appAudio
-            case .keyframeRequest: return true
+            case .keyframeRequest, .sessionCheck: return true
             default: return false
             }
         }
@@ -118,6 +118,8 @@ final class ScopedPublication: @unchecked Sendable {
             guard live, let grant = value, grant.recipient == recipient else { return false }
             switch kind {
             case .frame, .parameterSets, .windowList, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
+                return grant.generation == generation
+            case .sessionCheck:
                 return grant.generation == generation
             case .clipboard:
                 return grant.clipboard && grant.generation == generation

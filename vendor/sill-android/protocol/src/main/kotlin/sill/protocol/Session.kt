@@ -39,6 +39,7 @@ interface SessionListener {
     fun onHostSettings(state: Map<String, Any?>) {}
     fun onAudio(payload: ByteArray) {}
     fun onAudioFence() {}
+    fun onSessionCheck(status: SessionCheck) {}
     /** Kind 32 from the Mac. The payload is only valid for this call. */
     fun onClipboard(payload: ByteArray) {}
     /** Kind 24, the streamed app's menus. */
@@ -175,7 +176,7 @@ class Session(
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
-            fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired))
+            fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -278,6 +279,19 @@ class Session(
 
     private fun pictureInputCurrent(scope: String?): Boolean =
         windowList?.scopedWindowSwitch == scope && (scope == null || scopedPictureScope == scope)
+
+    fun sessionCheckScope(): String? {
+        val list = windowList ?: return null
+        return list.scopedWindowSwitch?.takeIf { paired && !ended.get() && goodbye == null &&
+            list.sessionCheck && list.active is Source.Window && list.locked != true }
+    }
+
+    fun checkMicrophone(scope: String, request: String) {
+        if (sessionCheckScope() != scope) return
+        send(Kind.SESSION_CHECK, Json.bytes(mapOf("scope" to scope, "code" to "checkMic", "request" to request))) {
+            sessionCheckScope() == scope
+        }
+    }
 
     fun input(event: Map<String, Any?>, expectedScope: String? = windowList?.scopedWindowSwitch) {
         if (ScopedDivider.isDrag(event)) {
@@ -1067,6 +1081,13 @@ class Session(
                     if (rtt in 0..60_000) synchronized(statsLock) { rtts.add(rtt); rttMs = rtt }
                 }
                 listener.onPong(m.payload)
+            }
+            Kind.SESSION_CHECK -> {
+                val status = SessionCheck.parse(m.payload)
+                if (status != null && sessionCheckScope() == status.scope &&
+                    (status.inputNotice == null || pictureInputCurrent(status.scope))) {
+                    listener.onSessionCheck(status)
+                }
             }
             Kind.HOST_SETTINGS -> Json.parseObject(m.payload)?.let { listener.onHostSettings(it) }
             Kind.GOODBYE -> {

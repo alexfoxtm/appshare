@@ -230,6 +230,7 @@ package final class StreamCoordinator {
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var sessionCheckHellos: [ObjectIdentifier: NWConnection] = [:]
     private var terminalInputFeedbackHellos: [ObjectIdentifier: NWConnection] = [:]
     private var terminalKeyExtrasHellos: [ObjectIdentifier: NWConnection] = [:]
     /// Devices whose hello said `inlineBackspace` 1, by the connection that said it: only their own inline grant
@@ -1170,6 +1171,7 @@ package final class StreamCoordinator {
                 self.scopedScrollHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
+                self.sessionCheckHellos[id] = nil
                 self.terminalKeyExtrasHellos[id] = nil
                 let supportsExplicitDisconnect = self.inlineSubmitHellos[id] === connection
                 self.inlineBackspaceHellos[id] = nil
@@ -1501,6 +1503,13 @@ package final class StreamCoordinator {
                     self.scopedFieldContinuationHellos[id] = connection
                 }
             }
+            if hello.sessionCheck == SessionCheck.version {
+                Task { @MainActor [weak self] in
+                    guard let self, self.connections[id] === connection else { return }
+                    self.sessionCheckHellos[id] = connection
+                    self.sendScopedCatalog()
+                }
+            }
             if hello.terminalInputFeedback == 1 || hello.terminalKeyExtras == TerminalShortcut.generation {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
@@ -1718,7 +1727,7 @@ package final class StreamCoordinator {
                 publication.revokeCurrent()
                 publication.setOffers([:])   // no list with titles leaves from here on, before the main actor runs
                 Task { @MainActor in
-                    self?.stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.sleep))
+                    self?.stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.sleep), sleeping: true)
                 }
             }
         }
@@ -8004,14 +8013,15 @@ extension StreamCoordinator {
 
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
-    package func stopScopedShareAtMac(processExiting: Bool = false) {
+    package func stopScopedShareAtMac(processExiting: Bool = false, sleeping: Bool = false) {
         stopVirtualDesktop(reason: processExiting ? .quit : .stopped)
         detachMacTerminals(reason: .paused)
         cancelBackgroundHold()
         screenSignInStopAll()
         closeScopedLockedRecipient()
         cancelPicker()
-        stopScopedShare(reason: "mac.stop", windowSwitch: false, processExiting: processExiting)
+        stopScopedShare(reason: "mac.stop", windowSwitch: false, processExiting: processExiting,
+                        closingNotice: sleeping ? Goodbye(reason: "sleep", message: "The Mac went to sleep.") : nil)
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
@@ -8494,7 +8504,8 @@ extension StreamCoordinator {
     private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
                                  preserveOnScreenLock: Bool = false,
                                  keepFitForReconnect: Bool = false,
-                                 replacingWith sibling: UInt32? = nil, processExiting: Bool = false) {
+                                 replacingWith sibling: UInt32? = nil, processExiting: Bool = false,
+                                 closingNotice: Goodbye? = nil) {
         guard let share = scopedShare else {
             if reason == "mac.stop" {
                 noteDarkenAttemptEnded(.explicitStop, shareExists: false, replacing: false)
@@ -8546,7 +8557,13 @@ extension StreamCoordinator {
                 screenSignInHeldEnd(token: held.holder.identity.token, because: .session)
             }
             server.retireForWindowSwitch(share.connection, followingSibling: pickerHandoffRoute?.controls != nil)
-        } else if cutConnection { share.connection.cancel() }
+        } else if cutConnection {
+            if let closingNotice, connections[id] === share.connection, !revoked.contains(id), sessionPaired(id) {
+                server.goodbye(closingNotice, to: share.connection)
+            } else {
+                share.connection.cancel()
+            }
+        }
         if retain { scopedLockedRecipient = share.connection }
         share.terminal?.revoke()
         share.divider?.stop()   // a held button is released before anything else of the share goes
@@ -8988,6 +9005,9 @@ extension StreamCoordinator {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)
                 list.scopedFrameRate = scopedFrameRate(for: share, to: id)
+                if list.scopedWindowSwitch != nil, sessionCheckHellos[id] === share.connection {
+                    list.sessionCheck = SessionCheck.version
+                }
             }
             if list.scopedWindowSwitch != nil, scopedFocusRecipient(share, id: id) {
                 list.scopedFieldFocus = ScopedFieldFocus.generation
@@ -10349,6 +10369,42 @@ extension StreamCoordinator {
         return true
     }
 
+    private func sendSessionCheck(_ code: SessionCheck.Code, for share: ScopedWindowShare, request: String? = nil) {
+        let id = share.publication.recipient
+        guard scopedShare === share, sessionCheckHellos[id] === share.connection,
+              let scope = scopedSwitchMode(share).scope(share.publication.generation) else { return }
+        if code.inputNotice != nil {
+            guard ownsScopedControl(share, for: id) else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now >= share.nextInputNotice else { return }
+            share.nextInputNotice = now + 3
+        }
+        let status = SessionCheck(scope: scope, code: code, request: request)
+        server.sendScoped(StreamMessage(kind: .sessionCheck, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: Wire.encode(status)), to: share.connection,
+                          generation: share.publication.generation)
+    }
+
+    private func checkSound(_ data: Data, share: ScopedWindowShare) {
+        guard !share.backgroundPaused, sessionCheckHellos[share.publication.recipient] === share.connection,
+              let check = SessionCheck.decode(data), check.code == .checkMic,
+              check.scope == scopedSwitchMode(share).scope(share.publication.generation) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= share.nextSoundCheck else { return }
+        share.nextSoundCheck = now + 0.5
+        guard share.publication.microphone, let microphone, target.deviceMicrophone else {
+            sendSessionCheck(.micOff, for: share, request: check.request)
+            return
+        }
+        microphone.recentReceipt(from: share.connection) { [weak self, weak share] received in
+            Task { @MainActor in
+                guard let self, let share, self.publication.grant == share.publication,
+                      self.target.deviceMicrophone else { return }
+                self.sendSessionCheck(received ? .micReceived : .micWaiting, for: share, request: check.request)
+            }
+        }
+    }
+
     private func handleScoped(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
                               admitted: VirtualDesktopMode.InputAdmission? = nil,
                               pickerForeground: (@Sendable () -> Bool)? = nil) {
@@ -10458,6 +10514,10 @@ extension StreamCoordinator {
             handleScopedAudioListen(message, share: share)
             return
         }
+        if message.kind == .sessionCheck {
+            checkSound(message.payload, share: share)
+            return
+        }
         if message.kind == .scopedDividerDrag {
             handleScopedDividerDrag(message, share: share)
             return
@@ -10498,6 +10558,13 @@ extension StreamCoordinator {
             }
         }
         if share.refitting || share.backgroundPaused {
+            if !share.backgroundPaused, share.terminal == nil, let event {
+                switch event {
+                case .pointer(.leftUp, _, _), .key(_, true, _), .text:
+                    sendSessionCheck(.windowNotReady, for: share)
+                default: break
+                }
+            }
             if let event, !share.backgroundPaused, let terminal = share.terminal {
                 ITermSessionInput.routeDuringRefit(event, windowIsLive: captureAllowed() && share.liveBounds() != nil,
                                                    apply: { _ = terminal.apply($0, keyExtras: keyExtras) }, invalidate: terminal.invalidateInput)
@@ -10525,6 +10592,11 @@ extension StreamCoordinator {
                     if terminal.apply(event, keyExtras: keyExtras) { boostAdaptive() }
                 } else if scopedFocusRecipient(share, id: id), share.focusedKeyboard?.apply(event, payload: message.payload) == true {
                     boostAdaptive()
+                } else {
+                    switch event {
+                    case .key(_, true, _), .text: sendSessionCheck(.keyUnconfirmed, for: share)
+                    default: break
+                    }
                 }
             case .scroll(let x, let y, let dx, let dy) where scopedScrollHellos[id] === connection:
                 // Continuous and proportional, no throttle: the device sends a stroke's deltas at its frame rate.
@@ -10566,8 +10638,16 @@ extension StreamCoordinator {
                                                       pointerWatch: pointer, onAccepted: boostAdaptive,
                                                       allowsAction: scopedActionAllowed(share))
                 } else {
-                    share.actions?.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick, onAccepted: boostAdaptive,
-                                         allowsAction: scopedActionAllowed(share))
+                    let refused: (SessionCheck.Code) -> Void = { [weak self, weak share] code in
+                        guard let self, let share else { return }
+                        self.sendSessionCheck(code, for: share)
+                    }
+                    if let actions = share.actions {
+                        actions.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
+                                      onAccepted: boostAdaptive, onRefused: refused, allowsAction: scopedActionAllowed(share))
+                    } else if case .pointer(.leftUp, _, _) = event {
+                        refused(.tapUnconfirmed)
+                    }
                 }
                 if case .pointer(.leftUp, let x, let y) = event,
                    (0..<1).contains(x), (0..<1).contains(y) {

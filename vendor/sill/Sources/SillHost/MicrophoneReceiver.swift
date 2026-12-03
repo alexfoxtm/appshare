@@ -37,6 +37,7 @@ final class MicrophoneReceiver: @unchecked Sendable {
     private var model = AudioPlayout(mode: .microphone)
     private var decoder: AudioDecoder?
     private var playingKey: String?
+    private var decodedReceipt: (time: Double, source: Int, admitted: () -> Bool)?
     private var source: (session: Int, epoch: Int, framesPerPacket: Int, codec: String)?
     private var kept: [Int: [Float]] = [:]
     private var deadlineTimer: DispatchSourceTimer?
@@ -120,6 +121,19 @@ final class MicrophoneReceiver: @unchecked Sendable {
             guard let id = ids[oid] else { return }
             paired[id] = false
             handle(.paired(id, false))
+        }
+    }
+
+    func recentReceipt(from connection: NWConnection, reply: @escaping @Sendable (Bool) -> Void) {
+        let owner = ObjectIdentifier(connection)
+        queue.async { [self] in
+            guard gate.reading == .unlocked, let id = ids[owner], let receipt = decodedReceipt,
+                  receipt.source == id, source?.session == id, receipt.admitted(),
+                  now - receipt.time <= MicrophonePolicy.Host.soundWindow else {
+                reply(false)
+                return
+            }
+            reply(true)
         }
     }
 
@@ -237,6 +251,9 @@ final class MicrophoneReceiver: @unchecked Sendable {
                     let keep = src.framesPerPacket - plan.dropFront
                     if let pcm = decoded, pcm.count == src.framesPerPacket {
                         kept[pid] = Array(pcm.suffix(keep))
+                        if keep > 0, let admitted = admission[id], admitted() {
+                            decodedReceipt = (t, id, admitted)
+                        }
                     } else {
                         // Silence in its place; the decoder starts afresh at the next packet.
                         model.decodeFailed()
@@ -309,6 +326,7 @@ final class MicrophoneReceiver: @unchecked Sendable {
                 print("Microphone: could not decode \(names[session] ?? "a device")’s sound: \(error).")
             }
         }
+        if source?.session != session || source?.epoch != epoch { decodedReceipt = nil }
         source = (session, epoch, fpp, codec)
         idleSince = nil
         if !output.running {
@@ -325,6 +343,7 @@ final class MicrophoneReceiver: @unchecked Sendable {
     /// 10), then Sill Microphone hears silence, and the output stops `idleAfter` later.
     private func stopPlayout(flush: Bool) {
         source = nil
+        decodedReceipt = nil
         if flush {
             output.stop()
             decoder = nil

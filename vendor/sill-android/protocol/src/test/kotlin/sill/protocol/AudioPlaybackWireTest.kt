@@ -16,6 +16,14 @@ class AudioPlaybackWireTest {
     private val cookie480 = "0380808024000000048080801640140018000001f4000001f4000580808004f8e65000068080800102"
     private val cookie512 = "0380808024000000048080801640140018000001f4000001f4000580808004f8e64000068080800102"
 
+    @Test fun sessionCheckAcceptsOnlyFixedScopedCodeAndRequest() {
+        val reply = mapOf("scope" to grant, "request" to subscription, "code" to "micReceived")
+        assertEquals(subscription, SessionCheck.parse(Json.bytes(reply))?.request)
+        assertEquals("Recent microphone audio reached the Mac.", SessionCheck.parse(Json.bytes(reply))?.microphoneResult)
+        assertNull(SessionCheck.parse(Json.bytes(reply + ("code" to "arbitrary text"))))
+        assertNull(SessionCheck.parse(Json.bytes(reply - "request")))
+    }
+
     @Test fun readsScopedAudioOfferAndMacEncoderHeaders() {
         val hello = Payloads.hello("0.0.1", "101", "Galaxy", scopedAudio = true)
         assertEquals(1, hello["scopedAudio"])
