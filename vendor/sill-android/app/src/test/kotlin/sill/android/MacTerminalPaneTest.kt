@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -26,6 +27,7 @@ import sill.protocol.DeviceIdentity
 import sill.protocol.Kind
 import sill.protocol.MacTerminal
 import sill.protocol.MessageReader
+import sill.protocol.PairedMac
 import sill.protocol.Session
 import sill.protocol.SessionListener
 import sill.protocol.Source
@@ -33,6 +35,7 @@ import sill.protocol.Target
 import sill.protocol.WindowList
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -40,6 +43,28 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "ldltr-w1000dp-h750dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MacTerminalPaneTest {
+    @Test fun visibleShellSurvivesStoreRecreationButHideAndReplacingPairingDisarmIt() {
+        val context = RuntimeEnvironment.getApplication()
+        val mac = PairedMac("fixture-mac", "Synthetic Mac", ByteArray(32) { 1 }, null)
+        val other = PairedMac("other-mac", "Synthetic Mac", ByteArray(32) { 2 }, null)
+        val token = UUID.randomUUID()
+        val store = Store(context)
+        store.save(mac, newPairing = true)
+        store.save(other, newPairing = true)
+        assertTrue(store.saveTerminalSession(mac, token, visible = true))
+
+        val recreated = Store(context)
+        assertEquals(token, recreated.terminalSession(mac, visibleOnly = true))
+        assertNull(recreated.terminalSession(other, visibleOnly = true))
+        recreated.hideTerminalSession(mac)
+        assertEquals(token, Store(context).terminalSession(mac))
+        assertNull(Store(context).terminalSession(mac, visibleOnly = true))
+
+        assertTrue(recreated.saveTerminalSession(mac, token, visible = true))
+        recreated.save(mac, newPairing = true)
+        assertNull(Store(context).terminalSession(mac))
+    }
+
     @Test fun tabletopTerminalMatchesDuoAndKeepsTranscriptAndGrid() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get().apply { setTheme(android.R.style.Theme_Material_NoActionBar) }
