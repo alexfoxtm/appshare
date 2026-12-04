@@ -3380,7 +3380,7 @@ struct ScopedWindowHeader: View {
 
     private func windowTabLabel(_ tab: ScopedWindowTabs.Tab) -> some View {
         let shape = RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius))
-        HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             Group {
                 if let image = client.scopedThumbnails[tab.id] {
                     Image(uiImage: image).resizable().scaledToFit()
