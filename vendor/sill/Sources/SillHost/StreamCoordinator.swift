@@ -75,6 +75,15 @@ package final class StreamCoordinator {
         let displayUUID: String
         let displays: [ViewerMirrorState.Display]
         let bounds: CGRect
+        let includedApplications: [pid_t: Date]?
+
+        @MainActor func admitsInput(to pid: pid_t?) -> Bool {
+            guard pid != WindowCatalog.ownPID else { return false }
+            guard let includedApplications else { return true }
+            guard let pid, let launched = includedApplications[pid],
+                  let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return false }
+            return app.launchDate == launched
+        }
     }
     private struct MirrorRetarget {
         let stream: SCStream
@@ -4108,6 +4117,12 @@ package final class StreamCoordinator {
             if let retargeted {
                 started = retargeted
             } else {
+                if let previous = mirrorRetarget?.stream, capture.currentStream === previous {
+                    await capture.stop(owned: previous)
+                    guard !lockReading.locked, scopedStillWanted?() == true,
+                          let scopedGeneration, publication.contains(scopedGeneration) else { throw CancellationError() }
+                    scopedDeadline = ContinuousClock.now + .seconds(5)
+                }
                 // Reserve before the suspension, preserving the coordinator's capture order.
                 let slot = capture.reserveStart()
                 started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
@@ -11163,8 +11178,10 @@ extension StreamCoordinator {
         }
         // Exclude the host process (including present and future pairing windows) from the display filter.
         let filter: SCContentFilter
+        let includedApplications: [pid_t: Date]?
         if let hostApp = await catalog.mirrorOwnApplication(in: content, wanted: current) {
             filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
+            includedApplications = nil
             print("Mirror display filter excludes the AppShare process.")
         } else {
             // With no host identity to exclude, include known peer apps explicitly. A host pairing
@@ -11178,6 +11195,9 @@ extension StreamCoordinator {
             }
             print("Mirror display filter includes \(otherApps.count) known apps while AppShare has no capture identity.")
             filter = SCContentFilter(display: display, including: Array(otherApps.values), exceptingWindows: [])
+            includedApplications = Dictionary(uniqueKeysWithValues: otherApps.keys.compactMap { pid in
+                NSRunningApplication(processIdentifier: pid)?.launchDate.map { (pid, $0) }
+            })
         }
         guard current(), captureAllowed() else {
             fail("filter setup", "The Mac display changed before capture was ready. Choose again.")
@@ -11192,7 +11212,8 @@ extension StreamCoordinator {
         let displayUUID = target.uuid.lowercased()
         let bounds = CGDisplayBounds(displayID)
         mirrorCapture = MirrorCapture(recipient: id, generation: generation, epoch: epoch, display: displayID,
-                                      filter: filter, displayUUID: displayUUID, displays: displays, bounds: bounds)
+                                      filter: filter, displayUUID: displayUUID, displays: displays, bounds: bounds,
+                                      includedApplications: includedApplications)
         publication.prepare(grant)
         func stillOnDisplay() -> Bool {
             current() && mirrorCapture?.epoch == epoch && CGDisplayIsOnline(displayID) > 0
@@ -11357,11 +11378,11 @@ extension StreamCoordinator {
         }
         let pointerAllowed: (CGPoint) -> Bool = { point in
             authorized() && mirror.bounds.contains(point)
-                && Self.frontWindow(at: point)?.pid != WindowCatalog.ownPID
+                && mirror.admitsInput(to: Self.frontWindow(at: point)?.pid)
         }
         let keyboardAllowed = {
             guard authorized(), let app = NSWorkspace.shared.frontmostApplication,
-                  app.processIdentifier != WindowCatalog.ownPID,
+                  mirror.admitsInput(to: app.processIdentifier),
                   case .window(let focused)? = WindowSizer.focusedWindow(pid: app.processIdentifier),
                   let frame = WindowSizer.frame(of: focused), frame.intersects(mirror.bounds) else { return false }
             return true
@@ -11857,7 +11878,7 @@ extension StreamCoordinator {
             foreground() && pickerPreviewInterests.withLock { $0[id] == lookup }
         }
         func current() -> Bool {
-            interested() &&
+            !Task.isCancelled && interested() &&
                 (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror) &&
                 lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
                 pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
@@ -11877,6 +11898,10 @@ extension StreamCoordinator {
         }
         for choice in choices {
             guard current(), captureAllowed() else { return }
+            while WindowCatalog.pickerCaptureSaturated {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard current(), captureAllowed() else { return }
+            }
             let source = choice.source
             let wasOnScreen = source.kind == .window
             func windowIsOpen() -> Bool {

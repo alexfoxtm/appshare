@@ -611,6 +611,7 @@ final class WindowCatalog {
     }
 
     private nonisolated static let pickerCaptures = OSAllocatedUnfairLock(initialState: 0)
+    nonisolated static var pickerCaptureSaturated: Bool { pickerCaptures.withLock { $0 >= 4 } }
 
     private nonisolated static func captureThumbnail(_ filter: SCContentFilter, configuration: SCStreamConfiguration,
                                                      timeout: TimeInterval) async -> CGImage? {

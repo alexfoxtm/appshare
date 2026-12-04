@@ -453,12 +453,17 @@ class MainActivity : Activity() {
     override fun onPause() {
         streamView?.stopGestures()
         val list = windowList
-        val rearm = if (isViewerMirror(list) && list?.viewerModes?.mirror?.automaticControl == true &&
-            pendingViewerMode == null && pendingMirrorChange == null) {
-            MirrorCapture.from(list)?.let { it.launchID to it.display }
-        } else null
+        val automaticChange = pendingMirrorChange?.takeIf {
+            activeViewerMode == ViewerMode.MIRROR && pendingViewerMode == null &&
+                it.bound === session && it.offer.mirror?.automaticControl == true
+        }
+        val rearm = automaticChange?.let { it.before.launchID to it.display }
+            ?: if (isViewerMirror(list) && list?.viewerModes?.mirror?.automaticControl == true &&
+                pendingViewerMode == null && pendingMirrorChange == null) {
+                MirrorCapture.from(list)?.let { it.launchID to it.display }
+            } else null
         session?.setViewerModeForeground(false)
-        clearMirrorControl(resetAutomatic = false)
+        clearMirrorControl(resetAutomatic = false, keepDisplayChange = automaticChange != null)
         automaticMirrorRearm = rearm
         renderViewerMode()
         soundCheckDialog?.dismiss()
@@ -3177,9 +3182,9 @@ class MainActivity : Activity() {
         pendingMirrorChange = null
     }
 
-    private fun clearMirrorControl(resetAutomatic: Boolean = true) {
+    private fun clearMirrorControl(resetAutomatic: Boolean = true, keepDisplayChange: Boolean = false) {
         mirrorGrant = null
-        clearPendingMirrorChange()
+        if (!keepDisplayChange) clearPendingMirrorChange()
         clearPendingMirrorSpace()
         clearClosingMirrorOverview()
         if (resetAutomatic) {
