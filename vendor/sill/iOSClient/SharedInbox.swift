@@ -748,7 +748,6 @@ enum SharedInboxClient {
                             finish(.unreachable)
                             return
                         }
-                        // Authenticated live AppShare receiver confirmed in user space!
                         watchdog.bump(timeout: SharedInbox.clientProgressTimeout)
                         let proof = SharedInbox.hmac(secret: secret, role: "appshare-handoff-transfer-v2", nonce: transcript)
                         conn.send(content: proof + headerFrame, completion: .contentProcessed { hdrErr in

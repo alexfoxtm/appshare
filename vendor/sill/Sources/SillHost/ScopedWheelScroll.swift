@@ -521,8 +521,6 @@ struct ScopedWheelSession {
         noteLine(ScopedWheelScroll.skipLine(reason), key: "skip:\(reason)", now: now, log: log)
     }
 
-    // MARK: Private
-
     private var current: ScopedWheelScroll.Lease? {
         if case .leased(let lease) = state { return lease }
         return nil

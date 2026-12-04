@@ -5698,7 +5698,7 @@ private struct DraftComposer: View {
 }
 
 /// Compact terminal key bar docked directly above the iPad keyboard for iTerm2 sessions,
-/// replacing the blocking modal sheet so the live terminal remains fully visible while typing.
+/// so the live terminal remains fully visible while typing.
 private struct ScopedTerminalKeyBar: View {
     let sendKey: (UInt16, KeyModifiers) -> Void
     let hideKeyboard: () -> Void

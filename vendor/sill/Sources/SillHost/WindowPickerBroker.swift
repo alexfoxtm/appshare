@@ -398,8 +398,6 @@ package struct WindowPickerBroker {
     /// frozen choices and keeps the offer id. It does not look the catalog up again. A query that fails
     /// `WindowPickerMessage.isValidQuery`, or that does not name this session's unexpired ready offer, is
     /// ignored and does not rescan.
-    ///
-    /// Argument order: `from:key:page:offer:includesIcons:includesReopenLast:includesAllApps:query:now:`.
     package mutating func request(from session: ObjectIdentifier, key: Data, page: Int = 0, offer named: String? = nil,
                                   includesIcons: Bool = false, includesReopenLast: Bool = false, includesAllApps: Bool = false,
                                   query: String? = nil, now: TimeInterval) -> RequestOutcome {

@@ -7171,8 +7171,6 @@ extension StreamCoordinator {
         }
     }
 
-    /// `stopScopedShare` cannot await. The window goes home, then the display is removed
-    /// (`VirtualStage.release`). A sibling keeps the display for the next approved window.
     /// Global bounds of the approved window on the display this claim names. Nil when the identity does not prove it.
     private func provedHeadlessFrame(_ window: SCWindow, share: ScopedWindowShare) -> CGRect? {
         let recipient = share.publication.recipient
