@@ -14,6 +14,7 @@ import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -25,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -34,6 +36,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
+import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.Surfaces
 import sill.protocol.WindowPicker
@@ -100,6 +103,22 @@ internal class WindowChoiceDialog(
     private var listHost: FrameLayout? = null
     private val cards = mutableListOf<PickerCard>()
     private var viewportFitsTwoColumns = false
+    private var previewImages: Map<String, ByteArray>? = null
+    private var previewRail: HorizontalScrollView? = null
+    private val previewCards = mutableListOf<PreviewCard>()
+
+    fun updatePreviewImages(offer: String, images: Map<String, ByteArray>) {
+        if (this.offer != offer || previewImages == null) return
+        previewImages = images
+        previewCards.forEach { it.showPreview(images[it.choiceID]) }
+    }
+
+    fun clearPreviews() {
+        previewRail?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        previewRail = null
+        previewCards.clear()
+        previewImages = null
+    }
 
     private val bodyTextScale: Float
         get() = activity.resources.displayMetrics.let { metrics ->
@@ -129,10 +148,11 @@ internal class WindowChoiceDialog(
         searching: Boolean = false,
         searchFailure: String? = null,
         onQuery: (String) -> Unit = {},
+        previewImages: Map<String, ByteArray>? = null,
     ) {
         bind(inline = false, host = null, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery)
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewImages)
     }
 
     /** The same list, directly under the session header. No dialog and no Cancel. */
@@ -158,10 +178,11 @@ internal class WindowChoiceDialog(
         searching: Boolean = false,
         searchFailure: String? = null,
         onQuery: (String) -> Unit = {},
+        previewImages: Map<String, ByteArray>? = null,
     ) {
         bind(inline = true, host = host, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel = {}, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery)
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewImages)
     }
 
     /** The search field has focus, so a hardware key belongs to it rather than the shared Mac. */
@@ -185,6 +206,7 @@ internal class WindowChoiceDialog(
     fun dismiss() {
         dismissView()
         inlineHost?.removeAllViews()
+        clearPreviews()
         inline = false
         inlineHost = null
         phase = null
@@ -247,6 +269,7 @@ internal class WindowChoiceDialog(
         searching: Boolean,
         searchFailure: String?,
         onQuery: (String) -> Unit,
+        previewImages: Map<String, ByteArray>?,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         choose = onChoose
@@ -275,6 +298,7 @@ internal class WindowChoiceDialog(
             this.installed == installed && this.supportsAllApps == supportsAllApps &&
             this.supportsSearch == supportsSearch && this.echoedQuery == query &&
             this.searching == searching && this.searchFailure == searchFailure &&
+            (this.previewImages == null) == (previewImages == null) &&
             (if (inline) inlineHost === host && host?.childCount ?: 0 > 0 else dialog?.isShowing == true)
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.inline = inline
@@ -296,7 +320,11 @@ internal class WindowChoiceDialog(
         this.searchFailure = searchFailure
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
         favoritesChanged = false
-        if (same) return
+        if (same) {
+            if (offer != null && previewImages != null) updatePreviewImages(offer, previewImages)
+            return
+        }
+        this.previewImages = previewImages
         present()
     }
 
@@ -485,6 +513,8 @@ internal class WindowChoiceDialog(
         }
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         cards.clear()
+        previewRail = null
+        previewCards.clear()
         val failure = searchFailure
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
@@ -494,6 +524,9 @@ internal class WindowChoiceDialog(
                     body.addView(text(failure, DesignTokens.Neutral.SUPPORTING, 16f).apply {
                         contentDescription = failure
                     })
+                }
+                if (capturedOffer != null && previewImages != null && !installed) {
+                    addPreviewRail(body, capturedOffer)
                 }
                 appList(body, capturedOffer)
             }
@@ -619,6 +652,90 @@ internal class WindowChoiceDialog(
             })
         }
         return track
+    }
+
+    private fun addPreviewRail(body: LinearLayout, offer: String) {
+        val groups = WindowPicker.groups(rows.filter {
+            it.kind != WindowPicker.REOPEN_KIND && it.kind != WindowPicker.INSTALLED_KIND
+        })
+        if (groups.isEmpty()) return
+        val track = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        groups.forEachIndexed { index, group ->
+            val card = PreviewCard(group, offer)
+            previewCards.add(card)
+            track.addView(card, LinearLayout.LayoutParams(dp(152), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (index > 0) marginStart = dp(DesignTokens.Space.SM_DP)
+            })
+        }
+        val rail = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            addView(track)
+        }
+        previewRail = rail
+        body.addView(rail, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(DesignTokens.Space.MD_DP) })
+    }
+
+    private inner class PreviewCard(group: WindowPicker.AppGroup, offer: String) : LinearLayout(activity) {
+        private val choice = PickerPreviews.representative(group)
+        val choiceID = choice.id
+        private val image = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val placeholder = iconView(bitmap(group.iconPNG))
+        private var jpeg: ByteArray? = null
+
+        init {
+            orientation = VERTICAL
+            foreground = RippleDrawable(
+                ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+                GalaxyChrome.surface(activity),
+            )
+            background = GalaxyChrome.surface(activity)
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            isFocusable = true
+            contentDescription = if (choice.kind == WindowPicker.WINDOW_KIND && choice.title != group.name &&
+                choice.title.isNotBlank()) "${group.name}, ${choice.title}" else group.name
+            setOnClickListener { choose(choiceID, offer) }
+            val picture = FrameLayout(activity).apply {
+                setBackgroundColor(DesignTokens.Neutral.CONTROL)
+                addView(image, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                val icon = dp(DesignTokens.Layout.ICON_SLOT_DP)
+                addView(placeholder, FrameLayout.LayoutParams(icon, icon, Gravity.CENTER))
+            }
+            addView(picture, LayoutParams(LayoutParams.MATCH_PARENT, dp(92)))
+            addView(text(group.name, DesignTokens.Neutral.TEXT, 14f).apply {
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                val inset = dp(DesignTokens.Space.SM_DP)
+                setPaddingRelative(inset, inset, inset, inset)
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            showPreview(previewImages?.get(choiceID))
+        }
+
+        fun showPreview(bytes: ByteArray?) {
+            if (bytes === jpeg) return
+            jpeg = bytes
+            val preview = bytes?.let(::previewBitmap)
+            image.setImageBitmap(preview)
+            image.visibility = if (preview == null) View.GONE else View.VISIBLE
+            placeholder.visibility = if (preview == null) View.VISIBLE else View.GONE
+        }
+
+        private fun previewBitmap(bytes: ByteArray): Bitmap? {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (options.outWidth !in 1..320 || options.outHeight !in 1..320) return null
+            options.inJustDecodeBounds = false
+            options.inPreferredConfig = Bitmap.Config.RGB_565
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
     }
 
     private fun appList(body: LinearLayout, capturedOffer: String?) {

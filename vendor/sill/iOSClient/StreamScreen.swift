@@ -3954,6 +3954,9 @@ private struct ScopedWindowPicker: View {
                           heading: hasPinned && !rest.isEmpty ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
             appButton(app, offer: offer, names: names, favorites: selected)
         } pinned: {
+            if !showsInstalledApps, client.windowPicker?.previews == WindowPickerState.previewsVersion {
+                appPreviewStrip(apps, offer: offer)
+            }
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                     PickerRowsHeading("Last Shared")
@@ -3972,6 +3975,52 @@ private struct ScopedWindowPicker: View {
                     .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
+        }
+    }
+
+    private struct AppPreview: Identifiable {
+        let window: WindowPickerState.Choice
+        let name: String
+        let icon: String?
+        var id: String { window.id }
+    }
+
+    @ViewBuilder
+    private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
+        let previews = apps.compactMap { app in
+            app.windows.first(where: { $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil })
+                .map { AppPreview(window: $0, name: app.name, icon: app.iconPNG) }
+        }
+        if !previews.isEmpty {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: AppShareDesign.Space.sm) {
+                    ForEach(previews) { preview in
+                        Button {
+                            choose(preview.window, offer: offer)
+                        } label: {
+                            VStack(spacing: AppShareDesign.Space.xs) {
+                                ZStack {
+                                    if let image = client.pickerPreviews[preview.window.id] {
+                                        Image(uiImage: image).resizable().scaledToFit()
+                                    } else {
+                                        PickerAppIcon(encoded: preview.icon)
+                                    }
+                                }
+                                .frame(width: 116, height: 72)
+                                .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                                Text(preview.name).font(.caption.weight(.semibold)).lineLimit(1)
+                                    .frame(width: 116)
+                            }
+                            .padding(AppShareDesign.Space.xs)
+                            .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(preview.name), \(windowTitle(preview.window))")
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityLabel("Running App Previews")
         }
     }
 

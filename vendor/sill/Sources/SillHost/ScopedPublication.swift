@@ -184,6 +184,10 @@ final class ScopedPublication: @unchecked Sendable {
 
     func offerIsLive(_ offer: UUID, for session: ObjectIdentifier) -> Bool { lock.withLock { offers[session] == offer } }
 
+    func allowsPickerPreview(_ offer: UUID, to session: ObjectIdentifier) -> Bool {
+        lock.withLock { offers[session] == offer && (value == nil || value?.recipient == session) }
+    }
+
     /// The network queue's last word on a window list sent outside a grant (`generation` nil): a list that
     /// names no window (the locked or empty one, a picker without an offer) always goes; one carrying an
     /// offer's titles goes only to the same connection it was made for, at an unlocked Mac, while that

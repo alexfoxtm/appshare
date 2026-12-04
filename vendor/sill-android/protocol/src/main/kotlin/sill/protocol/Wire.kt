@@ -83,6 +83,8 @@ object Kind {
      */
     const val SESSION_THUMBNAIL = 213
     const val SESSION_THUMBNAIL_PREFERENCE = 214
+    /** Host to device. JPEG for one exact Running Apps picker choice. See [PickerPreviews]. */
+    const val PICKER_PREVIEW = 215
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)
@@ -130,6 +132,7 @@ class MessageReader(input: InputStream, private val onBytes: (Int) -> Unit = {})
             Kind.SCREEN_SIGN_IN -> ScreenSignIn.MAX_PAYLOAD
             Kind.FILE_TRANSFER -> FileTransfer.MAX_HOST_PAYLOAD
             Kind.MAC_TERMINAL -> MacTerminal.MAX_PAYLOAD
+            Kind.PICKER_PREVIEW -> PickerPreviews.MAX_BYTES
             else -> Wire.MAX_OTHER_HOST_PAYLOAD
         }
         if (len > cap) throw Wire.TooLarge(kind, len)

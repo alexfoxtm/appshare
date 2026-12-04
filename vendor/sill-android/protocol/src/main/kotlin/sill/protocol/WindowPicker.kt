@@ -8,7 +8,8 @@ import java.util.Base64
  * The Mac publishes [WindowList.windowPicker] only to a paired session. A paired device asks with
  * `{"action":"request"}` and the host answers `ready` without another approval. A fresh request adds
  * `allApps:true` only when the host advertised `allApps:1` and the body has no offer. Page 0 may be
- * present; any other page or an offer makes that flag illegal. Running omits it. A later page is
+ * present; any other page or an offer makes that flag illegal. Running omits it and sends
+ * `previews:true` on a fresh request to a host that advertised `previews:1`. A later page is
  * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
  * list on screen. A filter of that same offer adds `"query"` (an empty string clears it). Omitting
  * `query` leaves the host's current filter. A choose is `{"action":"choose","offer":…,"id":…}` and
@@ -214,6 +215,7 @@ object WindowPicker {
         val supportsSearch: Boolean = false,
         /** Echo of the host filter. Null means unset. An empty string is a clear. */
         val query: String? = null,
+        val supportsPreviews: Boolean = false,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
@@ -231,6 +233,7 @@ object WindowPicker {
         val supportsReopenLast = raw["reopenLast"] == REOPEN_LAST_VERSION
         val supportsAllApps = raw["allApps"] == ALL_APPS_VERSION
         val supportsSearch = raw["search"] == SEARCH_VERSION
+        val supportsPreviews = raw["previews"] == 1L
         val catalog = raw.str("catalog")
         val installedCatalog = catalog == INSTALLED_CATALOG
         val catalogLegal = catalog == null || (
@@ -239,26 +242,32 @@ object WindowPicker {
         if (!catalogLegal) {
             return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch, ignored = true)
+                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews, ignored = true)
         }
         if (phase != Phase.READY) {
             val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
             return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
                 installedCatalog = installedCatalog && phase == Phase.PENDING,
-                supportsSearch = supportsSearch)
+                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews)
         }
-        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch)
+        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch, supportsPreviews)
             ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch)
+                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews)
     }
 
-    fun requestBody(icons: Boolean = false, reopenLast: Boolean = false, allApps: Boolean = false): ByteArray {
+    fun requestBody(
+        icons: Boolean = false,
+        reopenLast: Boolean = false,
+        allApps: Boolean = false,
+        previews: Boolean = false,
+    ): ByteArray {
         val body = linkedMapOf<String, Any?>("action" to "request")
         if (icons) body["icons"] = true
         if (reopenLast) body["reopenLast"] = true
         if (allApps) body["allApps"] = true
+        if (previews && !allApps) body["previews"] = true
         return Json.bytes(body)
     }
 
@@ -306,8 +315,12 @@ object WindowPicker {
         return if (bytes.size <= MAX_PAYLOAD) bytes else null
     }
 
+    fun cancelPreviewsBody(): ByteArray = Json.bytes(mapOf("action" to "cancelPreviews"))
+
     /** The command this phone is about to send, or null when the bytes are not a kind 202 body. */
-    fun readCommand(payload: ByteArray): String? {
+    fun readCommand(payload: ByteArray): String? = readCommand(payload, supportsPreviews = true)
+
+    internal fun readCommand(payload: ByteArray, supportsPreviews: Boolean): String? {
         if (payload.size > MAX_PAYLOAD) return null
         val m = Json.parseObject(payload) ?: return null
         return when (m.str("action")) {
@@ -315,10 +328,12 @@ object WindowPicker {
                 "icons" in m && m.bool("icons") == null -> null
                 "reopenLast" in m && m.bool("reopenLast") == null -> null
                 "allApps" in m && m.bool("allApps") == null -> null
+                "previews" in m && (!supportsPreviews || m.bool("previews") != true || "offer" in m ||
+                    "query" in m || m.bool("allApps") == true || ("page" in m && intField(m, "page") != 0)) -> null
                 "query" in m && !queryLegal(m) -> null
                 "query" in m && m.str("offer") == null -> null
                 "page" !in m && "offer" !in m -> "request"
-                "allApps" in m && "offer" !in m && "page" in m -> {
+                ("allApps" in m || "previews" in m) && "offer" !in m && "page" in m -> {
                     val page = intField(m, "page") ?: return null
                     if (page == 0) "request" else null
                 }
@@ -335,11 +350,12 @@ object WindowPicker {
                 else -> null
             }
             "choose" -> {
-                if ("reopenLast" in m || "allApps" in m || "query" in m) return null
+                if ("reopenLast" in m || "allApps" in m || "query" in m || "previews" in m) return null
                 val offer = m.str("offer") ?: return null
                 val id = m.str("id") ?: return null
                 if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
             }
+            "cancelPreviews" -> if (supportsPreviews && m.keys == setOf("action")) "cancelPreviews" else null
             else -> null
         }
     }
@@ -351,6 +367,7 @@ object WindowPicker {
         supportsAllApps: Boolean,
         installedCatalog: Boolean,
         supportsSearch: Boolean,
+        supportsPreviews: Boolean,
     ): Advertised? {
         val offer = raw.str("offer") ?: return null
         if (!ScopedField.validToken(offer)) return null
@@ -394,7 +411,8 @@ object WindowPicker {
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
             supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-            installedCatalog = installedCatalog, supportsSearch = supportsSearch, query = query)
+            installedCatalog = installedCatalog, supportsSearch = supportsSearch, query = query,
+            supportsPreviews = supportsPreviews)
     }
 
     private fun queryLegal(raw: Map<String, Any?>): Boolean {
@@ -576,6 +594,9 @@ class WindowChoice {
     val supportsAllApps: Boolean
         get() = offered && advertised?.supportsAllApps == true
 
+    val supportsPreviews: Boolean
+        get() = offered && advertised?.supportsPreviews == true
+
     /** The host offered search on a list this phone is still allowed to show. */
     val supportsSearch: Boolean
         get() = offered && advertised?.supportsSearch == true
@@ -725,7 +746,7 @@ class WindowChoice {
      * The other catalog's in-flight lookup, and a page turn, block this until they settle. Each catalog
      * waits [WindowPicker.CATALOG_SPACING_MS] after its own fresh request.
      */
-    fun request(now: Long, installed: Boolean = false): ByteArray? {
+    fun request(now: Long, installed: Boolean = false, previews: Boolean = false): ByteArray? {
         if (installed && advertised?.supportsAllApps != true) return null
         val current = phase(now) ?: return null
         if (current == WindowPicker.Phase.PENDING && pendingFresh != null && pendingFresh != installed) return null
@@ -747,6 +768,7 @@ class WindowChoice {
         val supportsReopenLast = advertised?.supportsReopenLast == true
         val supportsAllApps = advertised?.supportsAllApps == true
         val supportsSearch = advertised?.supportsSearch == true
+        val supportsPreviews = advertised?.supportsPreviews == true
         pendingFresh = installed
         pendingQuery = null
         searchedOffer = null
@@ -755,7 +777,7 @@ class WindowChoice {
         advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
             supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast,
             supportsAllApps = supportsAllApps, installedCatalog = installed,
-            supportsSearch = supportsSearch)
+            supportsSearch = supportsSearch, supportsPreviews = supportsPreviews)
         seenOffer = null
         phaseAt = now
         requestedPage = null
@@ -763,6 +785,7 @@ class WindowChoice {
             icons = supportsIcons,
             reopenLast = supportsReopenLast && !installed,
             allApps = installed,
+            previews = previews && supportsPreviews,
         )
     }
 
@@ -1028,6 +1051,7 @@ class WindowChoice {
         supportsAllApps = advertised?.supportsAllApps == true,
         installedCatalog = installed && advertised?.supportsAllApps == true,
         supportsSearch = advertised?.supportsSearch == true,
+        supportsPreviews = advertised?.supportsPreviews == true,
     )
 
     /** A missing launch id matches. Two different ids do not. */
@@ -1067,13 +1091,15 @@ class WindowChoice {
             if (advertised == null) {
                 advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
                     supportsIcons = incoming.supportsIcons, supportsReopenLast = incoming.supportsReopenLast,
-                    supportsAllApps = incoming.supportsAllApps, supportsSearch = incoming.supportsSearch)
+                    supportsAllApps = incoming.supportsAllApps, supportsSearch = incoming.supportsSearch,
+                    supportsPreviews = incoming.supportsPreviews)
             } else {
                 advertised = advertised?.copy(
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
                     supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
                     supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
+                    supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                 )
             }
             return false
@@ -1093,6 +1119,7 @@ class WindowChoice {
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
                     supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
                     supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
+                    supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                 )
                 seenOffer = null
                 pendingFresh = null

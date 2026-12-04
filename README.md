@@ -32,6 +32,8 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 ## Switch windows and return to the desktop
 
+Open **Choose App → Running** from the viewer to see a strip of previews for apps with an eligible open window. Tap a preview to share that exact window. Apps without a preview can still be opened from the app list. AppShare requests these snapshots only while the paired viewer has the chooser open.
+
 Use the thumbnails on the viewer to switch windows. The current window has a preview even when it is the only one open. In the viewer’s **Session controls**, choose **Show More Window Previews** to see images of other switchable windows from the same shared app.
 
 For the full Mac desktop, choose **Start Full Desktop Mode…** from the Mac menu. AppShare restarts and allows already-paired devices on the local network to switch between the desktop and windows. Choose **Return to Window Sharing** on the Mac to switch back to individual window grants.

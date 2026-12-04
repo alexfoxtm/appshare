@@ -281,6 +281,7 @@ package final class StreamCoordinator {
     /// (Alex, 2026-11-21): no approval at the Mac per pick. Advertised only while `windowPickerPolicy` is set
     /// (Sill.app), so the CLI fixture never offers it.
     private var pickerBroker = WindowPickerBroker()
+    private var pickerPreviewInterests: [ObjectIdentifier: UUID] = [:]
     private var installedPickerScan: Task<[WindowPickerBroker.Source], Never>?
     private var pickerTick: Task<Void, Never>?
     /// Signed per-pairing host record of each paired device's exact last confirmed shared app.
@@ -10813,7 +10814,10 @@ extension StreamCoordinator {
         var state = pickerBroker.state(for: id, key: key)
         state.icons = WindowPickerIcon.version
         state.reopenLast = WindowPickerState.reopenLastVersion
-        if !synthetic { state.allApps = WindowPickerState.allAppsVersion }
+        if !synthetic {
+            state.allApps = WindowPickerState.allAppsVersion
+            state.previews = WindowPickerState.previewsVersion
+        }
         state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
         return state
     }
@@ -10931,6 +10935,7 @@ extension StreamCoordinator {
         grantEpoch &+= 1
         pickTasks.values.forEach { $0.task.cancel() }
         pickTasks = [:]
+        pickerPreviewInterests.removeAll()
         pickerHandoffRoute = nil
         if resetForLock { pickerBroker = WindowPickerBroker() }
         else { pickerBroker.cancelAll(now: pickerNow) }
@@ -10939,6 +10944,7 @@ extension StreamCoordinator {
     }
 
     private func forgetPicker(_ id: ObjectIdentifier) {
+        pickerPreviewInterests[id] = nil
         pickerBroker.forget(id)
         pickerChanged()
     }
@@ -11060,6 +11066,8 @@ extension StreamCoordinator {
             case .paged:
                 pickerChanged()
             case .lookup(let lookup):
+                pickerPreviewInterests[id] = request.previews == true && !includesAllApps && !synthetic && foreground?() == true
+                    ? lookup : nil
                 pickerChanged()   // `pending` for the moment the catalog takes
                 let epoch = grantEpoch
                 Task { @MainActor [weak self] in
@@ -11086,8 +11094,14 @@ extension StreamCoordinator {
                                                  installedIcons: installedIcons,
                                                  now: self.pickerNow) != nil else { return }
                     self.pickerChanged()
+                    if self.pickerPreviewInterests[id] == lookup, let foreground {
+                        await self.sendPickerPreviews(id: id, key: key, connection: connection,
+                                                      lookup: lookup, foreground: foreground)
+                    }
                 }
             }
+        case .cancelPreviews:
+            pickerPreviewInterests[id] = nil
         case .choose:
             guard let offer = request.offer, let choice = request.id else { return }
             let outcome = pickerBroker.choose(offer: offer, id: choice, from: id, key: key, now: pickerNow)
@@ -11204,6 +11218,37 @@ extension StreamCoordinator {
                 pickerBroker.fail(ticket, now: pickerNow)
                 pickerChanged()
             }
+        }
+    }
+
+    private func sendPickerPreviews(id: ObjectIdentifier, key: Data, connection: NWConnection,
+                                    lookup: UUID, foreground: @escaping @Sendable () -> Bool) async {
+        defer {
+            if pickerPreviewInterests[id] == lookup { pickerPreviewInterests[id] = nil }
+        }
+        guard let offer = pickerBroker.liveOffers[id] else { return }
+        let lock = lockGate.snapshot
+        func current() -> Bool {
+            pickerPreviewInterests[id] == lookup && foreground() &&
+                lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
+                pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
+        }
+        guard current(), captureAllowed() else { return }
+        let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow)
+        guard !choices.isEmpty else { return }
+        let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+        guard let content, current() else { return }
+        for choice in choices {
+            guard current(), captureAllowed() else { return }
+            let source = choice.source
+            guard let owner = Self.application(matching: source), !owner.isHidden,
+                  let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid, title: source.title),
+                  let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104)),
+                  current(), captureAllowed(), Self.application(matching: source)?.isHidden == false,
+                  let payload = PickerPreview.encode(offer: offer, choice: choice.id, jpeg: jpeg) else { continue }
+            server.sendScoped(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: payload), to: connection,
+                              generation: nil, offer: offer, listLock: lock, viewerForeground: foreground)
         }
     }
 

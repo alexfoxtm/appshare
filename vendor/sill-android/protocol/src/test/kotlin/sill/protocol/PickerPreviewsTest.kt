@@ -1,0 +1,63 @@
+package sill.protocol
+
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PickerPreviewsTest {
+    private val offer = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    private val first = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    private val later = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    private val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
+
+    @Test fun freshRunningOptsInAndEarlyImageWaitsForItsMatchingPage() {
+        val choice = WindowChoice()
+        val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+            "scopedWindow":true,"windowPicker":{"version":1,"state":"available","previews":1,"allApps":1}}""".toByteArray())
+        choice.observe(assertNotNull(list), now = 1, isPaired = true, id = "mac")
+        assertEquals(true, Json.parseObject(assertNotNull(choice.request(2, previews = true)))?.get("previews"))
+        assertFalse("previews" in assertNotNull(Json.parseObject(assertNotNull(WindowPicker.requestPageBody(1, offer)))))
+        assertFalse("previews" in assertNotNull(Json.parseObject(assertNotNull(WindowPicker.requestQueryBody(offer, "Notes")))))
+        assertFalse("previews" in assertNotNull(Json.parseObject(WindowPicker.requestBody(allApps = true, previews = true))))
+        assertEquals("cancelPreviews", WindowPicker.readCommand(WindowPicker.cancelPreviewsBody()))
+
+        val active = WindowPicker.Choice(first, "Notes", "Draft", kind = WindowPicker.WINDOW_KIND)
+        val other = active.copy(id = later, app = "Mail", title = "Inbox")
+        val previews = PickerPreviews.Catalog(offer)
+        previews.observePage(0, 2, "", listOf(active))
+        val firstShot = assertNotNull(PickerPreviews.parse((offer + first).toByteArray() + jpeg))
+        assertTrue(previews.receive(firstShot))
+        val early = assertNotNull(PickerPreviews.parse((offer + later).toByteArray() + jpeg))
+        assertFalse(previews.receive(early))
+        assertEquals(setOf(first), previews.imagesFor(listOf(active, other)).keys)
+        previews.observePage(1, 2, "", listOf(other))
+        assertContentEquals(jpeg, previews.imagesFor(listOf(other))[later])
+    }
+
+    @Test fun unnegotiatedMalformedAndIneligiblePreviewsRemainPlaceholders() {
+        val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+            "scopedWindow":true,"windowPicker":{"version":1,"state":"available","previews":true}}""".toByteArray())
+        val choice = WindowChoice()
+        choice.observe(assertNotNull(list), now = 1, isPaired = true, id = "mac")
+        assertFalse("previews" in assertNotNull(Json.parseObject(assertNotNull(choice.request(2, previews = true)))))
+        assertNull(WindowPicker.readCommand(WindowPicker.cancelPreviewsBody(), supportsPreviews = false))
+        assertNull(WindowPicker.readCommand("""{"action":"request","previews":true,"offer":"$offer","page":1}""".toByteArray()))
+        assertNull(PickerPreviews.parse((offer.uppercase() + first).toByteArray() + jpeg))
+        assertNull(PickerPreviews.parse((offer + first).toByteArray() + byteArrayOf(0, 0)))
+        assertNull(PickerPreviews.parse(((offer + first).toByteArray() + jpeg).copyOf(PickerPreviews.MAX_BYTES + 1)))
+
+        val minimized = WindowPicker.Choice(first, "Notes", "Draft", kind = WindowPicker.WINDOW_KIND, detail = "Minimized")
+        val visible = minimized.copy(id = later, title = "Project", detail = null)
+        val previews = PickerPreviews.Catalog(offer)
+        previews.observePage(0, 1, "", listOf(minimized, visible))
+        assertFalse(previews.receive(PickerPreviews.Shot(offer, first, jpeg)))
+        assertFalse(previews.receive(PickerPreviews.Shot(first, later, jpeg)))
+        assertTrue(previews.imagesFor(listOf(minimized, visible)).isEmpty())
+        assertEquals(visible, PickerPreviews.representative(WindowPicker.groups(listOf(minimized, visible)).single()))
+        assertEquals(minimized, PickerPreviews.representative(WindowPicker.groups(listOf(minimized)).single()))
+    }
+}

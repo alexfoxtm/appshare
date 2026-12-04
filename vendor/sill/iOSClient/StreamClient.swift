@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Network
 import QuartzCore
 import Security
@@ -1342,6 +1343,8 @@ final class StreamClient: ObservableObject {
     @Published private(set) var windowPicker: WindowPickerState? {
         didSet { if windowPicker == nil { clearWindowPickerPages() } }
     }
+    @Published private(set) var pickerPreviews: [String: UIImage] = [:]
+    private var pickerPreviewOffer: String?
     @Published var windowPickerProblem: String?
     @Published private var windowSelection: WindowSelection? {
         didSet { if oldValue == nil, windowSelection != nil { invalidateQuitSharedApp() } }
@@ -1463,6 +1466,7 @@ final class StreamClient: ObservableObject {
         pickerQuery = ""
         pickerSearchRequest = nil
         pickerPages = nil
+        clearPickerPreviews()
         // Fresh requests are spaced per catalog on the host, and a denial cools down both.
         // Start the view's reply timeout only after we can send on this same connection.
         while let until = [pickerDeniedUntil, pickerLastRequest[allApps]?.advanced(by: .milliseconds(1050))]
@@ -1476,25 +1480,37 @@ final class StreamClient: ObservableObject {
         let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
         if picker.state != .pending {
             guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
-                                         allApps: allApps ? true : nil), on: connection) else { return false }
+                                         allApps: allApps ? true : nil,
+                                         previews: !allApps && picker.previews == WindowPickerState.previewsVersion ? true : nil),
+                                   on: connection) else { return false }
             pickerLastRequest[allApps] = .now
         }
         if picker.state == .ready || picker.state == .denied {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                             allApps: picker.allApps, search: picker.search)
+                                             allApps: picker.allApps, search: picker.search, previews: picker.previews)
         }
         return true
     }
 
     func closeWindowPicker() {
+        if pickerOpen, !pickerWantsInstalledApps, windowPicker?.previews == WindowPickerState.previewsVersion,
+           let connection {
+            _ = sendWindowPicker(.init(action: .cancelPreviews), on: connection)
+        }
         clearWindowPickerPages()
         if let picker = windowPicker, picker.state == .ready {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                             allApps: picker.allApps, search: picker.search)
+                                             allApps: picker.allApps, search: picker.search, previews: picker.previews)
         }
     }
 
+    private func clearPickerPreviews() {
+        pickerPreviewOffer = nil
+        if !pickerPreviews.isEmpty { pickerPreviews.removeAll() }
+    }
+
     private func clearWindowPickerPages() {
+        clearPickerPreviews()
         pickerOpen = false
         pickerWantsInstalledApps = false
         pickerPages = nil
@@ -1520,7 +1536,7 @@ final class StreamClient: ObservableObject {
         pickerQuery = ""
         if let picker = windowPicker {
             setWindowPicker(.init(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                  allApps: picker.allApps, search: picker.search))
+                                  allApps: picker.allApps, search: picker.search, previews: picker.previews))
         }
     }
 
@@ -1572,6 +1588,7 @@ final class StreamClient: ObservableObject {
             pickerLastRequest[installed] = .now
         }
         if picker.state != .ready {
+            clearPickerPreviews()
             if pickerSearchRequest != nil, picker.state == .pending { return }
             pickerSearchRequest = nil
             pickerQuery = ""
@@ -1582,10 +1599,12 @@ final class StreamClient: ObservableObject {
             pickerPages = nil
             setWindowPicker(WindowPickerState(state: picker.state, note: picker.state == .denied ? picker.note : nil,
                                               icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps, catalog: picker.catalog, search: picker.search))
+                                              allApps: picker.allApps, catalog: picker.catalog, search: picker.search,
+                                              previews: picker.previews))
         } else if !pickerOpen || switchingWindow {
+            clearPickerPreviews()
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps, search: picker.search))
+                                              allApps: picker.allApps, search: picker.search, previews: picker.previews))
         } else {
             receiveWindowPickerPage(picker)
         }
@@ -1619,6 +1638,10 @@ final class StreamClient: ObservableObject {
         }
         guard var pages = pickerPages, pages.count == pageCount, pages.next == page,
               choices.allSatisfy({ WindowPickerMessage.isLowercaseUUID($0.id) && pages.ids.insert($0.id).inserted }) else { return }
+        if !pickerWantsInstalledApps, picker.previews == WindowPickerState.previewsVersion, pickerPreviewOffer != offer {
+            clearPickerPreviews()
+            pickerPreviewOffer = offer
+        }
         pages.choices.append(contentsOf: choices)
         pages.next += 1
         if pages.next == pageCount {
@@ -1640,7 +1663,7 @@ final class StreamClient: ObservableObject {
                 pickerQuery = ""
                 setWindowPicker(.init(state: .denied, note: "The connection ended while loading the app list.",
                                       icons: picker.icons, reopenLast: picker.reopenLast,
-                                      allApps: picker.allApps, search: picker.search))
+                                      allApps: picker.allApps, search: picker.search, previews: picker.previews))
             }
         }
     }
@@ -7920,6 +7943,21 @@ final class StreamClient: ObservableObject {
                         break
                     }
                 }
+            }
+        case .pickerPreview:
+            guard pairedConnection, let preview = PickerPreview.decode(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn, self.pickerOpen, !self.pickerWantsInstalledApps,
+                      self.sceneInFront, !self.appInBackground, self.goodbye == nil, self.lockWhy == nil,
+                      self.pickerPreviewOffer == preview.offer,
+                      self.pickerPreviews[preview.choice] == nil,
+                      self.pickerPreviews.count < WindowPickerState.maxChoices * WindowPickerState.maxPages,
+                      let source = CGImageSourceCreateWithData(preview.jpeg as CFData, nil),
+                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                          kCGImageSourceCreateThumbnailFromImageAlways: true,
+                          kCGImageSourceThumbnailMaxPixelSize: 160
+                      ] as CFDictionary) else { return }
+                self.pickerPreviews[preview.choice] = UIImage(cgImage: image)
             }
         case .sessionThumbnail:
             guard pairedConnection, let preview = ImageBlob.decodeSessionThumbnail(data),

@@ -47,6 +47,22 @@ precondition(first.choices![0].appID != first.choices![1].appID && first.choices
 precondition(broker.state(for: b, key: keyB).state == .available)          // never another client's list
 precondition(broker.state(for: a, key: keyB).state == .available)          // never another key on that id
 precondition(broker.liveOffers == [a: UUID(uuidString: first.offer!)!])
+// Running App images identify one exact on-screen choice per app and only its own live offer.
+let previewOffer = UUID(uuidString: first.offer!)!
+let previews = broker.previewSources(for: a, key: keyA, offerID: previewOffer, now: 0)
+precondition(previews.map(\.source.windowID) == [one.windowID, two.windowID])
+precondition(broker.previewSources(for: b, key: keyB, offerID: previewOffer, now: 0).isEmpty)
+precondition(broker.previewSources(for: a, key: keyB, offerID: previewOffer, now: 0).isEmpty)
+precondition(broker.previewSources(for: a, key: keyA, offerID: previewOffer, now: 120).isEmpty)
+let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+let previewPacket = PickerPreview.encode(offer: previewOffer, choice: previews[0].id, jpeg: jpeg)!
+let decodedPreview = PickerPreview.decode(previewPacket)!
+precondition(decodedPreview.offer == first.offer && decodedPreview.choice == first.choices?[0].id && decodedPreview.jpeg == jpeg)
+precondition(PickerPreview.decode(previewPacket.prefix(72)) == nil)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, previews: true)))?.previews == true)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, allApps: true, previews: true))) == nil)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .cancelPreviews)))?.action == .cancelPreviews)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .cancelPreviews, offer: first.offer))) == nil)
 // A list is not a choice under way, and another device may list at the same time.
 precondition(!broker.inProgress && !broker.reserved(against: keyB))
 let otherList = ready(b, keyB, at: 0)
@@ -68,6 +84,8 @@ precondition(broker.request(from: a, key: keyA, page: 2, offer: page0.offer, now
 let page2 = broker.state(for: a, key: keyA)
 precondition(page2.offer == page0.offer && page2.page == 2 && page2.choices?.count == 130 - 96)
 precondition(page2.choices![0].title == "W96" && page2.choices![0].appID == page0.choices![0].appID)
+let multiPagePreviews = broker.previewSources(for: a, key: keyA, offerID: UUID(uuidString: page0.offer!)!, now: 10.1)
+precondition(multiPagePreviews.map(\.source) == [many[0]]) // one representative across every page
 precondition(broker.request(from: a, key: keyA, page: 9, offer: page0.offer, now: 10.2) == .paged)
 precondition(broker.state(for: a, key: keyA).page == 2)                               // clamped
 precondition(broker.request(from: b, key: keyB, page: 1, offer: page0.offer, now: 10.2) != .paged)   // not b's offer

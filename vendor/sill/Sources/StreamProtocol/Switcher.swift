@@ -605,6 +605,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public static let version = 1
     public static let reopenLastVersion = 1
     public static let allAppsVersion = 1
+    public static let previewsVersion = 1
     public static let installedCatalog = "installed"
     /// Choices on one page.
     public static let maxChoices = 48
@@ -641,6 +642,8 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public var icons: Int?
     /// Reopen-last-shared-app format supported by the host (`1`), including when the picker is available.
     public var reopenLast: Int?
+    /// Host supports on-demand static Running App previews bound to the live picker offer.
+    public var previews: Int?
     /// Scoped installed-app catalog capability. The running picker remains the default.
     public var allApps: Int?
     /// The installed catalog is named only while its lookup or offer is current.
@@ -652,7 +655,9 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
 
     public init(state: Phase, offer: String? = nil, choices: [Choice]? = nil, page: Int? = nil,
                 pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil,
-                allApps: Int? = nil, catalog: String? = nil, search: Int? = nil, query: String? = nil) {
+                allApps: Int? = nil, catalog: String? = nil, search: Int? = nil, query: String? = nil,
+                previews: Int? = nil) {
+        self.previews = previews
         self.version = Self.version; self.state = state; self.offer = offer; self.choices = choices
         self.page = page; self.pageCount = pageCount; self.note = note; self.icons = icons
         self.reopenLast = reopenLast
@@ -695,7 +700,7 @@ public enum WindowPickerIcon {
 /// pages) or `{"action":"choose","offer":…,"id":…}`. A request naming the session's live ready offer gets
 /// that page of the same snapshot; any other request gets a fresh list at `page` (or 0).
 public struct WindowPickerMessage: Codable, Equatable, Sendable {
-    public enum Action: String, Codable, Sendable { case request, choose }
+    public enum Action: String, Codable, Sendable { case request, choose, cancelPreviews }
     public static let maxPayloadBytes = 512
     public static let maxQueryBytes = 128
 
@@ -707,17 +712,19 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
     public var icons: Bool?
     /// The viewer opts in to receiving this pairing's single verified closed last-shared app choice on page 0.
     public var reopenLast: Bool?
+    public var previews: Bool?
     /// A fresh request for the installed catalog instead of the running catalog.
     public var allApps: Bool?
     /// Filters only the named live offer. Omit on page turns and send an empty string to clear.
     public var query: String?
 
     public init(action: Action, offer: String? = nil, id: String? = nil, page: UInt? = nil, icons: Bool? = nil,
-                reopenLast: Bool? = nil, allApps: Bool? = nil, query: String? = nil) {
+                reopenLast: Bool? = nil, allApps: Bool? = nil, query: String? = nil, previews: Bool? = nil) {
         self.action = action; self.offer = offer; self.id = id; self.page = page; self.icons = icons
         self.reopenLast = reopenLast
         self.allApps = allApps
         self.query = query
+        self.previews = previews
     }
 
     /// Decodes a bounded payload, rejecting a choose without two lowercase UUIDs and a page past the cap.
@@ -730,11 +737,15 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
             if let offer = message.offer, !isLowercaseUUID(offer) { return nil }
             if message.allApps != nil && (message.offer != nil || (message.page ?? 0) != 0) { return nil }
             if let query = message.query, message.offer == nil || !isValidQuery(query) { return nil }
+            if message.previews != nil && (message.offer != nil || message.allApps == true || (message.page ?? 0) != 0) { return nil }
             return message
         case .choose:
-            guard message.reopenLast == nil, message.allApps == nil, message.query == nil,
+            guard message.reopenLast == nil, message.allApps == nil, message.query == nil, message.previews == nil,
                   let offer = message.offer, let id = message.id,
                   isLowercaseUUID(offer), isLowercaseUUID(id) else { return nil }
+            return message
+        case .cancelPreviews:
+            guard message == Self(action: .cancelPreviews) else { return nil }
             return message
         }
     }
@@ -780,6 +791,30 @@ extension WindowPickerState.Choice {
               appID: appID?.uuidString.lowercased(),
               detail: detail.map { $0.pickerBounded(WindowPickerState.maxDetail) },
               bundleID: bundleID)
+    }
+}
+
+/// Kind 215: two lowercase UUIDs (offer, choice) followed by a bounded JPEG.
+public struct PickerPreview: Sendable {
+    public static let maxBytes = 65_536
+    public let offer: String
+    public let choice: String
+    public let jpeg: Data
+
+    public static func encode(offer: UUID, choice: UUID, jpeg: Data) -> Data? {
+        guard jpeg.count <= maxBytes - 72, jpeg.starts(with: [0xff, 0xd8]) else { return nil }
+        var payload = Data((offer.uuidString.lowercased() + choice.uuidString.lowercased()).utf8)
+        payload.append(jpeg)
+        return payload
+    }
+
+    public static func decode(_ payload: Data) -> Self? {
+        guard (74...maxBytes).contains(payload.count),
+              let offer = String(data: payload.prefix(36), encoding: .ascii),
+              let choice = String(data: payload.dropFirst(36).prefix(36), encoding: .ascii),
+              WindowPickerMessage.isLowercaseUUID(offer), WindowPickerMessage.isLowercaseUUID(choice),
+              payload.dropFirst(72).starts(with: [0xff, 0xd8]) else { return nil }
+        return .init(offer: offer, choice: choice, jpeg: Data(payload.dropFirst(72)))
     }
 }
 

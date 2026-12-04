@@ -119,6 +119,15 @@ check(publication.allows(.sessionCheck, to: connection, generation: nextID),
 check(!publication.allows(.sessionCheck, to: connection, generation: grantID)
       && !publication.allows(.sessionCheck, to: stranger, generation: nextID),
       "a session check cannot leave under an earlier generation or reach another peer")
+let pickerOffer = UUID()
+publication.setOffers([connection: pickerOffer, stranger: pickerOffer])
+check(publication.allowsPickerPreview(pickerOffer, to: connection)
+      && !publication.allowsPickerPreview(pickerOffer, to: stranger)
+      && !publication.allowsPickerPreview(UUID(), to: connection),
+      "picker preview delivery requires a live offer and the same recipient as the active grant")
+publication.setOffers([:])
+check(!publication.allowsPickerPreview(pickerOffer, to: connection),
+      "invalidating the offer fences queued preview delivery")
 let previewJPEG = Data([0xff, 0xd8, 0xff, 0xd9])
 let previewPayload = ImageBlob.encodeSessionThumbnail(scope: nextID, windowID: 42, jpeg: previewJPEG)!
 let preview = ImageBlob.decodeSessionThumbnail(previewPayload)

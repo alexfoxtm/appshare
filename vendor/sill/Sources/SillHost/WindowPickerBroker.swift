@@ -304,6 +304,23 @@ package struct WindowPickerBroker {
     /// Another key holds the slot.
     package func reserved(against key: Data) -> Bool { holders.contains { $0 != key } }
 
+    package func canPreview(_ offerID: UUID, for session: ObjectIdentifier, key: Data, now: TimeInterval) -> Bool {
+        guard let entry = entries[session], entry.key == key, case .ready(let offer) = entry.phase else { return false }
+        return offer.id == offerID && !offer.includesAllApps && now < offer.expires
+    }
+
+    package func previewSources(for session: ObjectIdentifier, key: Data, offerID: UUID,
+                                now: TimeInterval) -> [(id: UUID, source: Source)] {
+        guard canPreview(offerID, for: session, key: key, now: now),
+              let entry = entries[session], case .ready(let offer) = entry.phase else { return [] }
+        var apps: Set<UUID> = []
+        return offer.choices.indices.compactMap { index in
+            let choice = offer.choices[index]
+            guard case .window = choice.source.kind, apps.insert(offer.appIDs[index]).inserted else { return nil }
+            return choice
+        }
+    }
+
     package func state(for session: ObjectIdentifier, key: Data?) -> WindowPickerState {
         guard let key else { return .init(state: .available) }
         if let entry = entries[session], entry.key == key {

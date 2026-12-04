@@ -81,6 +81,7 @@ import sill.protocol.ParameterSets
 import sill.protocol.PasteResult
 import sill.protocol.Payloads
 import sill.protocol.RecognitionTag
+import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.SafeText
 import sill.protocol.ScopedFit
@@ -260,6 +261,8 @@ class MainActivity : Activity() {
     private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
     private var userEnded = false
     private val windowChoice = WindowChoice()
+    private var pickerPreviewSession: Session? = null
+    private var pickerPreviews: PickerPreviews.Catalog? = null
     private val choiceDialog by lazy { WindowChoiceDialog(this, ::pickerDialogWorkspace) }
     private var chooserOpen = false
     private var queuedPickerRefresh: Pair<Session, String?>? = null
@@ -2299,6 +2302,7 @@ class MainActivity : Activity() {
     private fun noteSession(next: Session?) {
         if (next != null && session === next) return
         if (next != null) clearPendingNetwork()
+        stopPickerPreviews(notifyHost = false)
         if (session !== next) {
             closeMacTerminal()
             signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
@@ -2478,6 +2482,7 @@ class MainActivity : Activity() {
     /** A session's events; its end counts only while it is still the current session. */
     private fun listenerFor(connectingTicket: Long, self: () -> Session) = object : SessionListener {
         private val signInSlots = Semaphore(4)
+        private val pickerPreviewSlots = Semaphore(WindowPicker.MAX_CHOICES)
         override fun onConnected(session: Session) {
             if (session !== this@MainActivity.session) return
             mic?.setSessionActive(true)
@@ -2504,6 +2509,7 @@ class MainActivity : Activity() {
                 val previousScope = previous?.scopedWindowSwitch
                 val scope = list.scopedWindowSwitch
                 val scopedRebind = previousScope != null && scope != null && previousScope != scope
+                if (previous != null && previous.launchID != list.launchID) stopPickerPreviews()
                 if (previous != null && (previous.scopedWindow != list.scopedWindow || previous.active != list.active || scopedRebind)) {
                     menus.reset()
                     menuDialog?.dismiss()
@@ -2594,6 +2600,22 @@ class MainActivity : Activity() {
                 if (epoch != tileEpoch || session !== bound) return@post
                 if (!tileReel.offer(copy, windowList, sessionPaired(bound), tilesForeground())) return@post
                 syncTiles(windowList)
+            }
+        }
+        override fun onPickerPreview(shot: PickerPreviews.Shot) {
+            if (!pickerPreviewSlots.tryAcquire()) return
+            val bound = self()
+            main.post {
+                try {
+                    if (pickerPreviewSession !== bound || session !== bound || bound.pickerPreviewOffer != shot.offer) return@post
+                    val now = SystemClock.uptimeMillis()
+                    val previews = syncPickerPreviews(now) ?: return@post
+                    if (previews.receive(shot)) {
+                        choiceDialog.updatePreviewImages(previews.offer, previews.imagesFor(windowChoice.choices(now)))
+                    }
+                } finally {
+                    pickerPreviewSlots.release()
+                }
             }
         }
         override fun onAppIcon(bundleID: String, png: ByteArray) { icons[bundleID] = png }
@@ -3539,6 +3561,7 @@ class MainActivity : Activity() {
     private fun syncPickerSurface(now: Long) {
         rememberCatalogSession()
         val inline = inlinePickerWanted()
+        if (!inline && !chooserOpen) stopPickerPreviews()
         streamView?.setInlinePicker(inline)
         if (inline && chooserOpen) {
             chooserOpen = false
@@ -3559,7 +3582,43 @@ class MainActivity : Activity() {
         renderChooser(now, inline = false)
     }
 
+    private fun syncPickerPreviews(now: Long): PickerPreviews.Catalog? {
+        val owner = pickerPreviewSession ?: return null
+        if (owner !== session || owner.isEnded || !sessionPaired(owner) || !inForeground || stopped || pickerPaused ||
+            (!chooserOpen && !inlinePickerWanted()) || wantedInstalled() || !WindowPicker.canSend(windowList) ||
+            windowList?.windowPicker?.supportsPreviews != true) {
+            stopPickerPreviews()
+            return null
+        }
+        val offer = windowChoice.offer(now)
+        if (offer == null) {
+            if (pickerPreviews != null || windowChoice.phase(now) != WindowPicker.Phase.PENDING) stopPickerPreviews()
+            return null
+        }
+        val previous = pickerPreviews
+        if ((previous != null && previous.offer != offer) || windowChoice.showsInstalled(now)) {
+            stopPickerPreviews()
+            return null
+        }
+        val catalog = previous ?: PickerPreviews.Catalog(offer).also { pickerPreviews = it }
+        catalog.observePage(
+            windowChoice.page(now), windowChoice.pageCount(now), windowChoice.echoedQuery(now), windowChoice.choices(now),
+        )
+        return catalog
+    }
+
+    private fun stopPickerPreviews(notifyHost: Boolean = true) {
+        val owner = pickerPreviewSession ?: return
+        pickerPreviewSession = null
+        pickerPreviews = null
+        choiceDialog.clearPreviews()
+        if (notifyHost && owner === session && sessionPaired(owner)) {
+            owner.sendWindowPicker(WindowPicker.cancelPreviewsBody())
+        }
+    }
+
     private fun renderChooser(now: Long, inline: Boolean) {
+        val previewCatalog = syncPickerPreviews(now)
         val phase = windowChoice.phase(now)
         if (phase == null || session == null || streamView == null) {
             if (inline) choiceDialog.clearInline() else closeChooser()
@@ -3576,6 +3635,7 @@ class MainActivity : Activity() {
             else -> phase
         }
         val choices = if (!mismatch && shown == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
+        val previewImages = previewCatalog?.imagesFor(choices)
         val canSuggest = !wanted && session?.target?.pin != null && session?.target?.plain == false &&
             listedSession === session && RecentSharedApp.canSuggest(windowList)
         val recent = if (canSuggest) sessionMac?.let(store::lastSharedApp) else null
@@ -3617,7 +3677,7 @@ class MainActivity : Activity() {
                 windowChoice.requestedPage, windowChoice.offer(now),
                 note,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery,
+                search, query, searching, searchFailure, onQuery, previewImages,
             )
         } else {
             choiceDialog.show(
@@ -3626,7 +3686,7 @@ class MainActivity : Activity() {
                 note,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
                 recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery,
+                search, query, searching, searchFailure, onQuery, previewImages,
             )
         }
     }
@@ -3644,12 +3704,16 @@ class MainActivity : Activity() {
             return
         }
         if (phase != WindowPicker.Phase.AVAILABLE && phase != WindowPicker.Phase.READY) return
-        val body = windowChoice.request(now, installed && windowChoice.supportsAllApps) ?: run {
+        val previews = !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
+            windowList?.windowPicker?.supportsPreviews == true
+        val body = windowChoice.request(now, installed && windowChoice.supportsAllApps, previews) ?: run {
             refreshOpenChooser(now)
             return
         }
         queuedPickerRefresh = null
+        stopPickerPreviews()
         if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
+        else if (previews) pickerPreviewSession = bound
         refreshPickerOffer()
         if (inline) {
             chooserOpen = false
@@ -3714,6 +3778,7 @@ class MainActivity : Activity() {
         if (windowChoice.phase(now) != WindowPicker.Phase.READY) return
         if (windowChoice.choices(now).none { it.id == id }) return
         val body = windowChoice.choose(id, now) ?: return
+        stopPickerPreviews()
         if (!bound.sendWindowPicker(body)) {
             windowChoice.releaseUnsent()
             if (inlinePickerWanted()) renderChooser(SystemClock.uptimeMillis(), inline = true)
@@ -3731,6 +3796,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeChooser() {
+        stopPickerPreviews()
         queuedPickerRefresh = null
         chooserOpen = false
         choiceDialog.dismiss()
@@ -3738,6 +3804,7 @@ class MainActivity : Activity() {
 
     /** Cancel or a covered activity. A choose already on the socket stays until the Mac answers it. */
     private fun dismissPickerInput() {
+        stopPickerPreviews()
         windowChoice.clearOutstandingInput()
         queuedPickerRefresh = null
         chooserOpen = false
@@ -3746,6 +3813,7 @@ class MainActivity : Activity() {
     }
 
     private fun pausePicker() {
+        stopPickerPreviews()
         pickerPaused = true
         if (chooserOpen || streamView?.inlinePickerVisible == true || windowChoice.opening) {
             windowChoice.clearOutstandingInput()

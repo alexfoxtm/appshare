@@ -36,6 +36,7 @@ interface SessionListener {
     fun onThumbnail(windowID: Long, jpeg: ByteArray) {}
     /** Kind 213. [shot] is already limited to the current paired foreground window list. */
     fun onSessionThumbnail(shot: SessionThumbnails.Shot) {}
+    fun onPickerPreview(shot: PickerPreviews.Shot) {}
     fun onAppIcon(bundleID: String, png: ByteArray) {}
     fun onAppList(apps: List<AppInfo>) {}
     fun onHostSettings(state: Map<String, Any?>) {}
@@ -410,8 +411,10 @@ class Session(
      * advertises [WindowList.windowPicker]. A waiting window (`none`) may. Does not select a source.
      */
     fun sendWindowPicker(payload: ByteArray): Boolean {
-        if (WindowPicker.readCommand(payload) == null || ended.get()) return false
-        if (!WindowPicker.canSend(windowList)) return false
+        val list = windowList
+        if (!WindowPicker.canSend(list) || ended.get()) return false
+        val supportsPreviews = paired && list?.windowPicker?.supportsPreviews == true
+        if (WindowPicker.readCommand(payload, supportsPreviews) == null) return false
         val bytes = Wire.encode(Kind.WINDOW_PICKER, payload)
         return try {
             writer.execute {
@@ -1051,6 +1054,17 @@ class Session(
         creditWaitingSince == null
     }
 
+    /** The reader-side offer can change before the activity handles the next list on its UI thread. */
+    val pickerPreviewOffer: String?
+        get() {
+            val list = windowList
+            if (!paired || ended.get() || goodbye != null || backgroundPaused || !WindowPicker.canSend(list)) return null
+            val picker = list?.windowPicker ?: return null
+            return picker.offer?.takeIf {
+                picker.supportsPreviews && !picker.installedCatalog && picker.phase == WindowPicker.Phase.READY
+            }
+        }
+
     /** Kind 213. Dropped unless it names a window on the current paired, unlocked, foreground list. */
     private fun deliverSessionThumbnail(payload: ByteArray) {
         if (!paired || ended.get() || goodbye != null || backgroundPaused) return
@@ -1089,6 +1103,11 @@ class Session(
             }
             Kind.THUMBNAIL -> ImageBlob.thumbnail(m.payload)?.let { listener.onThumbnail(it.first, it.second) }
             Kind.SESSION_THUMBNAIL -> deliverSessionThumbnail(m.payload)
+            Kind.PICKER_PREVIEW -> {
+                val offer = pickerPreviewOffer ?: return
+                val shot = PickerPreviews.parse(m.payload) ?: return
+                if (offer == shot.offer) listener.onPickerPreview(shot)
+            }
             Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
             Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->
                 listener.onAppList(l.mapNotNull { e ->

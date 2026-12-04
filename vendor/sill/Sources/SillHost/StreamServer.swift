@@ -2295,7 +2295,11 @@ final class StreamServer {
                       ScreenSignInFence.shared.snapshot == signInFence,
                       client.route.encrypted, client.route.fingerprint != nil else { return }
             }
-            if let generation {
+            if message.kind == .pickerPreview {
+                guard let offer, listLock == currentLock, viewerForeground?() == true,
+                      client.route.encrypted, client.route.fingerprint != nil, !currentLock.reading.locked,
+                      scopedPublication.allowsPickerPreview(offer, to: id) else { return }
+            } else if let generation {
                 guard !currentLock.reading.locked,
                       scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
             } else {
