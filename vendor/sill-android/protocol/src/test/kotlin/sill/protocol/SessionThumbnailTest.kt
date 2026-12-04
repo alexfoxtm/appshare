@@ -58,6 +58,21 @@ class SessionThumbnailTest {
         assertFalse(SessionThumbnails.admits(shot, list.copy(active = Source.None), paired = true, foreground = true))
     }
 
+    @Test fun hidingSiblingPreviewsDropsTheirImagesButKeepsTheCurrentWindow() {
+        val list = windows().copy(active = Source.Window(7), siblingWindowPreviews = true)
+        val reel = SessionThumbnails.Reel()
+        val active = SessionThumbnails.Shot(scope, 7, jpeg)
+        val sibling = SessionThumbnails.Shot(scope, 8, jpeg)
+        assertTrue(reel.offer(active, list, paired = true, foreground = true))
+        assertTrue(reel.offer(sibling, list, paired = true, foreground = true))
+        assertEquals(setOf(7L, 8L), reel.sync(list, paired = true, foreground = true).keys)
+
+        val hidden = list.copy(siblingWindowPreviews = false)
+        assertEquals(setOf(7L), reel.sync(hidden, paired = true, foreground = true).keys)
+        assertFalse(reel.offer(sibling, hidden, paired = true, foreground = true))
+        assertTrue(reel.offer(active, hidden, paired = true, foreground = true))
+    }
+
     @Test fun replacingTheStreamDropsQueuedCaptionsAndImages() {
         val reel = SessionThumbnails.Reel()
         val list = windows()

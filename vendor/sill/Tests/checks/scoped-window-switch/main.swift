@@ -130,6 +130,14 @@ check(!publication.allows(.sessionThumbnail, to: stranger, generation: nextID)
       && ImageBlob.decodeSessionThumbnail(previewPayload.prefix(40)) == nil
       && ImageBlob.encodeSessionThumbnail(scope: nextID, windowID: 42, jpeg: Data(count: 65_536)) == nil,
       "preview rejects another recipient, stale generation, an empty image and an oversized payload")
+let currentPreviewScope = nextID.uuidString.lowercased()
+let previewPreference = SessionThumbnailPreference(scope: currentPreviewScope, enabled: true)
+let preferencePayload = Wire.encode(previewPreference)
+check(after.permits(.sessionThumbnailPreference, from: connection)
+      && !after.permits(.sessionThumbnailPreference, from: stranger)
+      && SessionThumbnailPreference.decode(preferencePayload, expectedScope: currentPreviewScope) == previewPreference
+      && SessionThumbnailPreference.decode(preferencePayload, expectedScope: scope) == nil,
+      "only the current scoped recipient can change its preview preference")
 let click = InputEvent.pointer(.leftUp, x: 0.25, y: 0.75)
 let stampedClick = ScopedWindowSwitch.encode(Wire.encode(click), scope: scope)
 check(Wire.decode(InputEvent.self, from: stampedClick) == click && ScopedWindowSwitch.matches(stampedClick, scope: scope),

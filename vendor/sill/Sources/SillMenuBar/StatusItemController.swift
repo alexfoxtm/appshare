@@ -21,7 +21,6 @@ struct MenuEntry: Equatable {
         case toggleLaunchAtLogin
         case showLog, showSettings, quit
         case shareOneWindow, stopWindowShare
-        case approveSiblingPreviews(UUID)
         case setDesktopMode(Bool)
         case sendFile, cancelFileTransfer, stopMacTerminals
         /// Settings on one tab (Remote Access…); the plain `showSettings` stays for ⌘,. (Swift
@@ -226,10 +225,6 @@ enum MenuBuilder {
                 }
                 menu.insert(contentsOf: primary, at: 1)
                 let next = 1 + primary.count
-                if let grant = coordinator.siblingPreviewOffer {
-                    menu.insert(MenuEntry(kind: .item, title: "Show More Window Previews…",
-                                          action: .approveSiblingPreviews(grant)), at: next)
-                }
                 if coordinator.fileTransferStatus.isActive {
                     menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: next)
                 } else if !coordinator.fileTransferRecipients.isEmpty {
@@ -300,7 +295,7 @@ enum MenuBuilder {
             guard entry.kind == .item else { return false }
             if entry.attention { return true }
             switch entry.action {
-            case .shareOneWindow, .stopWindowShare, .approveSiblingPreviews, .setDesktopMode, .sendFile, .cancelFileTransfer, .stopMacTerminals,
+            case .shareOneWindow, .stopWindowShare, .setDesktopMode, .sendFile, .cancelFileTransfer, .stopMacTerminals,
                  .showPairing, .showPairingRequest, .checkCaptureAccess, .showSettingsTab(.permissions):
                 return true
             default:
@@ -597,16 +592,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
             model.relaunchDesktopMode(enabled)
-        case .approveSiblingPreviews(let grant):
-            guard let coordinator = model.coordinator, coordinator.siblingPreviewOffer == grant else { return }
-            let alert = NSAlert()
-            alert.messageText = "Show more window previews?"
-            alert.informativeText = "The paired device will see thumbnail images of switchable windows from the shared app until you stop sharing or choose another app."
-            alert.addButton(withTitle: "Show Previews")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() == .alertFirstButtonReturn, model.coordinator === coordinator {
-                coordinator.approveSiblingPreviews(for: grant)
-            }
         case .stopWindowShare:
             shareWindow?.close()
             model.coordinator?.stopScopedShareAtMac()

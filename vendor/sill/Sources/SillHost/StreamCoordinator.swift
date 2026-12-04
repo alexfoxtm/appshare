@@ -7482,7 +7482,7 @@ extension StreamCoordinator {
         share.pointerRequested = pointer
         if let previous, previous.connection === share.connection, previous.launched == share.launched,
            previous.process.processIdentifier == share.process.processIdentifier {
-            share.siblingPreviewsApproved = previous.siblingPreviewsApproved
+            share.siblingPreviewsEnabled = previous.siblingPreviewsEnabled
         }
         let catalog = scopedSiblings(in: content, share: share)
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
@@ -8715,18 +8715,6 @@ extension StreamCoordinator {
         }
     }
 
-    package var siblingPreviewOffer: UUID? {
-        guard let share = publishedScopedShare, !share.siblings.isEmpty, !share.siblingPreviewsApproved,
-              canSendSessionThumbnails(for: share) else { return nil }
-        return share.publication.generation
-    }
-
-    package func approveSiblingPreviews(for generation: UUID) {
-        guard siblingPreviewOffer == generation, let share = publishedScopedShare else { return }
-        share.siblingPreviewsApproved = true
-        share.previewStartedAt = nil
-    }
-
     private func canSendSessionThumbnails(for share: ScopedWindowShare) -> Bool {
         let id = share.publication.recipient
         return publishedScopedShare === share && !share.backgroundPaused && !share.switchingSibling &&
@@ -8736,12 +8724,12 @@ extension StreamCoordinator {
             NSRunningApplication(processIdentifier: share.process.processIdentifier).map(share.launched.matches) == true
     }
 
-    private func scheduleSessionThumbnails(_ content: SCShareableContent, for share: ScopedWindowShare) {
+    private func scheduleSessionThumbnails(_ content: SCShareableContent, for share: ScopedWindowShare, includeSiblings: Bool = true) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !share.siblings.isEmpty, canSendSessionThumbnails(for: share), share.previewTask == nil,
+        guard canSendSessionThumbnails(for: share), share.previewTask == nil,
               share.previewStartedAt.map({ now - $0 >= 4 }) ?? true else { return }
         share.previewStartedAt = now
-        let ids = [share.window.windowID] + (share.siblingPreviewsApproved ? Array(share.siblings.prefix(5).map(\.id)) : [])
+        let ids = [share.window.windowID] + (share.siblingPreviewsEnabled && includeSiblings ? Array(share.siblings.prefix(5).map(\.id)) : [])
         let pid = share.process.processIdentifier
         let lock = lockGate.snapshot
         share.previewTask = Task { @MainActor [weak self, weak share] in
@@ -8754,7 +8742,7 @@ extension StreamCoordinator {
                 }) else { continue }
                 guard let jpeg = await WindowCatalog.thumbnailJPEG(for: window), !Task.isCancelled,
                       self.lockGate.snapshot == lock, self.canSendSessionThumbnails(for: share),
-                      id == share.window.windowID || (share.siblingPreviewsApproved && share.siblings.contains(where: { $0.id == id })),
+                      id == share.window.windowID || (share.siblingPreviewsEnabled && share.siblings.contains(where: { $0.id == id })),
                       let payload = ImageBlob.encodeSessionThumbnail(scope: share.publication.generation, windowID: id, jpeg: jpeg)
                 else { continue }
                 self.server.sendScoped(StreamMessage(kind: .sessionThumbnail, timestamp: Date().timeIntervalSince1970,
@@ -8775,8 +8763,16 @@ extension StreamCoordinator {
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
         guard current() else { return }
         let mode = scopedSwitchMode(share)
-        guard let content, let order = scopedWindowOrder(for: share) else {
+        guard let content else {
             if closing { stopClosedScopedShare(share, reason: "window.closing.lookupFailed") }
+            return
+        }
+        guard let order = scopedWindowOrder(for: share) else {
+            if closing {
+                stopClosedScopedShare(share, reason: "window.closing.lookupFailed")
+            } else {
+                scheduleSessionThumbnails(content, for: share, includeSiblings: false)
+            }
             return
         }
         let visible = Set(order)
@@ -9068,6 +9064,9 @@ extension StreamCoordinator {
             if share.publication.recipient == id {
                 list.scopedWindowSwitch = scopedSwitchMode(share).scope(share.publication.generation)
                 list.scopedFrameRate = scopedFrameRate(for: share, to: id)
+                if list.scopedWindowSwitch != nil, sessionThumbnailHellos[id] === share.connection {
+                    list.siblingWindowPreviews = share.siblingPreviewsEnabled
+                }
                 if list.scopedWindowSwitch != nil, sessionCheckHellos[id] === share.connection {
                     list.sessionCheck = SessionCheck.version
                 }
@@ -10575,6 +10574,16 @@ extension StreamCoordinator {
               share.publication.permits(message.kind, from: id) else { return }
         if message.kind == .scopedAudioListen {
             handleScopedAudioListen(message, share: share)
+            return
+        }
+        if message.kind == .sessionThumbnailPreference {
+            guard !share.backgroundPaused, !share.switchingSibling, sessionThumbnailHellos[id] === connection,
+                  let scope = scopedSwitchMode(share).scope(share.publication.generation),
+                  let preference = SessionThumbnailPreference.decode(message.payload, expectedScope: scope),
+                  preference.enabled != share.siblingPreviewsEnabled else { return }
+            share.siblingPreviewsEnabled = preference.enabled
+            share.previewStartedAt = nil
+            sendScopedCatalog()
             return
         }
         if message.kind == .sessionCheck {

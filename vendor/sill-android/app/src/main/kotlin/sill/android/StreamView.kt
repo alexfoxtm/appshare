@@ -367,6 +367,7 @@ class StreamView(
             bar.requestLayout()
         }
     var onSwitchWindow: (WindowList, Long) -> Boolean = { _, _ -> false }
+    var onSiblingWindowPreviews: (WindowList, Boolean) -> Unit = { _, _ -> }
     var onUnlockMac: () -> Unit = {}
     var onMacTerminal: () -> Unit = {}
     var windowPickerOffered = false
@@ -697,23 +698,23 @@ class StreamView(
             marginStart = if (showIcon) dp(DesignTokens.Layout.ICON_GAP_DP) else 0
             resolveLayoutDirection(bar.layoutDirection)
         }
-        val actionsRoom = if (split) pages.last().width - gutter else usable - iconRoom - minimumWindowTabWidth
-        val inline = offeredHeaderActions.take(inlineActionCount(actionsRoom, step, offeredHeaderActions.size))
+        val tabGap = dp(DesignTokens.Space.SM_DP)
+        val tileNeed = minimumWindowTabWidth + tabGap
+        val reserve = if (windowTabs.isNotEmpty()) tileNeed else 0
+        val maxTitle = if (split) pages.first().width - gutter - iconRoom else
+            minOf(dp(220) - iconRoom, maxOf(minimumWindowTabWidth, (width * 0.35f).toInt() - iconRoom),
+                (usable - iconRoom - step - reserve).coerceAtLeast(0))
+        titleGroup.measure(MeasureSpec.makeMeasureSpec(maxTitle.coerceAtLeast(0), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val title = titleGroup.measuredWidth
+        val actionAndTileRoom = if (split) pages.last().width - gutter else usable - iconRoom - title
+        val inline = offeredHeaderActions.take(inlineActionCount(actionAndTileRoom - reserve, step, offeredHeaderActions.size))
         for (i in 0 until headerActions.childCount) {
             val button = headerActions.getChildAt(i)
             button.visibility = if (button in inline) VISIBLE else GONE
         }
         refreshOverflowRows?.invoke()
-        val actions = inline.size * step
-        val spare = if (split) actionsRoom - step - actions else usable - iconRoom - step - actions
-        val tabGap = dp(DesignTokens.Space.SM_DP)
-        val maxTitle = if (split) pages.first().width - gutter - iconRoom else
-            minOf(dp(220) - iconRoom, maxOf(minimumWindowTabWidth, (width * 0.35f).toInt() - iconRoom))
-        titleGroup.measure(MeasureSpec.makeMeasureSpec(maxTitle.coerceAtLeast(0), MeasureSpec.AT_MOST),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        val title = titleGroup.measuredWidth
-        val room = (spare - (if (split) 0 else title)).coerceAtLeast(0)
-        val tileNeed = minimumWindowTabWidth + tabGap
+        val room = (actionAndTileRoom - step * (inline.size + 1)).coerceAtLeast(0)
         val chooseNeed = chooseHeaderWidth + tabGap
         val flip = if (localPairedDesktop) SessionThumbnails.hostFlip(hostList, rememberedWindow, localPaired = true) else null
         val fitted = SessionThumbnails.fit(
@@ -731,7 +732,7 @@ class StreamView(
         }
         val titleShares = showTabs || fitted.hostFlip || fitted.chooseApp
         titleGroup.layoutParams.width = if (split) pages.first().width - gutter - iconRoom else
-            if (titleShares) title else (usable - iconRoom - step - actions).coerceAtLeast(0)
+            if (titleShares) title else (actionAndTileRoom + title - step * (inline.size + 1)).coerceAtLeast(0)
         // The weighted slot also keeps actions trailing when no tab fits.
         windowTabsRow.visibility = if (showTabs) VISIBLE else GONE
         windowTabsScroll.minimumHeight = if (showTabs) dp(DesignTokens.MinTarget.ANDROID) else 0
@@ -2395,6 +2396,12 @@ class StreamView(
                     "quitApp" -> row(parent, slot.label, ViewerGlyph.POWER, tile = true) {
                         if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
                     }
+                }
+            }
+            if (slots.any { it.id == "switchWindow" } && list != null && list.siblingWindowPreviews != null) {
+                val enabled = list.siblingWindowPreviews == true
+                row(group, if (enabled) "Hide Other Window Previews" else "Show More Window Previews", ViewerGlyph.WINDOW) {
+                    if (current() && fieldStamp == renderedStamp) onSiblingWindowPreviews(list, !enabled)
                 }
             }
         }

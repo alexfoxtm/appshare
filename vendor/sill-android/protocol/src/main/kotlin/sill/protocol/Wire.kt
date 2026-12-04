@@ -82,6 +82,7 @@ object Kind {
      * Negotiated by Hello.sessionThumbnails. See [SessionThumbnails].
      */
     const val SESSION_THUMBNAIL = 213
+    const val SESSION_THUMBNAIL_PREFERENCE = 214
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

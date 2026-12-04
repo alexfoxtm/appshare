@@ -22,7 +22,7 @@ final class ScopedPublication: @unchecked Sendable {
             case .clipboard: return clipboard
             case .microphone: return microphone
             case .scopedAudioListen: return appAudio
-            case .keyframeRequest, .sessionCheck: return true
+            case .keyframeRequest, .sessionCheck, .sessionThumbnailPreference: return true
             default: return false
             }
         }

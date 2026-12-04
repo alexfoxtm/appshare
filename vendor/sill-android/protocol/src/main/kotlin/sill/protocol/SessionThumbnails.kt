@@ -70,7 +70,8 @@ object SessionThumbnails {
 
     fun admits(shot: Shot, list: WindowList?, paired: Boolean, foreground: Boolean): Boolean {
         val live = scope(list, paired, foreground) ?: return false
-        return shot.scope == live && WindowPicker.scopedWindows(list).any { it.id == shot.windowID }
+        return shot.scope == live && (list?.siblingWindowPreviews != false || list.active == Source.Window(shot.windowID)) &&
+            WindowPicker.scopedWindows(list).any { it.id == shot.windowID }
     }
 
     /**
@@ -149,7 +150,9 @@ object SessionThumbnails {
             scope = next
             launchID = if (next == null) null else launch
             if (next == null) return emptyMap()
-            val allowed = WindowPicker.scopedWindows(list).map { it.id }.toSet()
+            val allowed = WindowPicker.scopedWindows(list)
+                .filter { list?.siblingWindowPreviews != false || list.active == Source.Window(it.id) }
+                .map { it.id }.toSet()
             for (item in pending) {
                 if (item.shot.scope == next && item.shot.windowID in allowed) {
                     images.remove(item.shot.windowID)

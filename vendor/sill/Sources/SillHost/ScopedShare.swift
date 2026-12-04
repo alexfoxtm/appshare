@@ -76,7 +76,7 @@ final class ScopedWindowShare {
     var nextInputNotice: TimeInterval = 0
     var nextSoundCheck: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
-    var siblingPreviewsApproved = false
+    var siblingPreviewsEnabled = false
     var previewTask: Task<Void, Never>?
     var previewStartedAt: TimeInterval?
 

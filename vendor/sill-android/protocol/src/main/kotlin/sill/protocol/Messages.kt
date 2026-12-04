@@ -97,6 +97,7 @@ data class WindowList(
     val fieldTapScope: String? = null,
     val scopedWindowSwitch: String? = null,
     val sessionCheck: Boolean = false,
+    val siblingWindowPreviews: Boolean? = null,
     val scopedWindowSwitchFailed: Boolean = false,
     val scopedFieldFocus: Int? = null,
     val macTerminal: Int? = null,
@@ -158,6 +159,7 @@ data class WindowList(
                 scopedFieldFocus = ScopedFieldFocus.GENERATION.takeIf { m["scopedFieldFocus"] == it.toLong() },
                 scopedWindowSwitch = approvedGrant,
                 sessionCheck = approvedGrant != null && m["sessionCheck"] == 1L,
+                siblingWindowPreviews = if (approvedGrant != null) m["siblingWindowPreviews"] as? Boolean else null,
                 scopedFrameRate = ScopedFrameRate.advertised(
                     scopedWindow, locked, m.bool("offConsole"), active, approvedGrant, m.obj("scopedFrameRate"),
                 ),

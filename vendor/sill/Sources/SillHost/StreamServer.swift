@@ -2388,6 +2388,7 @@ final class StreamServer {
                 : header.kind == .inlineFieldEdit ? InlineFieldEdit.maxPayloadBytes
                 : header.kind == .windowPicker ? WindowPickerMessage.maxPayloadBytes
                 : header.kind == .scopedAudioListen ? ScopedAudioListen.maxPayloadBytes
+                : header.kind == .sessionThumbnailPreference ? SessionThumbnailPreference.maxBytes
                 : header.kind == .sessionCheck ? SessionCheck.maxBytes
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes

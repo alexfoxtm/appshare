@@ -59,6 +59,24 @@ public enum ScopedWindowSwitch {
     }
 }
 
+public struct SessionThumbnailPreference: Codable, Equatable, Sendable {
+    public static let maxBytes = 128
+
+    public let scope: String
+    public let enabled: Bool
+
+    public init(scope: String, enabled: Bool) {
+        self.scope = scope
+        self.enabled = enabled
+    }
+
+    public static func decode(_ payload: Data, expectedScope: String) -> Self? {
+        guard payload.count <= maxBytes, let request = Wire.decode(Self.self, from: payload),
+              request.scope == expectedScope else { return nil }
+        return request
+    }
+}
+
 /// The ordered tabs for a scoped session. Selection follows the host's active source.
 public struct ScopedWindowTabs: Equatable {
     public struct Tab: Identifiable, Equatable {
@@ -70,7 +88,7 @@ public struct ScopedWindowTabs: Equatable {
     public let tabs: [Tab]
 
     public init(windows: [WindowInfo], active: StreamSource, available: Bool) {
-        guard available, case .window(let id) = active, windows.count > 1 else {
+        guard available, case .window(let id) = active, windows.contains(where: { $0.id == id }) else {
             tabs = []
             return
         }
@@ -158,6 +176,9 @@ public struct WindowList: Codable {
     /// The permission to switch within this share and the scope of its window input.
     public var scopedWindowSwitch: String?
     public var sessionCheck: Int?
+    /// Whether the viewer requested images of the current share’s switchable sibling windows.
+    /// Absent for a host or share that does not offer this viewer control.
+    public var siblingWindowPreviews: Bool?
     /// Available for the recipient of a live scoped grant when the Mac has enabled adaptive cadence.
     public var scopedFrameRate: ScopedFrameRate?
     /// A one-shot note for a peer that negotiated live switching.

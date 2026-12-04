@@ -358,6 +358,7 @@ final class StreamClient: ObservableObject {
     }
     @Published var thumbnails: [UInt32: UIImage] = [:] // by window ID
     @Published private(set) var scopedThumbnails: [UInt32: UIImage] = [:]
+    @Published private(set) var siblingWindowPreviews: Bool?
     @Published var icons: [String: UIImage] = [:]      // by bundle ID
     @Published var apps: [AppInfo] = []                // installed apps, for "All apps"
 
@@ -1299,7 +1300,7 @@ final class StreamClient: ObservableObject {
     }
 
     var canSwitchScopedWindow: Bool {
-        sceneInFront && !switchingWindow && pendingScopedSwitch == nil && !scopedWindowTabs.tabs.isEmpty
+        sceneInFront && !switchingWindow && pendingScopedSwitch == nil && scopedWindowTabs.tabs.count > 1
     }
 
     #if DEBUG
@@ -1311,6 +1312,13 @@ final class StreamClient: ObservableObject {
         scopedThumbnails = previews.filter { $0.key != 104 }
     }
     #endif
+
+    func setSiblingWindowPreviews(_ enabled: Bool) {
+        guard siblingWindowPreviews != nil, sceneInFront, !appInBackground, lockWhy == nil,
+              !switchingWindow, let scope = scopedWindowSwitch else { return }
+        sendAfterInput(.sessionThumbnailPreference,
+                       Wire.encode(SessionThumbnailPreference(scope: scope, enabled: enabled)))
+    }
 
     func selectScopedWindow(_ id: UInt32) {
         #if DEBUG
@@ -7805,6 +7813,8 @@ final class StreamClient: ObservableObject {
                     self.scopedFieldFocus = nil
                     self.scopedWindowSwitch = switchScope
                 }
+                let siblingPreviews = pairedConnection && why == nil && switchScope != nil ? list.siblingWindowPreviews : nil
+                if self.siblingWindowPreviews != siblingPreviews { self.siblingWindowPreviews = siblingPreviews }
                 self.sessionCheckOffered = pairedConnection && why == nil && switchScope != nil && list.sessionCheck == SessionCheck.version
                 let focusOffered = ScopedFieldFocus.offeredScope(in: list, paired: pairedConnection) != nil
                 if self.scopedFieldFocusOffered != focusOffered { self.scopedFieldFocusOffered = focusOffered }
@@ -7861,7 +7871,9 @@ final class StreamClient: ObservableObject {
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
-                let previews = self.scopedThumbnails.filter { live.contains($0.key) && why == nil }
+                let previews = self.scopedThumbnails.filter {
+                    live.contains($0.key) && why == nil && (siblingPreviews != false || list.active == .window($0.key))
+                }
                 if self.scopedThumbnails.count != previews.count { self.scopedThumbnails = previews }
                 self.sourceListOwner = from
                 self.sourceListReceipt = listReceipt
@@ -7916,6 +7928,7 @@ final class StreamClient: ObservableObject {
                 guard self.connection === receivedOn, self.hostScopedWindow, self.sceneInFront,
                       !self.appInBackground, self.goodbye == nil, self.lockWhy == nil,
                       self.scopedWindowSwitch == preview.scope,
+                      self.siblingWindowPreviews != false || self.active == .window(preview.windowID),
                       self.windows.contains(where: { $0.id == preview.windowID }) else { return }
                 self.scopedThumbnails[preview.windowID] = image
             }

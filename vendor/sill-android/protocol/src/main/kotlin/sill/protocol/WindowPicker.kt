@@ -29,7 +29,7 @@ object WindowPicker {
     data class Tab(val id: Long, val title: String, val selected: Boolean)
 
     fun scopedTabs(list: WindowList?): List<Tab> =
-        scopedWindows(list).takeIf { it.size > 1 }.orEmpty().sortedBy { it.id }.map { window ->
+        scopedWindows(list).sortedBy { it.id }.map { window ->
             val title = SafeText.label(window.title, MAX_TITLE).ifBlank { "Untitled Window" }
             Tab(window.id, title, list?.active == Source.Window(window.id))
         }

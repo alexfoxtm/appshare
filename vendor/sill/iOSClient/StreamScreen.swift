@@ -3257,6 +3257,13 @@ struct ScopedWindowHeader: View {
                             actions.fixedSize(horizontal: true, vertical: false)
                         }
                     }
+                    if oneRow && !tabs.isEmpty {
+                        HStack(spacing: 6) {
+                            appPickerButton
+                            windowTabs(tabs)
+                            actions.fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             appIdentity.layoutPriority(1)
@@ -3277,12 +3284,17 @@ struct ScopedWindowHeader: View {
 
     private var appIdentity: some View {
         HStack(spacing: 6) {
-            if directAppPicker {
-                Button(action: chooseWindow) { icon("magnifyingglass") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Choose App")
-            }
+            appPickerButton
             identity
+        }
+    }
+
+    @ViewBuilder
+    private var appPickerButton: some View {
+        if directAppPicker {
+            Button(action: chooseWindow) { icon("magnifyingglass") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Choose App")
         }
     }
 
@@ -3335,34 +3347,22 @@ struct ScopedWindowHeader: View {
             ScrollView(.horizontal) {
                 HStack(spacing: CGFloat(AppShareDesign.Space.xs)) {
                     ForEach(tabs) { tab in
-                        Button {
-                            client.selectScopedWindow(tab.id)
-                        } label: {
-                            let shape = RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius))
-                            HStack(spacing: 6) {
-                                Group {
-                                    if let image = client.scopedThumbnails[tab.id] {
-                                        Image(uiImage: image).resizable().scaledToFit()
-                                    } else {
-                                        Image(systemName: "macwindow").foregroundStyle(Palette.text.opacity(0.7))
-                                    }
+                        let label = window.map { "\($0.appName), \(tab.title)" } ?? tab.title
+                        Group {
+                            if tabs.count > 1 {
+                                Button {
+                                    client.selectScopedWindow(tab.id)
+                                } label: {
+                                    windowTabLabel(tab)
                                 }
-                                .frame(width: 48, height: 32)
-                                .background(Palette.bar, in: RoundedRectangle(cornerRadius: 5))
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
-                                .accessibilityHidden(true)
-                                Text(tab.title)
-                                    .font(.caption.weight(tab.selected ? .semibold : .regular))
-                                    .lineLimit(1)
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(label)
+                            } else {
+                                windowTabLabel(tab)
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(label)
                             }
-                            .padding(.horizontal, 6)
-                            .frame(minWidth: Self.minimumTabWidth, maxWidth: Self.minimumTabWidth, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
-                            .foregroundStyle(Palette.text)
-                            .background(tab.selected ? Palette.controlOpen : Palette.control, in: shape)
-                            .overlay { if tab.selected { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(tab.title)
                         .accessibilityAddTraits(tab.selected ? .isSelected : [])
                         .id(tab.id)
                     }
@@ -3375,7 +3375,32 @@ struct ScopedWindowHeader: View {
             }
         }
         .frame(minWidth: Self.minimumTabWidth, idealWidth: Self.minimumTabWidth, maxWidth: .infinity)
-        .disabled(!client.canSwitchScopedWindow)
+        .disabled(tabs.count > 1 && !client.canSwitchScopedWindow)
+    }
+
+    private func windowTabLabel(_ tab: ScopedWindowTabs.Tab) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius))
+        HStack(spacing: 6) {
+            Group {
+                if let image = client.scopedThumbnails[tab.id] {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "macwindow").foregroundStyle(Palette.text.opacity(0.7))
+                }
+            }
+            .frame(width: 48, height: 32)
+            .background(Palette.bar, in: RoundedRectangle(cornerRadius: 5))
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .accessibilityHidden(true)
+            Text(tab.title)
+                .font(.caption.weight(tab.selected ? .semibold : .regular))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .frame(minWidth: Self.minimumTabWidth, maxWidth: Self.minimumTabWidth, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
+        .foregroundStyle(Palette.text)
+        .background(tab.selected ? Palette.controlOpen : Palette.control, in: shape)
+        .overlay { if tab.selected { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
     }
 
     private var actions: some View {
@@ -3436,6 +3461,11 @@ struct ScopedWindowHeader: View {
         let sizesOffered = client.virtualDesktopConnection === client.connection
         return Menu {
             if let firstAction { sessionAction(firstAction) }
+            if let enabled = client.siblingWindowPreviews, client.scopedWindowTabs.tabs.count > 1 {
+                Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
+                    client.setSiblingWindowPreviews(!enabled)
+                }
+            }
             if compactMenu {
                 compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
             } else {

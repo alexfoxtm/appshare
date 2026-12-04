@@ -280,6 +280,16 @@ class Session(
         return true
     }
 
+    fun setSiblingWindowPreviews(expected: WindowList, enabled: Boolean) {
+        val scope = expected.scopedWindowSwitch ?: return
+        send(Kind.SESSION_THUMBNAIL_PREFERENCE, Json.bytes(mapOf("scope" to scope, "enabled" to enabled))) {
+            val list = windowList
+            !ended.get() && goodbye == null && !backgroundPaused &&
+                SessionThumbnails.scope(list, paired, foreground = true) == scope &&
+                list?.siblingWindowPreviews != null
+        }
+    }
+
     private fun pictureInputCurrent(scope: String?): Boolean =
         windowList?.scopedWindowSwitch == scope && (scope == null || scopedPictureScope == scope)
 

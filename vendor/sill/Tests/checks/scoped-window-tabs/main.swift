@@ -36,7 +36,7 @@ let checks = [
         && switched.map(\.id) == [41, 42] && switched.filter(\.selected).map(\.id) == [42]),
     ("blank title and selection", initial.first?.title == "Untitled Window" && initial.filter(\.selected).map(\.id) == [41]),
     ("sibling changes and auto-follow", afterFollow.map(\.id) == [41, 43] && afterFollow.filter(\.selected).map(\.id) == [43]),
-    ("one remaining window", ScopedWindowTabs(windows: [new], active: .window(43), available: true).tabs.isEmpty),
+    ("one remaining window still has a selected preview", ScopedWindowTabs(windows: [new], active: .window(43), available: true).tabs.filter(\.selected).map(\.id) == [43]),
     ("no switch scope", ScopedWindowTabs(windows: [untitled, new], active: .window(43), available: false).tabs.isEmpty),
     ("whole-host source", ScopedWindowTabs(windows: [untitled, new], active: .desktop, available: true).tabs.isEmpty),
 ]

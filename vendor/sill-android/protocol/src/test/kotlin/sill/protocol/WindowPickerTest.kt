@@ -55,7 +55,8 @@ class WindowPickerTest {
             active = Source.Window(43))
         assertEquals(listOf(WindowPicker.Tab(41, "Untitled Window", false), WindowPicker.Tab(43, "New", true)),
             WindowPicker.scopedTabs(next))
-        assertTrue(WindowPicker.scopedTabs(next.copy(windows = next.windows.takeLast(1))).isEmpty())
+        assertEquals(listOf(WindowPicker.Tab(43, "New", true)),
+            WindowPicker.scopedTabs(next.copy(windows = next.windows.takeLast(1))))
         assertTrue(WindowPicker.scopedTabs(next.copy(locked = true)).isEmpty())
         assertTrue(WindowPicker.scopedTabs(next.copy(scopedWindowSwitch = null)).isEmpty())
         assertTrue(WindowPicker.scopedTabs(next.copy(scopedWindow = false, active = Source.Desktop)).isEmpty())

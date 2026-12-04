@@ -2957,6 +2957,12 @@ class MainActivity : Activity() {
             val bound = session
             inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
         }
+        sv.onSiblingWindowPreviews = { expected, enabled ->
+            val bound = session
+            if (inForeground && bound != null && listedSession === bound) {
+                bound.setSiblingWindowPreviews(expected, enabled)
+            }
+        }
         sv.localPairedDesktop = localPairedDesktop()
         sv.setTileJpegs(currentTileJpegs(windowList))
         sv.onSelectSource = selectSource@{ source ->
