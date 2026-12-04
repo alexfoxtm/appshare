@@ -22,6 +22,14 @@
     <string name="viewer_window_gallery">Window gallery</string>
     <string name="viewer_mirror_view_only">View only</string>
     <string name="viewer_mirror_controlling">Control on</string>
+    <string name="viewer_mirror_input_paused">Input paused</string>
+    <string name="viewer_mirror_close_overview">Close Mission Control</string>
+    <string name="viewer_mirror_overview_timeout">The Mac hasn’t confirmed that Mission Control closed.</string>
+    <string name="viewer_mirror_fit">Fit Display</string>
+    <string name="viewer_mirror_audio_title">Audio</string>
+    <string name="viewer_mirror_hear_audio">Hear Mac Audio</string>
+    <string name="viewer_mirror_mute_audio">Mute Mac Audio</string>
+    <string name="viewer_mirror_audio_unavailable">Mac audio is unavailable right now.</string>
     <string name="viewer_mirror_control_pending">Waiting for control…</string>
     <string name="viewer_mirror_display_pending">Changing display…</string>
     <string name="viewer_mirror_choose_space">Choose Space</string>

@@ -44,8 +44,7 @@ internal class ScopedAudioOutput(
     private val changed: () -> Unit,
     private val voiceEnded: (Long) -> Unit = {},
 ) : AutoCloseable {
-    private data class Grant(val token: String, val hostLaunch: String?, val window: Source.Window)
-    private data class Subscription(val grant: Grant, val id: String, val voice: Long?)
+    private data class Subscription(val grant: AudioPlaybackWire.ScopedGrant, val id: String, val voice: Long?)
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -72,7 +71,7 @@ internal class ScopedAudioOutput(
 
     private var closed = false
     private var foreground = false
-    private var grant: Grant? = null
+    private var grant: AudioPlaybackWire.ScopedGrant? = null
     private var listening: Subscription? = null
     private var permit = 0L
     private var format: AudioPlaybackWire.Format? = null
@@ -126,12 +125,13 @@ internal class ScopedAudioOutput(
     }
 
     /**
-     * Hear-only when [voice] is null. With a voice id, any hear-only subscription is replaced by a
-     * voice-communication one; false (and nothing held) when a call or another app owns the mode.
+     * Hear-only when [voice] is null. On an app window, a voice id replaces hear-only playback with
+     * voice communication when the system audio mode is available. Mirror only supports hear-only.
      */
     fun enable(expectedGrant: String, voice: Long? = null): Boolean = synchronized(gate) {
         val current = grant ?: return false
         if (current.token != expectedGrant || !canPlay() || scope(session.windowList) != current) return false
+        if (voice != null && current.source !is Source.Window) return false
         listening?.let { if (it.grant == current && it.voice == voice) return true }
         stopLocked()
         val audio = manager ?: return false
@@ -199,7 +199,7 @@ internal class ScopedAudioOutput(
             AudioPlaybackWire.FORMAT -> {
                 val header = AudioPlaybackWire.formatHeader(payload) ?: return stopLocked()
                 if (header["grant"] != current.grant.token || header["subscription"] != current.id) return
-                val next = AudioPlaybackWire.format(header) ?: return stopLocked()
+                val next = AudioPlaybackWire.format(header, current.grant, current.id) ?: return stopLocked()
                 val old = format
                 if (old?.epoch == next.epoch) {
                     if (old.framesPerPacket != next.framesPerPacket || old.primingFrames != next.primingFrames ||
@@ -210,8 +210,8 @@ internal class ScopedAudioOutput(
                 format = next
             }
             AudioPlaybackWire.PACKETS -> {
-                val next = AudioPlaybackWire.packets(payload) ?: return stopLocked()
                 val currentFormat = format ?: return
+                val next = AudioPlaybackWire.packets(payload) ?: return stopLocked()
                 if (currentFormat.epoch != next.epoch) return
                 if (next.frames.size > MAX_QUEUED_PACKETS || pending + next.frames.size > MAX_QUEUED_PACKETS) return
                 val stamp = generation
@@ -252,11 +252,7 @@ internal class ScopedAudioOutput(
 
     private fun canPlay() = !closed && foreground && !session.isEnded && power?.isInteractive == true && keyguard?.isDeviceLocked == false
 
-    private fun scope(list: WindowList?): Grant? {
-        val window = list?.active as? Source.Window ?: return null
-        val token = AudioPlaybackWire.grant(list) ?: return null
-        return Grant(token, list.launchID, window)
-    }
+    private fun scope(list: WindowList?) = AudioPlaybackWire.scopedGrant(list, session.admitsViewerMirror(list))
 
     private fun stopLocked() {
         val previous = listening
@@ -335,7 +331,7 @@ internal class ScopedAudioOutput(
     }).also { worker = it }
 
     private fun play(stamp: Long, format: AudioPlaybackWire.Format, packets: AudioPlaybackWire.Packets) {
-        if (!synchronized(gate) { stamp == generation && canPlay() }) return
+        if (!canDecode(stamp)) return
         if (decoderGeneration != stamp || packets.segmentStart || nextSequence != packets.sequence) {
             releaseDecoder()
             // A decoder joining mid-segment needs one packet to restore its overlap state.
@@ -345,7 +341,7 @@ internal class ScopedAudioOutput(
         }
         val codec = checkNotNull(decoder)
         for (packet in packets.frames) {
-            if (!synchronized(gate) { stamp == generation && canPlay() }) return
+            if (!canDecode(stamp)) return
             if (!codec.decode(packet) { pcm -> present(stamp, pcm) }) {
                 // A busy decoder lost this part of the segment. Re-prime on the next batch.
                 releaseDecoder()
@@ -353,6 +349,14 @@ internal class ScopedAudioOutput(
             }
         }
         nextSequence = packets.sequence + packets.frames.size.toUInt()
+    }
+
+    private fun canDecode(stamp: Long): Boolean = synchronized(gate) {
+        val current = listening ?: return false
+        if (stamp != generation) return false
+        if (canPlay() && scope(session.windowList) == current.grant) return true
+        stopLocked()
+        false
     }
 
     private fun releaseDecoder() {

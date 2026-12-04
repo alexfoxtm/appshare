@@ -20,6 +20,7 @@ object ViewerModes {
     data class Mirror(
         val displays: List<Display>, val display: String, val canControl: Boolean, val controlScope: String?,
         val spaces: Spaces? = null,
+        val inputPaused: Boolean = false,
     )
 
     data class State(
@@ -66,7 +67,7 @@ object ViewerModes {
         }
         if (selected !in parsed || controlScope == generation || controlScope in parsed) return null
         return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
-            parseSpaces(mirror.obj("spaces")))
+            parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false)
     }
 
     private fun parseSpaces(value: Map<String, Any?>?): Spaces? {

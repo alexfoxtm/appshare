@@ -307,8 +307,19 @@ class Session(
         return current() && enqueueSend(Kind.GESTURE, payload, current)
     }
 
-    private fun mirrorControlFence(expected: ViewerModes.State, stillCurrent: () -> Boolean): (() -> Boolean)? {
-        if (expected.mirror?.canControl != true || expected.mirror.controlScope == null) return null
+    /** The one recovery gesture offered during a paused control grant. */
+    fun closeViewerMirrorOverview(expected: ViewerModes.State, stillCurrent: () -> Boolean): Boolean {
+        val scope = expected.mirror?.controlScope ?: return false
+        val current = mirrorControlFence(expected, stillCurrent, requiresPaused = true) ?: return false
+        val payload = WindowPicker.scopedPayload(mapOf("gesture" to "closeSpaceOverview"), scope)
+        return current() && enqueueSend(Kind.GESTURE, Json.bytes(payload), current)
+    }
+
+    private fun mirrorControlFence(
+        expected: ViewerModes.State, stillCurrent: () -> Boolean, requiresPaused: Boolean = false,
+    ): (() -> Boolean)? {
+        if (expected.mirror?.canControl != true || expected.mirror.controlScope == null ||
+            expected.mirror.inputPaused != requiresPaused) return null
         val epoch = viewerModeEpoch.get()
         val launch = windowList?.launchID
         return {
@@ -1012,21 +1023,15 @@ class Session(
 
     fun listenForScopedAudio(grant: String, subscription: String, enabled: Boolean, stillEnabled: () -> Boolean = { true }): Boolean {
         if (!canListenForAudio || ended.get() || !ScopedField.validToken(grant) || !ScopedField.validToken(subscription)) return false
-        if (enabled && AudioPlaybackWire.grant(windowList) != grant) return false
+        fun scope(): AudioPlaybackWire.ScopedGrant? {
+            if (closingWithGoodbye || goodbye != null || backgroundPaused) return null
+            val list = windowList
+            return AudioPlaybackWire.scopedGrant(list, admitsViewerMirror(list))
+        }
+        val expected = if (enabled) scope()?.takeIf { it.token == grant } ?: return false else null
         val payload = mapOf("grant" to grant, "listen" to enabled, "subscription" to subscription)
-        return try {
-            writer.execute {
-                if (ended.get() || (enabled && (AudioPlaybackWire.grant(windowList) != grant || !stillEnabled()))) return@execute
-                try {
-                    out?.write(Wire.encodeJson(Kind.SCOPED_AUDIO_LISTEN, payload))
-                    out?.flush()
-                } catch (e: IOException) {
-                    end(null, e)
-                }
-            }
-            true
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            false
+        return enqueueSend(Kind.SCOPED_AUDIO_LISTEN, Json.bytes(payload)) {
+            !ended.get() && (!enabled || (scope() == expected && stillEnabled()))
         }
     }
 

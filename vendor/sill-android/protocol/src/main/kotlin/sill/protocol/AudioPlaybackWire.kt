@@ -17,9 +17,41 @@ object AudioPlaybackWire {
 
     data class Packets(val epoch: Int, val sequence: UInt, val segmentStart: Boolean, val frames: List<ByteArray>)
     data class Format(val epoch: Int, val framesPerPacket: Int, val primingFrames: Int, val asc: ByteArray)
+    data class ScopedGrant internal constructor(
+        val token: String,
+        val source: Source,
+        val launchID: String?,
+        val generation: String? = null,
+        val display: String? = null,
+    )
 
+    /** The scoped app-window offer used by voice chat. */
     fun grant(list: WindowList?): String? {
-        if (list?.scopedWindow != true || list.locked == true || list.active !is Source.Window) return null
+        if (list?.active !is Source.Window) return null
+        return scopedToken(list)
+    }
+
+    /** [admitsViewerMirror] comes from the session and applies to this exact list. */
+    fun scopedGrant(list: WindowList?, admitsViewerMirror: Boolean): ScopedGrant? {
+        if (list == null) return null
+        val token = scopedToken(list) ?: return null
+        return when (val source = list.active) {
+            is Source.Window -> ScopedGrant(token, source, list.launchID)
+            Source.Desktop -> {
+                if (!admitsViewerMirror || list.offConsole == true) return null
+                val launch = list.launchID?.takeIf { it.isNotEmpty() } ?: return null
+                val modes = list.viewerModes?.takeIf {
+                    it.active == "mirror" && "mirror" in it.offered && ScopedField.validToken(it.generation)
+                } ?: return null
+                // Older view-only peers have no display metadata; the launch and mode still pin the offer.
+                ScopedGrant(token, source, launch, modes.generation, modes.mirror?.display)
+            }
+            Source.None -> null
+        }
+    }
+
+    private fun scopedToken(list: WindowList?): String? {
+        if (list?.scopedWindow != true || list.locked == true) return null
         return list.scopedAudio?.takeIf(ScopedField::validToken)
     }
 
@@ -28,8 +60,19 @@ object AudioPlaybackWire {
         return Json.parseObject(payload.copyOfRange(1, payload.size))
     }
 
-    fun format(json: Map<String, Any?>): Format? {
-        if (json["source"] != "app" || json["codec"] != AAC_ELD ||
+    fun format(json: Map<String, Any?>): Format? = format(json, "app")
+
+    fun format(json: Map<String, Any?>, grant: ScopedGrant, subscription: String): Format? {
+        if (json["grant"] != grant.token || json["subscription"] != subscription) return null
+        return when (grant.source) {
+            is Source.Window -> format(json, "app")
+            Source.Desktop -> format(json, "desktop")
+            Source.None -> null
+        }
+    }
+
+    private fun format(json: Map<String, Any?>, source: String): Format? {
+        if (json["source"] != source || json["codec"] != AAC_ELD ||
             json["sampleRate"] != SAMPLE_RATE.toLong() || json["channels"] != CHANNELS.toLong()) return null
         val epoch = json["epoch"] as? Long ?: return null
         val frames = json["framesPerPacket"] as? Long ?: return null

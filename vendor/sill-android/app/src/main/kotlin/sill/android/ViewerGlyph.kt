@@ -10,7 +10,7 @@ import sill.protocol.DesignTokens
 import kotlin.math.min
 
 /** Glyphs for the shared session actions. Their buttons supply the accessible names and hit bounds. */
-internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
+internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SPEAKER, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
 
 internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int, private val ink: Int = DesignTokens.Neutral.TEXT) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -104,6 +104,20 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
             ViewerGlyph.TRACKPAD -> {
                 for (x in listOf(4f, 9f, 14f, 19f)) { line(x, 6f, x + 1.5f, 6f); line(x, 18f, x + 1.5f, 18f) }
                 for (y in listOf(9f, 13f)) { line(3.5f, y, 3.5f, y + 2f); line(20.5f, y, 20.5f, y + 2f) }
+            }
+            ViewerGlyph.SPEAKER -> {
+                val speaker = Path().apply {
+                    moveTo(3.5f, 9f)
+                    lineTo(7f, 9f)
+                    lineTo(12f, 5f)
+                    lineTo(12f, 19f)
+                    lineTo(7f, 15f)
+                    lineTo(3.5f, 15f)
+                    close()
+                }
+                canvas.drawPath(speaker, paint)
+                canvas.drawArc(9f, 8f, 17f, 16f, -45f, 90f, false, paint)
+                canvas.drawArc(5f, 4f, 21f, 20f, -42f, 84f, false, paint)
             }
             ViewerGlyph.SETTINGS -> {
                 ring(12f, 12f, 6.5f)

@@ -269,6 +269,7 @@ class MainActivity : Activity() {
     private var pendingViewerMode: PendingViewerMode? = null
     private var pendingMirrorChange: PendingMirrorChange? = null
     private var pendingMirrorSpace: PendingMirrorSpace? = null
+    private var closingMirrorOverview: Runnable? = null
     @Volatile private var mirrorGrant: MirrorGrant? = null
     private var viewerModeResume: Pair<PairedMac, ViewerMode>? = null
     private var startModeTerminal = false
@@ -3030,9 +3031,12 @@ class MainActivity : Activity() {
         view.setMirrorControls(
             mirror?.copy(controlScope = grant?.capture?.controlScope),
             pending = pendingMirrorChange != null || pendingViewerMode != null,
-            inputEnabled = pendingMirrorSpace == null && grant?.let(::presentsMirrorGrant) == true,
+            inputEnabled = mirror?.inputPaused == false && pendingMirrorSpace == null &&
+                grant?.let(::presentsMirrorGrant) == true,
             hostControlActive = mirror?.controlScope != null,
             spacePending = pendingMirrorSpace != null,
+            overviewCloseAvailable = mirror?.inputPaused == true && pendingViewerMode == null &&
+                pendingMirrorChange == null && closingMirrorOverview == null && grant?.let(::presentsMirrorGrant) == true,
         )
     }
 
@@ -3153,11 +3157,17 @@ class MainActivity : Activity() {
         mirrorGrant = null
         clearPendingMirrorChange()
         clearPendingMirrorSpace()
+        clearClosingMirrorOverview()
     }
 
     private fun clearPendingMirrorSpace() {
         pendingMirrorSpace?.let { main.removeCallbacks(it.timeout) }
         pendingMirrorSpace = null
+    }
+
+    private fun clearClosingMirrorOverview() {
+        closingMirrorOverview?.let { main.removeCallbacks(it) }
+        closingMirrorOverview = null
     }
 
     private fun syncMirrorControl(list: WindowList) {
@@ -3175,9 +3185,10 @@ class MainActivity : Activity() {
         }
         pendingMirrorSpace?.let { pending ->
             val actual = state.mirror?.spaces
-            if (actual?.current == pending.id || mirrorGrant == null || actual != pending.offer ||
+            if (actual?.current == pending.id || mirrorGrant == null || actual != pending.offer || state.mirror?.inputPaused == true ||
                 (state.note != null && state.note != pending.note)) clearPendingMirrorSpace()
         }
+        if (mirrorGrant == null || state.mirror?.inputPaused != true) clearClosingMirrorOverview()
         val pending = pendingMirrorChange ?: return
         val mirror = state.mirror ?: return
         if (pending.bound !== bound || capture.launchID != pending.before.launchID) {
@@ -3208,6 +3219,7 @@ class MainActivity : Activity() {
         // A switch or Stop disarms local input immediately, even if the host cannot confirm it.
         mirrorGrant = null
         clearPendingMirrorSpace()
+        clearClosingMirrorOverview()
         closeChooser()
         if (!bound.requestViewerMode(ViewerMode.MIRROR.id, state, display = target, control = control)) {
             tell(getString(R.string.viewer_mirror_request_failed))
@@ -3231,12 +3243,13 @@ class MainActivity : Activity() {
         return grant.bound.sendViewerMirrorInput(state, events) { presentsMirrorGrant(grant) }
     }
 
-    private fun currentMirrorInputGrant(): MirrorGrant? {
+    private fun currentMirrorInputGrant(requiresPaused: Boolean = false): MirrorGrant? {
         val grant = mirrorGrant ?: return null
         val list = windowList ?: return null
         return grant.takeIf {
             inForeground && !stopped && pendingViewerMode == null && pendingMirrorChange == null &&
-                pendingMirrorSpace == null && isViewerMirror(list) && MirrorCapture.from(list) == grant.capture
+                pendingMirrorSpace == null && isViewerMirror(list) && list.viewerModes?.mirror?.inputPaused == requiresPaused &&
+                MirrorCapture.from(list) == grant.capture
         }
     }
 
@@ -3257,6 +3270,19 @@ class MainActivity : Activity() {
         pendingMirrorSpace = PendingMirrorSpace(offer, id, state.note, timeout)
         closeChooser()
         main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
+        renderViewerMode()
+    }
+
+    private fun closeMirrorOverview() {
+        if (closingMirrorOverview != null) return
+        val grant = currentMirrorInputGrant(requiresPaused = true) ?: return
+        val state = windowList?.viewerModes ?: return
+        if (!grant.bound.closeViewerMirrorOverview(state) { presentsMirrorGrant(grant) }) return
+        closingMirrorOverview = Runnable {
+            clearClosingMirrorOverview()
+            if (inForeground) tell(getString(R.string.viewer_mirror_overview_timeout))
+            renderViewerMode()
+        }.also { main.postDelayed(it, VIEWER_MODE_TIMEOUT_MS) }
         renderViewerMode()
     }
 
@@ -3365,6 +3391,7 @@ class MainActivity : Activity() {
         sv.onMirrorControl = { requestMirrorChange(control = it) }
         sv.onMirrorInput = ::sendMirrorInput
         sv.onMirrorSpace = ::selectMirrorSpace
+        sv.onCloseMirrorOverview = ::closeMirrorOverview
         sv.onChooseViewerMode = ::chooseViewerMode
         sv.onUnlockMac = {
             val bound = session
@@ -4391,8 +4418,11 @@ class MainActivity : Activity() {
     private fun enableAudio(output: ScopedAudioOutput, grant: String, voice: Long? = null): Boolean {
         if (audio !== output || session !== output.session || !audioForeground || output.currentGrant() != grant) return false
         if (output.enable(grant, voice)) return true
-        tell(if (voice != null) "Voice chat is unavailable while a call or another app is using audio." else
-            "App audio is unavailable right now.")
+        tell(when {
+            voice != null -> "Voice chat is unavailable while a call or another app is using audio."
+            isViewerMirror(windowList) -> getString(R.string.viewer_mirror_audio_unavailable)
+            else -> "App audio is unavailable right now."
+        })
         return false
     }
 

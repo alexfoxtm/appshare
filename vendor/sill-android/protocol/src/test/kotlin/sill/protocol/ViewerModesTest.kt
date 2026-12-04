@@ -342,20 +342,66 @@ class ViewerModesTest {
         assertTrue(fixture.messages().isEmpty())
     }
 
+    @Test fun missionControlHoldAllowsOnlyScopedOverviewRecoveryAndStopControl() = withFixture { fixture ->
+        val events = listOf(Input.key(4, true, 0))
+        val active = mirrorList(scope)
+        val paused = mirrorList(scope, inputPaused = true)
+        val expected = assertNotNull(active.viewerModes)
+        val hold = assertNotNull(paused.viewerModes)
+        assertTrue(hold.mirror?.inputPaused == true)
+        fixture.publish(active)
+        assertFalse(fixture.session.closeViewerMirrorOverview(expected) { true })
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.sendViewerMirrorInput(expected, events) { true })
+            fixture.publish(paused)
+            assertFalse(fixture.session.sendViewerMirrorInput(hold, events) { true })
+            assertFalse(fixture.session.closeViewerMirrorOverview(hold) { false })
+            assertTrue(fixture.session.closeViewerMirrorOverview(hold) { true })
+            assertTrue(fixture.session.requestViewerMode("mirror", hold, control = false))
+        }
+        val messages = fixture.messages()
+        assertEquals(listOf(Kind.GESTURE, Kind.VIEWER_MODE), messages.map { it.kind })
+        assertEquals(mapOf("gesture" to "closeSpaceOverview", "scopedWindowSwitch" to scope),
+            Json.parseObject(messages.first().payload))
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.closeViewerMirrorOverview(hold) { true })
+            fixture.publish(active)
+        }
+        assertEquals(2, fixture.messages().size)
+    }
+
+    @Test fun mirrorAudioListenStartsExplicitlyAndCannotFollowAnotherDisplay() = withFixture { fixture ->
+        val offer = mirrorList().copy(scopedAudio = scope)
+        fixture.publish(offer)
+        assertTrue(fixture.messages().isEmpty())
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.listenForScopedAudio(scope, nextGeneration, enabled = true))
+            fixture.publish(mirrorList(selected = otherDisplay).copy(scopedAudio = scope))
+        }
+        assertTrue(fixture.messages().isEmpty())
+        assertTrue(fixture.session.listenForScopedAudio(scope, nextGeneration, enabled = true))
+        val listen = fixture.messages().single()
+        assertEquals(Kind.SCOPED_AUDIO_LISTEN, listen.kind)
+        assertEquals(mapOf("grant" to scope, "listen" to true, "subscription" to nextGeneration),
+            Json.parseObject(listen.payload))
+    }
+
     private fun mirrorList(
         grant: String? = null,
         selected: String = display,
         token: String = generation,
         canControl: Boolean = true,
         spaces: String? = null,
+        inputPaused: Boolean? = null,
     ): WindowList {
         val scopeField = grant?.let { ",\"controlScope\":\"$it\"" }.orEmpty()
         val spacesField = spaces?.let { ",\"spaces\":$it" }.orEmpty()
+        val pausedField = inputPaused?.let { ",\"inputPaused\":$it" }.orEmpty()
         return requireNotNull(WindowList.parse("""
             {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
             "viewerModes":{"generation":"$token","offered":["mirror","windows"],"active":"mirror","mirror":{
             "displays":[{"id":"$display","name":"Main"},{"id":"$otherDisplay","name":"Virtual"}],
-            "display":"$selected","canControl":$canControl$scopeField$spacesField}}}
+            "display":"$selected","canControl":$canControl$scopeField$spacesField$pausedField}}}
         """.trimIndent().toByteArray()))
     }
 
@@ -379,7 +425,7 @@ class ViewerModesTest {
                 override fun onParameterSets(sets: ParameterSets) { received.add(Kind.PARAMETER_SETS) }
                 override fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) { received.add(Kind.FRAME) }
                 override fun onPickerPreview(shot: PickerPreviews.Shot) { received.add(Kind.PICKER_PREVIEW) }
-            }).apply { autoDesktop = false }
+            }, scopedAudio = true).apply { autoDesktop = false }
         val output = ByteArrayOutputStream()
         val writer = field("writer").get(session) as ExecutorService
         private val receive = Session::class.java.getDeclaredMethod("onWindowList", WindowList::class.java)

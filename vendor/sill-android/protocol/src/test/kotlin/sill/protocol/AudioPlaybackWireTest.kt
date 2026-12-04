@@ -6,12 +6,17 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AudioPlaybackWireTest {
     private val grant = "2cbb8fc2-4090-4cef-9478-047ff8be8796"
     private val subscription = "6539ff5f-ae22-4b28-aab1-5463011679a7"
+    private val modeGeneration = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    private val display = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    private val otherDisplay = "ffffffff-ffff-4fff-8fff-ffffffffffff"
     // Cookies emitted by the Mac AudioToolbox encoder at 480 and 512 frames per packet.
     private val cookie480 = "0380808024000000048080801640140018000001f4000001f4000580808004f8e65000068080800102"
     private val cookie512 = "0380808024000000048080801640140018000001f4000001f4000580808004f8e64000068080800102"
@@ -62,9 +67,62 @@ class AudioPlaybackWireTest {
         assertNull(AudioPlaybackWire.packets(packet() + 0.toByte()))
     }
 
+    @Test fun acceptsTaggedDesktopAudioForAdmittedMirrorWithOrWithoutDisplayMetadata() {
+        val header = assertNotNull(AudioPlaybackWire.formatHeader(format(480, cookie480, source = "desktop")))
+        for (selected in listOf(display, null)) {
+            val list = mirrorList(selected)
+            assertNull(AudioPlaybackWire.grant(list))
+            val scope = assertNotNull(AudioPlaybackWire.scopedGrant(list, admitsViewerMirror = true))
+            assertEquals(grant, scope.token)
+            assertEquals(Source.Desktop, scope.source)
+            assertEquals(list.launchID, scope.launchID)
+            assertEquals(modeGeneration, scope.generation)
+            assertEquals(selected, scope.display)
+            val parsed = assertNotNull(AudioPlaybackWire.format(header, scope, subscription))
+            assertContentEquals(bytes("f8e65000"), parsed.asc)
+        }
+    }
+
+    @Test fun rejectsUnadmittedMirrorAndDoesNotReuseScopeOrFormatAcrossChanges() {
+        val list = mirrorList(display)
+        val modes = assertNotNull(list.viewerModes)
+        val scope = assertNotNull(AudioPlaybackWire.scopedGrant(list, admitsViewerMirror = true))
+        assertNull(AudioPlaybackWire.scopedGrant(list, admitsViewerMirror = false))
+        for (unavailable in listOf(list.copy(locked = true), list.copy(offConsole = true),
+            list.copy(scopedWindow = false), list.copy(scopedAudio = null), list.copy(launchID = null),
+            list.copy(viewerModes = null), list.copy(viewerModes = modes.copy(active = "windows")))) {
+            assertNull(AudioPlaybackWire.scopedGrant(unavailable, admitsViewerMirror = true))
+        }
+        for (replacement in listOf(list.copy(launchID = "new-launch"), mirrorList(otherDisplay), mirrorList(null),
+            list.copy(viewerModes = modes.copy(generation = otherDisplay)))) {
+            val next = assertNotNull(AudioPlaybackWire.scopedGrant(replacement, admitsViewerMirror = true))
+            assertNotEquals(scope, next)
+        }
+
+        val header = assertNotNull(AudioPlaybackWire.formatHeader(format(480, cookie480, source = "desktop")))
+        val windowScope = assertNotNull(AudioPlaybackWire.scopedGrant(windowList(), admitsViewerMirror = false))
+        assertNull(AudioPlaybackWire.format(header, windowScope, subscription))
+        assertNull(AudioPlaybackWire.format(header + ("source" to "app"), scope, subscription))
+        assertNull(AudioPlaybackWire.format(header + ("grant" to otherDisplay), scope, subscription))
+        assertNull(AudioPlaybackWire.format(header, scope, otherDisplay))
+    }
+
     private fun windowList(scoped: Boolean = true, locked: Boolean = false, token: String = grant) =
         WindowList.parse(Json.bytes(mapOf("scopedWindow" to scoped, "locked" to locked,
             "active" to Source.Window(20).toJson(), "scopedAudio" to token)))!!
+
+    private fun mirrorList(selected: String?): WindowList {
+        val modes = buildMap<String, Any?> {
+            put("active", "mirror")
+            put("offered", listOf("mirror", "windows"))
+            put("generation", modeGeneration)
+            if (selected != null) put("mirror", mapOf("display" to selected, "canControl" to false,
+                "displays" to listOf(mapOf("id" to display, "name" to "Mac"),
+                    mapOf("id" to otherDisplay, "name" to "External"))))
+        }
+        return assertNotNull(WindowList.parse(Json.bytes(mapOf("active" to Source.Desktop.toJson(),
+            "launchID" to "launch", "scopedWindow" to true, "scopedAudio" to grant, "viewerModes" to modes))))
+    }
 
     private fun format(frames: Int, cookie: String, source: String = "app"): ByteArray = byteArrayOf(1) + Json.bytes(mapOf(
         "source" to source, "codec" to "aac-eld", "sampleRate" to 48_000, "channels" to 2,

@@ -240,6 +240,7 @@ class StreamView(
     private var mirrorPending = false
     private var mirrorHostControlActive = false
     private var mirrorSpacePending = false
+    private var mirrorOverviewCloseAvailable = false
     private var mirrorSpacePicker: AlertDialog? = null
     private var mirrorInputEnabled = false
     private var mirrorRequestedControl: Boolean? = null
@@ -395,6 +396,7 @@ class StreamView(
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
+    var onCloseMirrorOverview: () -> Unit = {}
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
     /**
@@ -2303,6 +2305,7 @@ class StreamView(
     internal fun setAppAudio(state: VoiceUi) {
         if (appAudio == state) return
         appAudio = state
+        refreshOverflowRows?.invoke()
         settingsDialog?.dismiss()
     }
 
@@ -2336,10 +2339,12 @@ class StreamView(
     internal fun setMirrorControls(
         mirror: ViewerModes.Mirror?, pending: Boolean, inputEnabled: Boolean,
         hostControlActive: Boolean = mirror?.controlScope != null, spacePending: Boolean = false,
+        overviewCloseAvailable: Boolean = false,
     ) {
         val previous = mirrorControls
         if (previous == mirror && mirrorPending == pending && mirrorInputEnabled == inputEnabled &&
             mirrorHostControlActive == hostControlActive && mirrorSpacePending == spacePending &&
+            mirrorOverviewCloseAvailable == overviewCloseAvailable &&
             (pending || !mirrorChanging())) return
         val displayChanged = previous?.display != mirror?.display
         if (displayChanged || previous?.controlScope != mirror?.controlScope ||
@@ -2354,6 +2359,7 @@ class StreamView(
         mirrorInputEnabled = inputEnabled
         mirrorHostControlActive = hostControlActive
         mirrorSpacePending = spacePending
+        mirrorOverviewCloseAvailable = overviewCloseAvailable
         if (!pending) {
             mirrorRequestedDisplay = null
             mirrorRequestedControl = null
@@ -2372,9 +2378,11 @@ class StreamView(
 
     private fun mirrorChanging() = mirrorPending || mirrorRequestedDisplay != null || mirrorRequestedControl != null
 
-    private fun canSendMirrorInput() = mirrorActionsAvailable() && fieldForeground &&
-        mirrorInputEnabled && !mirrorChanging() && !mirrorSpacePending &&
-        mirrorControls?.canControl == true && mirrorControls?.controlScope != null
+    private fun canSendMirrorInput(): Boolean {
+        val mirror = mirrorControls ?: return false
+        return mirrorActionsAvailable() && fieldForeground && mirrorInputEnabled && !mirrorChanging() &&
+            !mirrorSpacePending && mirror.canControl && !mirror.inputPaused && mirror.controlScope != null
+    }
 
     private fun mirrorStatus(): String {
         val state = when {
@@ -2383,6 +2391,7 @@ class StreamView(
             mirrorRequestedControl == true -> R.string.viewer_mirror_control_pending
             mirrorChanging() -> R.string.viewer_mirror_updating
             canSendMirrorInput() -> R.string.viewer_mirror_controlling
+            mirrorControls?.inputPaused == true -> R.string.viewer_mirror_input_paused
             mirrorControls?.controlScope != null -> R.string.viewer_mirror_control_pending
             else -> R.string.viewer_mirror_view_only
         }
@@ -2392,6 +2401,19 @@ class StreamView(
 
     private fun mirrorDisplayName() = mirrorControls?.let { mirror ->
         mirror.displays.firstOrNull { it.id == mirror.display }?.name
+    }
+
+    private fun mirrorAudioGrant(): String? = appAudio.grant?.takeIf {
+        mirrorActionsAvailable() && !appAudio.voice && hostList?.scopedAudio == it
+    }
+
+    private fun mirrorAudioLabel() = context.getString(
+        if (appAudio.listening) R.string.viewer_mirror_mute_audio else R.string.viewer_mirror_hear_audio,
+    )
+
+    private fun toggleMirrorAudio() {
+        val grant = mirrorAudioGrant() ?: return
+        onAppAudio(grant, !appAudio.listening)
     }
 
     private fun canStopMirrorControl() = mirrorHostControlActive || mirrorRequestedControl == true
@@ -2872,7 +2894,11 @@ class StreamView(
         }
         val displayRow = mirrorGroup?.let { row(it, "", ViewerGlyph.MIRROR, nav = true, action = ::showMirrorDisplays) }
         val spaceRow = mirrorGroup?.let { row(it, "", ViewerGlyph.VIEWS, nav = true, action = ::showMirrorSpaces) }
+        val mirrorAudioRow = mirrorGroup?.let { row(it, "", ViewerGlyph.SPEAKER, action = ::toggleMirrorAudio) }
         val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
+        val closeOverviewRow = mirrorGroup?.let { row(it, context.getString(R.string.viewer_mirror_close_overview), ViewerGlyph.CLOSE) {
+            if (mirrorOverviewCloseAvailable) onCloseMirrorOverview()
+        } }
         val keyboardRow = mirrorGroup?.let { row(it, "", ViewerGlyph.KEYBOARD) { toggleMirrorKeyboard(fromSheet = true) } }
         val trackpadRow = mirrorGroup?.let { row(it, "", ViewerGlyph.TRACKPAD) {
             if (canSendMirrorInput()) toggleTrackpad()
@@ -2907,6 +2933,11 @@ class StreamView(
                 }
             }
             mirrorRow(controlRow, mirrorControlButton)
+            closeOverviewRow?.visibility = if (mirrorActionsAvailable() && mirrorOverviewCloseAvailable) VISIBLE else GONE
+            mirrorAudioRow?.apply {
+                visibility = if (mirrorAudioGrant() != null) VISIBLE else GONE
+                text = mirrorAudioLabel()
+            }
             mirrorRow(keyboardRow, mirrorKeyboardButton)
             trackpadRow?.visibility = if (canSendMirrorInput()) VISIBLE else GONE
             trackpadRow?.setText(if (trackpadVisible()) R.string.viewer_mirror_hide_trackpad else R.string.viewer_mirror_show_trackpad)
@@ -2957,7 +2988,8 @@ class StreamView(
                     "chooseWindow", "switchWindow" -> row(parent, slot.label, ViewerGlyph.WINDOW,
                         nav = true, primary = slot == slots.first(),
                         action = if (slot.id == "chooseWindow") onChooseWindow else ::windowChoices)
-                    "fitWindow" -> row(parent, slot.label, ViewerGlyph.FIT, tile = true, action = ::resetZoom)
+                    "fitWindow" -> row(parent, if (viewerMirrorMode) context.getString(R.string.viewer_mirror_fit) else slot.label,
+                        ViewerGlyph.FIT, tile = true, action = ::resetZoom)
                     "zoomIn" -> row(parent, slot.label, ViewerGlyph.ZOOM_IN, tile = true) { changeZoom(1.25f) }
                     "zoomOut" -> row(parent, slot.label, ViewerGlyph.ZOOM_OUT, tile = true) { changeZoom(0.8f) }
                     "showTrackpad", "hideTrackpad" -> {
@@ -3032,7 +3064,12 @@ class StreamView(
             panel.divider(this)
             addView(panel.toggle(title, checked, action = action))
         }
-        val audioSection = section("Audio & Microphone") {
+        val audioTitle = if (viewerMirrorMode) context.getString(R.string.viewer_mirror_audio_title) else "Audio & Microphone"
+        val audioSection = section(audioTitle) {
+            if (viewerMirrorMode) {
+                if (mirrorAudioGrant() != null) item(mirrorAudioLabel(), action = ::toggleMirrorAudio)
+                return@section
+            }
             if (picture && list?.sessionCheck == true) item("Check Sound", nav = true, action = onSoundCheck)
             val audioState = appAudio
             val grant = audioState.grant
