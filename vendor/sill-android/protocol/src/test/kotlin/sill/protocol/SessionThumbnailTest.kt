@@ -76,14 +76,11 @@ class SessionThumbnailTest {
         assertTrue(reel.pendingCaptions().isEmpty())
     }
 
-    @Test fun kind3BindsToTheLiveScopeAndATightBudgetKeepsThePlaceholder() {
+    @Test fun aTightBudgetKeepsThePlaceholderForAnEvictedPreview() {
         val list = windows()
         val reel = SessionThumbnails.Reel(budget = jpeg.size)
-        assertFalse(reel.offerThumbnail(8, byteArrayOf(1, 2, 3, 4), list, paired = true, foreground = true))
-        assertFalse(reel.offerThumbnail(99, jpeg, list, paired = true, foreground = true))
-        assertFalse(reel.offerThumbnail(8, jpeg, list, paired = true, foreground = false))
-        assertTrue(reel.offerThumbnail(7, jpeg, list, paired = true, foreground = true))
-        assertTrue(reel.offerThumbnail(8, jpeg, list, paired = true, foreground = true))
+        assertTrue(reel.offer(SessionThumbnails.Shot(scope, 7, jpeg), list, paired = true, foreground = true))
+        assertTrue(reel.offer(SessionThumbnails.Shot(scope, 8, jpeg), list, paired = true, foreground = true))
         val shown = reel.sync(list, paired = true, foreground = true)
         assertNull(shown[7])
         assertContentEquals(jpeg, shown[8])

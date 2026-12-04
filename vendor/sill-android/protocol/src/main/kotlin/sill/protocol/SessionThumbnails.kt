@@ -138,14 +138,6 @@ object SessionThumbnails {
             return true
         }
 
-        /** Kind 3, bound to the scope this list already published. A non-JPEG or foreign window is dropped. */
-        fun offerThumbnail(windowID: Long, jpeg: ByteArray, list: WindowList?, paired: Boolean, foreground: Boolean): Boolean {
-            val live = scope(list, paired, foreground) ?: return false
-            if (jpeg.size !in 2..MAX_BYTES || !isJpeg(jpeg)) return false
-            if (WindowPicker.scopedWindows(list).none { it.id == windowID }) return false
-            return offer(Shot(live, windowID, jpeg), list, paired, foreground)
-        }
-
         fun sync(list: WindowList?, paired: Boolean, foreground: Boolean): Map<Long, ByteArray> {
             val next = scope(list, paired, foreground)
             val launch = list?.launchID

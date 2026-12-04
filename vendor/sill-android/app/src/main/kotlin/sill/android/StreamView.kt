@@ -363,6 +363,7 @@ class StreamView(
             if (field == value) return
             field = value
             if (!value) rememberedWindow = null
+            updateWindowTabs()
             bar.requestLayout()
         }
     var onSwitchWindow: (WindowList, Long) -> Boolean = { _, _ -> false }
@@ -2041,7 +2042,17 @@ class StreamView(
     }
 
     private fun updateWindowTabs() {
-        val tabs = WindowPicker.scopedTabs(hostList)
+        val list = hostList
+        val tabs = if (localPairedDesktop && list != null && HostScope.wholeHost(list) &&
+            (list.active == Source.Desktop || list.active is Source.Window) && list.windows.isNotEmpty()) {
+            listOf(WindowPicker.Tab(0L, "Desktop", list.active == Source.Desktop)) +
+                list.windows.take(24).map { window ->
+                    val title = SafeText.label(window.title, WindowPicker.MAX_TITLE).ifBlank {
+                        SafeText.label(window.appName, WindowPicker.MAX_TITLE).ifBlank { "Untitled Window" }
+                    }
+                    WindowPicker.Tab(window.id, title, list.active == Source.Window(window.id))
+                }
+        } else WindowPicker.scopedTabs(list)
         if (tabs != windowTabs) {
             if (tabs.map { it.id } != windowTabs.map { it.id }) {
                 releaseTileBitmaps()
@@ -2050,7 +2061,14 @@ class StreamView(
                     val tile = WindowTile(context, tab.id)
                     tile.setOnClickListener {
                         if (bar.visibility != VISIBLE || !tile.isEnabled) return@setOnClickListener
-                        hostList?.let { requestScopedSwitch(it, tile.windowId) }
+                        val current = hostList ?: return@setOnClickListener
+                        if (localPairedDesktop && HostScope.wholeHost(current)) {
+                            val source = if (tile.windowId == 0L) Source.Desktop else Source.Window(tile.windowId)
+                            if (source != current.active &&
+                                (source == Source.Desktop || current.windows.any { it.id == tile.windowId })) onSelectSource(source)
+                        } else {
+                            requestScopedSwitch(current, tile.windowId)
+                        }
                     }
                     windowTabsRow.addView(tile, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(DesignTokens.Space.XS_DP)

@@ -2582,11 +2582,11 @@ class MainActivity : Activity() {
             val epoch = tileEpoch
             val bound = self()
             main.post {
-                if (epoch != tileEpoch || session !== bound) return@post
+                val list = windowList
+                if (epoch != tileEpoch || session !== bound || !sessionPaired(bound) || !tilesForeground() ||
+                    !HostScope.wholeHost(list) || list?.windows?.none { it.id == windowID } != false) return@post
                 thumbnails[windowID] = copy
-                if (tileReel.offerThumbnail(windowID, copy, windowList, sessionPaired(bound), tilesForeground())) {
-                    syncTiles(windowList)
-                }
+                syncTiles(list)
             }
         }
         override fun onSessionThumbnail(shot: SessionThumbnails.Shot) {
@@ -2961,7 +2961,7 @@ class MainActivity : Activity() {
             inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
         }
         sv.localPairedDesktop = localPairedDesktop()
-        sv.setTileJpegs(tileReel.sync(windowList, sessionPaired(session), tilesForeground()))
+        sv.setTileJpegs(currentTileJpegs(windowList))
         sv.onSelectSource = selectSource@{ source ->
             val list = windowList ?: return@selectSource
             if (!localPairedDesktop() || !HostScope.wholeHost(list) || list.scopedWindow == true) return@selectSource
@@ -3328,10 +3328,16 @@ class MainActivity : Activity() {
         streamView?.setTileJpegs(emptyMap())
     }
 
+    private fun currentTileJpegs(list: WindowList?): Map<Long, ByteArray> {
+        if (localPairedDesktop() && tilesForeground() && list != null) {
+            return list.windows.take(24).mapNotNull { row -> thumbnails[row.id]?.let { row.id to it } }.toMap()
+        }
+        return tileReel.sync(list, sessionPaired(session), tilesForeground())
+    }
+
     private fun syncTiles(list: WindowList?) {
-        val shown = tileReel.sync(list, sessionPaired(session), tilesForeground())
         streamView?.localPairedDesktop = localPairedDesktop()
-        streamView?.setTileJpegs(shown)
+        streamView?.setTileJpegs(currentTileJpegs(list))
     }
 
     /** Drops the old picture, mic, and menus. The Surface and the stream view stay up. */
