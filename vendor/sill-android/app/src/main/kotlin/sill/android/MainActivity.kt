@@ -3300,9 +3300,14 @@ class MainActivity : Activity() {
         }
         pendingMirrorWorkspace?.let { pending ->
             val target = mirror.workspaces?.displays?.singleOrNull { it.display == pending.display }
-            if (pending.bound !== bound || target == null ||
+            if (pending.bound !== bound || target == null || pending.id !in target.ids ||
+                mirror.workspaces?.revision != pending.revision ||
                 mirror.display == pending.display && target.current == pending.id ||
-                state.note != null && state.note != pending.note) clearPendingMirrorWorkspace()
+                state.note != null && state.note != pending.previousNote) {
+                clearPendingMirrorWorkspace()
+            } else {
+                pending.previousNote = state.note
+            }
         }
         if (mirrorGrant == null || !mirror.inputPaused) clearClosingMirrorOverview()
     }
@@ -3445,7 +3450,7 @@ class MainActivity : Activity() {
             if (inForeground) tell(getString(R.string.viewer_mirror_space_timeout))
             renderViewerMode()
         }
-        pendingMirrorWorkspace = PendingMirrorWorkspace(grant.bound, display, id, state.note, timeout)
+        pendingMirrorWorkspace = PendingMirrorWorkspace(grant.bound, display, id, offer.revision, state.note, timeout)
         if (display != grant.capture.display) {
             clearPendingMirrorFocus()
             val wait = MirrorFocusWait(grant.capture)
@@ -5331,7 +5336,8 @@ class MainActivity : Activity() {
     private data class MirrorGrant(val bound: Session, val capture: MirrorCapture)
     private data class PendingMirrorFocus(val bound: Session, val wait: MirrorFocusWait, val timeout: Runnable)
     private data class PendingMirrorSpace(val offer: ViewerModes.Spaces, val id: String, val note: String?, val timeout: Runnable)
-    private data class PendingMirrorWorkspace(val bound: Session, val display: String, val id: String, val note: String?, val timeout: Runnable)
+    private data class PendingMirrorWorkspace(val bound: Session, val display: String, val id: String, val revision: String,
+                                              var previousNote: String?, val timeout: Runnable)
     private data class PendingMirrorChange(
         val bound: Session, val offer: ViewerModes.State, val before: MirrorCapture,
         val display: String, val control: Boolean?, val timeout: Runnable,

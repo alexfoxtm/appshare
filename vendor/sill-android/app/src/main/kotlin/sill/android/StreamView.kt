@@ -2568,7 +2568,9 @@ class StreamView(
         copyingMirrorPicture = token
         val attempt = ++mirrorWorkspaceCaptureEpoch
         val launch = hostList?.launchID
-        val bitmap = Bitmap.createBitmap(208, 132, Bitmap.Config.ARGB_8888)
+        val scale = min(208f / surface.width, 132f / surface.height)
+        val bitmap = Bitmap.createBitmap(max(1, (surface.width * scale).toInt()),
+            max(1, (surface.height * scale).toInt()), Bitmap.Config.ARGB_8888)
         try {
             PixelCopy.request(surface, bitmap, { result ->
                 if (mirrorWorkspaceCaptureEpoch != attempt) return@request

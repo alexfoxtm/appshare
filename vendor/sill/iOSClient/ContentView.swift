@@ -533,9 +533,18 @@ struct ContentView: View {
         }
     }
 
+    private func canViewWorkspaceWithoutControl(_ tile: MirrorWorkspaceTile, in mirror: ViewerMirrorState?) -> Bool {
+        guard let mirror, mirror.controlScope == nil, mirror.inputPaused != true, tile.display != mirror.display else { return false }
+        guard let space = tile.space else { return true }
+        guard let topology = mirror.workspaces, topology.revision == tile.revision else { return false }
+        return topology.displays.first(where: { $0.display == tile.display })?.current == space
+    }
+
     private func selectWorkspace(_ tile: MirrorWorkspaceTile) {
         guard !tile.selected, let mirror = client.viewerMirror else { return }
-        if let space = tile.space, let revision = tile.revision {
+        if canViewWorkspaceWithoutControl(tile, in: mirror) {
+            client.selectMirrorDisplay(tile.display)
+        } else if let space = tile.space, let revision = tile.revision {
             client.selectMirrorWorkspace(display: tile.display, space: space, revision: revision)
         } else if mirror.display != tile.display {
             client.selectMirrorDisplay(tile.display)
@@ -568,7 +577,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(client.viewerModePending != nil || client.viewerMirror == nil
-                        || (tile.space != nil && client.mirrorInputScope == nil))
+                        || (tile.space != nil && client.mirrorInputScope == nil
+                             && !canViewWorkspaceWithoutControl(tile, in: client.viewerMirror)))
                     .accessibilityLabel("Display \(tile.displayIndex + 1), \(tile.name), \(tile.title)")
                     .accessibilityValue(tile.selected ? "Current workspace" :
                         client.mirrorWorkspacePreviews[tile.id] == nil ? "Preview not yet available" : "Last seen preview")

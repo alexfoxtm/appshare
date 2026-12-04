@@ -116,6 +116,7 @@ package final class StreamCoordinator {
     private var mirrorFieldFocusAttempt: UUID?
     private var mirrorFieldFocusSequence: Int64 = 0
     private var mirrorInputHeldForSpaces = false
+    private var mirrorInputPaused: Bool { mirrorInputHeldForSpaces || (mirrorWorkspaces != nil && mirrorSpaces == nil) }
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
         static let duration: TimeInterval = 300
@@ -9264,7 +9265,7 @@ extension StreamCoordinator {
                 let controlScope = canControl ? publication.mirrorInputScope(for: id, generation: capture.generation) : nil
                 return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
-                                         inputPaused: mirrorInputHeldForSpaces ? true : nil,
+                                         inputPaused: mirrorInputPaused ? true : nil,
                                          pictureScope: capture.generation.uuidString.lowercased(),
                                          automaticControl: session.automaticMirrorControl ? true : nil,
                                          workspaces: mirrorWorkspaceHellos[id] === connection ? mirrorWorkspaces : nil)
@@ -11310,9 +11311,9 @@ extension StreamCoordinator {
                         nextSpaceLook = .now + .seconds(2)
                         let previous = mirrorSpaces?.offer
                         let previousWorkspaces = mirrorWorkspaces
-                        let wasHeld = mirrorInputHeldForSpaces
+                        let wasHeld = mirrorInputPaused
                         refreshMirrorSpaces(on: displayID)
-                        if previous != mirrorSpaces?.offer || previousWorkspaces != mirrorWorkspaces || wasHeld != mirrorInputHeldForSpaces {
+                        if previous != mirrorSpaces?.offer || previousWorkspaces != mirrorWorkspaces || wasHeld != mirrorInputPaused {
                             republishPickers()
                             if let encoder { capture.recoverKeyframe(using: encoder) }
                         }
@@ -11332,8 +11333,22 @@ extension StreamCoordinator {
     private func refreshMirrorSpaces(on display: UInt32) {
         if mirrorInputHeldForSpaces, MirrorSpaces.overviewHidden { mirrorInputHeldForSpaces = false }
         guard let snapshot = MirrorSpaces.snapshot(display: display), let capture = mirrorCapture else {
+            // Mission Control can move windows between desktops before the compositor settles.
+            // Keep the tiles for one poll only when the same displays still own the same Spaces.
+            let previous = mirrorSpaces?.snapshot
             mirrorSpaces = nil
-            mirrorWorkspaces = nil
+            if let previous, mirrorWorkspaces != nil, let capture = mirrorCapture,
+               mirrorWorkspaceHellos[capture.recipient] != nil,
+               let topology = MirrorSpaces.snapshot(display: display, composed: false),
+               previous.selected.ids == topology.selected.ids,
+               previous.others.map(\.display) == topology.others.map(\.display),
+               previous.others.map(\.ids) == topology.others.map(\.ids) {
+                retireMirrorFieldFocus()
+                injector.stopRepeating()
+                injector.releaseKeys(of: capture.recipient, revoked: true)
+            } else {
+                mirrorWorkspaces = nil
+            }
             return
         }
         if mirrorSpaces?.snapshot != snapshot {
@@ -11365,12 +11380,17 @@ extension StreamCoordinator {
                                        session: HostViewerModeSession, connection: NWConnection,
                                        lock: LockGate.Snapshot, foreground: @escaping @Sendable () -> Bool,
                                        authorized: @escaping @MainActor () -> Bool) {
-        guard mirrorWorkspaceHellos[mirror.recipient] === connection, authorized(),
-              let catalog = mirrorWorkspaces, catalog.revision == gesture.spaceRevision,
+        guard mirrorWorkspaceHellos[mirror.recipient] === connection, authorized(), let selection = session.selected,
+              mirrorSpaceSwitch == nil, !mirrorInputPaused else { return }
+        if session.mirrorFocusNote(nil, under: selection) { publishPicker(mirror.recipient) }
+        guard let catalog = mirrorWorkspaces, catalog.revision == gesture.spaceRevision,
               let display = gesture.workspaceDisplay, let space = gesture.space,
-              let offered = catalog.displays.first(where: { $0.display == display }), offered.ids.contains(space),
-              mirrorSpaceSwitch == nil, !mirrorInputHeldForSpaces else { return }
-        if let selection = session.selected, session.mirrorFocusNote(nil, under: selection) { publishPicker(mirror.recipient) }
+              let offered = catalog.displays.first(where: { $0.display == display }), offered.ids.contains(space) else {
+            if session.mirrorFocusNote("The Mac’s workspaces changed. Choose the desktop again.", under: selection) {
+                publishPicker(mirror.recipient)
+            }
+            return
+        }
         if display == mirror.displayUUID {
             guard let spaces = mirrorSpaces else { return }
             switchMirrorSpace(.init(gesture: TrackpadGesture.selectSpace, space: space,
@@ -11411,7 +11431,7 @@ extension StreamCoordinator {
                                    authorized: @escaping @MainActor () -> Bool) {
         guard let offer = mirrorSpaces, gesture.spaceRevision == offer.offer.revision,
               let space = gesture.space, offer.offer.ids.contains(space), space != offer.offer.current,
-              mirrorSpaceSwitch == nil, !mirrorInputHeldForSpaces, authorized() else { return }
+              mirrorSpaceSwitch == nil, !mirrorInputPaused, authorized() else { return }
         mirrorWindowFocus?.task.cancel()
         mirrorWindowFocus = nil
         retireMirrorFieldFocus()
@@ -11474,7 +11494,7 @@ extension StreamCoordinator {
                 injector.chord(keyCode: 53, flags: 0)
                 return
             }
-            guard !mirrorInputHeldForSpaces else { return }
+            guard !mirrorInputPaused else { return }
             let now = CFAbsoluteTimeGetCurrent()
             var recent = (gestureArrivals[id] ?? []).filter { now - $0 < 1 }
             guard recent.count < Self.gesturesPerSecond else { return }
@@ -11500,7 +11520,7 @@ extension StreamCoordinator {
             }
             return
         }
-        guard !mirrorInputHeldForSpaces, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+        guard !mirrorInputPaused, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
         if injector.releasesWhatItHolds(event, from: id) {
             injector.apply(event, in: .null, from: id)
             if case .pointer(.leftUp, let x, let y) = event,
@@ -11537,7 +11557,7 @@ extension StreamCoordinator {
                                          authorized: @escaping () -> Bool) {
         let id = mirror.recipient
         guard mirrorFieldFocusHellos[id] === connection, scopedFieldFocusHellos.contains(id),
-              authorized(), captureAllowed(), !mirrorInputHeldForSpaces else { return }
+              authorized(), captureAllowed(), !mirrorInputPaused else { return }
         guard let clicked = Self.frontWindow(at: point),
               mirror.admitsInput(to: clicked.pid),
               let app = NSRunningApplication(processIdentifier: clicked.pid),
@@ -11561,7 +11581,7 @@ extension StreamCoordinator {
         mirrorFieldFocusAttempt = attempt
         let captureCurrent = { [weak self, weak connection] in
             guard let self, let connection else { return false }
-            return authorized() && self.captureAllowed() && !self.mirrorInputHeldForSpaces
+            return authorized() && self.captureAllowed() && !self.mirrorInputPaused
                 && self.mirrorFieldFocusAttempt == attempt
                 && self.connections[id] === connection && self.mirrorCapture?.epoch == mirror.epoch
                 && self.publication.mirrorInputScope(for: id, generation: mirror.generation) == scope
@@ -11620,7 +11640,7 @@ extension StreamCoordinator {
     private func sendMirrorFieldFocus(_ state: ScopedFieldFocus.State, frame: ScopedFieldFocus.Frame?,
                                       capture mirror: MirrorCapture, connection: NWConnection, scope: String,
                                       current: () -> Bool) {
-        guard current(), !mirrorInputHeldForSpaces,
+        guard current(), !mirrorInputPaused,
               mirrorFieldFocusHellos[mirror.recipient] === connection,
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
         mirrorFieldFocusSequence += 1
@@ -11646,7 +11666,7 @@ extension StreamCoordinator {
         let current = { [weak self] in
             guard let self else { return false }
             guard !Task.isCancelled, self.mirrorWindowFocus?.id == attempt, self.pickerNow < deadline,
-                  !self.mirrorInputHeldForSpaces, authorized(), self.captureAllowed(),
+                  !self.mirrorInputPaused, authorized(), self.captureAllowed(),
                   self.pickerBroker.canPreview(offerID, for: mirror.recipient, key: key, now: self.pickerNow),
                   let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
                                                           kCGNullWindowID) as? [[String: Any]] else { return false }
