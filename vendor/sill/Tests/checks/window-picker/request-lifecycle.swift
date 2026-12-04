@@ -27,7 +27,7 @@ private final class StreamClient {
     var pickerPreviewChoices: Set<String>?
     var pickerOpen = false
     var pickerWantsInstalledApps = false
-    var pickerPages: Int?
+    var pickerPages: WindowPickerPages?
     var pickerDeniedUntil: ContinuousClock.Instant?
     var pickerLastRequest: [Bool: ContinuousClock.Instant] = [:]
     var pickerQuery = ""
@@ -111,6 +111,22 @@ private struct RequestLifecycleCheck {
         precondition(client.windowPicker?.state == .pending && client.hasReusableMirrorPreviews)
         print("Apple picker requests coalesce, retain completed previews, and refresh once after expiry.")
         print("An ignored send expires its local wait and Retry sends once; authoritative host pending stays reusable.")
+
+        let paged = StreamClient()
+        let started = await paged.requestMirrorWindowPreviews()
+        precondition(started)
+        let offer = UUID().uuidString.lowercased()
+        func page(_ index: Int) -> WindowPickerState {
+            .init(state: .ready, offer: offer,
+                  choices: [.init(id: UUID().uuidString.lowercased(), app: "Fixture", title: "Window \(index)")],
+                  page: index, pageCount: 2, previews: 1, windowPreviews: 1)
+        }
+        paged.receiveWindowPickerPage(page(0))
+        precondition(paged.sent.count == 2 && paged.sent.last?.offer == offer && paged.sent.last?.page == 1)
+        let stillLoading = await paged.requestMirrorWindowPreviews()
+        precondition(stillLoading && paged.windowPicker?.state == .pending && paged.sent.count == 2)
+        paged.receiveWindowPickerPage(page(1))
+        precondition(paged.windowPicker?.choices?.count == 2 && paged.windowPicker?.state == .ready && paged.sent.count == 2)
     }
 
     @MainActor

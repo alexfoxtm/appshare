@@ -842,8 +842,14 @@ struct ContentView: View {
                         }
                         .disabled(client.mirrorInputScope == nil)
                         mirrorDesktopButton(metrics: bar)
-                        mirrorToolbarButton(open: showingMirrorControls, symbol: "gearshape", label: "Settings",
-                                            accessibilityLabel: "Mirror controls", metrics: bar, action: openMirrorControls)
+                        if mirrorBarBusy {
+                            mirrorToolbarButton(open: false, symbol: "xmark.circle", label: "Disconnect",
+                                                accessibilityLabel: "Disconnect", metrics: bar,
+                                                availableWhileBusy: true, action: client.disconnect)
+                        } else {
+                            mirrorToolbarButton(open: showingMirrorControls, symbol: "gearshape", label: "Settings",
+                                                accessibilityLabel: "Mirror controls", metrics: bar, action: openMirrorControls)
+                        }
                     }
                     .frame(height: bar.height)
                     if stacksStrip {
@@ -882,8 +888,13 @@ struct ContentView: View {
         }
     }
 
+    private var mirrorBarBusy: Bool {
+        client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil
+    }
+
     private func mirrorToolbarButton(open: Bool, symbol: String, label: String, accessibilityLabel: String,
-                                     metrics: BarMetrics, action: @escaping () -> Void) -> some View {
+                                     metrics: BarMetrics, availableWhileBusy: Bool = false,
+                                     action: @escaping () -> Void) -> some View {
         BarButton(open: open, width: metrics.buttonWidth, height: metrics.buttonHeight,
                   accessibilityLabel: accessibilityLabel, action: action) {
             VStack(spacing: metrics.buttonSpacing) {
@@ -893,7 +904,7 @@ struct ContentView: View {
                     .foregroundStyle(open ? Palette.accent : Palette.barLabel)
             }
         }
-        .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
+        .disabled(mirrorBarBusy && !availableWhileBusy)
     }
 
     private func mirrorDesktopButton(metrics: BarMetrics) -> some View {

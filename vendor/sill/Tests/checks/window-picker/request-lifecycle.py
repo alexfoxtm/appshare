@@ -21,7 +21,8 @@ def declaration(marker):
 methods = "\n".join(declaration(marker) for marker in [
     "func requestMirrorWindowPreviews()", "var hasReusableMirrorPreviews:",
     "func requestWindowChoices(", "func clearPickerPreviews()", "func clearWindowPickerPages()",
-    "func cancelPickerReplyWait()", "func expirePickerReply(",
+    "func cancelPickerReplyWait()", "func expirePickerReply(", "func armPickerReplyWait(",
+    "struct WindowPickerPages {", "func receiveWindowPickerPage(", "func setWindowPicker(",
 ])
 fixture = (Path(__file__).parent / "request-lifecycle.swift").read_text()
 generated = output.parent / "request-lifecycle-generated.swift"

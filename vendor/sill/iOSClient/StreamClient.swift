@@ -1800,12 +1800,18 @@ final class StreamClient: ObservableObject {
                                          search: picker.search, previews: picker.previews,
                                          windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews,
                                          mirrorFocus: picker.mirrorFocus)
+        armPickerReplyWait(requestID)
+        return true
+    }
+
+    private func armPickerReplyWait(_ requestID: UUID) {
+        guard let connection else { return }
         cancelPickerReplyWait()
-        pickerPendingReply = (requestID, connection, host, mirrorPicture, allApps, .now.advanced(by: .seconds(3)))
+        pickerPendingReply = (requestID, connection, sessionHost, pickerMirrorPictureScope,
+                              pickerWantsInstalledApps, .now.advanced(by: .seconds(3)))
         let timeout = DispatchWorkItem { [weak self] in self?.expirePickerReply(requestID) }
         pickerReplyTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
-        return true
     }
 
     private func cancelPickerReplyWait() {
@@ -1828,6 +1834,7 @@ final class StreamClient: ObservableObject {
         pickerMirrorPictureScope = nil
         pickerMirrorConnection = nil
         pickerRequestID = nil
+        pickerPages = nil
         windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                          allApps: picker.allApps, search: picker.search, previews: picker.previews,
                                          windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews,
@@ -1941,7 +1948,7 @@ final class StreamClient: ObservableObject {
             if let search = pickerSearchRequest, picker.offer != search.offer { return }
         }
         // A validated host list distinguishes its lookup from our locally queued request.
-        cancelPickerReplyWait()
+        if picker.state != .ready || !pickerOpen || switchingWindow { cancelPickerReplyWait() }
         if pickerOpen, picker.state == .pending, windowPicker?.state != .pending {
             // The host has now accepted that request. Count spacing from its reply if the link was delayed.
             pickerLastRequest[installed] = .now
@@ -1999,6 +2006,7 @@ final class StreamClient: ObservableObject {
         }
         guard var pages = pickerPages, pages.count == pageCount, pages.next == page,
               choices.allSatisfy({ WindowPickerMessage.isLowercaseUUID($0.id) && pages.ids.insert($0.id).inserted }) else { return }
+        cancelPickerReplyWait()
         if pickerPreviewRequested, !pickerWantsInstalledApps, picker.previews == WindowPickerState.previewsVersion,
            pickerPreviewOffer != offer {
             clearPickerPreviews()
@@ -2025,12 +2033,17 @@ final class StreamClient: ObservableObject {
             }
             setWindowPicker(complete)
         } else {
-            setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps, search: picker.search, query: picker.query, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
+            let mirrorPage = pickerMirrorPictureScope != nil && pickerQuery.isEmpty && pickerSearchRequest == nil
+            setWindowPicker(WindowPickerState(state: mirrorPage ? .pending : .available, icons: picker.icons,
+                                             reopenLast: picker.reopenLast, allApps: picker.allApps, catalog: picker.catalog,
+                                             search: picker.search, query: picker.query, previews: picker.previews,
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews,
+                                             mirrorFocus: picker.mirrorFocus))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
-            if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
-            else {
+            if let connection, sendWindowPicker(request, on: connection) {
+                pickerPages = pages
+                if mirrorPage { armPickerReplyWait(UUID()) }
+            } else {
                 pickerPages = nil
                 pickerSearchRequest = nil
                 pickerQuery = ""
