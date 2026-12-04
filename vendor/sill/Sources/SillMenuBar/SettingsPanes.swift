@@ -26,7 +26,7 @@ struct SettingsPane: View {
             case .devices: LiveDevicesPane(model: model, settings: model.settings)
             case .streaming: StreamingPane(model: model, settings: model.settings)
             case .virtualDisplay: VirtualDisplayPane(model: model, settings: model.settings)
-            case .permissions: PermissionsPane(model: model, preview: previewPermissions)
+            case .permissions: PermissionsPane(permissions: model.permissions, settings: model.settings, preview: previewPermissions)
             case .remoteAccess: LiveRemoteAccessPane(model: model, settings: model.settings)
             case .iosDevices: LiveIPadRefreshPane(model: model)
             }
@@ -665,16 +665,19 @@ private struct VirtualDisplayPane: View {
 
 // MARK: Permissions
 
-private struct PermissionsPane: View {
-    let model: AppModel
+struct PermissionsPane: View {
+    let permissions: PermissionsModel
+    let settings: HostSettings
     let preview: PermissionChecklist?
 
     var body: some View {
-        let permissions = model.permissions
         let checklist = preview ?? permissions.checklist
         let readiness = preview.map {
             $0.screenRecording ? CaptureReadiness.ready(eligibleWindows: 2) : .denied
         } ?? permissions.captureReadiness
+        let uncheckedTitle = checklist.screenRecording ? "Permission allowed" : "Check required"
+        let captureTitle = readiness == .unchecked ? uncheckedTitle : readiness.title
+        let captureDetail = (preview == nil ? permissions.screenSetupDetail : nil) ?? readiness.detail
         Form {
             Section {
                 ForEach(checklist.steps.filter { $0 != .clipboard && $0 != .automation }) {
@@ -685,11 +688,11 @@ private struct PermissionsPane: View {
                         permissions.checkCaptureAccess()
                     }
                     .appShareSecondaryAction()
-                    .disabled(readiness == .checking || (preview == nil && model.coordinator == nil))
-                    .accessibilityHint("Asks macOS whether AppShare can capture windows now.")
+                    .disabled(readiness == .checking || (preview == nil && !permissions.canCheckScreenCapture))
+                    .accessibilityHint("Verifies window capture and opens Screen Recording setup if needed.")
                 } label: {
-                    Text("Screen capture · \(readiness.title)")
-                    if let detail = readiness.detail { Text(detail) }
+                    Text("Screen capture · \(captureTitle)")
+                    if let captureDetail { Text(captureDetail) }
                 }
                 if preview == nil, permissions.relaunchSuggested {
                     LabeledContent("After turning on Screen Recording, reopen AppShare to apply the grant.") {
@@ -717,20 +720,19 @@ private struct PermissionsPane: View {
     }
 
     private func row(_ step: PermissionStep, checklist: PermissionChecklist) -> PermissionRow {
-        let permissions = model.permissions
         let allowed = checklist.isAllowed(step)
         switch step {
         case .screenRecording:
             return PermissionRow(title: "Screen Recording", icon: "rectangle.inset.filled",
                                  explanation: "Turn on AppShare in Screen & System Audio Recording to share windows and their sound.",
                                  allowed: allowed,
-                                 button: model.settings.askedScreenRecording ? "Open Settings…" : "Allow…",
+                                 button: settings.askedScreenRecording ? "Open Settings…" : "Allow…",
                                  action: permissions.requestScreenRecording)
         case .accessibility:
             return PermissionRow(title: "Accessibility", icon: "accessibility",
                                  explanation: "Turn on AppShare to let paired devices click, scroll and type, and to let AppShare move and resize shared windows.",
                                  allowed: allowed,
-                                 button: model.settings.askedAccessibility ? "Open Settings…" : "Allow…",
+                                 button: settings.askedAccessibility ? "Open Settings…" : "Allow…",
                                  action: permissions.requestAccessibility)
         case .localNetwork:
             return PermissionRow(title: "Local Network", icon: "network",

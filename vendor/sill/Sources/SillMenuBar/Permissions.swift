@@ -20,6 +20,14 @@ final class PermissionsModel {
         var screenRecording: @MainActor (StreamCoordinator?) -> Bool = {
             $0?.captureAccessEffective ?? CGPreflightScreenCaptureAccess()
         }
+        var screenPreflight: () -> Bool = CGPreflightScreenCaptureAccess
+        var captureReadiness: @MainActor (StreamCoordinator?) -> CaptureReadiness? = { $0?.captureReadiness }
+        var captureProbe: @MainActor (StreamCoordinator?) async -> CaptureReadiness = {
+            await $0?.checkCaptureAccess() ?? .unchecked
+        }
+        var unlockedRevision: () -> UInt64? = { SessionLock.shared.unlockedRevision }
+        var requestScreenAccess: () -> Bool = CGRequestScreenCaptureAccess
+        var openSettings: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
         var accessibility: () -> Bool = AXIsProcessTrusted
         var clipboard: () -> ClipboardPolicy.MacAccess = MacClipboard.access
         var automation: () -> OSStatus? = { ITermAutomation.permissionStatus() }
@@ -43,6 +51,19 @@ final class PermissionsModel {
     @ObservationIgnored private var automationCheck: Task<Void, Never>?
 
     var allGranted: Bool { screenRecording && accessibility }
+    var canCheckScreenCapture: Bool { checks.unlockedRevision() != nil && (checks.captureReadiness(coordinator) != nil || !screenRecording) }
+    var screenSetupDetail: String? {
+        guard captureReadiness != .checking, captureReadiness != .unavailable(.locked) else { return nil }
+        if screenSetupStarted && !screenRecording {
+            return "Turn on AppShare in Privacy & Security › Screen & System Audio Recording, then check access again."
+        }
+        if checks.captureReadiness(coordinator) == nil { return "The Mac host must be running to verify window capture." }
+        if captureReadiness == .unchecked {
+            return screenRecording ? "Check Access verifies that macOS can list windows for AppShare."
+                : "Check Access verifies window capture and helps you enable Screen Recording if needed."
+        }
+        return nil
+    }
     var relaunchSuggested: Bool {
         captureReadiness != .checking && checklist.offersRelaunch(returnedFromScreenSetup: returnedFromScreenSetup)
     }
@@ -66,9 +87,10 @@ final class PermissionsModel {
     @ObservationIgnored private let checks: Checks
     /// The host whose CaptureAccessGate every capture guard shares; set when AppModel makes it.
     @ObservationIgnored weak var coordinator: StreamCoordinator? {
-        didSet { refresh() }
+        didSet { captureCheck = nil; refresh() }
     }
-    @ObservationIgnored private var captureCheck: Task<Void, Never>?
+    private enum CaptureCheckIntent { case passive, userRequested, freshlyGranted }
+    @ObservationIgnored private var captureCheck: (revision: UInt64, intent: CaptureCheckIntent)?
 
     init(settings: HostSettings, checks: Checks = Checks()) {
         self.settings = settings
@@ -84,7 +106,8 @@ final class PermissionsModel {
             screenSetupStarted = false
             returnedFromScreenSetup = false
         }
-        let readiness: CaptureReadiness = captureCheck != nil ? .checking : (coordinator?.captureReadiness ?? .unchecked)
+        let checking = captureCheck.map { $0.revision == checks.unlockedRevision() } ?? false
+        let readiness: CaptureReadiness = checking ? .checking : (checks.captureReadiness(coordinator) ?? .unchecked)
         if readiness != captureReadiness { captureReadiness = readiness }
         if ax != accessibility { accessibility = ax }
         let clipboard = checks.clipboard()
@@ -121,36 +144,68 @@ final class PermissionsModel {
         }
     }
 
-    /// Check Access: one bounded live ScreenCaptureKit query (StreamCoordinator.checkCaptureAccess), the
-    /// public way to learn whether macOS serves AppShare now. It reads and writes no TCC record and
-    /// approves nothing; macOS shows its own alert if it has never asked about AppShare.
     func checkIdleReadiness() {
-        guard let coordinator, coordinator.captureReadiness == .unchecked,
-              screenRecording || settings.askedScreenRecording else { return }
-        checkCaptureAccess()
+        guard checks.captureReadiness(coordinator) == .unchecked else { return }
+        checkCaptureAccess(.passive)
     }
 
+    /// The button verifies ScreenCaptureKit first because it can work even with a false preflight.
     func checkCaptureAccess() {
-        guard captureCheck == nil, let coordinator else { refresh(); return }
-        captureCheck = Task { @MainActor [weak self] in
-            _ = await coordinator.checkCaptureAccess()
-            self?.captureCheck = nil
-            self?.refresh()
-        }
-        refresh()
+        checkCaptureAccess(.userRequested)
     }
 
-    /// Allow… for Screen Recording. The first time, the system's own alert, which offers System
-    /// Settings. A saved preference can outlive the code signature that originally asked.
+    private func checkCaptureAccess(_ intent: CaptureCheckIntent) {
+        guard let revision = checks.unlockedRevision() else { refresh(); return }
+        // A content query can itself show a macOS consent dialog. A saved "asked" flag is
+        // insufficient authority to probe while the menu is idle or AppShare returns from Settings.
+        guard intent != .passive || checks.screenPreflight() else { refresh(); return }
+        if captureCheck?.revision == revision {
+            if intent != .passive { captureCheck?.intent = intent }
+            return
+        }
+        let host = coordinator
+        let hadLiveAccess = checks.captureReadiness(host)?.accessGranted == true && !checks.screenPreflight()
+        captureCheck = (revision, intent)
+        refresh()
+        Task { @MainActor [weak self] in
+            guard let self, coordinator === host, let started = captureCheck, started.revision == revision else { return }
+            var result = CaptureReadiness.unchecked
+            if checks.unlockedRevision() == revision, started.intent != .passive || checks.screenPreflight() {
+                result = await checks.captureProbe(host)
+            }
+            guard coordinator === host, let check = captureCheck, check.revision == revision else { return }
+            captureCheck = nil
+            refresh()
+            guard check.intent == .userRequested, checks.unlockedRevision() == revision, !result.accessGranted,
+                  result != .unavailable(.locked), result != .checking,
+                  result == .denied || (!screenRecording && !hadLiveAccess) else { return }
+            beginScreenSetup(at: revision)
+        }
+    }
+
+    /// An Allow click can join a live check. Its successful answer avoids an unnecessary consent request.
     func requestScreenRecording() {
+        guard let revision = checks.unlockedRevision() else { refresh(); return }
+        refresh()
+        guard !screenRecording, checks.unlockedRevision() == revision else { return }
+        if captureCheck != nil { checkCaptureAccess(); return }
+        beginScreenSetup(at: revision)
+    }
+
+    private func beginScreenSetup(at revision: UInt64) {
+        guard checks.unlockedRevision() == revision else { return }
         let previouslyAsked = settings.askedScreenRecording
         settings.askedScreenRecording = true
         screenSetupStarted = true
         returnedFromScreenSetup = false
-        if previouslyAsked {
+        let alreadyAskedOrAllowed = previouslyAsked || checks.screenPreflight()
+        guard checks.unlockedRevision() == revision else { refresh(); return }
+        let needsSettings = alreadyAskedOrAllowed || !checks.requestScreenAccess()
+        guard checks.unlockedRevision() == revision else { refresh(); return }
+        if needsSettings {
             openPrivacyPane(.screenRecording)
         } else {
-            _ = CGRequestScreenCaptureAccess()
+            checkCaptureAccess(.freshlyGranted)
         }
         refresh()
     }
@@ -158,7 +213,7 @@ final class PermissionsModel {
     func checkAfterScreenSetup() {
         guard screenSetupStarted, !returnedFromScreenSetup else { return }
         returnedFromScreenSetup = true
-        checkCaptureAccess()
+        checkCaptureAccess(.passive)
     }
 
     /// Allow… for Accessibility: the system's alert once, then the pane. A grant takes effect at
@@ -193,8 +248,8 @@ final class PermissionsModel {
     /// top of Privacy & Security.
     func openPrivacyPane(_ step: PermissionStep? = nil) {
         let root = "x-apple.systempreferences:com.apple.preference.security"
-        if let step, let url = URL(string: step.settingsURL), NSWorkspace.shared.open(url) { return }
-        if let url = URL(string: root) { NSWorkspace.shared.open(url) }
+        if let step, let url = URL(string: step.settingsURL), checks.openSettings(url) { return }
+        if let url = URL(string: root) { _ = checks.openSettings(url) }
     }
 
     func openLocalNetwork() { openPrivacyPane(.localNetwork) }

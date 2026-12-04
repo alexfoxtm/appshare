@@ -142,6 +142,12 @@ package final class SessionLock: @unchecked Sendable {
     /// The ask rule's step 1: this Mac's console is this user's and its screen unlocked, now.
     package var unlocked: Bool { gate.established && gate.reading == .unlocked }
 
+    /// An explicit permission check may finish after a lock or console switch.
+    package var unlockedRevision: UInt64? {
+        let snapshot = gate.snapshot
+        return gate.whileUnlocked(at: snapshot) { snapshot.revision }
+    }
+
     // MARK: The witnesses (on `queue`)
 
     private func registerScreen() {

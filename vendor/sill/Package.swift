@@ -59,6 +59,8 @@ let package = Package(
         .executableTarget(name: "IPadRefreshCLI", dependencies: ["IPadRefresh"]),
         // The menu bar app: status item, Settings and Log windows (AppKit lifecycle, SwiftUI panes).
         .executableTarget(name: "SillMenuBar", dependencies: ["SillHostCore", "StreamProtocol", "AppShareNetwork", "IPadRefresh"]),
+        .testTarget(name: "MacPermissionsTests", dependencies: ["SillMenuBar", "SillHostCore"],
+                    path: "Tests/checks/mac-permissions"),
         // Milestone 3 spike: virtual display + window move + capture. Its VirtualDisplay.swift
         // is a symlink to the host's copy. Not shipped.
         .executableTarget(name: "CaptureProbe"),
