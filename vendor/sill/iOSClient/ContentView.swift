@@ -567,7 +567,7 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(tile.selected || client.viewerModePending != nil || client.viewerMirror == nil
+                    .disabled(client.viewerModePending != nil || client.viewerMirror == nil
                         || (tile.space != nil && client.mirrorInputScope == nil))
                     .accessibilityLabel("Display \(tile.displayIndex + 1), \(tile.name), \(tile.title)")
                     .accessibilityValue(tile.selected ? "Current workspace" :
@@ -899,8 +899,8 @@ struct ContentView: View {
         let index = mirror.flatMap { state in state.displays.firstIndex(where: { $0.id == state.display }) }
         let face = DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
                                           names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
-        return mirrorToolbarButton(open: mirror != nil, symbol: "desktopcomputer", label: face.label,
-                                   accessibilityLabel: face.accessibilityLabel, metrics: metrics) {
+        return mirrorToolbarButton(open: mirror != nil, symbol: "desktopcomputer", label: "Display",
+                                   accessibilityLabel: "Switch display", metrics: metrics) {
             guard let mirror, let index, mirror.displays.count > 1 else { return }
             client.selectMirrorDisplay(mirror.displays[(index + 1) % mirror.displays.count].id)
         }
