@@ -16,6 +16,9 @@ void appshare_end_pty(int master, pid_t leader);
 // Local keeper transport. Descriptors are nonblocking and close-on-exec.
 int appshare_terminal_connect(const char *path);
 int appshare_terminal_process_lock(const char *directory, int require_system_parent);
+// Hold only while the keeper owns the singleton. The returned directory fd anchors cleanup.
+int appshare_terminal_pin_image(const char *directory, const char *executable, const char *info_plist);
+void appshare_terminal_unpin_image(int image_directory);
 int appshare_terminal_absent(const char *directory, const char *path);
 int appshare_terminal_listen(const char *directory, const char *path, int *lock);
 int appshare_terminal_accept(int listener);

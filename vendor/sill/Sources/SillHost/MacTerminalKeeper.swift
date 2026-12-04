@@ -161,6 +161,14 @@ package final class MacTerminalKeeper {
         let processLock = appshare_terminal_process_lock(IPC.processDirectory, 1)
         guard processLock >= 0 else { return EXIT_FAILURE }
         defer { close(processLock) }
+        // Security resolves an audit-token guest back to its signed image. Keep its vnode and
+        // sealed Info.plist addressable across app replacement until this keeper releases its PTYs.
+        // A filesystem that cannot retain the links still uses the ordinary signed-peer check.
+        let image = Bundle.main.executableURL.map {
+            appshare_terminal_pin_image(IPC.directory, $0.path,
+                Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist").path)
+        } ?? -1
+        defer { appshare_terminal_unpin_image(image) }
         let keeper = MacTerminalKeeper()
         var gate: Int32 = -1
         let listener = appshare_terminal_listen(IPC.directory, IPC.path, &gate)

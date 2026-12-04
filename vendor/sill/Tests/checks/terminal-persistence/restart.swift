@@ -3,6 +3,7 @@ import Foundation
 import MacTerminalBridge
 import Network
 import os
+import Security
 import StreamProtocol
 
 private typealias IPC = MacTerminalKeeperIPC
@@ -48,6 +49,7 @@ private typealias IPC = MacTerminalKeeperIPC
         defer { try? FileManager.default.removeItem(at: root) }
         precondition(FileManager.default.changeCurrentDirectoryPath(root.path))
         try FileManager.default.createDirectory(atPath: "fixture-anchor", withIntermediateDirectories: false)
+        try imageSurvivesReplacement(in: root)
         let stock = root.appendingPathComponent("fixture-profile-free")
         try FileManager.default.createDirectory(at: stock, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -626,18 +628,18 @@ private typealias IPC = MacTerminalKeeperIPC
         close(fd)
     }
 
-    private static func child(_ args: [String], in directory: URL) throws -> Process {
+    private static func child(_ args: [String], in directory: URL, executable: URL? = nil) throws -> Process {
         let child = Process()
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        child.executableURL = executable ?? URL(fileURLWithPath: CommandLine.arguments[0])
         child.arguments = args
         child.currentDirectoryURL = directory
         try child.run()
         return child
     }
 
-    private static func connect() -> Int32 {
+    private static func connect(_ path: String = "./pty") -> Int32 {
         var fd: Int32 = -1
-        wait { fd = appshare_terminal_connect("./pty"); return fd >= 0 }
+        wait { fd = appshare_terminal_connect(path); return fd >= 0 }
         precondition(peerToken(fd))
         precondition(!IPC.trusted(fd), "An unsigned broker passed production's signing gate")
         return fd
@@ -646,6 +648,62 @@ private typealias IPC = MacTerminalKeeperIPC
     private static func peerToken(_ fd: Int32) -> Bool {
         var token = audit_token_t()
         return appshare_terminal_peer(fd, &token, UInt32(MemoryLayout.size(ofValue: token))) != 0
+    }
+
+    private static func imageSurvivesReplacement(in root: URL) throws {
+        let files = FileManager.default
+        let dir = root.appendingPathComponent("image-peer")
+        try files.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.createDirectory(at: dir.appendingPathComponent("fixture-anchor"), withIntermediateDirectories: false)
+        let executable = dir.appendingPathComponent("AppShare")
+        let info = dir.appendingPathComponent("Info.plist")
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "AppShare"],
+                                                      format: .xml, options: 0)
+        try files.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[0]), to: executable)
+        try plist.write(to: info)
+        let peer = try child(["keeper"], in: dir, executable: executable)
+        defer { if peer.isRunning { peer.terminate() }; peer.waitUntilExit() }
+        let fd = connect("image-peer/pty")
+        defer { close(fd) }
+        var token = audit_token_t()
+        precondition(appshare_terminal_peer(fd, &token, UInt32(MemoryLayout.size(ofValue: token))) != 0)
+        let attributes = [kSecGuestAttributeAudit as String: withUnsafeBytes(of: &token) { Data($0) }] as CFDictionary
+        func guestResolves() -> Bool {
+            var guest: SecCode?
+            return SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess && guest != nil
+        }
+        precondition(guestResolves())
+        let runtime = dir.appendingPathComponent("runtime")
+        let pin = appshare_terminal_pin_image(runtime.path, executable.path, info.path)
+        precondition(pin >= 0)
+        for file in [executable, info] {
+            var source = stat(), retained = stat()
+            precondition(lstat(file.path, &source) == 0 &&
+                         fstatat(pin, file.lastPathComponent, &retained, AT_SYMLINK_NOFOLLOW) == 0 &&
+                         source.st_dev == retained.st_dev && source.st_ino == retained.st_ino)
+            try files.removeItem(at: file)
+        }
+        precondition(guestResolves(), "the original audit-token peer lost its image on replacement")
+        precondition(!IPC.trusted(fd), "retaining an unsigned fixture must not grant it AppShare trust")
+        appshare_terminal_unpin_image(pin)
+        let image = runtime.appendingPathComponent(".keeper-identity.app")
+        precondition(!files.fileExists(atPath: image.appendingPathComponent("AppShare").path) &&
+                     !files.fileExists(atPath: image.appendingPathComponent("Info.plist").path))
+        try plist.write(to: info)
+        try Data([1]).write(to: executable)
+        let retainedInfo = image.appendingPathComponent("Info.plist")
+        try Data([2]).write(to: retainedInfo)
+        let recovered = appshare_terminal_pin_image(runtime.path, executable.path, info.path)
+        precondition(recovered >= 0)
+        let replacement = try Data(contentsOf: retainedInfo)
+        precondition(replacement == plist)
+        appshare_terminal_unpin_image(recovered)
+        try files.createSymbolicLink(at: retainedInfo, withDestinationURL: info)
+        precondition(appshare_terminal_pin_image(runtime.path, executable.path, info.path) < 0)
+        let refusedLink = try files.destinationOfSymbolicLink(atPath: retainedInfo.path)
+        let untouched = try Data(contentsOf: info)
+        precondition(refusedLink == info.path && untouched == plist)
+        print("PASS original keeper audit token survives image removal, signature rejection, link cleanup and symlink refusal")
     }
 
     private static func shell(_ id: UUID, host: UInt8 = 1, peer: UInt8 = 2, pairedAt: Double = 1) -> IPC.Shell {

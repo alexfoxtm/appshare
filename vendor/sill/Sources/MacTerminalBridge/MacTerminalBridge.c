@@ -137,6 +137,57 @@ fail:
     return -1;
 }
 
+static int private_directory_at(int parent, const char *name) {
+    if (mkdirat(parent, name, 0700) && errno != EEXIST) return -1;
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat info;
+    if (!fstat(fd, &info) && info.st_uid == geteuid() && (info.st_mode & 0777) == 0700) return fd;
+    close(fd);
+    return -1;
+}
+
+// A crashed keeper may leave its two names here. Touch only regular files in
+// this private directory, without following links or modifying either source.
+static int pin_file(int directory, const char *name, const char *source) {
+    struct stat original, previous;
+    if (lstat(source, &original) || !S_ISREG(original.st_mode)) return -1;
+    if (fstatat(directory, name, &previous, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(previous.st_mode)) return -1;
+        if (original.st_dev == previous.st_dev && original.st_ino == previous.st_ino) return 0;
+        if (unlinkat(directory, name, 0)) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    if (linkat(AT_FDCWD, source, directory, name, 0)) return -1;
+    struct stat linked;
+    if (!fstatat(directory, name, &linked, AT_SYMLINK_NOFOLLOW) &&
+        linked.st_dev == original.st_dev && linked.st_ino == original.st_ino) return 0;
+    unlinkat(directory, name, 0);
+    return -1;
+}
+
+int appshare_terminal_pin_image(const char *directory, const char *executable, const char *info_plist) {
+    int runtime = private_directory_at(AT_FDCWD, directory);
+    if (runtime < 0) return -1;
+    int image = private_directory_at(runtime, ".keeper-identity.app");
+    close(runtime);
+    if (image < 0) return -1;
+    if (!pin_file(image, "Info.plist", info_plist)) {
+        if (!pin_file(image, "AppShare", executable)) return image;
+        unlinkat(image, "Info.plist", 0);
+    }
+    close(image);
+    return -1;
+}
+
+void appshare_terminal_unpin_image(int image_directory) {
+    if (image_directory < 0) return;
+    unlinkat(image_directory, "AppShare", 0);
+    unlinkat(image_directory, "Info.plist", 0);
+    close(image_directory);
+}
+
 int appshare_terminal_absent(const char *directory, const char *path) {
     struct stat info;
     if (lstat(directory, &info)) return errno == ENOENT;
