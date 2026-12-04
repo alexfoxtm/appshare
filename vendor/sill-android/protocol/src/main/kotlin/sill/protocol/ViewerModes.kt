@@ -21,6 +21,7 @@ object ViewerModes {
         val displays: List<Display>, val display: String, val canControl: Boolean, val controlScope: String?,
         val spaces: Spaces? = null,
         val inputPaused: Boolean = false,
+        val pictureScope: String? = null,
     )
 
     data class State(
@@ -29,7 +30,10 @@ object ViewerModes {
         val active: String?,
         val note: String?,
         val mirror: Mirror? = null,
-    )
+    ) {
+        val mirrorPictureScope: String?
+            get() = if (active == "mirror") mirror?.pictureScope ?: generation else null
+    }
 
     internal fun parse(value: Map<String, Any?>?): State? {
         val offer = value ?: return null
@@ -57,6 +61,9 @@ object ViewerModes {
             if (!canControl) return null
             mirror.str("controlScope")?.takeIf(::validMirrorID) ?: return null
         } else null
+        val pictureScope = if ("pictureScope" in mirror) {
+            mirror.str("pictureScope")?.takeIf(::validMirrorID) ?: return null
+        } else null
         val displays = mirror.list("displays") ?: return null
         val parsed = linkedMapOf<String, Display>()
         for (entry in displays) {
@@ -65,9 +72,11 @@ object ViewerModes {
             val name = (display["name"] as? String)?.let { SafeText.label(it) }?.takeIf { it.isNotEmpty() } ?: return null
             if (parsed.put(id, Display(id, name)) != null) return null
         }
-        if (selected !in parsed || controlScope == generation || controlScope in parsed) return null
+        if (selected !in parsed || controlScope == generation || controlScope in parsed ||
+            (pictureScope != null && (pictureScope == controlScope || pictureScope in parsed))) return null
         return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
-            parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false)
+            parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false,
+            pictureScope = pictureScope)
     }
 
     private fun parseSpaces(value: Map<String, Any?>?): Spaces? {

@@ -3,15 +3,21 @@ package sill.android
 import sill.protocol.Source
 import sill.protocol.WindowList
 
-/** The picture identity a presented buffer and an input grant must agree on. */
+/** The current input lease, which also names its picture. */
 internal data class MirrorCapture(
     val generation: String,
     val launchID: String?,
     val display: String,
     val controlScope: String?,
     val space: String? = null,
+    val pictureScope: String? = null,
 ) {
-    fun sameControlGrant(other: MirrorCapture): Boolean = controlScope != null && copy(space = other.space) == other
+    val picture: MirrorPicture
+        get() = MirrorPicture(pictureScope ?: generation, launchID, display, space,
+            controlScope.takeIf { pictureScope == null })
+
+    fun sameControlGrant(other: MirrorCapture): Boolean =
+        controlScope != null && controlScope == other.controlScope && picture.copy(space = other.space) == other.picture
 
     /** Match the requested outcome. Starting control always needs a new host acknowledgement. */
     fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean): Boolean =
@@ -24,12 +30,20 @@ internal data class MirrorCapture(
                 list.locked == true || list.offConsole == true) return null
             val state = list.viewerModes?.takeIf { it.active == "mirror" } ?: return null
             val mirror = state.mirror ?: return null
-            return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope, mirror.spaces?.current)
+            return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope,
+                mirror.spaces?.current, mirror.pictureScope)
         }
     }
 }
 
+/** Older hosts bind their picture to the complete offer and input lease. */
+internal data class MirrorPicture(
+    val scope: String, val launchID: String?, val display: String, val space: String?, val legacyControlScope: String?,
+)
+
 /** A queued callback from an old codec or an earlier display cannot prove presentation. */
 internal fun acceptsMirrorPresentation(
-    callback: MirrorCapture, current: MirrorCapture?, codecCurrent: Boolean, foreground: Boolean,
-): Boolean = codecCurrent && foreground && callback.controlScope != null && callback == current
+    callback: MirrorPicture, current: MirrorCapture?, presentationUs: Long, earliestUs: Long,
+    codecCurrent: Boolean, foreground: Boolean,
+): Boolean = codecCurrent && foreground && current?.controlScope != null && callback == current.picture &&
+    presentationUs >= earliestUs

@@ -2549,10 +2549,13 @@ class MainActivity : Activity() {
                     menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
+                val previousMirror = MirrorCapture.from(previous)?.picture
+                val currentMirror = MirrorCapture.from(list)?.picture
+                val modeChanged = previousMirror == null && currentMirror == null &&
+                    previous?.viewerModes?.generation != list.viewerModes?.generation
                 val pictureReplaced = previous != null && (
                     previous.launchID != list.launchID || previous.scopedWindowSwitch != list.scopedWindowSwitch ||
-                    previous.viewerModes?.generation != list.viewerModes?.generation ||
-                    MirrorCapture.from(previous) != MirrorCapture.from(list) ||
+                    modeChanged || previousMirror != currentMirror ||
                     previous.locked != list.locked || (previous.scopedWindow == true) != (list.scopedWindow == true))
                 if (pictureReplaced) {
                     tileEpoch++
@@ -3023,7 +3026,7 @@ class MainActivity : Activity() {
                 (activeViewerMode == ViewerMode.TERMINAL && macTerminalPane == null)),
         )
         view.setViewerMirror(
-            list?.viewerModes?.generation?.takeIf { isViewerMirror(list) },
+            list?.viewerModes?.mirrorPictureScope?.takeIf { isViewerMirror(list) },
             gallery = mirrorGalleryAllowed(list),
         )
         val mirror = list?.viewerModes?.mirror?.takeIf { isViewerMirror(list) }

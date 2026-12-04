@@ -234,7 +234,7 @@ class StreamView(
     private val mirrorDisplayButton = ImageButton(context)
     private val mirrorControlButton = ImageButton(context)
     private val mirrorKeyboardButton = ImageButton(context)
-    private var viewerMirrorGeneration: String? = null
+    private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
@@ -2318,15 +2318,15 @@ class StreamView(
 
     private fun hasMirrorPicture(): Boolean {
         val list = hostList ?: return false
-        return viewerMirrorMode && viewerMirrorGeneration != null &&
-            list.viewerModes?.generation == viewerMirrorGeneration && list.viewerModes?.active == ViewerMode.MIRROR.id &&
+        return viewerMirrorMode && viewerMirrorPictureScope != null &&
+            list.viewerModes?.mirrorPictureScope == viewerMirrorPictureScope &&
             list.scopedWindow == true && list.active == Source.Desktop && list.locked != true && list.offConsole != true
     }
 
-    internal fun setViewerMirror(generation: String?, gallery: Boolean) {
-        if (viewerMirrorGeneration == generation && mirrorGalleryAvailable == gallery) return
-        if (viewerMirrorGeneration != generation) setMirrorControls(null, pending = false, inputEnabled = false)
-        viewerMirrorGeneration = generation
+    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean) {
+        if (viewerMirrorPictureScope == pictureScope && mirrorGalleryAvailable == gallery) return
+        if (viewerMirrorPictureScope != pictureScope) setMirrorControls(null, pending = false, inputEnabled = false)
+        viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
         if (gallery) {
             val label = context.getString(R.string.viewer_window_gallery)

@@ -209,15 +209,18 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     public let controlScope: String?
     public let spaces: Spaces?
     public let inputPaused: Bool?
+    /// The display capture's identity, stable across changes to the viewer offer and input grant.
+    public let pictureScope: String?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
-                spaces: Spaces? = nil, inputPaused: Bool? = nil) {
+                spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
         self.controlScope = controlScope
         self.spaces = spaces
         self.inputPaused = inputPaused
+        self.pictureScope = pictureScope
     }
 
     public static func isDisplayID(_ id: String) -> Bool {
@@ -229,6 +232,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         return ids.count <= Self.maxDisplays && Set(ids).count == ids.count && ids.contains(display)
             && ids.allSatisfy(Self.isDisplayID)
             && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
+            && (pictureScope.map { Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0) } ?? true)
     }
 }
 
@@ -249,11 +253,16 @@ public struct ViewerModeState: Codable, Equatable, Sendable {
         self.mirror = mirror
     }
 
+    public var mirrorPictureScope: String? {
+        guard active == .mirror, WindowPickerMessage.isLowercaseUUID(generation) else { return nil }
+        if let scope = mirror?.pictureScope { return mirror?.valid == true ? scope : nil }
+        return generation
+    }
+
     public static func mirrorPictureScope(in list: WindowList, paired: Bool) -> String? {
         guard paired, list.scopedWindow == true, list.locked != true, list.offConsole != true,
-              list.active == .desktop, let mode = list.viewerModes, mode.active == .mirror,
-              WindowPickerMessage.isLowercaseUUID(mode.generation) else { return nil }
-        return mode.generation
+              list.active == .desktop else { return nil }
+        return list.viewerModes?.mirrorPictureScope
     }
 }
 

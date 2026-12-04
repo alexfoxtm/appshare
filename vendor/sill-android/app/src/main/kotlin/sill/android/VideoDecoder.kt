@@ -31,20 +31,23 @@ class VideoDecoder(
     private val onMirrorPresentationChanged: () -> Unit = {},
     private val onVideoSize: (width: Int, height: Int) -> Unit,
 ) {
-    private class Frame(val data: ByteArray, val keyframe: Boolean)
+    private class Frame(val data: ByteArray, val keyframe: Boolean, val presentationUs: Long)
     private data class Picture(
         val source: Source,
         val launchID: String?,
         val locked: Boolean,
         val scope: String?,
         val modeGeneration: String?,
-        val mirror: MirrorCapture?,
+        val mirror: MirrorPicture?,
     )
 
     private val lock = Object()
     private var session: Session? = null
     private var picture: Picture? = null
+    private var mirrorLease: MirrorCapture? = null
     private var presentedMirror: MirrorCapture? = null
+    private var lastPresentationUs = 0L
+    private var earliestMirrorPresentationUs = 0L
     private var submittingSize: Pair<Int, Int>? = null
     private var foreground = false
     private var surface: Surface? = null
@@ -68,6 +71,7 @@ class VideoDecoder(
         if (session === s) return@synchronized
         session = s
         picture = null
+        mirrorLease = null
         lastKeyframeRequest = null
         reset()
     }
@@ -75,15 +79,15 @@ class VideoDecoder(
     fun setForeground(on: Boolean) = synchronized(lock) {
         if (foreground == on) return@synchronized
         foreground = on
-        val controlledMirror = picture?.mirror?.controlScope != null
+        val mirror = picture?.mirror != null
         if (!on) {
-            if (controlledMirror) {
+            if (mirror) {
                 lastKeyframe = null
                 release()
             } else {
                 cancelRecoveryCheck()
             }
-        } else if (controlledMirror && codec == null) {
+        } else if (mirror && codec == null) {
             configure(expectKeyframe = true)
         } else {
             scheduleRecovery()
@@ -91,7 +95,7 @@ class VideoDecoder(
     }
 
     internal fun hasPresentedMirrorFrame(s: Session, expected: MirrorCapture): Boolean = synchronized(lock) {
-        session === s && foreground && codec != null && presentedMirror == expected && picture?.mirror == expected
+        session === s && foreground && codec != null && presentedMirror == expected && mirrorLease == expected
     }
 
     fun onWindowList(s: Session, list: WindowList) = synchronized(lock) {
@@ -99,9 +103,15 @@ class VideoDecoder(
         val source = if (list.scopedWindow == true && list.active == Source.Desktop && !s.admitsViewerMirror(list)) {
             Source.None
         } else list.active
-        val mirror = if (source == Source.Desktop) MirrorCapture.from(list) else null
+        val lease = if (source == Source.Desktop) MirrorCapture.from(list) else null
+        if (mirrorLease != lease) {
+            mirrorLease = lease
+            earliestMirrorPresentationUs = lastPresentationUs + 1
+            presentedMirror = null
+        }
+        val mirror = lease?.picture
         val next = Picture(source, list.launchID, list.locked == true, list.scopedWindowSwitch,
-            list.viewerModes?.generation, mirror)
+            list.viewerModes?.generation.takeIf { mirror == null }, mirror)
         val usable = next.source != Source.None && !next.locked
         if (next == picture) {
             if (codec == null && usable) configure(expectKeyframe = true)
@@ -145,9 +155,10 @@ class VideoDecoder(
 
     /** From the reader thread; never blocks on the codec. */
     fun onFrame(s: Session, payload: ByteArray, keyframe: Boolean) {
-        val (params, expectedPicture) = synchronized(lock) {
+        val (params, expectedPicture, presentationUs) = synchronized(lock) {
             val current = sets?.takeIf { s === session } ?: return
-            current to picture
+            lastPresentationUs = maxOf(System.nanoTime() / 1_000, lastPresentationUs + 1)
+            Triple(current, picture, lastPresentationUs)
         }
         val data = Hevc.toAnnexB(payload, params.nalLength)
         synchronized(lock) {
@@ -157,7 +168,7 @@ class VideoDecoder(
                 if (codec != null) loseSync()
                 return
             }
-            val f = Frame(data, keyframe)
+            val f = Frame(data, keyframe, presentationUs)
             if (keyframe) {
                 lastKeyframe = f
                 queue.clear()          // a keyframe makes everything before it moot
@@ -176,6 +187,7 @@ class VideoDecoder(
     fun shutdown() = synchronized(lock) {
         session = null
         picture = null
+        mirrorLease = null
         lastKeyframeRequest = null
         surface = null
         reset()
@@ -192,7 +204,7 @@ class VideoDecoder(
     }
 
     private fun configure(expectKeyframe: Boolean = false) {
-        if (!foreground && picture?.mirror?.controlScope != null) return
+        if (!foreground && picture?.mirror != null) return
         val s = surface ?: return
         val p = sets ?: return
         val w = size?.codedWidth ?: 1920
@@ -253,16 +265,18 @@ class VideoDecoder(
         synchronized(lock) { ownsDecoderOutput(generation, gen, codec, c) }
 
     private fun observeMirrorPresentation(c: MediaCodec, gen: Int) {
-        val expected = picture?.mirror?.takeIf { it.controlScope != null } ?: return
+        val expected = picture?.mirror ?: return
         // Returning an output buffer is too early. Wait for this codec's surface-rendered callback.
         runCatching {
-            c.setOnFrameRenderedListener({ rendered, _, _ ->
+            c.setOnFrameRenderedListener({ rendered, presentationUs, _ ->
                 val changed = synchronized(lock) {
                     val visibleSize = submittingSize
-                    if (visibleSize != null && presentedMirror != expected && acceptsMirrorPresentation(expected, picture?.mirror,
+                    val lease = mirrorLease
+                    if (visibleSize != null && presentedMirror != lease &&
+                        acceptsMirrorPresentation(expected, lease, presentationUs, earliestMirrorPresentationUs,
                             ownsDecoderOutput(generation, gen, codec, rendered), foreground)) {
                         onVideoSize(visibleSize.first, visibleSize.second)
-                        presentedMirror = expected
+                        presentedMirror = lease
                         true
                     } else false
                 }
@@ -342,7 +356,7 @@ class VideoDecoder(
                         continue
                     }
                     buf.put(f.data)
-                    c.queueInputBuffer(index, 0, f.data.size, System.nanoTime() / 1000,
+                    c.queueInputBuffer(index, 0, f.data.size, f.presentationUs,
                         if (f.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 } catch (e: Exception) {
                     if (!alive(gen, c)) break

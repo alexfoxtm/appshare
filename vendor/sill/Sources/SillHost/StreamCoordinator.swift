@@ -9168,7 +9168,8 @@ extension StreamCoordinator {
                 let controlScope = canControl ? publication.mirrorInputScope(for: id, generation: capture.generation) : nil
                 return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
-                                         inputPaused: mirrorInputHeldForSpaces ? true : nil)
+                                         inputPaused: mirrorInputHeldForSpaces ? true : nil,
+                                         pictureScope: capture.generation.uuidString.lowercased())
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
             if let mirror {

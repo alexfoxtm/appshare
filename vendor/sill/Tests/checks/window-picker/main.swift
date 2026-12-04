@@ -50,6 +50,16 @@ var mirrorList = WindowList(macName: "Mac", windows: [], active: .desktop)
 mirrorList.scopedWindow = true
 mirrorList.viewerModes = ViewerModeState(generation: modeRequest.generation, offered: [.mirror], active: .mirror)
 precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == modeRequest.generation)
+let pictureScope = UUID().uuidString.lowercased()
+let controlScope = UUID().uuidString.lowercased()
+let display = ViewerMirrorState.Display(id: exactDisplay, name: "Display")
+mirrorList.viewerModes = ViewerModeState(generation: UUID().uuidString.lowercased(), offered: [.mirror], active: .mirror,
+    mirror: .init(displays: [display], display: exactDisplay, canControl: true, pictureScope: pictureScope))
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == pictureScope)
+mirrorList.viewerModes = ViewerModeState(generation: UUID().uuidString.lowercased(), offered: [.mirror], active: .mirror,
+    mirror: .init(displays: [display], display: exactDisplay, canControl: true, controlScope: controlScope, pictureScope: pictureScope))
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == pictureScope)
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: false) == nil)
 mirrorList.locked = true
 precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == nil)
 let first = ready(a, keyA, at: 0)
