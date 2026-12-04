@@ -77,6 +77,11 @@ object Kind {
     const val FILE_TRANSFER = 209
     const val MAC_TERMINAL = 210
     const val SESSION_CHECK = 212
+    /**
+     * Host to device. JPEG of one listed window, bound to that list's `scopedWindowSwitch`.
+     * Negotiated by Hello.sessionThumbnails. See [SessionThumbnails].
+     */
+    const val SESSION_THUMBNAIL = 213
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

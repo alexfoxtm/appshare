@@ -34,6 +34,8 @@ interface SessionListener {
     fun onParameterSets(sets: ParameterSets) {}
     fun onFrame(payload: ByteArray, keyframe: Boolean, hostTimestamp: Double) {}
     fun onThumbnail(windowID: Long, jpeg: ByteArray) {}
+    /** Kind 213. [shot] is already limited to the current paired foreground window list. */
+    fun onSessionThumbnail(shot: SessionThumbnails.Shot) {}
     fun onAppIcon(bundleID: String, png: ByteArray) {}
     fun onAppList(apps: List<AppInfo>) {}
     fun onHostSettings(state: Map<String, Any?>) {}
@@ -176,7 +178,8 @@ class Session(
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
-            fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired))
+            fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
+            sessionThumbnails = paired))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -1038,6 +1041,14 @@ class Session(
         creditWaitingSince == null
     }
 
+    /** Kind 213. Dropped unless it names a window on the current paired, unlocked, foreground list. */
+    private fun deliverSessionThumbnail(payload: ByteArray) {
+        if (!paired || ended.get() || goodbye != null || backgroundPaused) return
+        val shot = SessionThumbnails.parse(payload) ?: return
+        if (!SessionThumbnails.admits(shot, windowList, paired = true, foreground = true)) return
+        listener.onSessionThumbnail(shot)
+    }
+
     private fun handle(m: Message) {
         if (!admitByViewerCredit(m)) return
         when (m.kind) {
@@ -1067,6 +1078,7 @@ class Session(
                 } else listener.onAudioFence()
             }
             Kind.THUMBNAIL -> ImageBlob.thumbnail(m.payload)?.let { listener.onThumbnail(it.first, it.second) }
+            Kind.SESSION_THUMBNAIL -> deliverSessionThumbnail(m.payload)
             Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
             Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->
                 listener.onAppList(l.mapNotNull { e ->
