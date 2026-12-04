@@ -15,10 +15,15 @@ public struct TrackpadGesture: Codable, Equatable, Sendable {
     public var gesture: String
     /// 3 or 4, as the device counted the fingers. Logged only.
     public var fingers: Int?
+    /// Exact Space switch for an acknowledged Mirror control grant.
+    public var space: String?
+    public var spaceRevision: String?
 
-    public init(gesture: String, fingers: Int? = nil) {
+    public init(gesture: String, fingers: Int? = nil, space: String? = nil, spaceRevision: String? = nil) {
         self.gesture = gesture
         self.fingers = fingers
+        self.space = space
+        self.spaceRevision = spaceRevision
     }
 
     /// The fingers move up: Mission Control.
@@ -33,6 +38,7 @@ public struct TrackpadGesture: Codable, Equatable, Sendable {
     public static let pinch = "pinch"
     /// Out: Show Desktop.
     public static let spread = "spread"
+    public static let selectSpace = "selectSpace"
     /// Every name this build sends and takes, in that order.
     public static let names = [swipeUp, swipeDown, swipeLeft, swipeRight, pinch, spread]
 

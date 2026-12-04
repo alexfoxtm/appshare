@@ -181,18 +181,41 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         }
     }
 
+    public struct Spaces: Codable, Equatable, Sendable {
+        public static let maxCount = 32
+        public let revision: String
+        public let current: String
+        /// Ordered exactly as Mission Control presents the display's Spaces.
+        public let ids: [String]
+
+        public init(revision: String, current: String, ids: [String]) {
+            self.revision = revision
+            self.current = current
+            self.ids = ids
+        }
+
+        public var valid: Bool {
+            WindowPickerMessage.isLowercaseUUID(revision) && ids.count <= Self.maxCount
+                && Set(ids).count == ids.count && ids.contains(current)
+                && ids.allSatisfy { id in UInt64(id).map { $0 > 0 && String($0) == id } ?? false }
+        }
+    }
+
     public static let maxDisplays = 32
     public let displays: [Display]
     public let display: String
     public let canControl: Bool
     /// The live capture's input grant. View-only and older hosts omit it.
     public let controlScope: String?
+    public let spaces: Spaces?
 
-    public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil) {
+    public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
+                spaces: Spaces? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
         self.controlScope = controlScope
+        self.spaces = spaces
     }
 
     public static func isDisplayID(_ id: String) -> Bool {
