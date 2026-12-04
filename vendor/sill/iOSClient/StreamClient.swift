@@ -1302,7 +1302,23 @@ final class StreamClient: ObservableObject {
         sceneInFront && !switchingWindow && pendingScopedSwitch == nil && !scopedWindowTabs.tabs.isEmpty
     }
 
+    #if DEBUG
+    func showMockScopedThumbnails(_ previews: [UInt32: UIImage]) {
+        guard mockDiscovery else { return }
+        scopedWindowSwitch = UUID().uuidString.lowercased()
+        windowPicker = WindowPickerState(state: .available)
+        // Leave some titles without a picture to exercise the unapproved/pending fallback.
+        scopedThumbnails = previews.filter { $0.key != 104 }
+    }
+    #endif
+
     func selectScopedWindow(_ id: UInt32) {
+        #if DEBUG
+        if mockDiscovery, canSwitchScopedWindow, windows.contains(where: { $0.id == id }) {
+            active = .window(id)
+            return
+        }
+        #endif
         guard canSwitchScopedWindow, let scope = scopedWindowSwitch, active != .window(id),
               windows.contains(where: { $0.id == id }) else { return }
         let payload = ScopedWindowSwitch.encode(Wire.encode(StreamSource.window(id)), scope: scope)

@@ -94,6 +94,9 @@ enum MockCatalog {
             thumbnails[window.id] = thumbnail(seed: index)
         }
         client.thumbnails = thumbnails
+        if client.hostScopedWindow, UserDefaults.standard.bool(forKey: "SillScopedThumbnails") {
+            client.showMockScopedThumbnails(thumbnails)
+        }
 
         seed(client, settings: settings)
         // `-SillMicCase <state>` (docs/microphone-plan.md §10.3): Share Microphone's row in one of its states, the
