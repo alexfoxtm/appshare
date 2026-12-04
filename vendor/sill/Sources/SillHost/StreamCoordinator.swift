@@ -1362,10 +1362,10 @@ package final class StreamCoordinator {
                 self.handleScoped(message, from: connection, arrived: arrived.reading)
             }
         }
-        server.onMirrorControl = { [weak self] message, connection, arrived, generation, foreground in
+        server.onMirrorMessage = { [weak self] message, connection, arrived, generation, foreground in
             Task { @MainActor in
                 guard let foreground else { return }
-                self?.handleMirrorControl(message, from: connection, generation: generation, lock: arrived, foreground: foreground)
+                self?.handleMirrorMessage(message, from: connection, generation: generation, lock: arrived, foreground: foreground)
             }
         }
         server.onViewerMode = { [weak self] request, modes, connection, lock, foreground, done in
@@ -10669,15 +10669,6 @@ extension StreamCoordinator {
         if let mirror = mirrorCapture, mirror.recipient == id {
             if message.kind == .keyframeRequest, publication.grant?.generation == mirror.generation, let encoder {
                 capture.recoverKeyframe(using: encoder)
-            } else if message.kind == .scopedAudioListen,
-                      message.payload.count <= ScopedAudioListen.maxPayloadBytes,
-                      let request = Wire.decode(ScopedAudioListen.self, from: message.payload),
-                      request.grant == mirror.generation.uuidString.lowercased(),
-                      WindowPickerMessage.isLowercaseUUID(request.subscription),
-                      let subscription = UUID(uuidString: request.subscription),
-                      scopedAudioHellos[id] === connection,
-                      publication.setListening(request.listen, generation: mirror.generation, subscription: subscription) {
-                audioFollow()
             }
             return
         }
@@ -11144,24 +11135,34 @@ extension StreamCoordinator {
         }
     }
 
-    private func handleMirrorControl(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
+    private func handleMirrorMessage(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
                                      lock: LockGate.Snapshot, foreground: @escaping @Sendable () -> Bool) {
         let id = ObjectIdentifier(connection)
         let scope = generation.uuidString.lowercased()
-        guard ScopedWindowSwitch.matches(message.payload, scope: scope),
-              let mirror = mirrorCapture, mirror.recipient == id, mirror.generation == generation else { return }
-        let authorized = { [weak self, weak connection] in
+        guard let mirror = mirrorCapture, mirror.recipient == id, mirror.generation == generation else { return }
+        let current = { [weak self, weak connection] in
             guard let self, let connection, self.connections[id] === connection, connection.state == .ready,
                   foreground(), self.lockGate.snapshot == lock, lock.reading == .unlocked,
                   !self.revoked.contains(id), self.routes[id]?.encrypted == true,
-                  self.routes[id]?.origin.awayFromLocalNetwork == false, self.sessionPaired(id), AXIsProcessTrusted(),
-                  let grant = self.publication.grant, grant.recipient == id, grant.control,
+                  self.routes[id]?.origin.awayFromLocalNetwork == false, self.sessionPaired(id),
+                  let grant = self.publication.grant, grant.recipient == id,
                   grant.generation == generation, self.mirrorCapture?.epoch == mirror.epoch,
                   self.viewerModes[id]?.admitsMirror(generation: generation, at: lock.revision) == true,
                   CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
                   CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
             return true
         }
+        if message.kind == .scopedAudioListen {
+            guard current(), message.payload.count <= ScopedAudioListen.maxPayloadBytes,
+                  let request = Wire.decode(ScopedAudioListen.self, from: message.payload), request.grant == scope,
+                  WindowPickerMessage.isLowercaseUUID(request.subscription), let subscription = UUID(uuidString: request.subscription),
+                  scopedAudioHellos[id] === connection,
+                  publication.setListening(request.listen, generation: generation, subscription: subscription) else { return }
+            audioFollow()
+            return
+        }
+        guard ScopedWindowSwitch.matches(message.payload, scope: scope) else { return }
+        let authorized = { [weak self] in current() && self?.publication.grant?.control == true && AXIsProcessTrusted() }
         guard authorized(), !mirrorInputHeldForSpaces else { return }
         if message.kind == .gesture, let gesture = Wire.decode(TrackpadGesture.self, from: message.payload) {
             if gesture.gesture == TrackpadGesture.selectSpace {

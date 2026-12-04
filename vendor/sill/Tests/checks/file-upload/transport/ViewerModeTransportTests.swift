@@ -168,7 +168,7 @@ extension FileUploadTransportTests {
         var negotiated: HostViewerModeSession?
         server.onClientHello = { _, _, modes in if let modes { negotiated = modes } }
         var received: [UUID] = []
-        server.onMirrorControl = { _, _, _, generation, foreground in
+        server.onMirrorMessage = { _, _, _, generation, foreground in
             if foreground?() == true { received.append(generation) }
         }
         try withPeer(reverseFiles: false, server: server, credit: false) { _, _, other in

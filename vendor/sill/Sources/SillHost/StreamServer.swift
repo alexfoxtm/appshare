@@ -455,7 +455,7 @@ final class StreamServer {
                         @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
     var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
-    var onMirrorControl: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
+    var onMirrorMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -2647,13 +2647,14 @@ final class StreamServer {
                        grant.permits(header.kind, from: id) {
                         let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                     isKeyframe: header.isKeyframe, payload: payload)
-                        if let display = grant.mirrorDisplay, header.kind == .input || header.kind == .gesture {
+                        if let display = grant.mirrorDisplay,
+                           header.kind == .input || header.kind == .gesture || header.kind == .scopedAudioListen {
                             if payload.count <= 65_536, client.scopedPictureGeneration == grant.generation,
                                CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0,
                                client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,
-                               ScopedWindowSwitch.matches(payload, scope: grant.generation.uuidString.lowercased()),
+                               header.kind == .scopedAudioListen || ScopedWindowSwitch.matches(payload, scope: grant.generation.uuidString.lowercased()),
                                let foreground = client.pickerForeground() {
-                                self.onMirrorControl?(message, c, lockAtArrival, grant.generation, foreground)
+                                self.onMirrorMessage?(message, c, lockAtArrival, grant.generation, foreground)
                             }
                         } else if header.kind == .microphone {
                             self.onMicrophoneMessage?(message, c, arrived, { publication.grant == grant })
