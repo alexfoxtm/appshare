@@ -1447,7 +1447,7 @@ final class StreamClient: ObservableObject {
     }
 
     @MainActor
-    func requestWindowChoices(allApps: Bool = false) async -> Bool {
+    func requestWindowChoices(allApps: Bool = false, showPreviews: Bool) async -> Bool {
         guard !Task.isCancelled, windowPicker != nil, !switchingWindow, let connection else { return false }
         guard !allApps || windowPicker?.allApps == WindowPickerState.allAppsVersion else { return false }
         let host = sessionHost
@@ -1481,7 +1481,7 @@ final class StreamClient: ObservableObject {
         if picker.state != .pending {
             guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
                                          allApps: allApps ? true : nil,
-                                         previews: !allApps && picker.previews == WindowPickerState.previewsVersion ? true : nil),
+                                         previews: showPreviews && !allApps && picker.previews == WindowPickerState.previewsVersion ? true : nil),
                                    on: connection) else { return false }
             pickerLastRequest[allApps] = .now
         }
@@ -1654,7 +1654,7 @@ final class StreamClient: ObservableObject {
             setWindowPicker(complete)
         } else {
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                              allApps: picker.allApps, search: picker.search, query: picker.query))
+                                              allApps: picker.allApps, search: picker.search, query: picker.query, previews: picker.previews))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
             if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
             else {

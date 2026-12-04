@@ -3657,7 +3657,7 @@ class MainActivity : Activity() {
         }
 
         val onChoose = { id: String, offer: String -> onChoicePicked(id, offer) }
-        val onRequest = { onChoiceRequest() }
+        val onRequest = { onChoiceRequest(showPreviews = true) }
         val onPage = { page: Int, offer: String -> onChoicePage(page, offer) }
         val onCatalog = { installed: Boolean ->
             if (installed != catalogInstalled) {
@@ -3678,6 +3678,7 @@ class MainActivity : Activity() {
                 note,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
                 search, query, searching, searchFailure, onQuery, previewImages,
+                previewAvailable = !wanted && windowChoice.supportsPreviews && sessionPaired(session),
             )
         } else {
             choiceDialog.show(
@@ -3691,7 +3692,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onChoiceRequest(installed: Boolean = wantedInstalled()) {
+    private fun onChoiceRequest(installed: Boolean = wantedInstalled(), showPreviews: Boolean = chooserOpen) {
         val now = SystemClock.uptimeMillis()
         val bound = session ?: return
         if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null) return
@@ -3704,7 +3705,7 @@ class MainActivity : Activity() {
             return
         }
         if (phase != WindowPicker.Phase.AVAILABLE && phase != WindowPicker.Phase.READY) return
-        val previews = !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
+        val previews = showPreviews && !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
             windowList?.windowPicker?.supportsPreviews == true
         val body = windowChoice.request(now, installed && windowChoice.supportsAllApps, previews) ?: run {
             refreshOpenChooser(now)

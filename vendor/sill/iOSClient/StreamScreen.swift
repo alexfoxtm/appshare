@@ -3639,6 +3639,7 @@ private struct ScopedWindowPicker: View {
     @State private var loading = true
     @State private var requestProblem: String?
     @State private var showsInstalledApps = false
+    @State private var wantsInlinePreviews = false
     @State private var query = ""
     @State private var submittedQuery = ""
     @State private var searchRequestID = UUID()
@@ -3703,6 +3704,15 @@ private struct ScopedWindowPicker: View {
                         if picker.search == 1 {
                             searchField
                         }
+                        if inline, !wantsInlinePreviews, !showsInstalledApps, picker.state == .ready,
+                           picker.previews == WindowPickerState.previewsVersion {
+                            Button("Show App Previews", systemImage: "photo.on.rectangle") {
+                                wantsInlinePreviews = true
+                                requestID = UUID()
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: AppShareDesign.MinTarget.ios)
+                        }
                         pickerContents(picker, columns: columns)
                     }
                 }
@@ -3756,6 +3766,7 @@ private struct ScopedWindowPicker: View {
                 loading = true
                 requestID = UUID()
             } else {
+                wantsInlinePreviews = false
                 client.closeWindowPicker()
             }
         }
@@ -3954,7 +3965,7 @@ private struct ScopedWindowPicker: View {
                           heading: hasPinned && !rest.isEmpty ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
             appButton(app, offer: offer, names: names, favorites: selected)
         } pinned: {
-            if !showsInstalledApps, client.windowPicker?.previews == WindowPickerState.previewsVersion {
+            if (!inline || wantsInlinePreviews), !showsInstalledApps, client.windowPicker?.previews == WindowPickerState.previewsVersion {
                 appPreviewStrip(apps, offer: offer)
             }
             if let suggested {
@@ -3988,7 +3999,8 @@ private struct ScopedWindowPicker: View {
     @ViewBuilder
     private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
         let previews = apps.compactMap { app in
-            app.windows.first(where: { $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil })
+            let choices = app.windows.filter { $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil }
+            return (choices.first { client.pickerPreviews[$0.id] != nil } ?? choices.first)
                 .map { AppPreview(window: $0, name: app.name, icon: app.iconPNG) }
         }
         if !previews.isEmpty {
@@ -4235,7 +4247,7 @@ private struct ScopedWindowPicker: View {
         query = ""
         submittedQuery = ""
         requestProblem = nil
-        let requested = await client.requestWindowChoices(allApps: showsInstalledApps)
+        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: !inline || wantsInlinePreviews)
         guard !Task.isCancelled else { return }
         guard requested else {
             loading = false
