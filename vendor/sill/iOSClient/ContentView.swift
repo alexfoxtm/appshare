@@ -36,54 +36,141 @@ private struct ViewerModeChooser: View {
     let notice: String?
     let select: (ViewerMode) -> Void
 
+    @AppStorage("viewerModeChooserUsesTiles") private var usesTiles = true
+    @Environment(\.duoEnvironment) private var duoEnvironment
+    @ScaledMetric(relativeTo: .body) private var minimumTileWidth: CGFloat = 152
+
+    private let modes: [ViewerMode] = [.windows, .mirror, .terminal]
+    private var gutter: CGFloat { CGFloat(AppShareDesign.Space.lg) }
+    private var gap: CGFloat { CGFloat(AppShareDesign.Space.sm) }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppShareDesign.Space.md) {
-                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                    Text("Choose a mode").font(.largeTitle.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    if !mac.isEmpty { Text(mac).font(.subheadline).foregroundStyle(Palette.muted) }
-                }
-                ForEach(ViewerMode.allCases, id: \.self) { mode in
-                    Button {
-                        select(mode)
-                    } label: {
-                        HStack(spacing: AppShareDesign.Space.md) {
-                            Image(systemName: mode.symbol)
-                                .font(.title2)
-                                .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                                Text(mode.title).font(.headline)
-                                Text(offered.contains(mode) ? mode.summary : "Unavailable on this connection.")
-                                    .font(.subheadline).foregroundStyle(Palette.muted)
-                            }
-                            Spacer(minLength: AppShareDesign.Space.xs)
-                            if pending == mode {
-                                ProgressView().accessibilityLabel("Switching mode")
-                            } else {
-                                Image(systemName: current == mode ? "checkmark" : "chevron.right")
-                                    .accessibilityHidden(true)
-                            }
+        GeometryReader { geometry in
+            let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
+            let width = min(page.width, usesTiles ? 720 : 560 + 2 * gutter)
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.md) {
+                    header.padding(.horizontal, gutter)
+                    if usesTiles {
+                        tileRail(width: width)
+                    } else {
+                        VStack(spacing: gap) {
+                            ForEach(modes, id: \.self) { modeButton($0, tile: false) }
                         }
-                        .padding(AppShareDesign.Space.md)
-                        .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
-                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
-                        .contentShape(Rectangle())
+                        .padding(.horizontal, gutter)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!offered.contains(mode) || pending != nil)
-                    .opacity(offered.contains(mode) ? 1 : 0.55)
-                    .accessibilityAddTraits(current == mode ? .isSelected : [])
+                    if let notice {
+                        Text(notice).font(.subheadline).foregroundStyle(Palette.muted)
+                            .padding(.horizontal, gutter)
+                    }
                 }
-                if let notice { Text(notice).font(.subheadline).foregroundStyle(Palette.muted) }
+                .frame(width: width, alignment: .leading)
+                .padding(.vertical, gutter)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .padding(AppShareDesign.Space.lg)
-            .frame(maxWidth: .infinity)
+            .frame(width: page.width, height: page.height)
+            .clipped()
+            .position(x: page.midX, y: page.midY)
         }
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
+    }
+
+    private var header: some View {
+        let title = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            Text(current == nil ? "Choose a view" : "Change view").font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            if !mac.isEmpty { Text("AppShare on \(mac)").font(.subheadline).foregroundStyle(Palette.muted) }
+        }
+        let picker = Picker("View layout", selection: $usesTiles) {
+            Text("Tiles").tag(true)
+            Text("List").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 144)
+        .frame(minHeight: AppShareDesign.MinTarget.ios)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: AppShareDesign.Space.md) {
+                title.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                picker
+            }
+            VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                title
+                picker
+            }
+        }
+    }
+
+    private func tileRail(width: CGFloat) -> some View {
+        let available = max(1, width - 2 * gutter)
+        let fitted = (available - CGFloat(modes.count - 1) * gap) / CGFloat(modes.count)
+        let tileWidth = min(available, max(minimumTileWidth, fitted))
+        return ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(modes, id: \.self) { mode in
+                    modeButton(mode, tile: true).frame(width: tileWidth)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, gutter)
+        }
+    }
+
+    private func modeButton(_ mode: ViewerMode, tile: Bool) -> some View {
+        let available = offered.contains(mode)
+        let icon = Image(systemName: mode.symbol)
+            .font(.title2)
+            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+            .accessibilityHidden(true)
+        let copy = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            Text(mode.title).font(.headline)
+            Text(available ? mode.summary : "Unavailable on this connection.")
+                .font(.subheadline).foregroundStyle(Palette.muted)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        let shape = RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius)
+        return Button { select(mode) } label: {
+            Group {
+                if tile {
+                    VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                        HStack {
+                            icon
+                            Spacer(minLength: 0)
+                            indicator(for: mode)
+                        }
+                        copy
+                    }
+                    .padding(AppShareDesign.Space.md)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    HStack(spacing: AppShareDesign.Space.md) {
+                        icon
+                        copy
+                        Spacer(minLength: AppShareDesign.Space.xs)
+                        indicator(for: mode)
+                    }
+                    .padding(AppShareDesign.Space.md)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
+            .background(Palette.bar, in: shape)
+            .overlay { if current == mode { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(!available || pending != nil)
+        .opacity(available ? 1 : 0.55)
+        .accessibilityAddTraits(current == mode ? .isSelected : [])
+    }
+
+    @ViewBuilder private func indicator(for mode: ViewerMode) -> some View {
+        if pending == mode {
+            ProgressView().accessibilityLabel("Switching view")
+        } else if current == mode || offered.contains(mode) {
+            Image(systemName: current == mode ? "checkmark" : "chevron.right")
+                .accessibilityHidden(true)
+        }
     }
 }
 

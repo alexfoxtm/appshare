@@ -4087,17 +4087,18 @@ struct ScopedWindowPicker: View {
                             .accessibilityHidden(true)
                             Text(windowTitle(preview.window))
                                 .font(.subheadline.weight(.semibold))
-                                .lineLimit(2)
+                                .lineLimit(2, reservesSpace: true)
                             Text(preview.name)
                                 .font(.caption)
                                 .foregroundStyle(Palette.muted)
                                 .lineLimit(1)
-                            if let detail = preview.window.detail {
-                                Text(detail).font(.caption).foregroundStyle(Palette.muted)
-                            }
+                            Text(preview.window.detail ?? " ")
+                                .font(.caption).foregroundStyle(Palette.muted)
+                                .lineLimit(1, reservesSpace: true)
                         }
                         .frame(width: 144, alignment: .leading)
                         .padding(AppShareDesign.Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
                         .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Text([windowTitle(preview.window), preview.name, preview.window.detail]
