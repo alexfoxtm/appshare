@@ -11472,8 +11472,11 @@ extension StreamCoordinator {
                 && self.publication.mirrorInputScope(for: id, generation: mirror.generation) == scope
         }
         let current = { captureCurrent() && launched.matches(app) && !app.isHidden && !app.isTerminated }
+        ScopedAXActions.enableManualAccessibility(for: app) {
+            current() && Self.frontWindow(at: point)?.id == clicked.id
+        }
+        var provedWindow: AXUIElement?
         let target = { () -> (AXUIElement, CGRect)? in
-            let access = ScopedAXAccess()
             guard current(),
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == clicked.pid,
                   let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
@@ -11482,16 +11485,20 @@ extension StreamCoordinator {
                   (row[kCGWindowOwnerPID as String] as? pid_t) == clicked.pid,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
-                  bounds.intersects(mirror.bounds),
-                  let title = row[kCGWindowName as String] as? String,
-                  let element = access.element(AXUIElementCreateApplication(clicked.pid), kAXFocusedWindowAttribute),
-                  access.frame(of: element) == bounds, access.read(element, kAXTitleAttribute) as? String == title,
-                  rows.filter({ candidate in
-                      guard (candidate[kCGWindowOwnerPID as String] as? pid_t) == clicked.pid,
-                            (candidate[kCGWindowName as String] as? String) == title,
-                            let raw = candidate[kCGWindowBounds as String] as? NSDictionary else { return false }
-                      return CGRect(dictionaryRepresentation: raw as CFDictionary) == bounds
-                  }).count == 1, current() else { return nil }
+                  bounds.intersects(mirror.bounds) else { return nil }
+            if let element = provedWindow,
+               !WindowSizer.isFocused(element, pid: clicked.pid)
+                || !WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
+                                                       bounds: bounds, allowsAction: current) {
+                provedWindow = nil
+            }
+            if provedWindow == nil {
+                provedWindow = WindowSizer.mirrorElement(windowID: clicked.id, pid: clicked.pid,
+                                                         bounds: bounds, allowsAction: current)
+            }
+            guard let element = provedWindow, WindowSizer.isFocused(element, pid: clicked.pid),
+                  WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
+                                                      bounds: bounds, allowsAction: current) else { return nil }
             return (element, mirror.bounds)
         }
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
@@ -11558,7 +11565,8 @@ extension StreamCoordinator {
                 self.publishPicker(mirror.recipient)
             }
             guard current() else {
-                report("That window is no longer available on a shared display.")
+                Stats.shared.bump("mirror.focus.stale")
+                report("That window or its preview is no longer available.")
                 return
             }
             report(nil)
@@ -11583,11 +11591,16 @@ extension StreamCoordinator {
                 return Self.mirrorFocusBounds(source, capture: mirror, windows: rows)
             }
             guard let bounds = liveBounds(),
-                  let target = Self.mirrorFocusDisplay(for: bounds, capture: mirror),
-                  let element = WindowSizer.scopedElement(windowID: source.windowID, pid: source.pid,
-                                                          title: source.title, bounds: bounds),
-                  liveBounds() == bounds else {
+                  let target = Self.mirrorFocusDisplay(for: bounds, capture: mirror) else {
+                Stats.shared.bump("mirror.focus.display")
                 if current() { report("That window is no longer available on a shared display.") }
+                return
+            }
+            guard let element = WindowSizer.mirrorElement(windowID: source.windowID, pid: source.pid,
+                                                          bounds: bounds, allowsAction: { liveBounds() == bounds }),
+                  liveBounds() == bounds else {
+                Stats.shared.bump("mirror.focus.ax")
+                if current() { report("AppShare couldn’t match this window for control. Try it again.") }
                 return
             }
             self.injector.stopRepeating()

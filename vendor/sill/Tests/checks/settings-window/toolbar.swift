@@ -40,9 +40,9 @@ struct SettingsPane: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .controlSize(.regular)
+        .controlSize(.large)
         .tint(AppShareAppearance.control)
-        .frame(width: AppModel.isAppShare ? SettingsTabController.compactWidth : 520)
+        .frame(width: SettingsTabController.compactWidth)
     }
 }
 
@@ -52,22 +52,6 @@ enum AppShareAppearance {
     static let canvas = Color.black
     static let surface = Color(white: 0.125)
     static let control = Color(white: 0.19)
-}
-
-@MainActor
-func directoryFixture(_ tabs: SettingsTabController, window: NSWindow, suffix: String = "") {
-    let directory = tabs.visibleController
-    guard tabs.showingDirectory, tabs.visibleTab == nil, directory?.parent === tabs,
-          tabs.children.count == 1, window.toolbar == nil else {
-        print("FAIL: the Settings directory must be the only pane and have no toolbar")
-        exit(1)
-    }
-    if let output = ProcessInfo.processInfo.environment["SETTINGS_DIRECTORY_SHOT"],
-       let view = window.contentView?.superview, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-        view.cacheDisplay(in: view.bounds, to: rep)
-        let url = URL(fileURLWithPath: output).deletingPathExtension().appendingPathExtension(suffix + "png")
-        try! rep.representation(using: .png, properties: [:])!.write(to: url)
-    }
 }
 
 let app = NSApplication.shared
@@ -81,11 +65,6 @@ MainActor.assumeIsolated {
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.appearance = NSAppearance(named: .darkAqua)
         if appShare { window.title = "AppShare Settings" }
-        if appShare {
-            window.layoutIfNeeded()
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-            directoryFixture(tabs, window: window)
-        }
         for tab in SettingsTab.shown {
             tabs.select(tab)
             window.layoutIfNeeded()
@@ -94,20 +73,10 @@ MainActor.assumeIsolated {
                 print("FAIL: selected \(tab.title) did not become current")
                 exit(1)
             }
-            if appShare {
-                let item = tabs.tabViewItems[tabs.selectedTabViewItemIndex]
-                guard window.toolbar == nil, let pane = item.viewController,
-                      pane.view.isDescendant(of: tabs.view), pane.parent === tabs,
-                      tabs.visibleTab == tab, tabs.children.count == 1 else {
-                    print("FAIL: \(tab.title) must replace the directory and use the full window")
-                    exit(1)
-                }
-            } else {
-                let visible = window.toolbar?.visibleItems?.map(\.label) ?? []
-                guard visible == SettingsTab.shown.map(\.title) else {
-                    print("FAIL: legacy toolbar shows \(visible)")
-                    exit(1)
-                }
+            let visible = window.toolbar?.visibleItems?.map(\.label) ?? []
+            guard visible == SettingsTab.shown.map(\.title), tabs.visibleTab == tab else {
+                print("FAIL: native toolbar shows \(visible), selected \(tabs.current.title)")
+                exit(1)
             }
             if let output = ProcessInfo.processInfo.environment["SETTINGS_TOOLBAR_SHOT"],
                appShare, tab == .general, let view = window.contentView?.superview,
@@ -121,13 +90,7 @@ MainActor.assumeIsolated {
             cap.priority = .defaultHigh
             cap.isActive = true
             window.setContentSize(NSSize(width: SettingsTabController.compactWidth, height: 400))
-            tabs.showDirectory()
             window.layoutIfNeeded()
-            directoryFixture(tabs, window: window, suffix: "short.")
-            guard tabs.view.bounds.height <= 400.5 else {
-                print("FAIL: short Settings must keep the directory inside the window")
-                exit(1)
-            }
             for tab in SettingsTab.shown {
                 tabs.select(tab)
                 window.layoutIfNeeded()
@@ -145,6 +108,6 @@ MainActor.assumeIsolated {
                 }
             }
         }
-        print("settings-window: \(appShare ? "AppShare directory" : "Sill toolbar") shows all \(SettingsTab.shown.count) destinations")
+        print("settings-window: \(appShare ? "AppShare" : "Sill") native toolbar shows all \(SettingsTab.shown.count) destinations")
     }
 }

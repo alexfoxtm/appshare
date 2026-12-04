@@ -403,14 +403,11 @@ enum DebugHooks {
         let out = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
-        renderAppShareStatusPanels(appearances: appearances, to: out)
-        if AppModel.isAppShare, model.synthetic, UserDefaults.standard.bool(forKey: "AppShareStatusPopoverSmoke") {
+        if model.synthetic, (UserDefaults.standard.bool(forKey: "AppShareStatusMenuSmoke") || UserDefaults.standard.bool(forKey: "AppShareStatusPopoverSmoke")) {
             let item = StatusItemController(model: model)
-            let passed = item.checkPopoverInteraction()
-            print("AppShare status popover click and Escape: \(passed ? "passed" : "failed")")
-            let iconLoaded = AppShareStatusPanel.hasCanonicalNetworkIcon
-            print("AppShare canonical network icon: \(iconLoaded ? "loaded" : "missing")")
-            if !passed || !iconLoaded { exit(1) }
+            let passed = item.checkMenuStructure()
+            print("AppShare native status menu structure: \(passed ? "passed" : "failed")")
+            if !passed { exit(1) }
         }
 
         // The Devices and Remote Access panes are drawn in each of their states below instead of
@@ -699,87 +696,6 @@ enum DebugHooks {
         }
     }
 
-    private static func renderAppShareStatusPanels(appearances: [(String, NSAppearance.Name)], to out: URL) {
-        let compact = MenuBuilder.compactEntries([
-            MenuEntry(kind: .card, title: "Review iPad connected"),
-            MenuEntry(kind: .item, title: "Share Window…", action: .shareOneWindow),
-            MenuEntry(kind: .item, title: "Send File…", action: .sendFile),
-            MenuEntry(kind: .item, title: "Quality", children: [MenuEntry(kind: .item, title: "High")]),
-            MenuEntry(kind: .item, title: "Launch at Login", action: .toggleLaunchAtLogin),
-        ], canPair: true)
-        precondition(compact.map(\.action).contains(.shareOneWindow)
-                     && compact.map(\.action).contains(.sendFile)
-                     && compact.map(\.action).contains(.showPairing)
-                     && compact.map(\.action).contains(.showSettingsTab(.streaming)))
-        precondition(compact.allSatisfy { $0.children.isEmpty && $0.action != .toggleLaunchAtLogin })
-        let waiting = MenuBuilder.compactEntries([
-            MenuEntry(kind: .card, title: "Waiting for permission"),
-            MenuEntry(kind: .item, title: "Allow Screen Recording…", attention: true, action: .allowScreenRecording),
-            MenuEntry(kind: .item, title: "Cancel File Transfer", enabled: false, action: .cancelFileTransfer),
-        ], canPair: false)
-        precondition(waiting.contains { $0.action == .allowScreenRecording && $0.attention }
-                     && waiting.contains { $0.action == .cancelFileTransfer && !$0.enabled }
-                     && waiting.contains { $0.action == .showPairing && !$0.enabled })
-        let denied = MenuBuilder.compactShareActions(access: .ready, readiness: .denied)
-        let choosing = MenuBuilder.compactShareActions(access: .choosing, readiness: .denied)
-        let idle = MenuBuilder.compactShareActions(access: .waiting, readiness: .ready)
-        let fullDesktop = MenuBuilder.compactEntries([
-            MenuEntry(kind: .item, title: "Full Desktop Access Enabled", enabled: false, attention: true),
-        ], canPair: true)
-        precondition(denied.map(\.action) == [.showSettingsTab(.permissions)] && idle.isEmpty)
-        precondition(choosing.map(\.action) == [.stopWindowShare])
-        precondition(fullDesktop.contains { $0.title == "Full Desktop Access Enabled" && !$0.enabled })
-        print("Compact menu fixture: task actions, preference destinations and unavailable states passed")
-        let permissions = [
-            StatusPresentation.Attention(title: "Allow Screen Recording…", subtitle: "Needed to show your windows on your devices.",
-                                         action: .allowScreenRecording),
-            StatusPresentation.Attention(title: "Allow Accessibility…", subtitle: "Devices can watch but not click or type.",
-                                         action: .allowAccessibility),
-        ]
-        let samples: [(String, AppShareStatusPanel.Session, AppShareStatusPanel.Readiness?, String, [StatusPresentation.Attention])] = [
-            ("waiting", .init(access: .pair, title: "No device connected"), .init(capture: .ready(eligibleWindows: 2), accessibility: true),
-             "Signed out · Sign in for remote pairing", []),
-            ("paired", .init(access: .waiting, title: "No device connected", detail: "Open this Mac in AppShare on a paired device."),
-             .init(capture: .ready(eligibleWindows: 2), accessibility: true), "Signed in · Pair away from home", []),
-            ("connected", .init(access: .ready, title: "Review iPad"), .init(capture: .ready(eligibleWindows: 2), accessibility: true),
-             "Signed in · Pair away from home", []),
-            ("choosing", .init(access: .choosing, title: "Choosing a Window", detail: "A window hasn’t been approved yet.", symbol: "macwindow"),
-             nil, "Signed in · Pair away from home", []),
-            ("sharing", .init(access: .sharing, title: "Safari — Project notes", detail: "Sharing with Review iPad", symbol: "macwindow"),
-             nil, "Signed in · Pair away from home", []),
-            ("permissions", .init(access: .pair, title: "No device connected"), .init(capture: .denied, accessibility: true),
-             "Signed in · Pair away from home", permissions),
-            ("readiness-unverified", .init(access: .waiting, title: "No device connected"),
-             .init(capture: .unavailable(.timedOut), accessibility: true),
-             "Signed in · Pair away from home", permissions),
-            ("readiness-unchecked", .init(access: .pair, title: "No device connected"), .init(capture: .unchecked, accessibility: true),
-             "Signed in · Pair away from home", permissions),
-            ("view-only", .init(access: .ready, title: "Review iPad"), .init(capture: .ready(eligibleWindows: 2), accessibility: false),
-             "Signed in · Pair away from home", permissions),
-        ]
-        for (state, session, readiness, network, attention) in samples {
-            let recipients = session.access == .ready || session.access == .sharing ? ["Review iPad"] : []
-            let panel = AppShareStatusPanel(session: session, readiness: readiness, attention: attention, canPair: true, networkState: network,
-                                            fileTransferRecipients: recipients,
-                                            perform: { _ in }, dismiss: {}, showTools: {})
-            for (name, appearance) in appearances {
-                render(panel, appearance: appearance, to: out.appendingPathComponent("status-panel-\(state)-\(name).png"))
-            }
-        }
-        let progress = FileTransferStatus(phase: .sending(fileName: "Review notes.pdf", recipientName: "Review iPad",
-                                                       sentBytes: 196_608, totalBytes: 524_288))
-        let active = AppShareStatusPanel(session: .init(access: .sharing, title: "Safari — Project notes",
-                                                      detail: "Sharing with Review iPad", symbol: "macwindow"),
-                                       attention: [], canPair: true, networkState: "Connected",
-                                       fileTransferRecipients: ["Review iPad"], fileTransfer: progress, activeTerminalCount: 1,
-                                       perform: { _ in }, dismiss: {}, showTools: {})
-        for (name, appearance) in appearances {
-            render(active, appearance: appearance, to: out.appendingPathComponent("status-panel-active-work-\(name).png"))
-        }
-    }
-
-    /// Every glyph state on a light and a dark menu bar at real size, then 6× for review, and the
-    /// SF Symbol fallback for comparison.
     private static func renderGlyphSheet(to url: URL) {
         let states = StatusGlyph.State.allCases
         let zoom: CGFloat = 6

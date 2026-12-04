@@ -1128,26 +1128,48 @@ internal class PickerPreviewRail(
     private val onChoose: ((String, String) -> Unit)? = null,
     private val canChoose: (WindowPicker.Choice) -> Boolean = { true },
 ) : HorizontalScrollView(context) {
-    private val track = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    private val track = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
+    }
     private var offer: String? = null
     private var actionsEnabled = true
-    private val cardWidth get() = dp(if (compact) 128 else 160)
-    private val gap get() = dp(DesignTokens.Space.SM_DP)
-    private val imageHeight get() = dp(if (compact) 64 else 88)
-    private val inset get() = if (compact) 0 else dp(DesignTokens.Space.SM_DP)
+    private val regularStrip get() = resources.configuration.screenWidthDp >= 600
+    private val previewWidth get() = dp(if (compact) { if (regularStrip) 104 else 92 } else 144)
+    private val cardWidth get() = previewWidth + 2 * inset
+    private val gap get() = dp(if (compact) { if (regularStrip) 4 else 2 } else DesignTokens.Space.SM_DP)
+    private val imageHeight get() = dp(if (compact) { if (regularStrip) 66 else 58 } else 88)
+    private val inset get() = dp(if (compact) 6 else DesignTokens.Space.SM_DP)
+    private val stripPadding get() = dp(10)
     private val titleGap get() = dp(DesignTokens.Space.XS_DP)
 
     val hasCards get() = track.childCount > 0
     val compactMinimumWidth get() = 2 * cardWidth + gap
-    val compactMinimumHeight get() = imageHeight
+    val compactMinimumHeight get() = imageHeight + 2 * stripPadding
 
     init {
         isFocusable = false
         if (compact) {
             isHorizontalScrollBarEnabled = false
             overScrollMode = OVER_SCROLL_NEVER
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, stripPadding, 0, stripPadding)
         }
         addView(track)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        for (index in 0 until track.childCount) {
+            val child = track.getChildAt(index) as? PreviewCard ?: continue
+            (child.layoutParams as LinearLayout.LayoutParams).apply {
+                width = cardWidth
+                marginEnd = gap
+            }
+            child.updateMetrics()
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun show(offer: String?, choices: List<WindowPicker.Choice>, cards: Map<String, PickerPreviews.Card>) {
@@ -1177,7 +1199,7 @@ internal class PickerPreviewRail(
                 val existing = track.findViewWithTag<PreviewCard>(choice.id)
                 val reused = if (replacement && compact) track.getChildAt(position) as? PreviewCard else null
                 val view = existing ?: reused ?: PreviewCard(group.name, choice)
-                view.bindIdentity(group.name, choice)
+                view.bindIdentity(group.name, group.iconPNG, choice)
                 view.updateAction(choice, offer)
                 if (!view.show(card)) {
                     if (view.parent === track) track.removeView(view)
@@ -1209,9 +1231,14 @@ internal class PickerPreviewRail(
     private inner class PreviewCard(appName: String, choice: WindowPicker.Choice) : LinearLayout(context) {
         private var title = choice.rowTitle()
         private var name = "$title, $appName"
-        private var appBadge: TextView? = null
+        private var badgeIcon: ImageView? = null
+        private var badgeFallback: TextView? = null
+        private var badgeEncoded: String? = null
+        private lateinit var imageFrame: FrameLayout
+        private lateinit var imagePanel: FrameLayout
+        private var badgeFrame: FrameLayout? = null
         private val picture = ImageView(context).apply {
-            scaleType = if (compact) ImageView.ScaleType.FIT_START else ImageView.ScaleType.FIT_CENTER
+            scaleType = if (compact) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         private val fallback = caption("", DesignTokens.Neutral.SUPPORTING, 12f).apply {
@@ -1226,36 +1253,61 @@ internal class PickerPreviewRail(
 
         init {
             orientation = LinearLayout.VERTICAL
-            background = GalaxyChrome.surface(context)
-            if (!compact) {
-                foreground = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
-                    GalaxyChrome.surface(context))
-            }
+            background = if (compact) null else GalaxyChrome.surface(context)
+            foreground = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+                GalaxyChrome.surface(context, radiusDp = if (compact && !regularStrip) 9 else 10))
             outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+            clipToOutline = !compact
+            clipChildren = !compact
+            clipToPadding = false
             tag = choice.id
             tooltipText = name
-            setPaddingRelative(inset, inset, inset, inset)
+            setPaddingRelative(inset, if (compact) 0 else inset, inset, if (compact) 0 else inset)
             addView(FrameLayout(context).apply {
-                setBackgroundColor(DesignTokens.Neutral.CANVAS)
-                addView(picture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, imageHeight))
-                addView(fallback, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                ))
+                imageFrame = this
+                clipChildren = false
+                clipToPadding = false
+                addView(FrameLayout(context).apply {
+                    imagePanel = this
+                    background = GradientDrawable().apply {
+                        setColor(DesignTokens.Neutral.CONTROL)
+                        cornerRadius = dp(if (compact && !regularStrip) 9 else 10).toFloat()
+                        setStroke(dp(1), 0x1fffffff)
+                    }
+                    outlineProvider = ViewOutlineProvider.BACKGROUND
+                    clipToOutline = true
+                    addView(picture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT))
+                    addView(fallback, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT))
+                }, FrameLayout.LayoutParams(previewWidth, imageHeight))
                 if (compact) {
-                    addView(caption(appName, DesignTokens.Neutral.TEXT, 11f).apply {
-                        appBadge = this
-                        isSingleLine = true
-                        ellipsize = TextUtils.TruncateAt.END
-                        maxWidth = cardWidth - dp(8)
-                        setPaddingRelative(dp(4), dp(1), dp(4), dp(1))
-                        background = GalaxyChrome.surface(context, radiusDp = DesignTokens.Space.XS_DP)
-                    }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
-                        setMargins(dp(4), 0, dp(4), dp(4))
+                    addView(FrameLayout(context).apply {
+                        badgeFrame = this
+                        background = GalaxyChrome.surface(context, radiusDp = 9)
+                        setPadding(dp(2), dp(2), dp(2), dp(2))
+                        addView(caption(appName.take(2), DesignTokens.Neutral.TEXT, 10f).apply {
+                            badgeFallback = this
+                            gravity = Gravity.CENTER
+                            background = GalaxyChrome.surface(context, color = DesignTokens.Neutral.CONTROL,
+                                radiusDp = 7)
+                        }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                        addView(ImageView(context).apply {
+                            badgeIcon = this
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            visibility = GONE
+                            background = GalaxyChrome.surface(context, color = DesignTokens.Neutral.CONTROL,
+                                radiusDp = 7)
+                            outlineProvider = ViewOutlineProvider.BACKGROUND
+                            clipToOutline = true
+                        }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                    }, FrameLayout.LayoutParams(dp(28), dp(28)).apply {
+                        marginStart = -dp(6)
+                        topMargin = imageHeight - dp(22)
                     })
                 }
-            })
+            }, LinearLayout.LayoutParams(previewWidth, imageHeight))
             if (!compact) {
                 addView(caption(title, DesignTokens.Neutral.TEXT, 14f).apply {
                     maxLines = 2
@@ -1271,14 +1323,33 @@ internal class PickerPreviewRail(
             }
         }
 
-        fun bindIdentity(appName: String, choice: WindowPicker.Choice) {
-            if (tag == choice.id) return
-            tag = choice.id
-            title = choice.rowTitle()
-            name = "$title, $appName"
-            tooltipText = name
-            appBadge?.text = appName
-            displayed = null
+        fun updateMetrics() {
+            imageFrame.layoutParams.width = previewWidth
+            imageFrame.layoutParams.height = imageHeight
+            imagePanel.layoutParams.width = previewWidth
+            imagePanel.layoutParams.height = imageHeight
+            badgeFrame?.let { (it.layoutParams as FrameLayout.LayoutParams).topMargin = imageHeight - dp(22) }
+            fallback.minimumHeight = imageHeight
+            (imagePanel.background as? GradientDrawable)?.cornerRadius = dp(if (compact && !regularStrip) 9 else 10).toFloat()
+        }
+
+        fun bindIdentity(appName: String, iconPNG: String?, choice: WindowPicker.Choice) {
+            if (tag != choice.id) {
+                tag = choice.id
+                title = choice.rowTitle()
+                name = "$title, $appName"
+                tooltipText = name
+                badgeFallback?.text = appName.take(2)
+                displayed = null
+            }
+            if (badgeEncoded != iconPNG) {
+                badgeEncoded = iconPNG
+                val png = WindowPicker.iconPng(iconPNG)
+                val icon = png?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                badgeIcon?.setImageBitmap(icon)
+                badgeIcon?.visibility = if (icon == null) GONE else VISIBLE
+                badgeFallback?.visibility = if (icon == null) VISIBLE else GONE
+            }
         }
 
         fun updateAction(choice: WindowPicker.Choice, offer: String) {
@@ -1293,6 +1364,7 @@ internal class PickerPreviewRail(
 
         fun show(card: PickerPreviews.Card): Boolean {
             if (displayed == card) return true
+            if (card.loading && displayed?.jpeg != null) return true
             val bitmap = card.jpeg?.let(::previewBitmap)
             val detail = card.offscreenDetail
             if (bitmap == null && detail == null && !card.loading) return false

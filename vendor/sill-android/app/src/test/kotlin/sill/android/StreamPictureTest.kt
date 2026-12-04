@@ -158,6 +158,33 @@ class StreamPictureTest {
     }
 
     @Test
+    fun sillPreviewRailPreservesAnAvailableLetterboxAndReservesSpaceForFullPictures() {
+        val slot = PixelRect(0, 80, 390, 700)
+        val letterboxed = StreamPicture.place(PixelRect(0, 192, 390, 588), slot, false, null, 0)
+        val natural = letterboxed.previewRailLayout(slot, 236, 86, 16, 8, 48, reuseLetterbox = true)!!
+        assertEquals(MirrorPreviewLayout(PixelRect(16, 80, 374, 166), 0, 0), natural)
+
+        val full = StreamPicture.place(slot, slot, false, null, 0)
+        val reserved = full.previewRailLayout(slot, 236, 86, 16, 8, 48, reuseLetterbox = true)!!
+        assertEquals(MirrorPreviewLayout(PixelRect(16, 80, 374, 166), 86, 0), reserved)
+        val desktopSlot = slot.copy(top = slot.top + reserved.pictureInset)
+        val desktop = StreamPicture.place(desktopSlot, desktopSlot, false, null, 0)
+        assertEquals(0.5 to 0.5, desktop.point(195f, 433f, false))
+        assertNull(desktop.point(195f, reserved.rail.bottom - 1f, false))
+
+        assertEquals(reserved, full.previewRailLayout(slot, 236, 86, 16, 8, 48, reuseLetterbox = false))
+    }
+
+    @Test
+    fun sillPreviewRailLeavesUsablePictureAndFoldPaneSpace() {
+        val narrow = PixelRect(420, 80, 660, 700)
+        val picture = StreamPicture.place(narrow, narrow, false, null, 0)
+        assertNull(picture.previewRailLayout(narrow, 236, 86, 16, 8, 48, reuseLetterbox = false))
+        val short = PixelRect(0, 80, 390, 200)
+        assertNull(picture.previewRailLayout(short, 236, 86, 16, 8, 48, reuseLetterbox = false))
+    }
+
+    @Test
     fun accessibilityPanShowsOnlyDirectionsWithContentToReveal() {
         val slot = PixelRect(100, 100, 500, 400)
         val fit = StreamPicture.place(slot, slot, false, null, 0)

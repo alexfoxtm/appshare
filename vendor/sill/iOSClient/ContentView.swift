@@ -200,6 +200,7 @@ struct ContentView: View {
     @State private var mirrorKeyboard = false
     @State private var mirrorKeyboardAutomatic = false
     @State private var mirrorTrackpad = false
+    @State private var mirrorToolbarWidth = CGFloat.infinity
 
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
@@ -476,10 +477,7 @@ struct ContentView: View {
                     let page = posture.scopedLaptop(size: geometry.size, glass: nil, headerHeight: 0, keysHeight: 0)?.picture
                         ?? posture.bookPicturePage(in: geometry.size)
                     VStack(spacing: 0) {
-                        DuoMirrorPreviewLayout(available: mirrorPreviewsAvailable || retainedMirrorRail != nil,
-                                               surface: mirrorDesktopSurface) { height in
-                            mirrorPreviewStrip(height: height)
-                        }
+                        mirrorDesktopSurface
                         if mirrorTrackpad, let scope = client.mirrorInputScope {
                             Trackpad(send: { client.sendViewerMirrorInput($0, scope: scope) },
                                      setPointer: { client.setOwnPointer($0, from: .trackpad) },
@@ -494,15 +492,7 @@ struct ContentView: View {
                     }
                     .frame(width: page.width, height: page.height)
                     .position(x: page.midX, y: page.midY)
-                    .task(id: posture.onInnerDisplay ? mirrorShelfRequest : nil) {
-                        guard posture.onInnerDisplay, let request = mirrorShelfRequest else { return }
-                        _ = await client.requestMirrorWindowPreviews()
-                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                        if mirrorShelfRequest == request, client.windowPicker?.state == .available, !mirrorShelfRetryUsed {
-                            mirrorShelfRetryUsed = true
-                            _ = await client.requestMirrorWindowPreviews()
-                        }
-                    }
+
                 }
             } else {
                 Text("Mirroring has stopped.")
@@ -548,7 +538,7 @@ struct ContentView: View {
         return "\(picture):\(mirrorShelfRefresh)"
     }
 
-    @ViewBuilder private func mirrorPreviewStrip(height: CGFloat) -> some View {
+    @ViewBuilder private func mirrorPreviewStrip(metrics: BarMetrics) -> some View {
         let retained = retainedMirrorRail
         if let picker = retained?.picker ?? client.windowPicker {
             let images = retained?.images ?? client.pickerPreviews
@@ -561,10 +551,8 @@ struct ContentView: View {
                 let appIcons = Dictionary((picker.choices ?? []).compactMap { choice in
                     choice.iconPNG.map { (choice.appID ?? choice.app, $0) }
                 }, uniquingKeysWith: { first, _ in first })
-                let tileHeight = height - 2 * CGFloat(AppShareDesign.Space.xs)
-                let tileWidth = max(78, min(118, tileHeight * 1.75))
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: AppShareDesign.Space.sm) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: metrics.thumbSpacing) {
                         ForEach(choices, id: \.id) { choice in
                             let name = choice.title.isEmpty ? choice.app : choice.title
                             let opensWindow = retained == nil && choice.mirrorFocusable == true
@@ -574,11 +562,11 @@ struct ContentView: View {
                                     mirrorRailHandoff = .init(connection: connection, picker: picker, images: images)
                                 }
                             } label: {
-                                MirrorWindowPreviewArt(image: images[choice.id],
-                                                       iconPNG: appIcons[choice.appID ?? choice.app], app: choice.app,
-                                                       placeholderTitle: name,
-                                                       width: tileWidth, height: tileHeight)
-                                    .frame(height: height)
+                                PickerWindowThumbnail(image: images[choice.id],
+                                                      iconPNG: appIcons[choice.appID ?? choice.app],
+                                                      appName: choice.app, title: name,
+                                                      width: metrics.thumbWidth, height: metrics.thumbHeight,
+                                                      radius: metrics.thumbRadius, badge: 24)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -590,9 +578,14 @@ struct ContentView: View {
                                 opensWindow ? "Opens this window on the mirrored desktop" : "Window unavailable in Mirror")
                         }
                     }
-                    .padding(.horizontal, AppShareDesign.Space.md)
+                    .padding(.vertical, metrics.thumbPad)
+                    .padding(.horizontal, 8)
                 }
-                .scrollIndicators(.hidden)
+                .frame(maxWidth: .infinity)
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                             .init(color: .black, location: metrics.thumbFade),
+                                             .init(color: .clear, location: 1)],
+                                     startPoint: .leading, endPoint: .trailing))
                 .accessibilityLabel("Window Previews")
             } else if picker.state == .pending || picker.state == .available && !mirrorShelfRetryUsed {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading window previews")
@@ -651,16 +644,6 @@ struct ContentView: View {
         mirrorOverlay.setKeyboard(shown: true)
     }
 
-    private var mirrorControls: some View {
-        Button(action: openMirrorControls) {
-            Image(systemName: "ellipsis.circle")
-                .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Mirror controls")
-        .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
-    }
-
     private var mirrorControlsSheet: some View {
         GeometryReader { geometry in
             let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
@@ -703,6 +686,11 @@ struct ContentView: View {
                             client.setScopedAudioPlaying(!client.scopedAudioPlaying)
                         }
                     }
+                }
+                Section {
+                    mirrorControlRow("Window Previews", icon: "magnifyingglass") { showingMirrorPreviews = true }
+                    mirrorControlRow("Change View", icon: "rectangle.3.group") { choosingMode = true }
+                    mirrorControlRow("Disconnect", icon: "rectangle.portrait.and.arrow.right", action: client.disconnect)
                 }
             }
             .listStyle(.insetGrouped)
@@ -810,7 +798,118 @@ struct ContentView: View {
         showingMirrorControls = true
     }
 
-    private func connectedModeBar(_ mode: ViewerMode) -> some View {
+    @ViewBuilder private func connectedModeBar(_ mode: ViewerMode) -> some View {
+        if mode == .mirror {
+            mirrorModeBar
+        } else {
+            otherConnectedModeBar(mode)
+        }
+    }
+
+    private var mirrorBarMetrics: BarMetrics {
+        UIDevice.current.userInterfaceIdiom == .pad || duoEnvironment.hinge == .fullyOpen
+            || duoEnvironment.hinge == .partiallyOpen ? .regular : .compact
+    }
+
+    private var mirrorModeBar: some View {
+        let metrics = mirrorToolbarWidth < 600 ? BarMetrics.compact : mirrorBarMetrics
+        let minimumWidth = metrics.padding * 2 + metrics.buttonWidth * 4 + metrics.gap * 4 + metrics.thumbWidth
+        let stacksStrip = mirrorToolbarWidth < minimumWidth
+        let height = metrics.height + (stacksStrip ? metrics.thumbHeight + 2 * metrics.thumbPad : 0)
+        return VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            GeometryReader { geometry in
+                let posture = DuoPosture.read(geometry, duoEnvironment)
+                let workspace = posture.toolbar(in: CGRect(origin: .zero, size: geometry.size))
+                let room = workspace.room
+                let (bar, stripWidth) = metrics.clearing(workspace.fold, width: room.width, buttons: 3)
+                VStack(spacing: 0) {
+                    HStack(spacing: bar.gap) {
+                        mirrorToolbarButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
+                                            accessibilityLabel: "Change view", metrics: bar) { choosingMode = true }
+                        if !stacksStrip {
+                            mirrorPreviewStrip(metrics: bar)
+                                .frame(maxWidth: .infinity)
+                                .frame(width: stripWidth)
+                                .layoutPriority(1)
+                            if stripWidth != nil { Spacer(minLength: 0) }
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        mirrorToolbarButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
+                                            accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", metrics: bar) {
+                            mirrorKeyboardAutomatic = false
+                            mirrorOverlay.toggleKeyboard()
+                        }
+                        .disabled(client.mirrorInputScope == nil)
+                        mirrorDesktopButton(metrics: bar)
+                        mirrorToolbarButton(open: showingMirrorControls, symbol: "gearshape", label: "Settings",
+                                            accessibilityLabel: "Mirror controls", metrics: bar, action: openMirrorControls)
+                    }
+                    .frame(height: bar.height)
+                    if stacksStrip {
+                        mirrorPreviewStrip(metrics: bar)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: metrics.thumbHeight + 2 * metrics.thumbPad)
+                    }
+                }
+                .frame(width: max(0, room.width - 2 * bar.padding), height: height)
+                .padding(.horizontal, bar.padding)
+                .position(x: room.midX, y: room.midY)
+            }
+            .frame(height: height)
+            .onGeometryChange(for: CGFloat.self, of: { geometry in
+                DuoPosture.read(geometry, duoEnvironment).toolbar(in: CGRect(origin: .zero, size: geometry.size)).room.width
+            }) { mirrorToolbarWidth = $0 }
+            if let notice = client.viewerModeNotice {
+                Text(notice).font(.caption).foregroundStyle(Palette.muted)
+                    .padding(.horizontal, metrics.padding)
+                    .padding(.bottom, AppShareDesign.Space.xs)
+            } else if client.viewerMirror?.inputPaused == true {
+                Text("Input paused while Mission Control is open.").font(.caption).foregroundStyle(Palette.muted)
+                    .padding(.horizontal, metrics.padding)
+                    .padding(.bottom, AppShareDesign.Space.xs)
+            }
+        }
+        .background(Palette.bar.ignoresSafeArea(edges: .top))
+        .task(id: mirrorShelfRequest) {
+            guard let request = mirrorShelfRequest else { return }
+            _ = await client.requestMirrorWindowPreviews()
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            if mirrorShelfRequest == request, client.windowPicker?.state == .available, !mirrorShelfRetryUsed {
+                mirrorShelfRetryUsed = true
+                _ = await client.requestMirrorWindowPreviews()
+            }
+        }
+    }
+
+    private func mirrorToolbarButton(open: Bool, symbol: String, label: String, accessibilityLabel: String,
+                                     metrics: BarMetrics, action: @escaping () -> Void) -> some View {
+        BarButton(open: open, width: metrics.buttonWidth, height: metrics.buttonHeight,
+                  accessibilityLabel: accessibilityLabel, action: action) {
+            VStack(spacing: metrics.buttonSpacing) {
+                Image(systemName: symbol).font(.system(size: 22))
+                    .foregroundStyle(open ? Palette.accent : Palette.text)
+                Text(label).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(open ? Palette.accent : Palette.barLabel)
+            }
+        }
+        .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
+    }
+
+    private func mirrorDesktopButton(metrics: BarMetrics) -> some View {
+        let mirror = client.viewerMirror
+        let index = mirror.flatMap { state in state.displays.firstIndex(where: { $0.id == state.display }) }
+        let face = DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
+                                          names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
+        return mirrorToolbarButton(open: mirror != nil, symbol: "desktopcomputer", label: face.label,
+                                   accessibilityLabel: face.accessibilityLabel, metrics: metrics) {
+            guard let mirror, let index, mirror.displays.count > 1 else { return }
+            client.selectMirrorDisplay(mirror.displays[(index + 1) % mirror.displays.count].id)
+        }
+        .desktopStops(face, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
+    }
+
+    private func otherConnectedModeBar(_ mode: ViewerMode) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: AppShareDesign.Space.sm) {
                 Button {
@@ -830,29 +929,7 @@ struct ContentView: View {
                 .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
                 Spacer(minLength: 0)
                 if client.viewerModePending != nil { ProgressView().accessibilityLabel("Switching mode") }
-                if mode == .mirror, client.viewerModeState?.active == .mirror,
-                   client.windowPicker != nil, client.lockWhy == nil, client.lockShade == nil {
-                    Button {
-                        showingMirrorPreviews = true
-                    } label: {
-                        Image(systemName: "photo.on.rectangle")
-                            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
-                    }
-                    .accessibilityLabel("Window Previews")
-                }
-                if mode == .mirror, client.mirrorInputScope != nil {
-                    Button {
-                        mirrorKeyboardAutomatic = false
-                        mirrorOverlay.toggleKeyboard()
-                    } label: {
-                        Image(systemName: mirrorKeyboard ? "keyboard.chevron.compact.down" : "keyboard")
-                            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard")
-                }
-                if mode == .mirror { mirrorControls }
-                if mode == .mirror || (mode == .terminal && client.macTerminal == nil) {
+                if mode == .terminal && client.macTerminal == nil {
                     Button(action: client.disconnect) {
                         Image(systemName: "xmark.circle")
                             .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
@@ -863,14 +940,7 @@ struct ContentView: View {
             if let notice = client.viewerModeNotice {
                 Text(notice).font(.caption).foregroundStyle(Palette.muted)
                     .padding(.bottom, AppShareDesign.Space.xs)
-            } else if mode == .mirror, client.viewerMirror?.inputPaused == true {
-                Text("Input paused while Mission Control is open.").font(.caption).foregroundStyle(Palette.muted)
-                    .padding(.bottom, AppShareDesign.Space.xs)
-            } else if mode == .mirror, let mirror = client.viewerMirror,
-                      client.mirrorInputScope == nil, client.viewerModePending == nil {
-                Text(mirror.controlScope == nil ? "View Only" : "Waiting for Control…")
-                    .font(.caption).foregroundStyle(Palette.muted)
-                    .padding(.bottom, AppShareDesign.Space.xs)
+
             }
         }
         .padding(.horizontal, AppShareDesign.Space.md)
@@ -894,35 +964,6 @@ struct ContentView: View {
     #endif
 }
 
-private struct DuoMirrorPreviewLayout<Surface: View, Previews: View>: View {
-    @Environment(\.duoEnvironment) private var duoEnvironment
-    let available: Bool
-    let surface: Surface
-    @ViewBuilder let previews: (CGFloat) -> Previews
-
-    var body: some View {
-        GeometryReader { geometry in
-            let pane = CGRect(origin: .zero, size: geometry.size)
-            let posture = DuoPosture.read(geometry, duoEnvironment)
-            let shelf = available ? posture.mirrorPreviewShelf(in: pane) : nil
-            let inset = shelf?.maxY ?? 0
-            ZStack(alignment: .topLeading) {
-                surface
-                    .frame(width: pane.width, height: max(0, pane.height - inset))
-                    .offset(y: inset)
-                if let frame = shelf {
-                    previews(frame.height)
-                        .frame(width: frame.width, height: frame.height)
-                        .clipped()
-                        .position(x: frame.midX, y: frame.midY)
-                }
-            }
-            .frame(width: pane.width, height: pane.height)
-            .contentShape(Rectangle())
-            .clipped()
-        }
-    }
-}
 
 #if DEBUG
 

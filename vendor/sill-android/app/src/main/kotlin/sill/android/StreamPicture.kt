@@ -27,6 +27,9 @@ internal enum class PicturePanDirection(val label: String) {
     }
 }
 
+/** The preview rail and the space it borrows or reserves from the desktop pane. */
+internal data class MirrorPreviewLayout(val rail: PixelRect, val pictureInset: Int, val pictureShift: Int)
+
 /** The rendered frame and the part of it exposed by the picture slot, in view pixels. */
 internal data class StreamPicture(val frame: PixelRect, val visible: PixelRect) {
     fun contains(x: Float, y: Float) =
@@ -42,6 +45,19 @@ internal data class StreamPicture(val frame: PixelRect, val visible: PixelRect) 
         if (shift > 0 && (!canShift || shift > slot.bottom - frame.bottom)) return null
         val bottom = frame.top + shift - gap
         return PixelRect(left, bottom - height, right, bottom) to shift
+    }
+
+    fun previewRailLayout(slot: PixelRect, width: Int, height: Int, inset: Int, gap: Int,
+                          minimumPictureHeight: Int, reuseLetterbox: Boolean): MirrorPreviewLayout? {
+        if (reuseLetterbox) {
+            previewRailPlacement(slot, width, height, inset, gap, canShift = true)?.let { (rail, shift) ->
+                return MirrorPreviewLayout(rail.copy(top = slot.top, bottom = slot.top + height),
+                    pictureInset = 0, pictureShift = shift)
+            }
+        }
+        val rail = PixelRect(slot.left + inset, slot.top, slot.right - inset, slot.top + height)
+        if (rail.width < width || slot.height - height < minimumPictureHeight) return null
+        return MirrorPreviewLayout(rail, pictureInset = height, pictureShift = 0)
     }
 
     fun shiftDown(slot: PixelRect, offset: Int): StreamPicture = if (offset == 0) this else

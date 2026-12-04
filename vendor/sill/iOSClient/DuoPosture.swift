@@ -114,14 +114,24 @@ struct DuoPosture: Equatable {
         }
     }
 
-    /// Keep a stable rail outside the desktop so a pinch or display switch doesn't move its controls.
-    func mirrorPreviewShelf(in pane: CGRect) -> CGRect? {
-        guard onInnerDisplay else { return nil }
-        let height = min(56, pane.height - 44)
-        guard height >= 44 else { return nil }
-        let frame = clearOfOcclusions(CGRect(x: pane.minX, y: pane.minY, width: pane.width, height: height))
-        guard frame.height >= 44, frame.width >= 120 else { return nil }
-        return frame
+    /// A toolbar keeps its full height and handles its fold in the safe interval's own coordinates.
+    func toolbar(in bounds: CGRect) -> (room: CGRect, fold: FoldInfo) {
+        let room = occlusions.reduce(bounds) { room, occlusion in
+            let overlap = room.intersection(occlusion)
+            guard !overlap.isNull, !overlap.isEmpty else { return room }
+            let leading = CGRect(x: room.minX, y: room.minY, width: overlap.minX - room.minX, height: room.height)
+            let trailing = CGRect(x: overlap.maxX, y: room.minY, width: room.maxX - overlap.maxX, height: room.height)
+            return leading.width >= trailing.width ? leading : trailing
+        }
+        switch info(in: bounds.size) {
+        case .inferred:
+            return (room, .inferred)
+        case .known(let band):
+            guard let band else { return (room, .known(nil)) }
+            let overlap = band.intersection(room)
+            guard !overlap.isNull, !overlap.isEmpty else { return (room, .known(nil)) }
+            return (room, .known(overlap.offsetBy(dx: -room.minX, dy: -room.minY)))
+        }
     }
 
     static let unknown = DuoPosture()

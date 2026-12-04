@@ -1,4 +1,8 @@
 <resources>
+    <string name="viewer_toolbar_views">Views</string>
+    <string name="viewer_toolbar_keyboard">Keyboard</string>
+    <string name="viewer_toolbar_desktop">Desktop</string>
+    <string name="viewer_toolbar_settings">Settings</string>
     <string name="app_name">AppShare</string>
     <string name="viewer_choose_view">Choose a view</string>
     <string name="viewer_change_view">Change view</string>

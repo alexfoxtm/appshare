@@ -3681,45 +3681,77 @@ private struct ScopedPickerPresentation: ViewModifier {
     }
 }
 
-struct MirrorWindowPreviewArt: View {
+/// The upstream Sill thumbnail presentation, shared by the window strip and scoped Mirror.
+struct WindowThumbnailPreview: View {
     let image: UIImage?
-    let iconPNG: String?
-    let app: String
-    var placeholderTitle: String? = nil
+    let icon: UIImage?
+    let appName: String
+    let title: String
+    let isActive: Bool
     let width: CGFloat
     let height: CGFloat
-    @State private var icon: UIImage?
+    let radius: CGFloat
+    let badge: CGFloat
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius)
-        Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else if let placeholderTitle {
+        let halo = RoundedRectangle(cornerRadius: radius + 5, style: .continuous)
+            .strokeBorder(Palette.accent, lineWidth: 2)
+            .padding(-5)
+        preview
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+            .overlay { if isActive { halo } }
+            .overlay(alignment: .bottomLeading) { appBadge.offset(x: -6, y: 6) }
+    }
+
+    @ViewBuilder private var preview: some View {
+        if let image {
+            Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+        } else {
+            VStack(spacing: 0) {
+                Palette.thumbTitleBar.frame(height: 9)
                 Palette.thumbBody.overlay(alignment: .topLeading) {
-                    Text(placeholderTitle).font(.caption2).lineLimit(1)
+                    Text(title).font(.caption2).lineLimit(2)
                         .foregroundStyle(Palette.text)
                         .padding(AppShareDesign.Space.xs)
                 }
-            } else {
-                Palette.thumbBody.overlay {
-                    Image(systemName: "macwindow").foregroundStyle(Palette.text.opacity(0.65))
-                }
             }
         }
-        .frame(width: width, height: height, alignment: .top)
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(Palette.text.opacity(0.18)) }
-        .overlay(alignment: .bottomLeading) {
-            AppIcon(image: icon, name: app, size: 18, radius: 5, fontSize: 8)
-                .padding(2)
-                .background(Palette.bar, in: RoundedRectangle(cornerRadius: 7))
-                .padding(AppShareDesign.Space.xs)
-        }
-        .accessibilityHidden(true)
-        .task(id: iconPNG) {
-            icon = iconPNG.flatMap(WindowPickerIcon.png).flatMap { UIImage(data: $0) }
-        }
+    }
+
+    private var appBadge: some View {
+        let corner = (badge * 0.29).rounded()
+        return AppIcon(image: icon, name: appName, size: badge, radius: corner,
+                       fontSize: (badge * 0.42).rounded())
+            .background {
+                RoundedRectangle(cornerRadius: corner + 2, style: .continuous)
+                    .fill(Palette.bar)
+                    .frame(width: badge + 4, height: badge + 4)
+            }
+    }
+}
+
+/// Decodes a picker icon for Sill's shared thumbnail presentation without changing picker identity.
+struct PickerWindowThumbnail: View {
+    let image: UIImage?
+    let iconPNG: String?
+    let appName: String
+    let title: String
+    let width: CGFloat
+    let height: CGFloat
+    let radius: CGFloat
+    let badge: CGFloat
+    @State private var icon: UIImage?
+
+    var body: some View {
+        WindowThumbnailPreview(image: image, icon: icon, appName: appName, title: title, isActive: false,
+                               width: width, height: height, radius: radius, badge: badge)
+            .accessibilityHidden(true)
+            .task(id: iconPNG) {
+                icon = iconPNG.flatMap(WindowPickerIcon.png).flatMap { UIImage(data: $0) }
+            }
     }
 }
 
@@ -4114,8 +4146,10 @@ struct ScopedWindowPicker: View {
                 LazyHStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
                         let card = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                            MirrorWindowPreviewArt(image: preview.image, iconPNG: preview.iconPNG,
-                                                   app: preview.name, width: 154, height: 88)
+                            PickerWindowThumbnail(image: preview.image, iconPNG: preview.iconPNG,
+                                                  appName: preview.name, title: windowTitle(preview.window),
+                                                  width: 154, height: 88, radius: 10, badge: 24)
+                                .padding(.vertical, 6)
                             Text(windowTitle(preview.window))
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
@@ -5201,24 +5235,10 @@ private struct WindowThumbnail: View {
             .accessibilityAction(named: "Move right") { onMove(1) }
     }
 
-    /// The thumbnail with its badge, halo, wiggle and lift.
+    /// The upstream presentation is also used by the scoped Mirror catalog.
     private var card: some View {
-        let halo = RoundedRectangle(cornerRadius: radius + 5, style: .continuous)
-            .strokeBorder(Palette.accent, lineWidth: 2)
-            .padding(-5)
-        return preview
-            .frame(width: width, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-            // The active halo sits under the app badge: the badge's bar-coloured ring then reads as
-            // cutting through the halo, instead of the halo slicing across the icon. It follows the
-            // thumbnail's own radius so both sizes keep the same 3 pt gap.
-            .overlay { if isActive { halo } }
-            // The badge barely scales with the thumbnail; it is the app's identity, not chrome,
-            // so it only shrinks once, to 22 pt, on the outer display's smallest bar.
-            .overlay(alignment: .bottomLeading) { appBadge.offset(x: -6, y: 6) }
-            // Held: the Home Screen wiggle, until the submenu is dismissed. Lifted: bigger, with a shadow.
+        WindowThumbnailPreview(image: image, icon: icon, appName: window.appName, title: window.title,
+                               isActive: isActive, width: width, height: height, radius: radius, badge: badge)
             .rotationEffect(.degrees(menuOpen && !reduceMotion ? 1.8 : 0))
             .offset(y: menuOpen && !reduceMotion ? -1 : 0)
             .animation(reduceMotion ? nil : menuOpen ? .easeInOut(duration: 0.13).repeatForever(autoreverses: true) : .easeOut(duration: 0.15),
@@ -5228,31 +5248,6 @@ private struct WindowThumbnail: View {
             .anchorPreference(key: WindowMenuAnchorKey.self, value: .bounds) { menuOpen ? $0 : nil }
     }
 
-    @ViewBuilder private var preview: some View {
-        if let image {
-            Image(uiImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-        } else {
-            VStack(spacing: 0) {
-                Palette.thumbTitleBar.frame(height: 9)
-                Palette.thumbBody
-            }
-        }
-    }
-
-    /// The app icon, with a 2 pt bar-coloured ring around it so it cuts through the thumbnail's
-    /// edge and its halo instead of sitting on top of them.
-    private var appBadge: some View {
-        let corner = (badge * 0.29).rounded()      // 7 at 24 pt, 6 at 22
-        return AppIcon(image: icon, name: window.appName, size: badge, radius: corner,
-                       fontSize: (badge * 0.42).rounded())
-            .background {
-                RoundedRectangle(cornerRadius: corner + 2, style: .continuous)
-                    .fill(Palette.bar)
-                    .frame(width: badge + 4, height: badge + 4)
-            }
-    }
 }
 
 /// An app icon, or its first two letters while the host has not sent one.

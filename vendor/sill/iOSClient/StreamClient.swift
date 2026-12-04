@@ -1597,6 +1597,9 @@ final class StreamClient: ObservableObject {
     @Published private(set) var pickerPreviews: [String: UIImage] = [:]
     private var pickerPreviewOffer: String?
     private var pickerPreviewRequested = false
+    private var pickerMirrorPictureScope: String?
+    private weak var pickerMirrorConnection: NWConnection?
+    private var mirrorPreviewRequest: (id: UUID, connection: NWConnection, picture: String, task: Task<Bool, Never>)?
     private var pickerPreviewChoices: Set<String>?
     @Published var windowPickerProblem: String?
     @Published private var windowSelection: WindowSelection? {
@@ -1609,6 +1612,10 @@ final class StreamClient: ObservableObject {
     private var pickerLastRequest: [Bool: ContinuousClock.Instant] = [:]
     private var pickerQuery = ""
     private var pickerSearchRequest: (offer: String, query: String)?
+    private var pickerRequestID: UUID?
+    private var pickerPendingReply: (id: UUID, connection: NWConnection, host: String?, picture: String?,
+                                     installed: Bool, deadline: ContinuousClock.Instant)?
+    private var pickerReplyTimeout: DispatchWorkItem?
 
     var showsInlineAppPicker: Bool {
         connected && hostScopedWindow && active == .none && lockWhy == nil && lockShade == nil
@@ -1703,23 +1710,50 @@ final class StreamClient: ObservableObject {
     @MainActor
     func requestMirrorWindowPreviews() async -> Bool {
         guard viewerModePicked == .mirror, viewerModeState?.active == .mirror, sceneInFront,
-              lockWhy == nil, lockShade == nil, windowPicker != nil else { return false }
+              lockWhy == nil, lockShade == nil, windowPicker != nil,
+              let connection, let picture = viewerModeState?.mirrorPictureScope else { return false }
         if hasReusableMirrorPreviews { return true }
-        return await requestWindowChoices(showPreviews: true)
+        if let request = mirrorPreviewRequest, request.connection === connection, request.picture == picture {
+            return await request.task.value
+        }
+        mirrorPreviewRequest?.task.cancel()
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            defer { if self.mirrorPreviewRequest?.id == id { self.mirrorPreviewRequest = nil } }
+            return await self.requestWindowChoices(showPreviews: true)
+        }
+        mirrorPreviewRequest = (id, connection, picture, task)
+        return await task.value
     }
 
     var hasReusableMirrorPreviews: Bool {
         guard viewerModePicked == .mirror, viewerModeState?.active == .mirror,
               let picker = windowPicker, pickerOpen, !pickerWantsInstalledApps, pickerQuery.isEmpty,
+              let connection, pickerMirrorConnection === connection,
+              pickerMirrorPictureScope == viewerModeState?.mirrorPictureScope,
               pickerPreviewRequested || picker.previews != WindowPickerState.previewsVersion else { return false }
-        return picker.state == .pending || picker.state == .ready
+        return picker.state == .ready || (picker.state == .pending &&
+            (pickerPendingReply.map { $0.deadline > .now } ?? true))
     }
 
     @MainActor
     func requestWindowChoices(allApps: Bool = false, showPreviews: Bool) async -> Bool {
         guard !Task.isCancelled, windowPicker != nil, !switchingWindow, let connection else { return false }
         guard !allApps || windowPicker?.allApps == WindowPickerState.allAppsVersion else { return false }
+        if let pending = pickerPendingReply, pending.deadline <= .now { expirePickerReply(pending.id) }
+        if let picker = windowPicker, picker.state == .pending,
+           (picker.catalog == WindowPickerState.installedCatalog) == allApps,
+           !showPreviews || viewerModePicked != .mirror || hasReusableMirrorPreviews { return true }
         let host = sessionHost
+        let requestID = UUID()
+        pickerRequestID = requestID
+        let mirrorPicture = showPreviews && viewerModePicked == .mirror ? viewerModeState?.mirrorPictureScope : nil
+        func current() -> Bool {
+            !Task.isCancelled && pickerRequestID == requestID && self.connection === connection && sessionHost == host
+                && (mirrorPicture == nil || (viewerModePicked == .mirror && viewerModeState?.active == .mirror
+                    && viewerModeState?.mirrorPictureScope == mirrorPicture))
+        }
         let lookupDeadline = ContinuousClock.now.advanced(by: .seconds(16))
         // A sheet may have been dismissed while the other catalog was still loading.
         // Wait for that lookup to finish before changing modes on the same connection.
@@ -1728,44 +1762,76 @@ final class StreamClient: ObservableObject {
             guard ContinuousClock.now < lookupDeadline else { return false }
             do { try await Task.sleep(for: .milliseconds(100)) }
             catch { return false }
-            guard !Task.isCancelled, self.connection === connection, sessionHost == host else { return false }
+            guard current() else { return false }
         }
         pickerOpen = true
-        pickerWantsInstalledApps = allApps
-        pickerQuery = ""
-        pickerSearchRequest = nil
-        pickerPages = nil
-        clearPickerPreviews()
         // Fresh requests are spaced per catalog on the host, and a denial cools down both.
         // Start the view's reply timeout only after we can send on this same connection.
         while let until = [pickerDeniedUntil, pickerLastRequest[allApps]?.advanced(by: .milliseconds(1050))]
             .compactMap({ $0 }).max(), until > .now {
             do { try await Task.sleep(until: until, clock: .continuous) }
             catch { return false }
-            guard !Task.isCancelled, pickerOpen, self.connection === connection, sessionHost == host else { return false }
+            guard current(), pickerOpen else { return false }
         }
-        guard let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
+        guard current(), let picker = windowPicker, !switchingWindow, sceneInFront else { return false }
+        if mirrorPicture != nil, hasReusableMirrorPreviews { return true }
+        if picker.state == .pending { return mirrorPicture == nil || hasReusableMirrorPreviews }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
         let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
-        if picker.state != .pending {
-            let previews = showPreviews && viewerModePicked == .mirror && viewerModeState?.active == .mirror
-                && !allApps && picker.previews == WindowPickerState.previewsVersion
-            let perWindow = previews && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
-            pickerPreviewRequested = false
-            guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
-                                         allApps: allApps ? true : nil, previews: previews ? true : nil,
-                                         windowPreviews: perWindow ? true : nil,
-                                         offscreenPreviews: perWindow && picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion ? true : nil),
-                                   on: connection) else { return false }
-            pickerPreviewRequested = previews
-            pickerLastRequest[allApps] = .now
-        }
-        if picker.state == .ready || picker.state == .denied {
-            windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
-                                             allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews)
-        }
+        let previews = showPreviews && viewerModePicked == .mirror && viewerModeState?.active == .mirror
+            && !allApps && picker.previews == WindowPickerState.previewsVersion
+        let perWindow = previews && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
+        guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
+                                     allApps: allApps ? true : nil, previews: previews ? true : nil,
+                                     windowPreviews: perWindow ? true : nil,
+                                     offscreenPreviews: perWindow && picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion ? true : nil),
+                               on: connection) else { return false }
+        pickerWantsInstalledApps = allApps
+        pickerQuery = ""
+        pickerSearchRequest = nil
+        pickerPages = nil
+        clearPickerPreviews()
+        pickerPreviewRequested = previews
+        pickerMirrorPictureScope = mirrorPicture
+        pickerMirrorConnection = mirrorPicture == nil ? nil : connection
+        pickerLastRequest[allApps] = .now
+        windowPicker = WindowPickerState(state: .pending, icons: picker.icons, reopenLast: picker.reopenLast,
+                                         allApps: picker.allApps, catalog: allApps ? WindowPickerState.installedCatalog : nil,
+                                         search: picker.search, previews: picker.previews,
+                                         windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews,
+                                         mirrorFocus: picker.mirrorFocus)
+        cancelPickerReplyWait()
+        pickerPendingReply = (requestID, connection, host, mirrorPicture, allApps, .now.advanced(by: .seconds(3)))
+        let timeout = DispatchWorkItem { [weak self] in self?.expirePickerReply(requestID) }
+        pickerReplyTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
         return true
+    }
+
+    private func cancelPickerReplyWait() {
+        pickerReplyTimeout?.cancel()
+        pickerReplyTimeout = nil
+        pickerPendingReply = nil
+    }
+
+    private func expirePickerReply(_ requestID: UUID) {
+        guard let pending = pickerPendingReply, pending.id == requestID else { return }
+        cancelPickerReplyWait()
+        guard self.connection === pending.connection, sessionHost == pending.host,
+              pending.picture == nil || (viewerModePicked == .mirror && viewerModeState?.active == .mirror
+                  && viewerModeState?.mirrorPictureScope == pending.picture),
+              pickerOpen, pickerQuery.isEmpty, pickerSearchRequest == nil,
+              lockWhy == nil, lockShade == nil,
+              let picker = windowPicker, picker.state == .pending,
+              (picker.catalog == WindowPickerState.installedCatalog) == pending.installed else { return }
+        pickerPreviewRequested = false
+        pickerMirrorPictureScope = nil
+        pickerMirrorConnection = nil
+        pickerRequestID = nil
+        windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
+                                         allApps: picker.allApps, search: picker.search, previews: picker.previews,
+                                         windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews,
+                                         mirrorFocus: picker.mirrorFocus)
     }
 
     func closeWindowPicker() {
@@ -1788,8 +1854,14 @@ final class StreamClient: ObservableObject {
     }
 
     private func clearWindowPickerPages() {
+        cancelPickerReplyWait()
+        pickerRequestID = nil
+        mirrorPreviewRequest?.task.cancel()
+        mirrorPreviewRequest = nil
         clearPickerPreviews()
         pickerPreviewRequested = false
+        pickerMirrorPictureScope = nil
+        pickerMirrorConnection = nil
         pickerOpen = false
         pickerWantsInstalledApps = false
         pickerPages = nil
@@ -1803,6 +1875,8 @@ final class StreamClient: ObservableObject {
               let connection, let picker = windowPicker, picker.state == .ready, picker.search == 1,
               let offer = picker.offer, WindowPickerMessage.isValidQuery(query) else { return false }
         guard sendWindowPicker(.init(action: .request, offer: offer, page: 0, query: query), on: connection) else { return false }
+        cancelPickerReplyWait()
+        pickerRequestID = nil
         pickerQuery = query
         pickerSearchRequest = (offer, query)
         return true
@@ -1866,6 +1940,8 @@ final class StreamClient: ObservableObject {
             guard (picker.query ?? "") == pickerQuery else { return }
             if let search = pickerSearchRequest, picker.offer != search.offer { return }
         }
+        // A validated host list distinguishes its lookup from our locally queued request.
+        cancelPickerReplyWait()
         if pickerOpen, picker.state == .pending, windowPicker?.state != .pending {
             // The host has now accepted that request. Count spacing from its reply if the link was delayed.
             pickerLastRequest[installed] = .now

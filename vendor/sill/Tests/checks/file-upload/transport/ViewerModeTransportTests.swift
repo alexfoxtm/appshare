@@ -6,6 +6,31 @@ import XCTest
 @testable import SillHostCore
 
 extension FileUploadTransportTests {
+    @MainActor
+    func testMirrorWindowGeometryAcceptsOnlyAPIsRounding() {
+        let live = CGRect(x: 10, y: 20, width: 700, height: 500)
+        XCTAssertTrue(WindowSizer.mirrorFramesMatch(live, live))
+        XCTAssertTrue(WindowSizer.mirrorFramesMatch(live, CGRect(x: 10.5, y: 19.5, width: 700.5, height: 499.5)))
+    }
+
+    @MainActor
+    func testMirrorWindowGeometryRefusesMovedOrInvalidFrames() {
+        let live = CGRect(x: 10, y: 20, width: 700, height: 500)
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, live.offsetBy(dx: 2, dy: 0)))
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, CGRect(x: 10, y: 20, width: 702, height: 500)))
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, .null))
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, .infinite))
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, .zero))
+        let sibling = live.offsetBy(dx: 1.5, dy: 0)
+        let roundedSiblingAX = live.offsetBy(dx: 1, dy: 0)
+        XCTAssertFalse(WindowSizer.mirrorFramesMatch(live, sibling))
+        let reciprocalIDs: [UInt32] = [(UInt32(101), live), (UInt32(102), sibling)].compactMap { id, frame in
+            WindowSizer.mirrorFramesMatch(roundedSiblingAX, frame) ? id : nil
+        }
+        XCTAssertEqual(HeadlessWindowPolicy.geometryWindowPick(selected: 101, onScreen: true,
+                                                               allSpacesIDs: reciprocalIDs, axCount: 1), .ambiguous)
+    }
+
     func testViewerModesDeliverOnlyToCurrentSocketAndRequireExplicitTerminalOpen() throws {
         let server = try StreamServer(advertise: false)
         let publication = ScopedPublication()

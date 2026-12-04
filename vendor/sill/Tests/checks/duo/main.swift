@@ -318,6 +318,26 @@ let b700 = bar(700, .known(rect(330, 0, 40, 500)))
 check(b700.buttonWidth == 64 && b700.gap == 6 && !b700.clears && 22 + 64 + 6 + b700.stripWidth! + 6 == 330, "700: \(b700)")
 check(bar(951, .known(bookFold), buttons: 0) == unchanged, "no buttons: nothing to place")
 check(bar(951, .known(bookFold), buttons: 1).clears && bar(951, .known(bookFold), buttons: 1).gap == 12, "one button")
+do {
+    let bounds = rect(0, 0, 951, 86)
+    for cutout in [rect(0, 0, 60, 45), rect(891, 0, 60, 45)] {
+        let posture = DuoPosture(hinge: .partiallyOpen, fold: bookFold, divisionActive: true, occlusions: [cutout])
+        let workspace = posture.toolbar(in: bounds)
+        let layout = bar(workspace.room.width, workspace.fold, buttons: 3)
+        let localBand = workspace.fold.verticalBand!
+        let stripEnd = workspace.room.minX + 22 + layout.buttonWidth + layout.gap + layout.stripWidth!
+        let trailingButtons = workspace.room.minX + groupStart(workspace.room.width, layout, buttons: 3)
+        check(workspace.room.height == bounds.height && workspace.room.intersection(cutout).isEmpty,
+              "Mirror toolbar keeps its full height beside the cutout")
+        check(localBand.minX + workspace.room.minX == bookFold.minX,
+              "Mirror toolbar rebases the hinge into its safe interval")
+        check(stripEnd + layout.gap <= bookFold.minX && trailingButtons >= bookFold.maxX,
+              "Mirror thumbnails and buttons clear both leading and trailing cutout combinations")
+    }
+    let narrow = DuoPosture(hinge: .closed, occlusions: [rect(0, 0, 60, 45)]).toolbar(in: rect(0, 0, 466, 156))
+    check(narrow.room.width == 406 && narrow.room.height == 156,
+          "Mirror stacking measures the usable width rather than the complete phone width")
+}
 for w in stride(from: CGFloat(700), through: 1400, by: 1) {
     for width in [CGFloat(40), 60] {
         let band = rect((w / 2 - width / 2), 0, width, 669)
@@ -809,20 +829,6 @@ for y in stride(from: CGFloat(400), through: 960, by: 0.5) {
     }
 }
 
-// Full Screen Mirror keeps its preview rail outside the interactive desktop.
-do {
-    let pane = rect(0, 0, 880, 602)
-    let island = rect(818, 0, 62, 95)
-    let duo = DuoPosture(hinge: .fullyOpen, occlusions: [island])
-    check(duo.mirrorPreviewShelf(in: pane) == rect(0, 0, 818, 56),
-          "mirror reserves a fixed rail clear of the Duo occlusion")
-    check(duo.mirrorPreviewShelf(in: rect(0, 0, 880, 300)) == rect(0, 0, 818, 56),
-          "mirror keeps the same rail height in the keyboard-height viewport")
-    check(DuoPosture(hinge: .closed).mirrorPreviewShelf(in: pane) == nil,
-          "Duo cover does not show a mirror shelf")
-    check(duo.mirrorPreviewShelf(in: rect(0, 0, 880, 80)) == nil,
-          "mirror keeps enough room for input when the usable pane is unusually short")
-}
 
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

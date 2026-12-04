@@ -33,8 +33,8 @@ struct SettingsPane: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .frame(width: AppModel.isAppShare ? SettingsTabController.compactWidth : 520)
-        .controlSize(AppModel.isAppShare ? .regular : .large)
+        .frame(width: SettingsTabController.compactWidth)
+        .controlSize(.large)
         .tint(AppShareAppearance.control)
         .background(AppShareAppearance.canvas)
         .environment(\.colorScheme, .dark)

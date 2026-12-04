@@ -606,6 +606,116 @@ final class WindowSizer {
         return candidate.element
     }
 
+    /// Mirror focus can tolerate API rounding and decorated AX titles only when geometry identifies
+    /// one live normal window across Spaces and one standard AX window of that owner.
+    static func mirrorElement(windowID: CGWindowID, pid: pid_t, bounds: CGRect,
+                              allowsAction: () -> Bool) -> AXUIElement? {
+        let access = ScopedAXAccess()
+        guard AXIsProcessTrusted(), allowsAction(), let process = NSRunningApplication(processIdentifier: pid),
+              !process.isTerminated, !process.isHidden, let bundleID = process.bundleIdentifier,
+              let before = mirrorWindowRows(windowID: windowID, pid: pid, bounds: bounds),
+              let selected = before.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }),
+              let windows = access.read(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
+              (1...64).contains(windows.count) else { return nil }
+        var matches: [(element: AXUIElement, title: String?)] = []
+        for window in windows {
+            var owner: pid_t = 0
+            guard access.prepare(window), AXUIElementGetPid(window, &owner) == .success, owner == pid,
+                  let role = access.read(window, kAXRoleAttribute) as? String else { return nil }
+            guard role == (kAXWindowRole as String) else { continue }
+            guard let subrole = access.read(window, kAXSubroleAttribute) as? String,
+                  let frame = access.frame(of: window) else { return nil }
+            guard subrole == (kAXStandardWindowSubrole as String), mirrorFramesMatch(frame, bounds) else { continue }
+            guard let minimized = access.read(window, kAXMinimizedAttribute) as? Bool, !minimized else { return nil }
+            matches.append((window, access.read(window, kAXTitleAttribute) as? String))
+        }
+        guard access.hasTime, allowsAction(), !process.isTerminated, !process.isHidden,
+              let after = mirrorWindowRows(windowID: windowID, pid: pid, bounds: bounds),
+              NSDictionary(dictionary: ["rows": before]).isEqual(to: ["rows": after]) else { return nil }
+        let ids = after.compactMap { $0[kCGWindowNumber as String] as? UInt32 }
+        let title = selected[kCGWindowName as String] as? String ?? ""
+        let matched: AXUIElement?
+        if HeadlessWindowPolicy.geometryWindowPick(selected: windowID, onScreen: true,
+                                                   allSpacesIDs: ids, axCount: matches.count) == .exact {
+            matched = ScopedPopupClick.uniqueWindow(bundleID: bundleID, windowID: windowID,
+                                                    sameFrameIDs: ids.map(Optional.some),
+                                                    candidates: matches.map(\.element))
+        } else {
+            guard !title.isEmpty,
+                  after.allSatisfy({ row in
+                      guard let id = row[kCGWindowNumber as String] as? UInt32,
+                            let name = row[kCGWindowName as String] as? String, !name.isEmpty else { return false }
+                      return (id == windowID) == (name == title)
+                  }), matches.allSatisfy({ $0.title != nil }) else { return nil }
+            let exact = matches.filter { $0.title == title }
+            matched = exact.count == 1 ? exact.first?.element : nil
+        }
+        guard let matched, access.hasTime,
+              mirrorElementIsCurrent(matched, windowID: windowID, pid: pid, bounds: bounds,
+                                      access: access, allowsAction: allowsAction) else { return nil }
+        return matched
+    }
+
+    static func mirrorFramesMatch(_ first: CGRect, _ second: CGRect) -> Bool {
+        guard !first.isEmpty, !second.isEmpty, !first.isInfinite, !second.isInfinite,
+              !first.isNull, !second.isNull else { return false }
+        return abs(first.minX - second.minX) <= 1 && abs(first.minY - second.minY) <= 1
+            && abs(first.width - second.width) <= 1 && abs(first.height - second.height) <= 1
+    }
+
+    /// Revalidate an element already resolved for this exact window without enumerating AX windows.
+    static func mirrorElementIsCurrent(_ element: AXUIElement, windowID: CGWindowID, pid: pid_t,
+                                       bounds: CGRect, access: ScopedAXAccess = ScopedAXAccess(),
+                                       allowsAction: () -> Bool) -> Bool {
+        var owner: pid_t = 0
+        guard AXIsProcessTrusted(), allowsAction(), access.prepare(element),
+              AXUIElementGetPid(element, &owner) == .success, owner == pid,
+              access.read(element, kAXRoleAttribute) as? String == (kAXWindowRole as String),
+              access.read(element, kAXSubroleAttribute) as? String == (kAXStandardWindowSubrole as String),
+              access.read(element, kAXMinimizedAttribute) as? Bool == false,
+              let frame = access.frame(of: element), mirrorFramesMatch(frame, bounds),
+              let rows = mirrorWindowRows(windowID: windowID, pid: pid, bounds: bounds, matching: frame),
+              let selected = rows.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }) else { return false }
+        if rows.count > 1 {
+            guard let title = selected[kCGWindowName as String] as? String, !title.isEmpty,
+                  access.read(element, kAXTitleAttribute) as? String == title,
+                  rows.allSatisfy({ row in
+                      guard let id = row[kCGWindowNumber as String] as? UInt32,
+                            let name = row[kCGWindowName as String] as? String, !name.isEmpty else { return false }
+                      return (id == windowID) == (name == title)
+                  }) else { return false }
+        }
+        return access.hasTime && allowsAction()
+    }
+
+    private static func mirrorWindowRows(windowID: CGWindowID, pid: pid_t, bounds: CGRect,
+                                         matching frameToMatch: CGRect? = nil) -> [[String: Any]]? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]],
+              let selected = rows.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }),
+              (selected[kCGWindowOwnerPID as String] as? pid_t) == pid,
+              (selected[kCGWindowLayer as String] as? Int) == 0,
+              selected[kCGWindowIsOnscreen as String] as? Bool == true,
+              let raw = selected[kCGWindowBounds as String] as? NSDictionary,
+              CGRect(dictionaryRepresentation: raw as CFDictionary) == bounds else { return nil }
+        var matching: [[String: Any]] = []
+        for row in rows where (row[kCGWindowOwnerPID as String] as? pid_t) == pid
+            && (row[kCGWindowLayer as String] as? Int) == 0 {
+            guard let id = row[kCGWindowNumber as String] as? UInt32,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return nil }
+            guard mirrorFramesMatch(frame, frameToMatch ?? bounds) else { continue }
+            matching.append([
+                kCGWindowNumber as String: id,
+                kCGWindowOwnerPID as String: pid,
+                kCGWindowName as String: row[kCGWindowName as String] as? String ?? "",
+                kCGWindowBounds as String: raw,
+                kCGWindowIsOnscreen as String: row[kCGWindowIsOnscreen as String] as? Bool ?? false,
+            ])
+        }
+        return matching.sorted { ($0[kCGWindowNumber as String] as? UInt32 ?? 0) < ($1[kCGWindowNumber as String] as? UInt32 ?? 0) }
+    }
+
     static func matchesDecoratedTitle(_ axTitle: String, captureTitle: String, bundleID: String?, appName: String?) -> Bool {
         guard !captureTitle.isEmpty else { return false }
         switch bundleID {

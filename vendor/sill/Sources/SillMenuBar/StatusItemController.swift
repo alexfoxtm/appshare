@@ -248,19 +248,17 @@ enum MenuBuilder {
                 menu.removeAll { if case .setDirectWireless = $0.action { return true }; return false }
             }
             if AppModel.bundled, model.coordinator != nil, !model.synthetic {
-                menu.append(MenuEntry(kind: .item, title: model.localDesktopMode ? "Return to Window Sharing" : "Start Full Desktop Mode…",
-                                      action: .setDesktopMode(!model.localDesktopMode)))
+                let position = menu.firstIndex(where: { $0.action == .showLog }) ?? menu.endIndex
+                menu.insert(MenuEntry(kind: .item, title: model.localDesktopMode ? "Return to Window Sharing" : "Start Full Desktop Mode…",
+                                      action: .setDesktopMode(!model.localDesktopMode)), at: position)
             }
             menu.removeAll { $0.action == .showSettingsTab(.remoteAccess) }
-            if let index = menu.firstIndex(where: { $0.action == .showPairing }) {
-                menu[index].title = "Pair on Local Network…"
-            }
         }
         if model.showsTailscale, let index = menu.firstIndex(where: { $0.action == .toggleLaunchAtLogin }) {
             menu.insert(MenuEntry(kind: .item, title: "AppShare Network…", subtitle: model.tailscale.state.title,
                                   action: .showSettingsTab(.remoteAccess)), at: index)
         }
-        return AppModel.isAppShare ? compactEntries(menu, canPair: model.presentation.canPair) : menu
+        return menu
     }
 
     static func compactShareActions(access: AppShareStatusPanel.Access, readiness: AppShareStatusPanel.Readiness) -> [MenuEntry] {
@@ -281,45 +279,6 @@ enum MenuBuilder {
         // Pair Device remains reachable from the context menu’s regular device action.
         guard let action = access.action, action != .showPairing else { return [] }
         return [MenuEntry(kind: .item, title: access.buttonTitle, action: action)]
-    }
-
-    /// AppShare's context menu follows the same tasks as its panel. Detailed preferences live in
-    /// Settings so a right click does not expose a second, competing hierarchy.
-    static func compactEntries(_ entries: [MenuEntry], canPair: Bool) -> [MenuEntry] {
-        var menu: [MenuEntry] = []
-        if let heading = entries.first(where: { $0.kind == .card }) {
-            menu.append(MenuEntry(kind: .item, title: heading.title, enabled: false))
-            menu.append(.separator)
-        }
-        menu += entries.filter { entry in
-            guard entry.kind == .item else { return false }
-            if entry.attention { return true }
-            switch entry.action {
-            case .shareOneWindow, .stopWindowShare, .setDesktopMode, .sendFile, .cancelFileTransfer, .stopMacTerminals,
-                 .showPairing, .showPairingRequest, .checkCaptureAccess, .showSettingsTab(.permissions):
-                return true
-            default:
-                return false
-            }
-        }
-        if let pair = menu.firstIndex(where: { $0.action == .showPairing }) {
-            menu[pair].title = "Pair Device…"
-        } else {
-            menu.append(MenuEntry(kind: .item, title: "Pair Device…", enabled: canPair, action: .showPairing))
-        }
-        if menu.last?.kind != .separator { menu.append(.separator) }
-        if let network = entries.first(where: { $0.action == .showSettingsTab(.remoteAccess) }) {
-            menu.append(network)
-        }
-        menu.append(MenuEntry(kind: .item, title: "Streaming Settings…", action: .showSettingsTab(.streaming)))
-        if !menu.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
-            menu.append(MenuEntry(kind: .item, title: "Permissions…", action: .showSettingsTab(.permissions)))
-        }
-        menu.append(MenuEntry(kind: .item, title: "Settings…", key: ",", action: .showSettings))
-        menu.append(MenuEntry(kind: .item, title: "Show Log…", action: .showLog))
-        menu.append(.separator)
-        menu.append(MenuEntry(kind: .item, title: "Quit AppShare", key: "q", action: .quit))
-        return menu
     }
 
     /// The menu as text, for the previews: "✓" checked, "⚠" attention, "(off)" disabled.
@@ -350,8 +309,7 @@ enum MenuBuilder {
     }
 }
 
-/// The menu bar item. AppShare opens a native popover and offers its advanced controls on
-/// secondary click or More Actions. The upstream build keeps the existing menu.
+/// The menu bar item uses Sill’s native status menu and live status card.
 ///
 /// Its actions are AppKit target/action, the one safe place to start what may run a modal loop
 /// (NSApp.terminate): see AppDelegate.
@@ -361,7 +319,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private let model: AppModel
     private let card: NSHostingView<LiveStatusCard>
-    private var popover: NSPopover?
     private var glyph: StatusGlyph.State?
     private var menuOpen = false
     private var shareWindow: ScopedShareWindow?
@@ -381,103 +338,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if !model.synthetic { item.autosaveName = "\(AppModel.displayName)StatusItem" }
         menu.delegate = self
         menu.autoenablesItems = false
-        if AppModel.isAppShare {
-            let panel = NSPopover()
-            panel.behavior = .transient
-            panel.appearance = NSAppearance(named: .darkAqua)
-            panel.animates = false
-            let host = NSHostingController(rootView: LiveAppShareStatusPanel(
-                model: model, chooserIsShowing: { [weak self] in self?.shareWindow?.isShowing == true },
-                perform: { [weak self] in self?.performPanelAction($0) },
-                dismiss: { [weak self] in self?.popover?.performClose(nil) },
-                showTools: { [weak self] in self?.showTools() }
-            ))
-            host.sizingOptions = [.preferredContentSize]
-            host.view.setAccessibilityIdentifier("appshare-menu-panel")
-            panel.contentViewController = host
-            popover = panel
-            item.button?.target = self
-            item.button?.action = #selector(statusAction(_:))
-            _ = item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
-            item.button?.setAccessibilityIdentifier("appshare-status-item")
-        } else {
-            item.menu = menu
-        }
+        item.menu = menu
+        item.button?.setAccessibilityIdentifier("appshare-status-item")
         show(model.presentation)
     }
 
-    @objc private func statusAction(_ button: NSStatusBarButton) {
-        if let event = NSApp.currentEvent,
-           event.type == .rightMouseUp || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
-            showTools()
-        } else {
-            togglePanel(relativeTo: button)
-        }
-    }
-
-    private func togglePanel(relativeTo button: NSStatusBarButton) {
-        guard let popover else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            refreshStatus()
-            if !model.synthetic { model.permissions.checkIdleReadiness() }
-            if let host = popover.contentViewController {
-                popover.contentSize = host.view.fittingSize
-            }
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-        }
-    }
-
-    private func showTools() {
-        popover?.performClose(nil)
-        guard let button = item.button else { return }
-        let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
-        menu.popUp(positioning: nil, at: .init(x: button.bounds.minX, y: bottom), in: button)
-    }
-
-    private func performPanelAction(_ action: MenuEntry.Action) {
-        popover?.performClose(nil)
-        perform(action)
-    }
-
-    private func showPanelIfClosed() {
-        guard let popover, !popover.isShown, let button = item.button, button.window != nil else { return }
-        if let host = popover.contentViewController {
-            popover.contentSize = host.view.fittingSize
-        }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    }
-
-    /// Used only by the pre-host synthetic preview hook. Exercises the real status item and keys.
-    func checkPopoverInteraction() -> Bool {
-        guard let button = item.button, let popover, let action = button.action else { return false }
-        // The status bar registers an item asynchronously, after the launch callback that runs the
-        // preview. Let it attach the real status button before exercising its target/action.
-        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        guard button.sendAction(action, to: button.target) else { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        guard popover.isShown else {
-            print("AppShare status popover did not open from the status item (anchor visible: \(button.window?.isVisible == true))")
-            return false
-        }
-        guard button.sendAction(action, to: button.target) else { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.10))
-        guard !popover.isShown, button.sendAction(action, to: button.target) else { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.10))
-        guard popover.isShown, let window = popover.contentViewController?.view.window,
-              let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                            timestamp: ProcessInfo.processInfo.systemUptime,
-                                            windowNumber: window.windowNumber, context: nil,
-                                            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
-                                            isARepeat: false, keyCode: 53) else { return false }
-        NSApp.sendEvent(escape)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.10))
-        let closedWithEscape = !popover.isShown
-        if !closedWithEscape { print("AppShare status popover did not close on Escape (key window: \(window.isKeyWindow))") }
-        popover.performClose(nil)
-        return closedWithEscape
+    /// The pre-host fixture checks the same native menu used by the status item.
+    func checkMenuStructure() -> Bool {
+        rebuild()
+        guard item.menu === menu, menu.items.first?.view === card else { return false }
+        return menu.items.contains { $0.action == #selector(menuAction(_:)) && $0.keyEquivalent == "," }
+            && menu.items.contains { $0.action == #selector(menuAction(_:)) && $0.keyEquivalent == "q" }
     }
 
     /// The glyph, tooltip and accessibility label for a new presentation.
@@ -497,6 +368,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshStatus()
+        if AppModel.isAppShare, !model.synthetic { model.permissions.checkIdleReadiness() }
         rebuild()
     }
 
@@ -516,7 +388,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func rebuild() {
         menu.removeAllItems()
         let entries = MenuBuilder.entries(for: model, chooserOpen: shareWindow?.isShowing == true)
-        for entry in entries where !AppModel.isAppShare || entry.kind != .card {
+        for entry in entries {
             menu.addItem(makeItem(entry))
         }
     }
@@ -563,7 +435,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .openPrivacy: model.permissions.openPrivacyPane()
         case .checkCaptureAccess:
             model.permissions.checkCaptureAccess()
-            showPanelIfClosed()
+            rebuild()
         case .setVirtualDisplay(let on): model.settings.config.virtualDisplay = on
         case .setDirectWireless(let on):
             if !model.localDesktopMode { model.settings.config.directWireless = on }
@@ -600,12 +472,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             model.coordinator?.stopMacTerminals { [weak self] confirmed in
                 guard let self else { return }
                 model.terminalEndProblem = !confirmed
-                if !confirmed { showPanelIfClosed() }
+                if !confirmed { rebuild() }
             }
         case .sendFile:
             guard let coordinator = model.coordinator else { return }
             sendFileController.present(coordinator: coordinator) { [weak self] in
-                self?.showPanelIfClosed()
+                self?.rebuild()
             }
         case .cancelFileTransfer:
             sendFileController.close()
