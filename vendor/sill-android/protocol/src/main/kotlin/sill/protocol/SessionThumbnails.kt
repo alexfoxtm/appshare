@@ -80,7 +80,7 @@ object SessionThumbnails {
      * session. [localPaired] is that session. A scoped share never returns Desktop.
      */
     fun hostFlip(list: WindowList?, rememberedWindow: Long?, localPaired: Boolean): HostFlip? {
-        if (!localPaired || list == null || list.scopedWindow == true || !HostScope.wholeHost(list) || list.locked == true) return null
+        if (!localPaired || list == null || !HostScope.wholeHost(list) || list.locked == true) return null
         return when (val active = list.active) {
             is Source.Window -> HostFlip(Source.Desktop, "Desktop")
             Source.Desktop -> {

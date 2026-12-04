@@ -229,13 +229,13 @@ object FileTransfer {
 
     /** Strict single-component file name: no path separators, relative segments, NUL, controls, or bidi overrides. */
     fun isValidFileName(value: String): Boolean {
-        if (value.isEmpty() || value == "." || value == ".." || value.isBlank()) return false
+        if (value == "." || value == ".." || value.isBlank()) return false
         if (value.toByteArray(Charsets.UTF_8).size > MAX_FILENAME_BYTES) return false
         var i = 0
         while (i < value.length) {
             val cp = Character.codePointAt(value, i)
             i += Character.charCount(cp)
-            if (cp == '/'.code || cp == '\\'.code || cp == 0) return false
+            if (cp == '/'.code || cp == '\\'.code) return false
             if (cp < 0x20 || cp == 0x7F || cp in 0x80..0x9F) return false
             if (cp in 0x2028..0x202E || cp in 0x2066..0x2069) return false
             if (cp in 0x200B..0x200F || cp in 0x2060..0x2064 || cp == 0xFEFF) return false

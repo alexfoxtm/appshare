@@ -201,12 +201,10 @@ class FieldComposer {
                     nextPin = reply.nextToken?.takeIf { it != pin.token && ScopedField.validToken(it) }
                         ?.let { pin.copy(token = it) }
                 }
+                notice = null
                 if (text == waiting.text) {
                     text = ""
-                    notice = null
                     delivered = true
-                } else {
-                    notice = null
                 }
                 AckResult.INSERTED
             }

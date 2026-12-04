@@ -228,7 +228,7 @@ class MacMenuModel {
             shown.add(if (msg.stale) kept.copy(enabled = false) else kept)
         }
         val more = (msg.more ?: 0).coerceAtLeast(0)
-        return MenuUpdate.Items(id, shown, more, msg.note ?: note, msg.stale || stale)
+        return MenuUpdate.Items(id, shown, more, msg.note ?: note, stale)
     }
 
     private fun pressed(msg: MacMenuMessage, token: Int): MenuUpdate {

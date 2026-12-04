@@ -142,8 +142,7 @@ class MicFormat(
         return when (codec) {
             null -> true
             MicCodec.AAC_ELD -> sampleRate != null && channels != null && framesPerPacket != null &&
-                primingFrames != null && epoch != null && cookie != null && MicAsc.isEld(cookie) &&
-                (bitrate == null || bitrate in 8_000..320_000)
+                primingFrames != null && epoch != null && cookie != null && MicAsc.isEld(cookie)
             MicCodec.PCM_S16LE -> sampleRate == MicCodec.SAMPLE_RATE && channels == MicCodec.CHANNELS &&
                 framesPerPacket == MicCodec.FRAMES_PER_PACKET && primingFrames == 0 && epoch != null &&
                 cookie == null && (bitrate == null || bitrate == MicCodec.PCM_BITRATE)

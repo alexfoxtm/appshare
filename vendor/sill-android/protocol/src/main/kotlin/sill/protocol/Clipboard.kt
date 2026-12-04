@@ -176,9 +176,7 @@ class ClipboardClient {
     }
 
     private fun admit(now: Double): Boolean {
-        val recent = arrivals.filter { now - it < 1.0 }
-        arrivals.clear()
-        arrivals.addAll(recent)
+        arrivals.removeAll { !(now - it < 1.0) }
         if (arrivals.size >= ClipboardWire.PER_SECOND) return false
         arrivals.add(now)
         return true

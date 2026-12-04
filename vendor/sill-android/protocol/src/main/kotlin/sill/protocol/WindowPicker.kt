@@ -541,8 +541,7 @@ object WindowPicker {
         while (i < raw.length) {
             val cp = Character.codePointAt(raw, i)
             i += Character.charCount(cp)
-            if (cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x2028 || cp == 0x2029 ||
-                Character.isWhitespace(cp)) {
+            if (Character.isWhitespace(cp)) {
                 space = kept.isNotEmpty()
                 continue
             }
@@ -1255,12 +1254,7 @@ class WindowChoice {
         }
         seenOffer = nextOffer
         requestedPage = null
-        if (incoming?.phase != WindowPicker.Phase.PENDING || pendingFresh == null ||
-            incoming.installedCatalog != pendingFresh) {
-            if (pendingFresh != null && incoming?.installedCatalog == pendingFresh &&
-                incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
-            else if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
-        }
+        if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
         if (incoming?.phase == WindowPicker.Phase.READY && incoming.offer != droppedPage?.first) droppedPage = null
         if (incoming?.phase == WindowPicker.Phase.READY || incoming?.phase == WindowPicker.Phase.DENIED) {
             closedInput = false
