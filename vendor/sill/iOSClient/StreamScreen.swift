@@ -3692,6 +3692,7 @@ struct WindowThumbnailPreview: View {
     let height: CGFloat
     let radius: CGFloat
     let badge: CGFloat
+    var placeholderSymbol: String? = nil
 
     var body: some View {
         let halo = RoundedRectangle(cornerRadius: radius + 5, style: .continuous)
@@ -3703,12 +3704,18 @@ struct WindowThumbnailPreview: View {
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
             .overlay { if isActive { halo } }
-            .overlay(alignment: .bottomLeading) { appBadge.offset(x: -6, y: 6) }
+            .overlay(alignment: .bottomLeading) {
+                if badge > 0 { appBadge.offset(x: -6, y: 6) }
+            }
     }
 
     @ViewBuilder private var preview: some View {
         if let image {
             Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+        } else if let placeholderSymbol {
+            Palette.thumbBody.overlay {
+                Image(systemName: placeholderSymbol).font(.title2).foregroundStyle(Palette.text.opacity(0.35))
+            }
         } else {
             VStack(spacing: 0) {
                 Palette.thumbTitleBar.frame(height: 9)

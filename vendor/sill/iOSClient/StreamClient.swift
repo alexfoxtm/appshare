@@ -1169,6 +1169,18 @@ final class StreamClient: ObservableObject {
     @Published private(set) var viewerModeNotice: String?
     @Published private var presentedMirrorInputPicture: ViewerModeState.MirrorInputPicture?
     @Published private(set) var mirrorFieldFocus: ScopedFieldFocus?
+    @Published private(set) var mirrorWorkspacePreviews: [String: UIImage] = [:]
+    private struct MirrorWorkspaceReceipt: Equatable {
+        let picture: String
+        let display: String
+        let space: String?
+        let host: String?
+        var key: String { display + ":" + (space ?? "display") }
+    }
+    private var workspacePreviewReceipt: MirrorWorkspaceReceipt?
+    private var incomingWorkspacePreview: MirrorWorkspaceReceipt?
+    private var workspacePreviewAfter: TimeInterval = 0
+    private var workspacePreviewPrivacyEpoch = UUID()
     private var viewerModeRequest: ViewerModeRequest?
     private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
@@ -1215,6 +1227,27 @@ final class StreamClient: ObservableObject {
     func selectMirrorDisplay(_ display: String) {
         guard let mirror = viewerMirror, mirror.displays.contains(where: { $0.id == display }) else { return }
         requestViewerMode(.mirror, display: display, control: mirror.automaticControl == true ? nil : false)
+    }
+
+    @discardableResult
+    func selectMirrorWorkspace(display: String, space: String, revision: String) -> Bool {
+        guard let mirror = viewerMirror, let scope = mirrorInputScope,
+              mirror.displays.contains(where: { $0.id == display }) else { return false }
+        if let topology = mirror.workspaces, topology.valid {
+            guard topology.revision == revision,
+                  topology.displays.contains(where: { $0.display == display && $0.ids.contains(space) }),
+                  !(display == mirror.display && topology.displays.first(where: { $0.display == display })?.current == space)
+            else { return false }
+            let gesture = TrackpadGesture(gesture: TrackpadGesture.selectWorkspace, space: space,
+                                          spaceRevision: revision, workspaceDisplay: display)
+            retireVisibleMirrorFieldFocus()
+            return sendViewerMirrorGesture(gesture, scope: scope)
+        }
+        guard display == mirror.display, let spaces = mirror.spaces, spaces.valid,
+              spaces.revision == revision, spaces.ids.contains(space), spaces.current != space else { return false }
+        retireVisibleMirrorFieldFocus()
+        return sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.selectSpace, space: space,
+                                                       spaceRevision: revision), scope: scope)
     }
 
     func changeViewerMirror(display: String, control: Bool) {
@@ -1275,6 +1308,60 @@ final class StreamClient: ObservableObject {
         guard let hint = mirrorFieldFocus, hint.state != .none else { return }
         // Keep the receiver's sequence watermark while dismissing the old editor hint.
         mirrorFieldFocus = ScopedFieldFocus(scope: hint.scope, seq: hint.seq, state: .none)
+    }
+
+    private func clearMirrorWorkspacePreviews() {
+        workspacePreviewPrivacyEpoch = UUID()
+        if !mirrorWorkspacePreviews.isEmpty { mirrorWorkspacePreviews.removeAll() }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.incomingWorkspacePreview = self.workspacePreviewReceipt
+        }
+    }
+
+    private func workspacePreviewIsCurrent(_ receipt: MirrorWorkspaceReceipt) -> Bool {
+        guard connected, viewerModePicked == .mirror, mirrorSceneActive, lockWhy == nil, lockShade == nil,
+              sessionHost == receipt.host, scopedPictureScope == receipt.picture,
+              viewerModeState?.mirrorPictureScope == receipt.picture,
+              let mirror = viewerMirror, mirror.display == receipt.display, mirror.inputPaused != true else { return false }
+        let space = mirror.workspaces?.displays.first(where: { $0.display == mirror.display })?.current ?? mirror.spaces?.current
+        return space == receipt.space
+    }
+
+    /// Decode the exact accepted IDR with Sill's existing bounded preview decoder. Its pixels never
+    /// come from the previous displayed image or the mobile app's overlay layers.
+    private func captureWorkspacePreview(_ receipt: MirrorWorkspaceReceipt, on connection: NWConnection,
+                                         frame: Data, parameterSets: ParameterSets) {
+        DispatchQueue.main.async { [weak self, weak connection] in
+            guard let self, let connection, self.connection === connection,
+                  self.workspacePreviewIsCurrent(receipt) else { return }
+            let privacy = self.workspacePreviewPrivacyEpoch
+            KeyframePicture.make(frame: frame, parameterSets: parameterSets, bound: ConnectionList.decodeBound) { result in
+                guard case .success(let decoded) = result, let image = Self.workspaceThumbnail(decoded) else { return }
+                DispatchQueue.main.async { [weak self, weak connection] in
+                    guard let self, let connection, self.connection === connection,
+                          self.workspacePreviewPrivacyEpoch == privacy, self.workspacePreviewIsCurrent(receipt) else { return }
+                    if self.mirrorWorkspacePreviews[receipt.key] == nil, self.mirrorWorkspacePreviews.count >= 32,
+                       let evicted = self.mirrorWorkspacePreviews.keys.sorted().first {
+                        self.mirrorWorkspacePreviews[evicted] = nil
+                    }
+                    self.mirrorWorkspacePreviews[receipt.key] = image
+                }
+            }
+        }
+    }
+
+    private static func workspaceThumbnail(_ image: CGImage) -> UIImage? {
+        let scale = min(208 / CGFloat(image.width), 132 / CGFloat(image.height), 1)
+        let width = max(1, Int(CGFloat(image.width) * scale))
+        let height = max(1, Int(CGFloat(image.height) * scale))
+        guard let colors = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: colors, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage().map { UIImage(cgImage: $0) }
     }
 
     private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String,
@@ -1365,6 +1452,7 @@ final class StreamClient: ObservableObject {
         let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
         let previousNote = viewerModeState?.note
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
+        if locked || next == nil || (next?.active != nil && next?.active != .mirror) { clearMirrorWorkspacePreviews() }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
             presentedMirrorInputPicture = nil
             if let hint = mirrorFieldFocus, hint.scope == next?.mirror?.controlScope {
@@ -3125,6 +3213,7 @@ final class StreamClient: ObservableObject {
         if isActive {
             pictureBackInSill()
         } else {
+            clearMirrorWorkspacePreviews()
             retireManualInput()
             reconcileMirrorControl()
         }
@@ -4271,6 +4360,7 @@ final class StreamClient: ObservableObject {
             hello.mirrorAutomaticControl = 1
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.mirrorFieldFocus = 1
+            hello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
             hello.compactQuality = 1
             hello.viewerCredit = 1
             hello.pipPictureOwner = 1
@@ -5184,6 +5274,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
+        clearMirrorWorkspacePreviews()
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -6394,6 +6485,9 @@ final class StreamClient: ObservableObject {
             self.listedPictureScope = nil
             self.incomingMirrorInputPicture = nil
             self.listedMirrorInputPicture = nil
+            self.workspacePreviewReceipt = nil
+            self.incomingWorkspacePreview = nil
+            self.workspacePreviewAfter = 0
             self.pendingRememberWindowID = nil
             self.pendingMove = nil; self.stopMeasuring()
         }
@@ -6412,6 +6506,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
+        clearMirrorWorkspacePreviews()
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -7996,6 +8091,11 @@ final class StreamClient: ObservableObject {
                     self.presentedMirrorInputPicture = picture
                 }
             }
+            if enqueued, header.isKeyframe, let parameterSets = lastParameterSets,
+               header.timestamp >= workspacePreviewAfter, let receipt = incomingWorkspacePreview {
+                incomingWorkspacePreview = nil
+                captureWorkspacePreview(receipt, on: receivedOn, frame: data, parameterSets: parameterSets)
+            }
             if header.isKeyframe, lastParameterSets != nil, scopedFrameAdmission == true,
                let windowID = pendingRememberWindowID {
                 pendingRememberWindowID = nil
@@ -8012,6 +8112,19 @@ final class StreamClient: ObservableObject {
             let mirrorScope = ViewerModeState.mirrorPictureScope(in: list, paired: pairedConnection)
             let pictureScope = switchScope ?? mirrorScope
             let inputPicture = mirrorScope == nil ? nil : list.viewerModes?.mirrorInputPicture
+            let workspaceReceipt: MirrorWorkspaceReceipt? = {
+                guard let picture = mirrorScope, let mirror = list.viewerModes?.mirror,
+                      mirror.inputPaused != true else { return nil }
+                let space = mirror.workspaces?.displays.first(where: { $0.display == mirror.display })?.current
+                    ?? mirror.spaces?.current
+                return .init(picture: picture, display: mirror.display, space: space, host: list.launchID)
+            }()
+            let workspacePictureChanged = workspacePreviewReceipt != workspaceReceipt
+            if workspacePictureChanged {
+                workspacePreviewAfter = header.timestamp
+                workspacePreviewReceipt = workspaceReceipt
+                incomingWorkspacePreview = workspaceReceipt
+            }
             let inputPictureChanged = inputPicture != listedMirrorInputPicture
             if inputPictureChanged {
                 listedMirrorInputPicture = inputPicture
@@ -8024,7 +8137,7 @@ final class StreamClient: ObservableObject {
                 lastParameterSets = nil
                 lastKeyframe = nil
                 if pictureScope != nil { send(.keyframeRequest, Data()) }
-            } else if inputPictureChanged, inputPicture != nil {
+            } else if (inputPictureChanged && inputPicture != nil) || (workspacePictureChanged && workspaceReceipt != nil) {
                 // A new control grant on the same display still needs a frame of its own.
                 send(.keyframeRequest, Data())
             }

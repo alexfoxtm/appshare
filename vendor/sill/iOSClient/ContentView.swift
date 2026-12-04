@@ -173,11 +173,16 @@ private struct ViewerModeChooser: View {
 }
 
 struct ContentView: View {
-    private struct MirrorRailHandoff {
-        let id = UUID()
-        let connection: NWConnection
-        let picker: WindowPickerState
-        let images: [String: UIImage]
+    private struct MirrorWorkspaceTile: Identifiable {
+        let display: String
+        let name: String
+        let displayIndex: Int
+        let space: String?
+        let index: Int?
+        let revision: String?
+        let selected: Bool
+        var id: String { display + ":" + (space ?? "display") }
+        var title: String { index.map { "Desktop \($0 + 1)" } ?? name }
     }
 
     @StateObject private var client = StreamClient()
@@ -188,9 +193,7 @@ struct ContentView: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
-    @State private var mirrorShelfRefresh = 0
-    @State private var mirrorShelfRetryUsed = false
-    @State private var mirrorRailHandoff: MirrorRailHandoff?
+    @State private var mirrorWorkspaceTiles: [MirrorWorkspaceTile] = []
     @State private var showingMirrorControls = false
     @State private var pendingMirrorControl: (() -> Void)?
     @State private var mirrorControlsKeyboard: (picture: ViewerModeState.MirrorInputPicture, shown: Bool, automatic: Bool)?
@@ -291,45 +294,24 @@ struct ContentView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingMirrorPreviews, onDismiss: {
-            if !client.hasReusableMirrorPreviews {
-                client.closeWindowPicker()
-                mirrorShelfRefresh &+= 1
-            }
+            client.closeWindowPicker()
         }) {
             ScopedWindowPicker(client: client, mirrorGallery: true) { showingMirrorPreviews = false }
         }
         .sheet(isPresented: $showingMirrorControls, onDismiss: finishMirrorControl) {
             mirrorControlsSheet
         }
-        let rail = sheets.onChange(of: client.windowPicker?.state) { previous, current in
-            if current == .ready { mirrorShelfRetryUsed = false }
-            if current == .denied { mirrorRailHandoff = nil }
-            guard current == .available, mirrorShelfRequest != nil else { return }
-            if previous == .ready || previous == nil {
-                mirrorShelfRetryUsed = false
-                mirrorShelfRefresh &+= 1
-            } else if !mirrorShelfRetryUsed {
-                mirrorShelfRetryUsed = true
-                mirrorShelfRefresh &+= 1
-            }
+        let workspaceLifecycle = sheets.onChange(of: client.viewerMirror, initial: true) { _, mirror in
+            if let mirror { mirrorWorkspaceTiles = workspaceTiles(in: mirror) }
         }
-        .onChange(of: client.viewerModeState?.mirrorPictureScope) { _, _ in mirrorShelfRetryUsed = false }
-        .onChange(of: client.windowPicker?.offer) { _, offer in
-            if let offer, offer != mirrorRailHandoff?.picker.offer { mirrorRailHandoff = nil }
-        }
-        .task(id: mirrorRailHandoff?.id) {
-            guard let id = mirrorRailHandoff?.id else { return }
-            do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            if mirrorRailHandoff?.id == id { mirrorRailHandoff = nil }
-        }
-        let mirrorLifecycle = rail.alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
+        let mirrorLifecycle = workspaceLifecycle.alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("On your Mac, open System Settings, then Privacy & Security → Accessibility, and turn on AppShare.")
         }
         .onChange(of: client.connected) { _, connected in
             if !connected {
-                mirrorRailHandoff = nil
+                mirrorWorkspaceTiles = []
                 choosingMode = false
                 showingMirrorPreviews = false
                 showingMirrorControls = false
@@ -338,7 +320,7 @@ struct ContentView: View {
         }
         .onChange(of: client.viewerModePicked) { _, mode in
             if mode != .mirror {
-                mirrorRailHandoff = nil
+                mirrorWorkspaceTiles = []
                 showingMirrorPreviews = false
                 showingMirrorControls = false
                 showingMirrorControlHelp = false
@@ -366,7 +348,7 @@ struct ContentView: View {
         }
         .onChange(of: client.lockWhy) { _, why in
             if why != nil {
-                mirrorRailHandoff = nil
+                mirrorWorkspaceTiles = []
                 choosingMode = false
                 showingMirrorPreviews = false
                 showingMirrorControls = false
@@ -374,10 +356,14 @@ struct ContentView: View {
             }
         }
         .onChange(of: client.lockShade != nil) { _, locked in
-            if locked { mirrorRailHandoff = nil }
+            if locked { mirrorWorkspaceTiles = [] }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { mirrorRailHandoff = nil }
+            if phase != .active {
+                mirrorWorkspaceTiles = []
+            } else if let mirror = client.viewerMirror, client.lockWhy == nil, client.lockShade == nil {
+                mirrorWorkspaceTiles = workspaceTiles(in: mirror)
+            }
         }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -516,85 +502,94 @@ struct ContentView: View {
         }
     }
 
-    private var retainedMirrorRail: MirrorRailHandoff? {
-        guard let handoff = mirrorRailHandoff, handoff.connection === client.connection,
-              client.connected, client.viewerModePicked == .mirror, scenePhase == .active,
-              client.viewerModePending == nil || client.viewerModePending == .mirror,
-              client.lockShade == nil, client.lockWhy == nil, client.viewerModeState?.note == nil,
-              openingMirrorDisplay || mirrorPreviewsAvailable,
-              client.windowPicker?.state != .ready, client.windowPicker?.state != .denied else { return nil }
-        return handoff
-    }
-
-    private var mirrorPreviewsAvailable: Bool {
-        client.connected && client.viewerModePicked == .mirror && client.viewerModeState?.active == .mirror
-            && scenePhase == .active && client.lockShade == nil && client.lockWhy == nil
-            && client.windowPicker?.previews == WindowPickerState.previewsVersion
-    }
-
-    private var mirrorShelfRequest: String? {
-        guard mirrorPreviewsAvailable, !choosingMode, !showingMirrorPreviews,
-              let picture = client.viewerModeState?.mirrorPictureScope else { return nil }
-        return "\(picture):\(mirrorShelfRefresh)"
-    }
-
-    @ViewBuilder private func mirrorPreviewStrip(metrics: BarMetrics) -> some View {
-        let retained = retainedMirrorRail
-        if let picker = retained?.picker ?? client.windowPicker {
-            let images = retained?.images ?? client.pickerPreviews
-            let offscreen = picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
-                && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
-            let choices = (picker.choices ?? []).filter {
-                $0.kind == WindowPickerState.Choice.windowKind && $0.permitsPreview(offscreen: offscreen)
-            }
-            if picker.state == .ready, (picker.query ?? "").isEmpty, !choices.isEmpty {
-                let appIcons = Dictionary((picker.choices ?? []).compactMap { choice in
-                    choice.iconPNG.map { (choice.appID ?? choice.app, $0) }
-                }, uniquingKeysWith: { first, _ in first })
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: metrics.thumbSpacing) {
-                        ForEach(choices, id: \.id) { choice in
-                            let name = choice.title.isEmpty ? choice.app : choice.title
-                            let opensWindow = retained == nil && choice.mirrorFocusable == true
-                                && picker.mirrorFocus == WindowPickerState.mirrorFocusVersion
-                            Button {
-                                if let connection = client.connection, client.focusMirrorWindow(choice) {
-                                    mirrorRailHandoff = .init(connection: connection, picker: picker, images: images)
-                                }
-                            } label: {
-                                PickerWindowThumbnail(image: images[choice.id],
-                                                      iconPNG: appIcons[choice.appID ?? choice.app],
-                                                      appName: choice.app, title: name,
-                                                      width: metrics.thumbWidth, height: metrics.thumbHeight,
-                                                      radius: metrics.thumbRadius, badge: 24)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!opensWindow)
-                            .opacity(retained == nil ? 1 : 0.72)
-                            .accessibilityLabel(name == choice.app ? name : "\(choice.app), \(name)")
-                            .accessibilityValue(choice.detail ?? "")
-                            .accessibilityHint(retained != nil ? "Waiting for the display" :
-                                opensWindow ? "Opens this window on the mirrored desktop" : "Window unavailable in Mirror")
-                        }
-                    }
-                    .padding(.vertical, metrics.thumbPad)
-                    .padding(.horizontal, 8)
+    private func workspaceTiles(in mirror: ViewerMirrorState) -> [MirrorWorkspaceTile] {
+        if let topology = mirror.workspaces, topology.valid {
+            return topology.displays.flatMap { group in
+                guard let display = mirror.displays.first(where: { $0.id == group.display }) else {
+                    return [MirrorWorkspaceTile]()
                 }
-                .frame(maxWidth: .infinity)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                             .init(color: .black, location: metrics.thumbFade),
-                                             .init(color: .clear, location: 1)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .accessibilityLabel("Window Previews")
-            } else if picker.state == .pending || picker.state == .available && !mirrorShelfRetryUsed {
-                ProgressView().controlSize(.small).accessibilityLabel("Loading window previews")
-            } else {
-                Text(picker.state == .ready ? "No windows to switch to." : "Window previews are unavailable.")
-                    .font(.caption)
-                    .foregroundStyle(Palette.muted)
+                return group.ids.enumerated().map { index, id in
+                    MirrorWorkspaceTile(display: display.id, name: display.name,
+                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        space: id, index: index,
+                                        revision: topology.revision,
+                                        selected: display.id == mirror.display && id == group.current)
+                }
             }
         }
+        return mirror.displays.flatMap { display in
+            if display.id == mirror.display, let spaces = mirror.spaces, spaces.valid {
+                return spaces.ids.enumerated().map { index, id in
+                    MirrorWorkspaceTile(display: display.id, name: display.name,
+                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        space: id, index: index,
+                                        revision: spaces.revision, selected: id == spaces.current)
+                }
+            }
+            return [MirrorWorkspaceTile(display: display.id, name: display.name,
+                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        space: nil, index: nil,
+                                        revision: nil, selected: display.id == mirror.display)]
+        }
+    }
+
+    private func selectWorkspace(_ tile: MirrorWorkspaceTile) {
+        guard !tile.selected, let mirror = client.viewerMirror else { return }
+        if let space = tile.space, let revision = tile.revision {
+            client.selectMirrorWorkspace(display: tile.display, space: space, revision: revision)
+        } else if mirror.display != tile.display {
+            client.selectMirrorDisplay(tile.display)
+        }
+    }
+
+    private func mirrorWorkspaceStrip(metrics: BarMetrics) -> some View {
+        ScrollViewReader { scroll in
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: metrics.thumbSpacing) {
+                ForEach(mirrorWorkspaceTiles) { tile in
+                    Button { selectWorkspace(tile) } label: {
+                        WindowThumbnailPreview(image: client.mirrorWorkspacePreviews[tile.id], icon: nil,
+                                               appName: tile.name, title: "", isActive: tile.selected,
+                                               width: metrics.thumbWidth, height: metrics.thumbHeight,
+                                               radius: metrics.thumbRadius, badge: 0, placeholderSymbol: "desktopcomputer")
+                            .overlay(alignment: .bottomLeading) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(tile.title).lineLimit(1)
+                                    Text("Display \(tile.displayIndex + 1)").lineLimit(1)
+                                }
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Palette.text)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .background(Palette.bar.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+                                .padding(4)
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(tile.selected || client.viewerModePending != nil || client.viewerMirror == nil
+                        || (tile.space != nil && client.mirrorInputScope == nil))
+                    .accessibilityLabel("Display \(tile.displayIndex + 1), \(tile.name), \(tile.title)")
+                    .accessibilityValue(tile.selected ? "Current workspace" :
+                        client.mirrorWorkspacePreviews[tile.id] == nil ? "Preview not yet available" : "Last seen preview")
+                    .accessibilityHint("Opens this Mac workspace")
+                    .accessibilityAddTraits(tile.selected ? .isSelected : [])
+                    .id(tile.id)
+                }
+            }
+            .padding(.vertical, metrics.thumbPad)
+            .padding(.horizontal, 8)
+          }
+          .onChange(of: mirrorWorkspaceTiles.first(where: \.selected)?.id, initial: true) { _, selected in
+              if let selected { scroll.scrollTo(selected, anchor: .center) }
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                     .init(color: .black, location: metrics.thumbFade),
+                                     .init(color: .clear, location: 1)],
+                             startPoint: .leading, endPoint: .trailing))
+        .accessibilityLabel("Mac Workspaces")
     }
 
     private var mirrorSurface: some View {
@@ -827,7 +822,7 @@ struct ContentView: View {
                         mirrorToolbarButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
                                             accessibilityLabel: "Change view", metrics: bar) { choosingMode = true }
                         if !stacksStrip {
-                            mirrorPreviewStrip(metrics: bar)
+                            mirrorWorkspaceStrip(metrics: bar)
                                 .frame(maxWidth: .infinity)
                                 .frame(width: stripWidth)
                                 .layoutPriority(1)
@@ -853,7 +848,7 @@ struct ContentView: View {
                     }
                     .frame(height: bar.height)
                     if stacksStrip {
-                        mirrorPreviewStrip(metrics: bar)
+                        mirrorWorkspaceStrip(metrics: bar)
                             .frame(maxWidth: .infinity)
                             .frame(height: metrics.thumbHeight + 2 * metrics.thumbPad)
                     }
@@ -877,15 +872,7 @@ struct ContentView: View {
             }
         }
         .background(Palette.bar.ignoresSafeArea(edges: .top))
-        .task(id: mirrorShelfRequest) {
-            guard let request = mirrorShelfRequest else { return }
-            _ = await client.requestMirrorWindowPreviews()
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            if mirrorShelfRequest == request, client.windowPicker?.state == .available, !mirrorShelfRetryUsed {
-                mirrorShelfRetryUsed = true
-                _ = await client.requestMirrorWindowPreviews()
-            }
-        }
+
     }
 
     private var mirrorBarBusy: Bool {

@@ -34,6 +34,7 @@ import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -243,13 +244,23 @@ class StreamView(
     private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
     private var mirrorPicturePresented = false
-    private var preservingMirrorPreviews = false
-    private val mirrorPreviewRail = PickerPreviewRail(context, compact = true,
-        onChoose = { id, offer -> onMirrorWindow(id, offer) },
-        canChoose = { it.mirrorFocusable == true })
+    private val mirrorPreviewRail = MirrorSpacesRail(context) { tile ->
+        val mirror = mirrorControls
+        val workspaces = mirror?.workspaces
+        val spaces = mirror?.spaces
+        when {
+            (tile.space == null || tile.displayOnly) && mirrorActionsAvailable() && !mirrorChanging() -> onMirrorDisplay(tile.display)
+            canSendMirrorInput() && workspaces != null -> onMirrorWorkspace(workspaces, tile.display, tile.space ?: "")
+            canSendMirrorInput() && spaces != null && tile.display == mirror.display -> onMirrorSpace(spaces, tile.space ?: "")
+        }
+    }
+    private val mirrorWorkspacePictures = LinkedHashMap<Pair<String, String>, Bitmap>()
+    private var mirrorWorkspacePictureOwner: String? = null
+    private var copiedMirrorPicture: String? = null
+    private var copyingMirrorPicture: String? = null
+    private var mirrorWorkspaceCaptureEpoch = 0L
     private var mirrorPreviewRailBounds: PixelRect? = null
     private var mirrorPreviewPictureShift = 0
-    internal val canHostMirrorPreviewRail get() = mirrorPreviewRailBounds != null && mirrorPreviewRailEligible()
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
@@ -411,6 +422,7 @@ class StreamView(
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
+    var onMirrorWorkspace: (ViewerModes.Workspaces, String, String) -> Unit = { _, _, _ -> }
     var onMirrorGesture: (String) -> Unit = {}
     var onCloseMirrorOverview: () -> Unit = {}
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
@@ -677,6 +689,8 @@ class StreamView(
         titleGroup.orientation = LinearLayout.VERTICAL
         titleGroup.isAccessibilityHeading = true
         titleGroup.isScreenReaderFocusable = true
+        titleGroup.setOnClickListener { if (chooseWindowSlot() != null && !waiting && !inlineChooser) onChooseWindow() }
+        appIcon.setOnClickListener { if (chooseWindowSlot() != null && !waiting && !inlineChooser) onChooseWindow() }
         appTitle.text = "AppShare"
         appTitle.textSize = 16f
         appTitle.setTypeface(appTitle.typeface, Typeface.BOLD)
@@ -836,7 +850,7 @@ class StreamView(
         val fitted = SessionThumbnails.fit(
             room, tileNeed, chooseNeed,
             wantTiles = windowTabs.isNotEmpty(),
-            wantChoose = chooseWindowSlot() != null && !waiting && !inlineChooser,
+            wantChoose = false,
             wantFlip = flip != null && windowTabs.isEmpty(),
         )
         val showTabs = fitted.tiles
@@ -1294,6 +1308,7 @@ class StreamView(
         if (!foreground && viewerMirrorMode) {
             cancelMirrorInput(notify = true)
             mirrorSpacePicker?.dismiss()
+            clearMirrorWorkspacePictures()
         }
         fieldForeground = foreground
         if (!foreground) terminalKeyboardOnFocus = null
@@ -2453,23 +2468,17 @@ class StreamView(
             list.scopedWindow == true && list.active == Source.Desktop && list.locked != true && list.offConsole != true
     }
 
-    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean, presented: Boolean = false,
-                                 preservePreviews: Boolean = false) {
+    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean, presented: Boolean = false) {
         val scopeChanged = viewerMirrorPictureScope != pictureScope
-        if (!scopeChanged && mirrorGalleryAvailable == gallery && mirrorPicturePresented == presented &&
-            preservingMirrorPreviews == preservePreviews) return
+        if (!scopeChanged && mirrorGalleryAvailable == gallery && mirrorPicturePresented == presented) return
         if (scopeChanged) setMirrorControls(null, pending = false, inputEnabled = false)
         viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
         mirrorPicturePresented = presented
-        preservingMirrorPreviews = preservePreviews
         if (scopeChanged || !gallery || !presented) {
-            if (preservePreviews) mirrorPreviewRail.suspendActions()
-            else {
-                mirrorPreviewRailBounds = null
-                setMirrorPreviewCards()
-            }
+            mirrorPreviewRail.suspendActions()
         }
+        updateMirrorWorkspaceRail()
         requestLayout()
         if (gallery) {
             val label = context.getString(R.string.viewer_window_gallery)
@@ -2477,22 +2486,6 @@ class StreamView(
             mirrorGalleryButton.tooltipText = label
         }
         updateAppBar()
-    }
-
-    internal fun setMirrorPreviewCards(
-        offer: String? = null,
-        choices: List<WindowPicker.Choice> = emptyList(),
-        cards: Map<String, PickerPreviews.Card> = emptyMap(),
-    ) {
-        val hadCards = mirrorPreviewRail.hasCards
-        mirrorPreviewRail.show(offer, choices, cards)
-        if (!mirrorPicturePresented || !hasMirrorPicture()) mirrorPreviewRail.suspendActions()
-        if (!mirrorPreviewRail.hasCards) mirrorPreviewRail.visibility = if (mirrorHeaderWide) INVISIBLE else GONE
-        if (hadCards != mirrorPreviewRail.hasCards) requestLayout()
-    }
-
-    internal fun suspendMirrorPreviewCards() {
-        mirrorPreviewRail.suspendActions()
     }
 
     internal fun setMirrorControls(
@@ -2527,6 +2520,7 @@ class StreamView(
             cursorModel.reset()
             resetZoom()
         }
+        updateMirrorWorkspaceRail()
         if (viewerMirrorMode) refreshFold()
         updateAppBar()
         touch.updatePanActions()
@@ -2536,6 +2530,65 @@ class StreamView(
         !viewerModeLandingVisible && viewerModeChoices?.pending == null && macTerminalPane == null
 
     private fun mirrorChanging() = mirrorPending || mirrorRequestedDisplay != null || mirrorRequestedControl != null
+
+    private fun clearMirrorWorkspacePictures() {
+        mirrorWorkspaceCaptureEpoch += 1
+        mirrorWorkspacePictures.clear()
+        mirrorWorkspacePictureOwner = null
+        copiedMirrorPicture = null
+        copyingMirrorPicture = null
+        mirrorPreviewRail.show(null, enabled = false, pictures = mirrorWorkspacePictures)
+    }
+
+    private fun updateMirrorWorkspaceRail() {
+        val mirror = mirrorControls
+        val launch = hostList?.launchID
+        if (!fieldForeground || hostList?.locked == true || hostList?.offConsole == true || !viewerMirrorMode ||
+            mirrorWorkspacePictureOwner != null && mirrorWorkspacePictureOwner != launch) {
+            clearMirrorWorkspacePictures()
+        }
+        mirrorWorkspacePictureOwner = launch
+        if (mirror == null) {
+            mirrorPreviewRail.suspendActions()
+            return
+        }
+        val enabled = mirrorActionsAvailable() && !mirrorChanging()
+        mirrorPreviewRail.show(mirror, enabled = enabled, pictures = mirrorWorkspacePictures, canControl = canSendMirrorInput())
+        captureMirrorWorkspacePreview()
+    }
+
+    private fun captureMirrorWorkspacePreview() {
+        val mirror = mirrorControls ?: return
+        val space = mirror.workspaces?.displays?.singleOrNull { it.display == mirror.display }?.current
+            ?: mirror.spaces?.current ?: return
+        val scope = viewerMirrorPictureScope ?: return
+        val token = "$scope:${mirror.display}:$space"
+        if (!mirrorPicturePresented || !hasMirrorPicture() || mirror.inputPaused || !fieldForeground || !surface.holder.surface.isValid ||
+            surface.width <= 0 || surface.height <= 0 || token == copyingMirrorPicture || token == copiedMirrorPicture) return
+        copyingMirrorPicture = token
+        val attempt = ++mirrorWorkspaceCaptureEpoch
+        val launch = hostList?.launchID
+        val bitmap = Bitmap.createBitmap(208, 132, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surface, bitmap, { result ->
+                if (mirrorWorkspaceCaptureEpoch != attempt) return@request
+                if (copyingMirrorPicture == token) copyingMirrorPicture = null
+                val current = mirrorControls
+                val currentSpace = current?.workspaces?.displays?.singleOrNull { it.display == current.display }?.current
+                    ?: current?.spaces?.current
+                if (result != PixelCopy.SUCCESS || !fieldForeground || !mirrorPicturePresented || !hasMirrorPicture() ||
+                    hostList?.launchID != launch || viewerMirrorPictureScope != scope || current?.display != mirror.display ||
+                    currentSpace != space || current.inputPaused) return@request
+                copiedMirrorPicture = token
+                mirrorWorkspacePictures[mirror.display to space] = bitmap
+                while (mirrorWorkspacePictures.size > 16) mirrorWorkspacePictures.remove(mirrorWorkspacePictures.keys.first())
+                mirrorPreviewRail.show(current, enabled = mirrorActionsAvailable() && !mirrorChanging(),
+                    pictures = mirrorWorkspacePictures, canControl = canSendMirrorInput())
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: IllegalArgumentException) {
+            copyingMirrorPicture = null
+        }
+    }
 
     private fun canSendMirrorInput(): Boolean {
         val mirror = mirrorControls ?: return false
@@ -2743,7 +2796,8 @@ class StreamView(
         for (slot in slots) {
             when (slot.id) {
                 "identity" -> titleGroup.contentDescription = slot.label.replace("{app}", target)
-                    .replace("{*}", if (windowTitle.visibility == VISIBLE) ", ${windowTitle.text}" else "")
+                    .replace("{*}", if (windowTitle.visibility == VISIBLE) ", ${windowTitle.text}" else "") +
+                    if (chooseWindowSlot() != null && !waiting && !inlineChooser) ", choose another app" else ""
                 "macMenus" -> menusButton.contentDescription = slot.label.replace("{app}", target)
                 "compose" -> {
                     val composerLabel = when (PhoneText.route(hostList)) {
@@ -2773,7 +2827,7 @@ class StreamView(
                     }
                     WindowPicker.Tab(window.id, title, list.active == Source.Window(window.id))
                 }
-        } else WindowPicker.scopedTabs(list)
+        } else WindowPicker.scopedTabs(list).takeIf { it.size > 1 }.orEmpty()
         if (tabs != windowTabs) {
             if (tabs.map { it.id } != windowTabs.map { it.id }) {
                 releaseTileBitmaps()
@@ -3689,7 +3743,8 @@ class StreamView(
     }
 
     private fun mirrorPreviewRailEligible(): Boolean =
-        (preservingMirrorPreviews || (mirrorGalleryAvailable && mirrorPicturePresented && hasMirrorPicture() && !waiting)) &&
+        mirrorPreviewRail.hasCards && (mirrorControls != null && mirrorPicturePresented && hasMirrorPicture() && !waiting ||
+            mirrorControls == null && (mirrorPending || mirrorSpacePending)) &&
             fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null
 
     private fun mirrorPreviewLayout(slot: PixelRect): MirrorPreviewLayout? {
@@ -3752,6 +3807,7 @@ class StreamView(
             surface.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
         if (!mirrorHeaderWide) positionStrip(mirrorPreviewRail, mirrorPreviewRailBounds.takeIf { hasPreview })
+        captureMirrorWorkspacePreview()
         positionInlineUi(videoRect(), slot.toRectF())
         terminalInput?.let { input ->
             if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)

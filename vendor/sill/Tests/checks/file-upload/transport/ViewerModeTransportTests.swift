@@ -6,6 +6,43 @@ import XCTest
 @testable import SillHostCore
 
 extension FileUploadTransportTests {
+    func testMirrorWorkspaceCatalogAndSelectionRoundTrip() throws {
+        let first = UUID().uuidString.lowercased(), second = UUID().uuidString.lowercased()
+        let revision = UUID().uuidString.lowercased()
+        let catalog = ViewerMirrorState.Workspaces(revision: revision, displays: [
+            .init(display: first, current: "10", ids: ["10", "11"]),
+            .init(display: second, current: "20", ids: ["20"]),
+        ])
+        let mirror = ViewerMirrorState(displays: [.init(id: first, name: "Fixture A"), .init(id: second, name: "Fixture B")],
+                                       display: first, canControl: true, workspaces: catalog)
+        XCTAssertTrue(catalog.valid)
+        XCTAssertTrue(mirror.valid)
+        XCTAssertEqual(Wire.decode(ViewerMirrorState.self, from: Wire.encode(mirror)), mirror)
+        let gesture = TrackpadGesture(gesture: TrackpadGesture.selectWorkspace, space: "20",
+                                      spaceRevision: revision, workspaceDisplay: second)
+        XCTAssertEqual(Wire.decode(TrackpadGesture.self, from: Wire.encode(gesture)), gesture)
+        let legacy = ViewerMirrorState(displays: mirror.displays, display: first, canControl: true)
+        XCTAssertNil(Wire.decode(ViewerMirrorState.self, from: Wire.encode(legacy))?.workspaces)
+    }
+
+    func testMirrorWorkspaceCatalogRefusesUnboundOrAmbiguousTopology() {
+        let display = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
+        let revision = UUID().uuidString.lowercased()
+        let duplicate = ViewerMirrorState.Workspaces(revision: revision, displays: [
+            .init(display: display, current: "1", ids: ["1", "2"]),
+            .init(display: other, current: "2", ids: ["2"]),
+        ])
+        XCTAssertFalse(duplicate.valid)
+        let missingCurrent = ViewerMirrorState.Workspaces(revision: revision,
+            displays: [.init(display: display, current: "3", ids: ["1", "2"])])
+        XCTAssertFalse(missingCurrent.valid)
+        let foreign = ViewerMirrorState.Workspaces(revision: revision,
+            displays: [.init(display: other, current: "1", ids: ["1"])])
+        XCTAssertFalse(ViewerMirrorState(displays: [.init(id: display, name: "Fixture")], display: display,
+                                         canControl: true, workspaces: foreign).valid)
+        XCTAssertFalse(ViewerMirrorState.Workspaces(revision: "stale", displays: foreign.displays).valid)
+    }
+
     @MainActor
     func testMirrorWindowGeometryAcceptsOnlyAPIsRounding() {
         let live = CGRect(x: 10, y: 20, width: 700, height: 500)

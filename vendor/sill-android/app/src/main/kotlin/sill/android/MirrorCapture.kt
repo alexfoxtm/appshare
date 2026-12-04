@@ -39,7 +39,8 @@ internal data class MirrorCapture(
             val state = list.viewerModes?.takeIf { it.active == "mirror" } ?: return null
             val mirror = state.mirror ?: return null
             return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope,
-                mirror.spaces?.current, mirror.pictureScope, mirror.inputPaused)
+                mirror.workspaces?.displays?.singleOrNull { it.display == mirror.display }?.current
+                    ?: mirror.spaces?.current, mirror.pictureScope, mirror.inputPaused)
         }
     }
 }

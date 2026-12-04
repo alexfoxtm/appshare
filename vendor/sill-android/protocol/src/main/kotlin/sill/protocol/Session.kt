@@ -340,6 +340,13 @@ class Session(
         return current() && enqueueSend(Kind.GESTURE, payload, current)
     }
 
+    fun selectViewerMirrorWorkspace(expected: ViewerModes.State, display: String, id: String,
+                                    revision: String, stillCurrent: () -> Boolean): Boolean {
+        val payload = expected.mirror?.let { ViewerModes.selectWorkspace(it, display, id, revision) } ?: return false
+        val current = mirrorControlFence(expected, stillCurrent) ?: return false
+        return current() && enqueueSend(Kind.GESTURE, payload, current)
+    }
+
     /** The one recovery gesture offered during a paused control grant. */
     fun closeViewerMirrorOverview(expected: ViewerModes.State, stillCurrent: () -> Boolean): Boolean {
         val scope = expected.mirror?.controlScope ?: return false

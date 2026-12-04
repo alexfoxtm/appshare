@@ -355,6 +355,7 @@ object Payloads {
             if (sessionThumbnails) put(SessionThumbnails.KEY, SessionThumbnails.GENERATION)
             if (viewerModes) put(ViewerModes.KEY, ViewerModes.VERSION)
             if (viewerModes && mirrorAutomaticControl) put(ViewerModes.AUTOMATIC_CONTROL_KEY, ViewerModes.VERSION)
+            if (viewerModes) put("mirrorWorkspaces", 1)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
             if (compactQuality) {

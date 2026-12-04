@@ -16,6 +16,8 @@ object ViewerModes {
 
     data class Display(val id: String, val name: String)
     data class Spaces(val revision: String, val current: String, val ids: List<String>)
+    data class WorkspaceDisplay(val display: String, val current: String, val ids: List<String>)
+    data class Workspaces(val revision: String, val displays: List<WorkspaceDisplay>)
 
     /** [canControl] permits requesting Control. Only [controlScope] permits sending input. */
     data class Mirror(
@@ -24,6 +26,7 @@ object ViewerModes {
         val inputPaused: Boolean = false,
         val pictureScope: String? = null,
         val automaticControl: Boolean = false,
+        val workspaces: Workspaces? = null,
     )
 
     data class State(
@@ -78,7 +81,32 @@ object ViewerModes {
             (pictureScope != null && (pictureScope == controlScope || pictureScope in parsed))) return null
         return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
             parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false,
-            pictureScope = pictureScope, automaticControl = mirror.bool("automaticControl") == true)
+            pictureScope = pictureScope, automaticControl = mirror.bool("automaticControl") == true,
+            workspaces = parseWorkspaces(mirror.obj("workspaces"), parsed.keys))
+    }
+
+    private fun parseWorkspaces(value: Map<String, Any?>?, displays: Set<String>): Workspaces? {
+        val catalog = value ?: return null
+        val revision = catalog.str("revision")?.takeIf(ScopedField::validToken) ?: return null
+        val rows = catalog.list("displays")?.takeIf { it.size in 1..32 } ?: return null
+        val seen = hashSetOf<String>()
+        val parsed = rows.map { raw ->
+            val row = raw as? Map<*, *> ?: return null
+            val display = (row["display"] as? String)?.takeIf { it in displays && seen.add(it) } ?: return null
+            val values = mapOf("revision" to revision, "current" to row["current"], "ids" to row["ids"])
+            val spaces = parseSpaces(values) ?: return null
+            WorkspaceDisplay(display, spaces.current, spaces.ids)
+        }
+        return Workspaces(revision, Collections.unmodifiableList(parsed))
+    }
+
+    internal fun selectWorkspace(mirror: Mirror, display: String, id: String, revision: String): ByteArray? {
+        val scope = mirror.controlScope?.takeIf { mirror.canControl && !mirror.inputPaused } ?: return null
+        val catalog = mirror.workspaces?.takeIf { it.revision == revision } ?: return null
+        val target = catalog.displays.singleOrNull { it.display == display && id in it.ids } ?: return null
+        if (display == mirror.display && id == target.current) return null
+        return Json.bytes(WindowPicker.scopedPayload(mapOf("gesture" to "selectWorkspace",
+            "workspaceDisplay" to display, "space" to id, "spaceRevision" to revision), scope))
     }
 
     private fun parseSpaces(value: Map<String, Any?>?): Spaces? {

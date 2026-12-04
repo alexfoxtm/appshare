@@ -201,6 +201,43 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         }
     }
 
+    public struct WorkspaceDisplay: Codable, Equatable, Sendable {
+        public let display: String
+        public let current: String
+        public let ids: [String]
+
+        public init(display: String, current: String, ids: [String]) {
+            self.display = display
+            self.current = current
+            self.ids = ids
+        }
+    }
+
+    public struct Workspaces: Codable, Equatable, Sendable {
+        public static let version = 1
+        public let revision: String
+        public let displays: [WorkspaceDisplay]
+
+        public init(revision: String, displays: [WorkspaceDisplay]) {
+            self.revision = revision
+            self.displays = displays
+        }
+
+        public var valid: Bool {
+            guard WindowPickerMessage.isLowercaseUUID(revision), !displays.isEmpty,
+                  displays.count <= ViewerMirrorState.maxDisplays,
+                  Set(displays.map(\.display)).count == displays.count else { return false }
+            var spaces = Set<String>()
+            return displays.allSatisfy { display in
+                ViewerMirrorState.isDisplayID(display.display) && !display.ids.isEmpty
+                    && display.ids.count <= Spaces.maxCount && display.ids.contains(display.current)
+                    && display.ids.allSatisfy { id in
+                        UInt64(id).map { $0 > 0 && String($0) == id } == true && spaces.insert(id).inserted
+                    }
+            }
+        }
+    }
+
     public static let maxDisplays = 32
     public let displays: [Display]
     public let display: String
@@ -213,10 +250,11 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     public let pictureScope: String?
     /// The paired viewer opted in to Control when it explicitly chooses Mirror.
     public let automaticControl: Bool?
+    public let workspaces: Workspaces?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
                 spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil,
-                automaticControl: Bool? = nil) {
+                automaticControl: Bool? = nil, workspaces: Workspaces? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
@@ -225,6 +263,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         self.inputPaused = inputPaused
         self.pictureScope = pictureScope
         self.automaticControl = automaticControl
+        self.workspaces = workspaces
     }
 
     public static func isDisplayID(_ id: String) -> Bool {
@@ -237,6 +276,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
             && ids.allSatisfy(Self.isDisplayID)
             && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
             && (pictureScope.map { Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0) } ?? true)
+            && (workspaces.map { $0.valid && $0.displays.allSatisfy { ids.contains($0.display) } } ?? true)
     }
 }
 

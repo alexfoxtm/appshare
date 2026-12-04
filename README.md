@@ -32,9 +32,11 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 ## Change views and browse window previews
 
-Use the connected viewer’s mode control to change views. **App Windows** has searchable lists and lets you choose an exact window. During a window share, you can also open **Session controls → Choose App** to switch apps.
+In **App Windows**, choose the Mac window you want to share. On Galaxy, tap the app title to choose another app. When the app has several shared windows, use the window tabs to switch between them.
 
-**Full Screen Mirror** shows a Mac display to a paired viewer on the local network. On iPhone and iPad, tap a window thumbnail to bring that window forward or tap **Desktop** to cycle displays. **Views** changes modes. **Keyboard** opens the device keyboard for the focused Mac control. On Galaxy, the toolbar also gives direct access to the window strip and input controls. Touch, pointer and keyboard input require Accessibility permission on the Mac. Open Mirror settings to pick a specific display, adjust zoom, or enable **Hear Mac Audio**. The Spaces list appears when AppShare can verify the selected display’s Mission Control layout.
+In **Full Screen Mirror**, tap a desktop in the toolbar to see that Mac Space with its windows together. A single tap can also take you to a Space on another display. Desktops you have viewed can show their last preview. Unvisited desktops show their number. When the Mac cannot identify its Spaces, use **Desktop** to switch displays.
+
+**Views** changes modes. **Keyboard** opens the device keyboard for the focused Mac control. To click, type, or switch Spaces, allow Accessibility for AppShare on the Mac. Mirror settings also include zoom and **Hear Mac Audio**.
 
 Open **Window Previews** to browse windows across the Mac’s displays. When macOS can verify a minimized window or a window on another Space, it can appear in the gallery. If macOS provides no usable image, the card shows the window’s name and its preview status.
 

@@ -444,6 +444,33 @@ class ViewerModesTest {
         assertEquals(1, fixture.messages().size)
     }
 
+    @Test fun selectsOnlyTheCurrentWorkspaceCatalogUnderTheRenderedGrant() = withFixture { fixture ->
+        val workspaces = ViewerModes.Workspaces(nextGeneration, listOf(
+            ViewerModes.WorkspaceDisplay(display, "1", listOf("1", "2")),
+            ViewerModes.WorkspaceDisplay(otherDisplay, "3", listOf("3", "4"))))
+        val raw = """{"generation":"$generation","offered":["mirror"],"active":"mirror",
+            "mirror":{"display":"$display","canControl":true,"controlScope":"$scope",
+            "displays":[{"id":"$display","name":"Main"},{"id":"$otherDisplay","name":"Other"}],
+            "workspaces":{"revision":"$nextGeneration","displays":[
+            {"display":"$display","current":"1","ids":["1","2"]},
+            {"display":"$otherDisplay","current":"3","ids":["3","4"]}]}}}"""
+        val parsed = assertNotNull(ViewerModes.parse(Json.parseObject(raw.toByteArray())))
+        assertEquals(workspaces, parsed.mirror?.workspaces)
+        val list = mirrorList(scope).copy(viewerModes = parsed)
+        fixture.publish(list)
+        assertFalse(fixture.session.selectViewerMirrorWorkspace(parsed, display, "1", nextGeneration) { true })
+        assertFalse(fixture.session.selectViewerMirrorWorkspace(parsed, otherDisplay, "4", generation) { true })
+        assertFalse(fixture.session.selectViewerMirrorWorkspace(parsed, otherDisplay, "4", nextGeneration) { false })
+        assertTrue(fixture.session.selectViewerMirrorWorkspace(parsed, otherDisplay, "4", nextGeneration) { true })
+        assertEquals(mapOf("gesture" to "selectWorkspace", "workspaceDisplay" to otherDisplay, "space" to "4",
+            "spaceRevision" to nextGeneration, "scopedWindowSwitch" to scope), Json.parseObject(fixture.messages().single().payload))
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.selectViewerMirrorWorkspace(parsed, otherDisplay, "4", nextGeneration) { true })
+            fixture.publish(list.copy(viewerModes = parsed.copy(mirror = parsed.mirror?.copy(workspaces = workspaces.copy(revision = generation)))))
+        }
+        assertEquals(1, fixture.messages().size)
+    }
+
     @Test fun invalidOrMissingSpacesCannotSelectAndLeaveMirrorAvailable() = withFixture { fixture ->
         fun spaces(current: String, ids: String, revision: String = nextGeneration) =
             """{"revision":"$revision","current":"$current","ids":$ids}"""
