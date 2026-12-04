@@ -4021,7 +4021,9 @@ package final class StreamCoordinator {
             } }
             let publication = self.publication
             let waitsForFirstFrame = mirror || (scopedGeneration.map { scopedStarting == $0 } ?? false)
-            let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(2) }
+            // A full display can spend longer in ScreenCaptureKit startup than a scoped window.
+            // Mirror uses ordinary desktop capture's budget while retaining the scoped first-frame fence.
+            let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(mirror ? 5 : 2) }
             let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
                 { [weak self] loss in
                     guard let captureEpoch,
