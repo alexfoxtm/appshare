@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Network
 import os
@@ -313,6 +314,7 @@ final class StreamServer {
         let uploadOverflow = DispatchSemaphore(value: 1)
 
         var macTerminal = false
+        var viewerModes: HostViewerModeSession?
         var macTerminalResume = false
         var macTerminalPersistence = false
         let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
@@ -448,7 +450,11 @@ final class StreamServer {
     }
 
     var onMessage: ((StreamMessage, NWConnection, LockGate.Snapshot) -> Void)?
-    var onScopedPicker: ((StreamMessage, NWConnection, LockGate.Snapshot, (@Sendable () -> Bool)?) -> Void)?
+    var onScopedPicker: ((StreamMessage, NWConnection, LockGate.Snapshot, HostViewerModeSession.Selection?, (@Sendable () -> Bool)?) -> Void)?
+    var onViewerMode: ((ViewerModeRequest, HostViewerModeSession, NWConnection, LockGate.Snapshot,
+                        @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
+    var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
+    var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -480,7 +486,7 @@ final class StreamServer {
     var onClientStats: ((NWConnection, ClientStats) -> Void)?
     /// A device's hello (kind 23), the first of its connection, once it is registered. Called on the
     /// network queue.
-    var onClientHello: ((NWConnection, Hello) -> Void)?
+    var onClientHello: ((NWConnection, Hello, HostViewerModeSession?) -> Void)?
     /// Kind 48 from a client (MicrophoneReceiver, docs/microphone-plan.md §6), with the lock's reading as it
     /// arrived, in arrival order, after the revoked check and never through `onMessage` or the main actor. Nil
     /// (the CLI, which takes no microphone, and the harnesses): kind 48 goes to `onMessage`, which ignores it.
@@ -1720,6 +1726,12 @@ final class StreamServer {
     /// the floor at "0" every device is served, and above it the gate has judged it already. On
     /// `queue`.
     private func took(_ hello: Hello, from client: Client) {
+        if scopedPublication != nil,
+           HostViewerModeSession.negotiates(version: hello.viewerModes, encrypted: client.route.encrypted,
+                                            paired: client.route.pairedName != nil,
+                                            local: !client.route.origin.awayFromLocalNetwork) {
+            client.viewerModes = HostViewerModeSession()
+        }
         client.helloSeen = true
         client.reportsPiPOwner = hello.pipPictureOwner == 1 && client.route.pairedName != nil
         if hello.compactQuality == 1, client.route.isAway, client.route.fingerprint != nil {
@@ -1753,7 +1765,7 @@ final class StreamServer {
             && hello.macTerminalPersistence == MacTerminal.persistenceGeneration
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
-        onClientHello?(c, hello)
+        onClientHello?(c, hello, client.viewerModes)
     }
 
     // MARK: The sweep: each device's link, and remote clients' silence and slow uplink
@@ -2281,7 +2293,7 @@ final class StreamServer {
     /// being live (ScopedPublication.admitsWaitingList). Every list belongs to the lock reading it was built under.
     func sendScoped(_ message: StreamMessage, to connection: NWConnection, generation: UUID?, offer: UUID? = nil,
                     listLock: LockGate.Snapshot? = nil, uploadGrant: UUID? = nil,
-                    signInFence: ScreenSignInFence.Snapshot? = nil,
+                    signInFence: ScreenSignInFence.Snapshot? = nil, modeState: ViewerModeState? = nil,
                     viewerForeground: (@Sendable () -> Bool)? = nil) {
         let id = ObjectIdentifier(connection)
         let data = message.serialized()
@@ -2289,6 +2301,7 @@ final class StreamServer {
             guard let scopedPublication, let client = clients[id], !client.revoked,
                   client.connection.state == .ready, viewerForeground?() != false else { return }
             let currentLock = lockGate.snapshot
+            if let modeState, client.viewerModes?.publishes(modeState) != true { return }
             if message.kind == .windowList || message.kind == .sessionThumbnail, listLock != currentLock { return }
             if let signInFence {
                 guard currentLock.reading == .screenLocked, signInFence.rawLocked,
@@ -2296,9 +2309,11 @@ final class StreamServer {
                       client.route.encrypted, client.route.fingerprint != nil else { return }
             }
             if message.kind == .pickerPreview {
+                let mirror = client.viewerModes?.selected
                 guard let offer, listLock == currentLock, viewerForeground?() == true,
+                      client.viewerModes == nil || (mirror?.mode == .mirror && client.viewerModes?.activeMode == .mirror),
                       client.route.encrypted, client.route.fingerprint != nil, !currentLock.reading.locked,
-                      scopedPublication.allowsPickerPreview(offer, to: id) else { return }
+                      scopedPublication.allowsPickerPreview(offer, to: id, mirrorGeneration: mirror?.id) else { return }
             } else if let generation {
                 guard !currentLock.reading.locked,
                       scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
@@ -2397,6 +2412,7 @@ final class StreamServer {
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
                 : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
+                : header.kind == .viewerMode ? 256
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
@@ -2449,6 +2465,10 @@ final class StreamServer {
                             return previous
                         }
                         if client.fileSend, let ended { self.onUploadForegroundEnded?(c, ended) }
+                        if let selected = client.viewerModes?.selected, selected.mode == .mirror {
+                            self.scopedPublication?.revoke(selected.id)
+                            self.onViewerMirrorBackground?(c, selected)
+                        }
                     case "foreground" where !client.viewerDisconnected:
                         client.viewerForeground.withLock { if $0 == nil { $0 = UUID() } }
                     default:
@@ -2492,8 +2512,26 @@ final class StreamServer {
                 if header.kind == .fileTransfer && payload.count > FileTransfer.maxDevicePayloadBytes {
                     self.receiveLoop(client); return
                 }
+                if header.kind == .viewerMode {
+                    guard let modes = client.viewerModes, !client.evicted, self.clients[id] === client,
+                          arrived == .unlocked, let foreground = client.pickerForeground(),
+                          let request = ViewerModeRequest.parse(payload), let handle = self.onViewerMode else {
+                        self.receiveLoop(client)
+                        return
+                    }
+                    // Retire the previous mode before reading this socket's next picker or PTY command.
+                    let resume = DispatchWorkItem {
+                        guard self.clients[id] === client, c.state == .ready else { return }
+                        self.receiveLoop(client)
+                    }
+                    handle(request, modes, c, lockAtArrival, foreground, { self.queue.async(execute: resume) })
+                    return
+                }
                 if header.kind == .terminalSession {
+                    let modes = client.viewerModes
+                    let selection = modes?.selected
                     guard self.terminalClientIsCurrent(client), !client.backgroundPaused,
+                          modes == nil || (selection?.mode == .terminal && selection?.lockRevision == lockAtArrival.revision && modes?.activeMode == .terminal),
                           arrived == .unlocked, self.clients[ObjectIdentifier(c)] === client,
                           let frame = MacTerminal.Frame.decode(payload, from: .viewer),
                           frame.command != .detach || client.macTerminalResume,
@@ -2515,7 +2553,9 @@ final class StreamServer {
                               self.clients[ObjectIdentifier(client.connection)] === client else { return }
                         self.receiveLoop(client)
                     }
-                    callback(frame, c, lockAtArrival, { foreground.withLock { $0 == stamp } }, {
+                    callback(frame, c, lockAtArrival, {
+                        foreground.withLock { $0 == stamp } && modes?.selected == selection
+                    }, {
                         resumeQueue.async(execute: resumeRead)
                     })
                     return
@@ -2564,8 +2604,8 @@ final class StreamServer {
                     if header.kind == .selectSource {
                         if !arrived.locked, client.route.fingerprint != nil, let grant = publication.grant,
                            grant.recipient == id, payload.count <= 512 {
-                            self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
-                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
+                            self.onScopedGrantMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival, grant.generation)
                         }
                     } else if header.kind == .windowPicker || header.kind == .viewport {
                         // AppShare's device-side pick, and a device's usable area for the shared window's fit
@@ -2574,8 +2614,16 @@ final class StreamServer {
                         if client.route.fingerprint != nil, !arrived.locked {
                             let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                         isKeyframe: header.isKeyframe, payload: payload)
-                            if header.kind == .windowPicker, let onScopedPicker = self.onScopedPicker {
-                                onScopedPicker(message, c, lockAtArrival, client.pickerForeground())
+                            if header.kind == .windowPicker || client.viewerModes != nil, let onScopedPicker = self.onScopedPicker {
+                                if let modes = client.viewerModes {
+                                    if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision {
+                                        let permitted = header.kind == .viewport ? modes.activeMode == .windows :
+                                            WindowPickerMessage.parse(payload).map { modes.permitsPicker($0.action, under: selected) } == true
+                                        if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }
+                                    }
+                                } else {
+                                    onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())
+                                }
                             } else {
                                 self.onMessage?(message, c, lockAtArrival)
                             }
@@ -2594,6 +2642,7 @@ final class StreamServer {
                                                           isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                         }
                     } else if let grant = publication.grant, !arrived.locked,
+                       client.viewerModes == nil || client.viewerModes?.activeMode == (grant.mirrorDisplay == nil ? .windows : .mirror),
                        grant.permits(header.kind, from: id) {
                         let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                     isKeyframe: header.isKeyframe, payload: payload)
@@ -2610,7 +2659,7 @@ final class StreamServer {
                                                 epoch: bound?.epoch, window: bound?.window ?? 0,
                                                 proof: bound?.proof ?? 0))
                         } else {
-                            self.onMessage?(message, c, lockAtArrival)
+                            self.onScopedGrantMessage?(message, c, lockAtArrival, grant.generation)
                         }
                     } else if header.kind == .fetchMenu, client.route.fingerprint != nil, payload.count <= 4096 {
                         // AppShare asks to subscribe before the Mac's approval. The coordinator only
@@ -2755,6 +2804,16 @@ final class StreamServer {
         return "\(median)/\(max(worst, median)) ms"
     }
 
+    private func admitsMirror(display: UInt32, generation: UUID?, epoch: UUID?, client: Client) -> Bool {
+        let id = ObjectIdentifier(client.connection)
+        let console = lockGate.snapshot
+        guard console.reading == .unlocked, !client.revoked, !client.evicted, client.pickerForeground() != nil,
+              client.route.encrypted, !client.route.origin.awayFromLocalNetwork,
+              client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
+              CGMainDisplayID() == display, CGDisplayIsActive(display) > 0 else { return false }
+        return scopedPublication?.allowsMirror(display: display, generation: generation, epoch: epoch, to: id) == true
+    }
+
     /// Thread-safe: hops onto the network queue. `picture`: what a frame or its parameter sets show
     /// (LockPolicy.Picture; nil counts as a window's), for the gate: from the moment the Mac reads locked
     /// nothing of it goes out but the placeholder (a frame withheld here is never counted against a link).
@@ -2766,11 +2825,15 @@ final class StreamServer {
             let restricted: ScopedPublication.Grant?
             if let scopedPublication {
                 guard !lockGate.locked, captureEpoch == scopedCaptureEpoch, let grant = scopedPublication.grant,
-                      scopedPublication.allows(message.kind, to: grant.recipient, generation: scopedGeneration),
-                      VirtualDesktopMode.delivers(picture: {
+                      scopedPublication.allows(message.kind, to: grant.recipient, generation: scopedGeneration) else { return }
+                if case .mirror(let display) = picture {
+                    guard let client = clients[grant.recipient],
+                          admitsMirror(display: display, generation: scopedGeneration, epoch: captureEpoch, client: client) else { return }
+                } else {
+                    guard grant.mirrorDisplay == nil, VirtualDesktopMode.delivers(picture: {
                         switch picture {
                         case .verifiedSurface: return VirtualDesktopMode.PictureKind.verifiedSurface
-                        case .display: return .display
+                        case .display, .mirror: return .display
                         case .placeholder: return .placeholder
                         case .window, nil: return .window
                         }
@@ -2778,8 +2841,10 @@ final class StreamServer {
                                                   surfaceGrant: grant.verifiedSurface, locked: false,
                                                   epochMatches: true, catalogMatches: true,
                                                   recipientMatches: true, grantAllows: true) else { return }
+                }
                 restricted = grant
             } else {
+                if case .mirror = picture { return }
                 restricted = nil
             }
             if lockGate.withholds(message.kind, picture: picture) { withheld(message.kind, for: nil); return }
@@ -2800,6 +2865,8 @@ final class StreamServer {
                 if let restricted, (client.revoked || ObjectIdentifier(client.connection) != restricted.recipient
                                      || client.scopedPictureGeneration != restricted.generation
                                      || scopedPublication?.grant != restricted) { continue }
+                if let restricted, let modes = client.viewerModes,
+                   modes.activeMode != (restricted.mirrorDisplay == nil ? .windows : .mirror) { continue }
                 if message.kind == .parameterSets, client.credit != nil { continue }
                 guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
@@ -2968,6 +3035,18 @@ final class StreamServer {
     private func drainCreditFrames(for client: Client, now: TimeInterval) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused else { return }
         while let frame = client.waitingFrames.first, let credit = client.credit {
+            if let modes = client.viewerModes, let generation = frame.generation,
+               (modes.activeMode != (scopedPublication?.grant?.mirrorDisplay == nil ? .windows : .mirror)
+                || client.scopedPictureGeneration != generation) {
+                requireFreshPicture(client)
+                return
+            }
+            if case .mirror(let display) = frame.picture,
+               frame.captureEpoch != scopedCaptureEpoch || client.scopedPictureGeneration != frame.generation ||
+                !admitsMirror(display: display, generation: frame.generation, epoch: frame.captureEpoch, client: client) {
+                requireFreshPicture(client)
+                return
+            }
             if lockGate.withholds(.frame, picture: frame.picture)
                 || scopedPublication?.allows(.frame, to: ObjectIdentifier(client.connection), generation: frame.generation) == false {
                 requireFreshPicture(client)

@@ -9,9 +9,18 @@ import StreamProtocol
 /// are disposable TCP sockets bound to IPv4 loopback; the host listener is never started.
 final class FileUploadTransportTests: XCTestCase {
     private struct FixtureError: Error {}
-    private func withPeer(reverseFiles: Bool, bindsGrant: Bool = false,
-                          run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
-        let server = try StreamServer(advertise: false)
+    func withPeer(reverseFiles: Bool, bindsGrant: Bool = false, server existing: StreamServer? = nil,
+                  viewerModeVersion: Int? = nil, credit: Bool = true,
+                  run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
+        let server = try existing ?? StreamServer(advertise: false)
+        var hello = Hello()
+        hello.fileSend = UploadWire.generation
+        hello.uploadGrantBinding = bindsGrant ? UploadWire.grantBindingGeneration : nil
+        hello.fileReceive = reverseFiles ? FileTransfer.generation : nil
+        hello.viewerCredit = credit ? 1 : nil
+        hello.viewerModes = viewerModeVersion
+        hello.macTerminal = viewerModeVersion == nil ? nil : MacTerminal.generation
+        let gateHello = viewerModeVersion == nil ? hello : nil
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: params)
@@ -24,13 +33,8 @@ final class FileUploadTransportTests: XCTestCase {
             accepted = connection
             connection.stateUpdateHandler = { state in
                 guard case .ready = state else { return }
-                var hello = Hello()
-                hello.fileSend = UploadWire.generation
-                hello.uploadGrantBinding = bindsGrant ? UploadWire.grantBindingGeneration : nil
-                hello.fileReceive = reverseFiles ? FileTransfer.generation : nil
-                hello.viewerCredit = 1
                 server.serve(connection, route: .home(.loopback, peer: .init(fingerprint: Data(repeating: 7, count: 32),
-                             name: "Fixture", cableDevice: nil)), hello: hello, pairedAt: 1)
+                             name: "Fixture", cableDevice: nil)), hello: gateHello, pairedAt: 1)
                 admitted.fulfill()
             }
             connection.start(queue: server.queue)
@@ -41,6 +45,7 @@ final class FileUploadTransportTests: XCTestCase {
         viewer.start(queue: DispatchQueue(label: "fixture.viewer"))
         defer { viewer.cancel(); accepted?.cancel() }
         wait(for: [admitted], timeout: 4)
+        if viewerModeVersion != nil { send(.hello, Wire.encode(hello), on: viewer) }
         try run(server, XCTUnwrap(accepted), viewer)
     }
 
@@ -53,7 +58,7 @@ final class FileUploadTransportTests: XCTestCase {
         return URL(fileURLWithPath: String(cString: path), isDirectory: true)
     }
 
-    private func send(_ kind: StreamMessageKind, _ payload: Data, on viewer: NWConnection) {
+    func send(_ kind: StreamMessageKind, _ payload: Data, on viewer: NWConnection) {
         let bytes = StreamMessage(kind: kind, timestamp: 0, isKeyframe: false, payload: payload).serialized()
         viewer.send(content: bytes, completion: .contentProcessed { _ in })
     }
@@ -67,7 +72,7 @@ final class FileUploadTransportTests: XCTestCase {
         return bytes
     }
 
-    private func message(_ viewer: NWConnection) throws -> (StreamMessageKind, Data) {
+    func message(_ viewer: NWConnection) throws -> (StreamMessageKind, Data) {
         let header = try XCTUnwrap(StreamMessage.parseHeader(read(StreamMessage.headerLength, from: viewer)))
         return (header.kind, try read(header.payloadLength, from: viewer))
     }

@@ -609,6 +609,14 @@ struct LiveAppShareStatusPanel: View {
             return .init(access: .desktop, title: "Full Desktop Access",
                          detail: "Connected devices can view and control this Mac.", symbol: "display")
         }
+        if let viewer = coordinator.mirrorRecipientName {
+            return .init(access: .sharing, title: "Full Screen Mirror",
+                         detail: "\(StatusText.shortName(viewer)) can view this display.", symbol: "display")
+        }
+        if let viewer = coordinator.terminalModeRecipientName {
+            return .init(access: .sharing, title: "Terminal",
+                         detail: "\(StatusText.shortName(viewer)) selected Terminal.", symbol: "terminal")
+        }
         if coordinator.virtualDesktopActive {
             let name = coordinator.virtualDesktopRecipientName ?? "Paired device"
             return .init(access: .sharing, title: "Virtual Desktop",

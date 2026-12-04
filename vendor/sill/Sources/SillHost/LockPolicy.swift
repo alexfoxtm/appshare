@@ -372,13 +372,14 @@ enum LockPolicy {
 
     /// What a frame (kinds 0 and 1) shows: the placeholder, the Desktop's display (or the test
     /// pattern), or a window.
-    enum Picture: Equatable, Sendable { case placeholder, display, window, verifiedSurface }
+    enum Picture: Equatable, Sendable { case placeholder, display, window, verifiedSurface, mirror(display: UInt32) }
 
     /// What the server drops at `r`: every picture of the Mac but the placeholder (the display too,
     /// unless it streams at a locked screen), its thumbnails, icons and installed apps, its sound, its
     /// clipboard, its pointer and cursor shape. The window list, settings, the Mac's identity, the
     /// menus' answers (none has items while locked), pongs and ticks go as ever.
     static func withheld(_ kind: StreamMessageKind, picture: Picture?, reading r: Reading, offConsoleView view: Bool = false) -> Bool {
+        if r.locked, case .mirror = picture, kind == .frame || kind == .parameterSets { return true }
         // The off-console view: its pictures, thumbnails, icons and apps go; nothing of the console's.
         if view, r == .offConsole { return viewWithholds(kind) }
         guard r.locked else { return false }
@@ -387,7 +388,7 @@ enum LockPolicy {
             switch picture ?? .window {
             case .placeholder: return false
             case .display: return !allowed(r).display
-            case .window, .verifiedSurface: return true
+            case .window, .verifiedSurface, .mirror: return true
             }
         case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .macPointer:
             return true

@@ -93,6 +93,12 @@ package struct WindowPickerBroker {
         package let title: String
         package let bundleID: String
         package let kind: Kind
+        var isExactWindow: Bool {
+            switch kind {
+            case .window, .offscreen, .minimized: return windowID != 0 && pid > 0
+            case .app, .closedApp, .installedApp: return false
+            }
+        }
         /// The label the device sees for `title` (" · 2" on a duplicate within the instance).
         package let label: String
         /// The process that owns this choice when it is a helper folded under `bundleID`. Nil when

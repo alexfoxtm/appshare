@@ -64,6 +64,10 @@ package final class StreamCoordinator {
     package let scopedWindowMode: Bool
     private let sessionLog = Logger(subsystem: "dev.appshare.mac", category: "session")
     private var scopedShare: ScopedWindowShare?
+    private var viewerModes: [ObjectIdentifier: HostViewerModeSession] = [:]
+    private var viewerModeOwner: ObjectIdentifier?
+    private var mirrorCapture: (recipient: ObjectIdentifier, generation: UUID, epoch: UUID, display: CGDirectDisplayID, filter: SCContentFilter)?
+    private var mirrorWatch: Task<Void, Never>?
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
         static let duration: TimeInterval = 300
@@ -281,7 +285,7 @@ package final class StreamCoordinator {
     /// (Alex, 2026-11-21): no approval at the Mac per pick. Advertised only while `windowPickerPolicy` is set
     /// (Sill.app), so the CLI fixture never offers it.
     private var pickerBroker = WindowPickerBroker()
-    private var pickerPreviewInterests: [ObjectIdentifier: UUID] = [:]
+    private let pickerPreviewInterests = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: UUID]())
     private var installedPickerScan: Task<[WindowPickerBroker.Source], Never>?
     private var pickerTick: Task<Void, Never>?
     /// Signed per-pairing host record of each paired device's exact last confirmed shared app.
@@ -295,6 +299,7 @@ package final class StreamCoordinator {
     }
     package var sharingOneWindow: Bool {
         scopedShare != nil || scopedStarting != nil || scopedCleanup || virtualDesktopGrant != nil || virtualDesktopAttempt != nil
+            || viewerModeOwner.flatMap { viewerModes[$0]?.selected?.mode } == .mirror
     }
     /// The route a held handoff was made over, so a cut-off of that route voids it with no session left.
     private var pickerHandoffRoute: (key: Data, route: ClientRoute, controls: WindowPickerControls?)?
@@ -306,7 +311,15 @@ package final class StreamCoordinator {
     private var manualGrantsInFlight = 0
     /// A device's choice (a sheet, a ready list, a pick in flight or a handoff) or a manual grant is under
     /// way: the Mac's menu offers to cancel it even before anything streams.
-    package var windowChoiceInProgress: Bool { pickerBroker.inProgress || manualGrantsInFlight > 0 || screenSignInHandoffHeld }
+    package var windowChoiceInProgress: Bool { pickerBroker.inProgress || manualGrantsInFlight > 0 || screenSignInHandoffHeld || viewerModeOwner != nil }
+    package var mirrorRecipientName: String? {
+        guard let mirror = mirrorCapture, publication.grant?.generation == mirror.generation else { return nil }
+        return routes[mirror.recipient]?.pairedName
+    }
+    package var terminalModeRecipientName: String? {
+        guard let id = viewerModeOwner, viewerModes[id]?.activeMode == .terminal else { return nil }
+        return routes[id]?.pairedName
+    }
     package private(set) var scopedWindowNote: String?
     /// Whether AppShare may capture now (CaptureAccessGate): every scoped capture guard asks it, so the Mac's
     /// idle status, the local picker, a grant, the live share and a device's pick agree.
@@ -1144,6 +1157,9 @@ package final class StreamCoordinator {
                 self.settingsIgnoredLineAt[ObjectIdentifier(connection)] = nil
                 let id = ObjectIdentifier(connection)
                 self.gestureArrivals[id] = nil
+                let usedViewerModes = self.viewerModes[id] != nil
+                self.resetViewerMode(id)
+                self.viewerModes[id] = nil
                 self.keyframeRequestAt[id] = nil
                 self.viewportRefusedLineAt[id] = nil
                 if self.scopedLockedRecipient === connection { self.scopedLockedRecipient = nil }
@@ -1191,7 +1207,7 @@ package final class StreamCoordinator {
                     let route = self.routes[id]
                     let paired = self.sessionPaired(id)
                     let remoteDropHold = route?.isRemote == true && supportsExplicitDisconnect
-                    if !manualDisconnect,
+                    if !usedViewerModes, !manualDisconnect,
                        (share.backgroundPaused
                             ? self.backgroundHold?.generation == share.publication.generation
                             : remoteDropHold),
@@ -1230,6 +1246,7 @@ package final class StreamCoordinator {
                 self.scopedFrameRates[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
+                if usedViewerModes { self.republishPickers() }
                 self.appsAndIconsSent.remove(id)
                 self.lastPublished[id] = nil
                 self.linkReports[id] = nil
@@ -1318,10 +1335,32 @@ package final class StreamCoordinator {
                 await self.handle(message, from: connection, arrived: arrived.reading, stageArrival: stageArrival)
             }
         }
-        server.onScopedPicker = { [weak self] message, connection, arrived, foreground in
+        server.onScopedPicker = { [weak self] message, connection, arrived, selection, foreground in
             Task { @MainActor in
-                guard let self, self.scopedWindowMode, self.lockGate.snapshot == arrived else { return }
+                guard let self, self.scopedWindowMode, self.lockGate.snapshot == arrived,
+                      self.viewerModes[ObjectIdentifier(connection)]?.selected == selection,
+                      self.viewerModes[ObjectIdentifier(connection)] == nil || foreground?() == true else { return }
                 self.handleScoped(message, from: connection, arrived: arrived.reading, pickerForeground: foreground)
+            }
+        }
+        server.onScopedGrantMessage = { [weak self] message, connection, arrived, generation in
+            Task { @MainActor in
+                guard let self, self.lockGate.snapshot == arrived, self.publication.grant?.generation == generation else { return }
+                self.handleScoped(message, from: connection, arrived: arrived.reading)
+            }
+        }
+        server.onViewerMode = { [weak self] request, modes, connection, lock, foreground, done in
+            Task { @MainActor in
+                defer { done() }
+                self?.requestViewerMode(request, session: modes, connection: connection, lock: lock, foreground: foreground)
+            }
+        }
+        server.onViewerMirrorBackground = { [weak self] connection, selection in
+            Task { @MainActor in
+                let id = ObjectIdentifier(connection)
+                guard let self, self.viewerModes[id]?.selected == selection else { return }
+                self.resetViewerMode(id)
+                self.forgetPicker(id)
             }
         }
         // Verified-surface input keeps the grant, recipient, capture and window the network queue admitted
@@ -1417,8 +1456,18 @@ package final class StreamCoordinator {
                 }
             }
         }
-        server.onClientHello = { [weak self] connection, hello in
+        server.onClientHello = { [weak self] connection, hello, modes in
             let id = ObjectIdentifier(connection)
+            Task { @MainActor in
+                guard let self, self.scopedWindowMode, self.connections[id] === connection, !self.revoked.contains(id) else { return }
+                if let modes {
+                    self.viewerModes[id] = modes
+                    self.publishPicker(id)
+                } else {
+                    self.claimPickerHandoff(connection)
+                    self.claimBackgroundHold(connection)
+                }
+            }
             if hello.scopedMicSetup == ScopedMicrophoneSetup.generation {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
@@ -1506,7 +1555,7 @@ package final class StreamCoordinator {
                     self.scopedFieldContinuationHellos[id] = connection
                 }
             }
-            if hello.sessionThumbnails == 1 {
+            if hello.sessionThumbnails == 1, modes == nil {
                 Task { @MainActor [weak self] in
                     guard let self, self.connections[id] === connection, self.sessionPaired(id) else { return }
                     self.sessionThumbnailHellos[id] = connection
@@ -2678,6 +2727,11 @@ package final class StreamCoordinator {
             // A screen lock ends every grant and picker offer. A paired connection can wait for the
             // same user to unlock. If the console went away, its previous recipient is cut off.
             if now.locked || change?.to.locked == true {
+                if let owner = viewerModeOwner {
+                    if now == .offConsole || change?.to == .offConsole { connections[owner]?.cancel() }
+                    else if viewerModes[owner]?.selected?.mode == .mirror { scopedLockedRecipient = connections[owner] }
+                }
+                resetViewerModes()
                 stopVirtualDesktop(reason: now == .offConsole || change?.to == .offConsole ? .offConsole : .lock)
                 fileTransfer.macLocked()
                 fileReceiver.interrupt()
@@ -3816,9 +3870,16 @@ package final class StreamCoordinator {
         let scopedScale = scopedTarget.map { CGFloat($0.scale) } ?? captureScale
         let captureEpoch = scopedGeneration.map { _ in restartEpoch ?? UUID() }
         let virtualCapture = scopedGeneration != nil && scopedGeneration == virtualDesktopGrant
+        let mirror: Bool
+        if case .mirror(let display) = picture {
+            guard !synthetic, source == .desktop, let bound = mirrorCapture, filter === bound.filter,
+                  bound.display == display, bound.generation == scopedGeneration, bound.epoch == captureEpoch,
+                  scopedStillWanted?() == true else { throw CancellationError() }
+            mirror = true
+        } else { mirror = false }
         let callbackEpoch = virtualCapture ? UUID() : captureEpoch ?? UUID()
         if let captureEpoch {
-            guard virtualCapture || (virtualDesktopGrant == nil && virtualDesktopAttempt == nil
+            guard virtualCapture || mirror || (virtualDesktopGrant == nil && virtualDesktopAttempt == nil
                 && scopedShare?.publication.generation == scopedGeneration) else { throw CancellationError() }
             guard let scopedGeneration, publication.bindCapture(captureEpoch, generation: scopedGeneration) else {
                 throw CancellationError()
@@ -3827,7 +3888,7 @@ package final class StreamCoordinator {
                 virtualDesktopEpoch = captureEpoch
                 // Announced before the stream exists. Frames of the capture this replaces prove nothing now.
                 server.beginVerifiedProducer(captureEpoch)
-            } else {
+            } else if !mirror {
                 scopedShare?.captureEpoch = captureEpoch
             }
             server.resetForNewStream(scopedCaptureEpoch: captureEpoch)
@@ -3869,7 +3930,7 @@ package final class StreamCoordinator {
                 Task { @MainActor in
                     let virtualCurrent = self?.virtualDesktopGrant == scopedGeneration && self?.virtualDesktopEpoch == captureEpoch
                     guard scopedGeneration == nil || (self?.publication.grant?.generation == scopedGeneration
-                        && (self?.scopedShare?.captureEpoch == captureEpoch || virtualCurrent)) else { return }
+                        && (self?.scopedShare?.captureEpoch == captureEpoch || virtualCurrent || (mirror && self?.mirrorCapture?.epoch == captureEpoch))) else { return }
                     self?.parameterSetsSent(sets, at: sentAt)
                 }
             }
@@ -3940,13 +4001,19 @@ package final class StreamCoordinator {
                 }
             } }
             let publication = self.publication
-            let waitsForFirstFrame = scopedGeneration.map { scopedStarting == $0 } ?? false
+            let waitsForFirstFrame = mirror || (scopedGeneration.map { scopedStarting == $0 } ?? false)
             let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(2) }
             let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
                 { [weak self] loss in
                     guard let captureEpoch,
-                          publication.endCapture(captureEpoch, generation: generation, recoverable: loss.canRestart) else { return }
+                          publication.endCapture(captureEpoch, generation: generation, recoverable: !mirror && loss.canRestart) else { return }
                     Task { @MainActor in
+                        if mirror {
+                            guard let self, let owner = self.mirrorCapture, owner.epoch == captureEpoch else { return }
+                            self.resetViewerMode(owner.recipient, note: "Display capture ended. Choose Full Screen Mirror to try again.")
+                            self.republishPickers()
+                            return
+                        }
                         if self?.virtualDesktopGrant == generation {
                             guard self?.virtualDesktopEpoch == captureEpoch else { return }
                             self?.stopVirtualDesktop(reason: .provenance, owner: self?.virtualDesktopHost.session?.owner)
@@ -3986,7 +4053,7 @@ package final class StreamCoordinator {
             // The slot is taken here, in the order the capture epochs were assigned. `start` runs off this
             // actor, so a later start could otherwise reserve first and lose to the one it replaced.
             let slot = capture.reserveStart()
-            let started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: false,
+            let started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
                                                   sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
                                                   scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                                   waitForFirstFrame: waitsForFirstFrame, scopedDeadline: scopedDeadline,
@@ -4005,8 +4072,9 @@ package final class StreamCoordinator {
                 }
                 let virtualLive = virtualCapture && virtualDesktopGrant == scopedGeneration
                     && virtualDesktopEpoch == captureEpoch && virtualDesktopHost.framesAllowed()
+                let mirrorLive = mirror && mirrorCapture?.epoch == captureEpoch && capture.currentStream === started
                 guard !lockReading.locked,
-                      virtualLive || (scopedShare?.publication.generation == scopedGeneration && scopedShare?.captureEpoch == captureEpoch),
+                      virtualLive || mirrorLive || (scopedShare?.publication.generation == scopedGeneration && scopedShare?.captureEpoch == captureEpoch),
                       scopedStillWanted?() ?? true, publication.contains(scopedGeneration) else { throw CancellationError() }
                 // A cadence change can arrive while the replacement stream is starting.
                 if let share = scopedShare, share.publication.generation == scopedGeneration {
@@ -4289,6 +4357,9 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        let hadViewerMode = viewerModes[id] != nil
+        resetViewerMode(id)
+        viewerModes[id] = nil
         server.revokeUploadGrant(for: id)
         fileSendHellos[id] = nil
         fileReceiveHellos[id] = nil
@@ -4308,6 +4379,7 @@ package final class StreamCoordinator {
         screenSignInGone(id)
         forgetPicker(id)
         if scopedShare?.publication.recipient == id { stopScopedShare(reason: "recipient.revoked", windowSwitch: false) }
+        if hadViewerMode { republishPickers() }
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.
         menus.clientRevoked(id)
         // Its microphone is no longer Sill Microphone's (its kind 48 was dropped as revoked already).
@@ -5480,6 +5552,11 @@ package final class StreamCoordinator {
     /// and restart the source; the re-check brings it back. If even the software encoder dies
     /// repeatedly, stop streaming rather than loop.
     private func encoderHung(_ enc: HEVCEncoder, attempt: Int = 0) async {
+        if let mirror = mirrorCapture, enc === encoder {
+            resetViewerMode(mirror.recipient, note: "The video encoder stopped. Choose Full Screen Mirror to try again.")
+            republishPickers()
+            return
+        }
         if !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
             enterSoftwareFallback(afterHang: true)
         }
@@ -6105,8 +6182,6 @@ package final class StreamCoordinator {
             connections[id] = connection
             sendScopedList(to: connection)
             if let info = remote?.macInfoMessage() { server.send(info, to: connection) }
-            claimPickerHandoff(connection)
-            claimBackgroundHold(connection)
             return
         }
         let now = Date().timeIntervalSince1970
@@ -6546,7 +6621,7 @@ extension StreamCoordinator {
         case .notAllowed: return false
         case .revoked:
             print("Screen Recording: macOS no longer reports access; sharing stops until access is checked again.")
-            if scopedShare != nil { publication.revokeCurrent() }
+            if scopedShare != nil || mirrorCapture != nil { publication.revokeCurrent() }
             return false
         }
     }
@@ -6596,7 +6671,7 @@ extension StreamCoordinator {
             if self.captureGate.finishProbe(outcome, token: token, explicit: explicit, now: Self.captureNow()) {
                 print("Screen Recording: macOS answered \(outcome) to AppShare’s capture check.")
             }
-            if self.captureGate.verdict == .denied, self.scopedShare != nil { self.publication.revokeCurrent() }
+            if self.captureGate.verdict == .denied, self.scopedShare != nil || self.mirrorCapture != nil { self.publication.revokeCurrent() }
             return self.captureGate.verdict
         }
         captureProbeTask = task
@@ -6608,7 +6683,7 @@ extension StreamCoordinator {
     /// A stream that stopped, or would not start, because macOS refused.
     private func captureRefused() {
         captureGate.recordRefusal(now: Self.captureNow())
-        if scopedShare != nil { publication.revokeCurrent() }
+        if scopedShare != nil || mirrorCapture != nil { publication.revokeCurrent() }
     }
 
     package func scopedWindows() async -> [ScopedWindowChoice] {
@@ -7305,6 +7380,8 @@ extension StreamCoordinator {
         let grantLock = lockGate.snapshot
         func wanted() -> Bool {
             stillWanted() && !Task.isCancelled && !shuttingDown
+                && (viewerModeOwner == nil || viewerModeOwner == recipient.id)
+                && (viewerModes[recipient.id] == nil || viewerModes[recipient.id]?.selected?.mode == .windows)
                 && grantLock.reading == .unlocked && lockGate.snapshot == grantLock && scopedRecipientIsCurrent(recipient)
         }
         func mayLook() -> Bool {
@@ -8027,6 +8104,7 @@ extension StreamCoordinator {
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
     package func stopScopedShareAtMac(processExiting: Bool = false, sleeping: Bool = false) {
+        resetViewerModes()
         stopVirtualDesktop(reason: processExiting ? .quit : .stopped)
         detachMacTerminals(reason: .paused)
         cancelBackgroundHold()
@@ -8035,6 +8113,7 @@ extension StreamCoordinator {
         cancelPicker()
         stopScopedShare(reason: "mac.stop", windowSwitch: false, processExiting: processExiting,
                         closingNotice: sleeping ? .sleeping() : nil)
+        if !viewerModes.isEmpty { republishPickers() }
     }
 
     private func startBackgroundHold(for share: ScopedWindowShare, fingerprint: Data, route: ClientRoute,
@@ -8997,6 +9076,9 @@ extension StreamCoordinator {
 
     package func setMacTerminalAllowed(_ enabled: Bool, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         allowsMacTerminal = enabled && scopedWindowMode
+        if !allowsMacTerminal, let owner = viewerModeOwner, viewerModes[owner]?.selected?.mode == .terminal {
+            resetViewerMode(owner)
+        }
         if allowsMacTerminal { completed(true) }
         else { endMacTerminals(reason: .unavailable, completed: completed) }
         republishPickers()
@@ -9047,6 +9129,10 @@ extension StreamCoordinator {
         list.scopedWindow = true
         if let connection = connections[id] { advertiseUpload(connection, at: lock, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
+        if let session = viewerModes[id], let connection = connections[id] {
+            list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision)
+            if list.viewerModes?.active == .mirror, mirrorCapture?.recipient == id { list.active = .desktop }
+        }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
             list.galaxyUpdate = FileTransfer.updateGeneration
@@ -9155,9 +9241,10 @@ extension StreamCoordinator {
         let offer = list.windowPicker?.offer.flatMap(UUID.init(uuidString:))
         let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                     payload: Wire.encode(list))
-        server.sendScoped(message, to: connection, generation: share?.publication.generation, offer: offer,
+        let mirror = mirrorCapture.flatMap { $0.recipient == id && list.viewerModes?.active == .mirror ? $0.generation : nil }
+        server.sendScoped(message, to: connection, generation: share?.publication.generation ?? mirror, offer: offer,
                           listLock: snapshot, uploadGrant: list.uploadGrant.flatMap(UUID.init(uuidString:)),
-                          signInFence: list.screenSignIn != nil || list.screenSignInStatus != nil ? fence : nil)
+                          signInFence: list.screenSignIn != nil || list.screenSignInStatus != nil ? fence : nil, modeState: list.viewerModes)
         if let share, list.scopedFieldFocus == ScopedFieldFocus.generation, let scope = list.scopedWindowSwitch {
             if share.focusedKeyboard == nil {
                 share.focusedKeyboard = ScopedFocusedKeyboard(pid: share.process.processIdentifier, scope: scope, target: {
@@ -10474,6 +10561,11 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard !arrived.locked, !lockReading.locked, !revoked.contains(id), sessionPaired(id),
               connections[id] === connection else { return }
+        if viewerModes[id] == nil, message.kind == .viewport || message.kind == .windowPicker {
+            // Older clients can reconnect with a viewport before sending a Hello.
+            if pickerBroker.handoffKey != nil { claimPickerHandoff(connection) }
+            if backgroundHold != nil { claimBackgroundHold(connection) }
+        }
         if message.kind == .goodbye {
             if let goodbye = Wire.decode(Goodbye.self, from: message.payload) {
                 sessionLog.notice("goodbye.recv reason=\(goodbye.reason, privacy: .public) hasShare=\(self.scopedShare != nil)")
@@ -10486,6 +10578,7 @@ extension StreamCoordinator {
                 switch goodbye.reason {
                 case "disconnect":
                     explicitDisconnects.insert(id)
+                    resetViewerMode(id)
                     fileTransfer.peerDisconnected(id)
                     if let key = routes[id]?.fingerprint, backgroundHold?.fingerprint == key {
                         cancelBackgroundHold()
@@ -10496,6 +10589,7 @@ extension StreamCoordinator {
                     if scopedShare?.publication.recipient == id {
                         stopScopedShare(reason: "viewer.disconnect", windowSwitch: false)
                     }
+                    if viewerModes[id] != nil { republishPickers() }
                 case "background":
                     fileTransfer.peerBackgrounded(id)
                     if virtualDesktopOwned(by: id), virtualDesktopForeground?() != true {
@@ -10508,7 +10602,7 @@ extension StreamCoordinator {
                 case "foreground":
                     if let share = scopedShare, share.publication.recipient == id, share.connection === connection {
                         resumeScopedShareFromBackground(share)
-                    } else if virtualDesktopHellos[id] === connection {
+                    } else if virtualDesktopHellos[id] === connection || viewerModes[id] != nil {
                         publishPicker(id)
                     }
                 default:
@@ -10527,6 +10621,12 @@ extension StreamCoordinator {
         }
         if message.kind == .viewport {
             scopedViewportArrived(message, from: connection)
+            return
+        }
+        if let mirror = mirrorCapture, mirror.recipient == id {
+            if message.kind == .keyframeRequest, publication.grant?.generation == mirror.generation, let encoder {
+                capture.recoverKeyframe(using: encoder)
+            }
             return
         }
         // A stamped event was admitted under a Virtual Desktop grant. It is checked against that grant
@@ -10795,12 +10895,145 @@ extension StreamCoordinator {
 extension StreamCoordinator {
     private var pickerNow: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    private func offeredViewerModes(to connection: NWConnection) -> [ViewerMode] {
+        let id = ObjectIdentifier(connection)
+        guard scopedWindowMode, !synthetic, !shuttingDown, lockGate.established, lockReading == .unlocked,
+              connections[id] === connection, connection.state == .ready, !revoked.contains(id),
+              let route = routes[id], route.encrypted, !route.origin.awayFromLocalNetwork, sessionPaired(id),
+              currentMacTerminalPairing(for: id) != nil, windowPickerPolicy != nil,
+              viewerModeOwner == nil || viewerModeOwner == id,
+              scopedShare == nil || scopedShare?.connection === connection,
+              virtualDesktopGrant == nil, virtualDesktopAttempt == nil, manualGrantsInFlight == 0,
+              !screenSignInHandoffHeld, !pickerBroker.inProgress || viewerModeOwner == id else { return [] }
+        return offersMacTerminal(to: id, connection) ? [.mirror, .windows, .terminal] : [.mirror, .windows]
+    }
+
+    private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil) {
+        guard let modes = viewerModes[id] else { return }
+        let wasTerminal = modes.selected?.mode == .terminal
+        modes.reset(note: note)
+        guard viewerModeOwner == id else { return }
+        viewerModeOwner = nil
+        stopMirror(for: id)
+        if wasTerminal { macTerminal.disconnect(id) }
+    }
+
+    private func resetViewerModes() {
+        for id in viewerModes.keys { resetViewerMode(id) }
+    }
+
+    private func stopMirror(for id: ObjectIdentifier) {
+        guard let mirror = mirrorCapture, mirror.recipient == id else { return }
+        publication.revoke(mirror.generation)
+        capture.revokeStarts()
+        mirrorWatch?.cancel()
+        mirrorWatch = nil
+        mirrorCapture = nil
+        finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
+    }
+
+    private func requestViewerMode(_ request: ViewerModeRequest, session: HostViewerModeSession,
+                                   connection: NWConnection, lock: LockGate.Snapshot,
+                                   foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        guard viewerModes[id] === session, lockGate.snapshot == lock, foreground() else { return }
+        guard offeredViewerModes(to: connection).contains(request.mode),
+              let next = session.begin(request, at: lock.revision) else { publishPicker(id); return }
+        viewerModeOwner = id
+        stopMirror(for: id)
+        macTerminal.disconnect(id)
+        cancelBackgroundHold()
+        if scopedShare?.connection === connection {
+            stopScopedShare(reason: "viewer.mode", windowSwitch: false, keepConnection: true)
+        }
+        cancelPicker()
+        let current = { [weak self] in
+            guard let self else { return false }
+            return session.selected == next && self.viewerModeOwner == id && foreground()
+                && self.lockGate.snapshot == lock && self.offeredViewerModes(to: connection).contains(next.mode)
+        }
+        Task { @MainActor in
+            let deadline = ContinuousClock.now + .seconds(6)
+            while current(), (scopedStarting != nil || scopedCleanup), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            guard current(), scopedStarting == nil, !scopedCleanup else {
+                if session.selected == next { resetViewerMode(id, note: "Choose a mode again."); republishPickers() }
+                return
+            }
+            if next.mode == .mirror {
+                await startViewerMirror(next, session: session, connection: connection, current: current)
+            } else if session.activate(next) {
+                republishPickers()
+            }
+        }
+    }
+
+    private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
+                                   connection: NWConnection, current: @escaping () -> Bool) async {
+        let id = ObjectIdentifier(connection)
+        func fail() {
+            guard session.selected == selection else { return }
+            resetViewerMode(id, note: "The Mac display could not be shared. Check Screen Recording access and choose again.")
+            republishPickers()
+        }
+        guard current(), await requalifyCapture(), current(),
+              let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
+                                                                  timeout: CaptureAccessGate.probeTimeout),
+              current(), captureAllowed(),
+              let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }),
+              CGDisplayIsActive(display.displayID) > 0,
+              let hostApp = content.applications.first(where: { $0.processID == WindowCatalog.ownPID })
+                    ?? content.windows.first(where: WindowCatalog.isOwn)?.owningApplication else { fail(); return }
+        let role = DesktopDisplays.role(vendor: CGDisplayVendorNumber(display.displayID), product: CGDisplayModelNumber(display.displayID),
+                                        madeByStage: catalog.stageDisplayIDs.contains(display.displayID))
+        guard role == .screen || role == .standIn else { fail(); return }
+        // Exclude the host process (including present and future pairing windows) from the display filter.
+        let filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
+        let scale = Self.displayScale(of: filter)
+        let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
+        let generation = selection.id, epoch = UUID(), displayID = display.displayID
+        let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
+                                            mirrorDisplay: displayID)
+        mirrorCapture = (id, generation, epoch, displayID, filter)
+        publication.prepare(grant)
+        func stillOnDisplay() -> Bool {
+            current() && mirrorCapture?.epoch == epoch && CGMainDisplayID() == displayID && CGDisplayIsActive(displayID) > 0
+        }
+        do {
+            try await startPipeline(source: .desktop, filter: filter, sourceRect: nil, displayScale: scale,
+                                    width: evenPixels(CGFloat(display.width) * pixels), height: evenPixels(CGFloat(display.height) * pixels),
+                                    describe: "Full Screen Mirror", title: "Full Screen Mirror", kind: .desktop, picture: .mirror(display: displayID),
+                                    scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay)
+            guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
+                  session.activate(selection) else { fail(); return }
+            republishPickers()
+            if let encoder { capture.recoverKeyframe(using: encoder) }
+            mirrorWatch = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    guard stillOnDisplay(), scopedCaptureStillAllowed(), publication.grant == grant else { fail(); return }
+                }
+            }
+        } catch { fail() }
+    }
+
     /// This session's picker as its list says it: omitted without Sill.app's policy, while locked, for a
     /// session that is not paired and pinned, and for every peer but the one that can act: while another
     /// device's share is live, a manual grant is under way, or another key has a pick in flight or a handoff.
     /// The live recipient keeps its picker to change window. Pairing is the authorization: nothing is asked at
     /// the Mac (Alex, 2026-11-21).
     private func pickerState(for id: ObjectIdentifier) -> WindowPickerState? {
+        guard viewerModeOwner == nil || viewerModeOwner == id else { return nil }
+        if let modes = viewerModes[id] {
+            switch modes.activeMode {
+            case .windows: break
+            case .mirror:
+                guard let mirror = mirrorCapture, mirror.recipient == id, publication.grant?.generation == mirror.generation else { return nil }
+            default: return nil
+            }
+        }
         let key = routes[id]?.fingerprint
         guard WindowPickerGate.offers(scopedMode: scopedWindowMode, policy: windowPickerPolicy != nil,
                                       unlocked: lockReading == .unlocked, shuttingDown: shuttingDown,
@@ -10813,14 +11046,19 @@ extension StreamCoordinator {
               let key else { return nil }
         var state = pickerBroker.state(for: id, key: key)
         state.icons = WindowPickerIcon.version
-        state.reopenLast = WindowPickerState.reopenLastVersion
+        let gallery = viewerModes[id]?.activeMode == .mirror
+        if !gallery { state.reopenLast = WindowPickerState.reopenLastVersion }
         if !synthetic {
-            state.allApps = WindowPickerState.allAppsVersion
-            state.previews = WindowPickerState.previewsVersion
-            state.windowPreviews = WindowPickerState.windowPreviewsVersion
-            state.offscreenPreviews = WindowPickerState.offscreenPreviewsVersion
+            if !gallery { state.allApps = WindowPickerState.allAppsVersion }
+            if viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror {
+                state.previews = WindowPickerState.previewsVersion
+                state.windowPreviews = WindowPickerState.windowPreviewsVersion
+                state.offscreenPreviews = WindowPickerState.offscreenPreviewsVersion
+            }
         }
-        state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
+        if viewerModes[id] == nil {
+            state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
+        }
         return state
     }
 
@@ -10842,12 +11080,16 @@ extension StreamCoordinator {
     }
 
     private func pairingInvalidated(_ key: Data) {
-        macTerminal.revoke(key, host: remote?.identity?.fingerprint)
         for id in macTerminalPairings.keys.filter({ macTerminalPairings[$0]?.fingerprint == key }) {
+            resetViewerMode(id)
+            if viewerModes[id] != nil, scopedShare?.publication.recipient == id {
+                stopScopedShare(reason: "recipient.revoked", windowSwitch: false)
+            }
             macTerminal.stop(id, reason: .unavailable)
             macTerminalPairings[id] = nil
             macTerminalHellos[id] = nil
         }
+        macTerminal.revoke(key, host: remote?.identity?.fingerprint)
         refreshFilesConsent(for: key)
         if lastSharedApps.remove(deviceKey: key) { persistLastSharedApps() }
         revokePickerKeys([key])
@@ -10937,7 +11179,7 @@ extension StreamCoordinator {
         grantEpoch &+= 1
         pickTasks.values.forEach { $0.task.cancel() }
         pickTasks = [:]
-        pickerPreviewInterests.removeAll()
+        pickerPreviewInterests.withLock { $0.removeAll() }
         pickerHandoffRoute = nil
         if resetForLock { pickerBroker = WindowPickerBroker() }
         else { pickerBroker.cancelAll(now: pickerNow) }
@@ -10946,7 +11188,7 @@ extension StreamCoordinator {
     }
 
     private func forgetPicker(_ id: ObjectIdentifier) {
-        pickerPreviewInterests[id] = nil
+        pickerPreviewInterests.withLock { $0[id] = nil }
         pickerBroker.forget(id)
         pickerChanged()
     }
@@ -11050,12 +11292,18 @@ extension StreamCoordinator {
         guard scopedShare?.switchingSibling != true,
               pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               let request = WindowPickerMessage.parse(message.payload) else { return }
+        if let modes = viewerModes[id] {
+            guard let selection = modes.selected, modes.permitsPicker(request.action, under: selection), foreground?() == true else { return }
+        }
         switch request.action {
         case .request:
+            let modes = viewerModes[id]
+            let selection = modes?.selected
+            let gallery = modes?.activeMode == .mirror
             let includesIcons = request.icons == true
-            let includesReopenLast = request.offer == nil && request.reopenLast == true
+            let includesReopenLast = !gallery && request.offer == nil && request.reopenLast == true
             let includesAllApps = request.allApps == true
-            guard !includesAllApps || !synthetic else { return }
+            guard !includesAllApps || (!synthetic && !gallery) else { return }
             let outcome = pickerBroker.request(from: id, key: key, page: Int(request.page ?? 0), offer: request.offer,
                                                includesIcons: includesIcons, includesReopenLast: includesReopenLast,
                                                includesAllApps: includesAllApps, query: request.query, now: pickerNow)
@@ -11068,14 +11316,15 @@ extension StreamCoordinator {
             case .paged:
                 pickerChanged()
             case .lookup(let lookup):
-                pickerPreviewInterests[id] = request.previews == true && !includesAllApps && !synthetic && foreground?() == true
-                    ? lookup : nil
+                let wantsPreviews = (modes == nil || gallery) && request.previews == true && !includesAllApps && !synthetic && foreground?() == true
+                pickerPreviewInterests.withLock { $0[id] = wantsPreviews ? lookup : nil }
                 pickerChanged()   // `pending` for the moment the catalog takes
                 let epoch = grantEpoch
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     @MainActor func wanted() -> Bool {
-                        self.grantEpoch == epoch && self.pickerSessionCurrent(id, connection, key: key)
+                        self.grantEpoch == epoch && modes?.selected == selection && (modes == nil || foreground?() == true)
+                            && self.pickerSessionCurrent(id, connection, key: key)
                             && self.pickerState(for: id) != nil
                             && self.pickerBroker.isLookingUp(lookup, for: id, key: key, now: self.pickerNow)
                     }
@@ -11083,7 +11332,7 @@ extension StreamCoordinator {
                         for: key, includesReopenLast: includesReopenLast && !includesAllApps,
                         includesIcons: includesIcons, wanted: wanted)
                     guard wanted() else { return }
-                    let listed = includesAllApps ? await self.appPickerIncludingInstalled(sources) : sources
+                    let listed = includesAllApps ? await self.appPickerIncludingInstalled(sources) : (gallery ? sources.filter(\.isExactWindow) : sources)
                     guard wanted() else { return }
                     let icons = includesIcons ? Self.pickerIcons(for: listed) : (pids: [:], bundles: [:])
                     let installedIcons = includesAllApps && includesIcons ? await Task.detached(priority: .utility) {
@@ -11096,7 +11345,7 @@ extension StreamCoordinator {
                                                  installedIcons: installedIcons,
                                                  now: self.pickerNow) != nil else { return }
                     self.pickerChanged()
-                    if self.pickerPreviewInterests[id] == lookup, let foreground {
+                    if self.pickerPreviewInterests.withLock({ $0[id] == lookup }), let foreground {
                         await self.sendPickerPreviews(id: id, key: key, connection: connection,
                                                       lookup: lookup, perWindow: request.windowPreviews == true,
                                                       offscreen: request.offscreenPreviews == true, foreground: foreground)
@@ -11104,7 +11353,7 @@ extension StreamCoordinator {
                 }
             }
         case .cancelPreviews:
-            pickerPreviewInterests[id] = nil
+            pickerPreviewInterests.withLock { $0[id] = nil }
         case .choose:
             guard let offer = request.offer, let choice = request.id else { return }
             let outcome = pickerBroker.choose(offer: offer, id: choice, from: id, key: key, now: pickerNow)
@@ -11112,6 +11361,22 @@ extension StreamCoordinator {
             guard case .grant(let source, let ticket) = outcome else {
                 print("Choose App: rejected an expired or invalid selection.")
                 pickerChanged()   // a stale choose: `denied`
+                return
+            }
+            if let modes = viewerModes[id] {
+                guard let foreground, let selection = modes.selected, selection.mode == .windows, viewerModeOwner == id else {
+                    _ = pickerBroker.fail(ticket, now: pickerNow)
+                    pickerChanged()
+                    return
+                }
+                if scopedShare?.connection === connection {
+                    stopScopedShare(reason: "viewer.windowChoice", windowSwitch: false, keepConnection: true)
+                }
+                pickerChanged()
+                startPick(ticket, liveConnection: connection) { [weak self] in
+                    _ = await self?.grantPicked(source, ticket: ticket, to: connection,
+                        foreground: { foreground() && modes.selected == selection })
+                }
                 return
             }
             let desktop = virtualDesktopHost.decide(virtualDesktopRequest(bundleID: source.bundleID, connection: connection))
@@ -11227,13 +11492,15 @@ extension StreamCoordinator {
     private func sendPickerPreviews(id: ObjectIdentifier, key: Data, connection: NWConnection,
                                     lookup: UUID, perWindow: Bool, offscreen: Bool,
                                     foreground: @escaping @Sendable () -> Bool) async {
-        defer {
-            if pickerPreviewInterests[id] == lookup { pickerPreviewInterests[id] = nil }
-        }
         guard let offer = pickerBroker.liveOffers[id] else { return }
         let lock = lockGate.snapshot
+        // The socket queue also checks this lookup, so a queued JPEG cannot outlive Cancel.
+        let interested: @Sendable () -> Bool = { [pickerPreviewInterests] in
+            foreground() && pickerPreviewInterests.withLock { $0[id] == lookup }
+        }
         func current() -> Bool {
-            pickerPreviewInterests[id] == lookup && foreground() &&
+            interested() &&
+                (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror) &&
                 lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
                 pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }
@@ -11268,7 +11535,7 @@ extension StreamCoordinator {
             remaining -= payload.count
             server.sendScoped(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
                                             isKeyframe: false, payload: payload), to: connection,
-                              generation: nil, offer: offer, listLock: lock, viewerForeground: foreground)
+                              generation: nil, offer: offer, listLock: lock, viewerForeground: interested)
         }
     }
 
@@ -11468,7 +11735,7 @@ extension StreamCoordinator {
                                           ownBundleID: Bundle.main.bundleIdentifier,
                                           windowStates: { app in
                                               guard app.pid > 0, let launched = app.launched else { return [:] }
-                                              guard !cancelled, wanted() else { cancelled = true; return [] }
+                                              guard !cancelled, wanted() else { cancelled = true; return [:] }
                                               let states = ScopedReveal.uniqueWindowStates(pid: app.pid)
                                               // The AX call can outlive the process. Do not list it under a reused pid.
                                               guard let current = NSRunningApplication(processIdentifier: app.pid),
@@ -11804,6 +12071,7 @@ extension StreamCoordinator {
     /// choice stays on its original ID. A running app row can still reveal one of its windows.
     private func resolvePick(_ source: WindowPickerBroker.Source, budget: AgentAppReveal.Budget?, agentApp: Bool,
                              wanted: @escaping () -> Bool,
+                             exactViewerPick: Bool = false,
                              beforeReveal: ((TimeInterval) async -> Bool)? = nil) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
         let first = AgentAppReveal.firstStep(bundleID: source.bundleID)
         let revealDeadline = budget?.deadline ?? .infinity
@@ -11906,6 +12174,15 @@ extension StreamCoordinator {
         case .minimized:
             let preparation = await prepareReveal()
             guard preparation.ready else { return (nil, preparation.failure) }
+            if exactViewerPick {
+                let (content, failure) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+                guard current(), let content,
+                      let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
+                                                          title: source.title, requireOnScreen: false),
+                      source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier) else { return (nil, failure ?? staleWindow) }
+                if window.isOnScreen { return await pickedChoice(source, wanted: current) }
+                guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == true, current() else { return (nil, staleWindow) }
+            }
             if !ScopedReveal.unminimize(pid: source.pid, title: source.title) {
                 let (choice, failure) = await pickedChoice(source, wanted: current)
                 guard current() else { return (nil, sameInstance() ? nil : gone) }
@@ -12074,14 +12351,19 @@ extension StreamCoordinator {
         }
         let id = ObjectIdentifier(connection)
         let epoch = grantEpoch
+        let modeSession = viewerModes[id]
+        let selection = modeSession?.selected
         let wanted: () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.grantEpoch == epoch && self.pickerBroker.canPublish(ticket, now: self.pickerNow) && !Task.isCancelled
+                && self.viewerModes[id] === modeSession && modeSession?.selected == selection
+                && (modeSession == nil || (selection?.mode == .windows && foreground?() == true))
                 && self.pickerSessionCurrent(id, connection, key: ticket.key)
         }
         var granted = false
         var failure: AgentAppReveal.Failure?
-        for _ in 0..<20 where sharingOneWindow && wanted() { try? await Task.sleep(for: .milliseconds(100)) }
+        let waitUntil = viewerModes[id] == nil ? pickerNow + 2 : pickerBroker.deadline(for: ticket) ?? pickerNow
+        while sharingOneWindow && wanted() && pickerNow < waitUntil { try? await Task.sleep(for: .milliseconds(100)) }
         if wanted(), !sharingOneWindow, let expires = pickerBroker.deadline(for: ticket) {
             let agentApp = revealedWindow == nil && Self.pickerAgentApp(source)
             let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: false)
@@ -12100,7 +12382,8 @@ extension StreamCoordinator {
                 (picked, failure) = await resolveClosedAppPick(source, bundlePath: bundlePath, key: ticket.key,
                                                                expires: expires, switchingWindow: false, wanted: wanted)
             } else {
-                (picked, failure) = await resolvePick(source, budget: budget, agentApp: agentApp, wanted: wanted)
+                (picked, failure) = await resolvePick(source, budget: budget, agentApp: agentApp, wanted: wanted,
+                                                       exactViewerPick: viewerModes[id] != nil && source.isExactWindow)
             }
             if let choice = picked, wanted(), !sharingOneWindow,
                let recipient = scopedRecipients.first(where: { $0.id == id }), recipient.connection === connection {
@@ -12118,6 +12401,13 @@ extension StreamCoordinator {
                 var grantStage: AgentAppReveal.Stage?
                 func grant(_ choice: ScopedWindowChoice, stillWanted: @escaping () -> Bool) async -> Bool {
                     grantStage = nil
+                    if modeSession != nil, source.isExactWindow {
+                        guard choice.id == source.windowID, choice.owner.processIdentifier == source.pid,
+                              source.launched.matches(choice.owner), source.ownsProcess(bundle: choice.owner.bundleIdentifier) else {
+                            grantStage = .staleWindow
+                            return false
+                        }
+                    }
                     let iTerm = controls.terminal && choice.info.bundleID == ITermAutomation.bundleIdentifier
                     return await performScopedGrant(choice, to: recipient, pointer: controls.pointer, terminal: iTerm,
                                                     clipboard: controls.clipboard, microphone: controls.microphone,
@@ -12369,6 +12659,7 @@ extension StreamCoordinator {
                                        ticket: WindowPickerBroker.Ticket?, open override: URL? = nil,
                                        revealed: WindowInfo? = nil,
                                        foreground: (@Sendable () -> Bool)? = nil) async -> VirtualDesktopVerdict {
+        if viewerModes[ObjectIdentifier(connection)] != nil { return .scoped }
         let verdict = await startVirtualDesktop(source, connection: connection, ticket: ticket, open: override,
                                                revealed: revealed, foreground: foreground)
         // A viewport or a capture restart of the same owner replaced this start after its window was placed.

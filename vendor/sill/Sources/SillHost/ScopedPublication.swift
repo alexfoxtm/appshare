@@ -14,9 +14,12 @@ final class ScopedPublication: @unchecked Sendable {
         var appAudio: Bool = false
         /// A verified virtual surface. Ordinary window grants leave this false.
         var verifiedSurface: Bool = false
+        /// The main display selected for one view-only Mirror capture. Its stream has its own epoch.
+        var mirrorDisplay: UInt32? = nil
 
         func permits(_ kind: StreamMessageKind, from client: ObjectIdentifier) -> Bool {
             guard recipient == client else { return false }
+            if mirrorDisplay != nil { return kind == .keyframeRequest }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag: return control
             case .clipboard: return clipboard
@@ -64,7 +67,7 @@ final class ScopedPublication: @unchecked Sendable {
 
     func activate(_ generation: UUID) -> Bool {
         lock.withLock {
-            guard value?.generation == generation, !captureInterrupted else { return false }
+            guard value?.generation == generation, value?.mirrorDisplay == nil, !captureInterrupted else { return false }
             live = true
             return true
         }
@@ -113,9 +116,19 @@ final class ScopedPublication: @unchecked Sendable {
         }
     }
 
+    func allowsMirror(display: UInt32, generation: UUID?, epoch: UUID?, to recipient: ObjectIdentifier) -> Bool {
+        lock.withLock {
+            live && epoch != nil && captureEpoch == epoch && value?.generation == generation &&
+                value?.recipient == recipient && value?.mirrorDisplay == display
+        }
+    }
+
     func allows(_ kind: StreamMessageKind, to recipient: ObjectIdentifier, generation: UUID? = nil) -> Bool {
         lock.withLock {
             guard live, let grant = value, grant.recipient == recipient else { return false }
+            if grant.mirrorDisplay != nil {
+                return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
+            }
             switch kind {
             case .frame, .parameterSets, .windowList, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
                 return grant.generation == generation
@@ -184,8 +197,14 @@ final class ScopedPublication: @unchecked Sendable {
 
     func offerIsLive(_ offer: UUID, for session: ObjectIdentifier) -> Bool { lock.withLock { offers[session] == offer } }
 
-    func allowsPickerPreview(_ offer: UUID, to session: ObjectIdentifier) -> Bool {
-        lock.withLock { offers[session] == offer && (value == nil || value?.recipient == session) }
+    func allowsPickerPreview(_ offer: UUID, to session: ObjectIdentifier, mirrorGeneration: UUID? = nil) -> Bool {
+        lock.withLock {
+            guard offers[session] == offer else { return false }
+            if let mirrorGeneration {
+                return live && value?.mirrorDisplay != nil && value?.recipient == session && value?.generation == mirrorGeneration
+            }
+            return value == nil || value?.recipient == session
+        }
     }
 
     /// The network queue's last word on a window list sent outside a grant (`generation` nil): a list that

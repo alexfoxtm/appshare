@@ -245,6 +245,7 @@ final class HostSettings {
             Key.showPairingWindowToScreenSharing: false,
             // Off: a device's app choice never changes the Mac's default input unless this Mac's user says so.
             Key.pickerDefaultInput: false,
+            Key.allowMacTerminal: true,
         ])
         config = HostConfig(maxFPS: defaults.integer(forKey: Key.maxFPS),
                             captureScale: CGFloat(defaults.double(forKey: Key.captureScale)),
