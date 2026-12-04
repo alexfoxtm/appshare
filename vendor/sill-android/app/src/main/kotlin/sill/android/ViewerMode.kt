@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -12,10 +13,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
@@ -86,13 +87,30 @@ internal fun viewerModePicker(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     val title = context.getText(if (landing) R.string.viewer_choose_view else R.string.viewer_change_view)
+    val touchSize = dp(DesignTokens.MinTarget.ANDROID)
+    val layoutButton = ImageButton(context).apply {
+        contentDescription = context.getText(R.string.viewer_view_layout)
+        tooltipText = contentDescription
+        setImageDrawable(ViewerIcon(ViewerGlyph.MORE, dp(DesignTokens.Space.XL_DP)))
+        scaleType = ImageView.ScaleType.CENTER
+        setPadding(0, 0, 0, 0)
+        background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+            GalaxyChrome.surface(context, radiusDp = DesignTokens.MinTarget.ANDROID / 2))
+    }
     val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         val gutter = dp(DesignTokens.Layout.GUTTER_DP)
         setPaddingRelative(gutter, dp(DesignTokens.Space.XL_DP), gutter, dp(DesignTokens.Space.XL_DP))
-        addView(label(title, if (landing) 28f else 22f, DesignTokens.Neutral.TEXT, bold = true).apply {
-            isAccessibilityHeading = true
-        })
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            addView(label(title, if (landing) 28f else 22f, DesignTokens.Neutral.TEXT, bold = true).apply {
+                isAccessibilityHeading = true
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(layoutButton, LinearLayout.LayoutParams(touchSize, touchSize).apply {
+                marginStart = dp(DesignTokens.Space.SM_DP)
+            })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         host?.let { addView(label(it, 14f, DesignTokens.Neutral.SUPPORTING)) }
     }
     fun modeCard(mode: ViewerMode, tiles: Boolean): LinearLayout {
@@ -186,37 +204,30 @@ internal fun viewerModePicker(
         modeHost.addView(rail, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    fun layoutOption(title: Int) = RadioButton(context).apply {
-        id = View.generateViewId()
-        setText(title)
-        buttonDrawable = null
-    }
-    val tiles = layoutOption(R.string.viewer_layout_tiles)
-    val list = layoutOption(R.string.viewer_layout_list)
-    fun highlightLayout(useTiles: Boolean) {
-        GalaxyChrome.action(tiles, if (useTiles) GalaxyChrome.Tone.TONAL else GalaxyChrome.Tone.TEXT)
-        GalaxyChrome.action(list, if (useTiles) GalaxyChrome.Tone.TEXT else GalaxyChrome.Tone.TONAL)
-    }
-    val layoutControl = RadioGroup(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        background = GalaxyChrome.surface(context, outlined = true)
-        val inset = dp(DesignTokens.Space.XS_DP)
-        setPaddingRelative(inset, inset, inset, inset)
-        addView(tiles)
-        addView(list)
-        check(if (store.viewerModeTiles) tiles.id else list.id)
-        setOnCheckedChangeListener { _, id ->
-            val useTiles = id == tiles.id
-            store.viewerModeTiles = useTiles
-            highlightLayout(useTiles)
-            renderModes(useTiles)
+    val layoutMenu = PopupMenu(context, layoutButton, Gravity.END).apply {
+        menu.add(Menu.NONE, R.string.viewer_layout_tiles, Menu.NONE, R.string.viewer_layout_tiles)
+        menu.add(Menu.NONE, R.string.viewer_layout_list, Menu.NONE, R.string.viewer_layout_list)
+        menu.setGroupCheckable(Menu.NONE, true, true)
+        setOnMenuItemClickListener { item ->
+            if (!layoutButton.isAttachedToWindow) return@setOnMenuItemClickListener false
+            val useTiles = item.itemId == R.string.viewer_layout_tiles
+            if (useTiles != store.viewerModeTiles) {
+                store.viewerModeTiles = useTiles
+                renderModes(useTiles)
+            }
+            true
         }
     }
-    highlightLayout(store.viewerModeTiles)
-    renderModes(store.viewerModeTiles)
-    column.addView(layoutControl, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-        topMargin = dp(DesignTokens.Space.MD_DP)
+    layoutButton.setOnClickListener {
+        val selected = if (store.viewerModeTiles) R.string.viewer_layout_tiles else R.string.viewer_layout_list
+        layoutMenu.menu.findItem(selected).isChecked = true
+        layoutMenu.show()
+    }
+    layoutButton.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+        override fun onViewDetachedFromWindow(view: View) = layoutMenu.dismiss()
     })
+    renderModes(store.viewerModeTiles)
     column.addView(modeHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
         topMargin = dp(DesignTokens.Space.MD_DP)
     })
