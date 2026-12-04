@@ -3228,9 +3228,11 @@ class MainActivity : Activity() {
                 if (mirror.displays.none { it.id == pending.display } || (pending.control == true && !mirror.canControl) ||
                     (state != pending.offer && state.note != null)) {
                     clearPendingMirrorChange()
+                    if (pending.display != pending.before.display) {
+                        recoverAutomaticMirrorControl(bound, pending.before.launchID)
+                    }
                     tell(state.note ?: getString(R.string.viewer_mirror_request_failed))
-                }
-                return
+                } else return
             }
         }
         mirrorGrant?.let { grant ->
@@ -3260,6 +3262,15 @@ class MainActivity : Activity() {
         if (mirrorGrant == null || !mirror.inputPaused) clearClosingMirrorOverview()
     }
 
+    private fun recoverAutomaticMirrorControl(bound: Session, launch: String?) {
+        val list = bound.windowList ?: return
+        val current = MirrorCapture.from(list) ?: return
+        if (bound !== session || activeViewerMode != ViewerMode.MIRROR ||
+            current.launchID != launch || list.viewerModes?.mirror?.automaticControl != true) return
+        automaticMirrorRearm = current.launchID to current.display
+        automaticMirrorControlBlocked = false
+    }
+
     private fun requestMirrorChange(display: String? = null, control: Boolean? = null) {
         val bound = session ?: return
         val list = windowList ?: return
@@ -3282,6 +3293,7 @@ class MainActivity : Activity() {
         clearClosingMirrorOverview()
         closeChooser()
         if (!bound.requestViewerMode(ViewerMode.MIRROR.id, state, display = target, control = requestedControl)) {
+            if (display != null) recoverAutomaticMirrorControl(bound, capture.launchID)
             tell(getString(R.string.viewer_mirror_request_failed))
             renderViewerMode()
             return
@@ -3289,6 +3301,7 @@ class MainActivity : Activity() {
         val timeout = Runnable {
             if (pendingMirrorChange?.offer !== state) return@Runnable
             clearPendingMirrorChange()
+            if (target != capture.display) recoverAutomaticMirrorControl(bound, capture.launchID)
             windowList?.let(::syncViewerMode)
             if (inForeground) tell(getString(R.string.viewer_mirror_request_timeout))
         }
