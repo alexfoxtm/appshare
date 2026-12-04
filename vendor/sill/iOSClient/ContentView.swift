@@ -485,6 +485,17 @@ struct ContentView: View {
                         mirrorTrackpad.toggle()
                     }
                     Section("Spaces") {
+                        if let spaces = mirror.spaces, spaces.valid {
+                            ForEach(Array(spaces.ids.enumerated()), id: \.element) { index, id in
+                                Button {
+                                    client.sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.selectSpace,
+                                                                                    space: id, spaceRevision: spaces.revision), scope: scope)
+                                } label: {
+                                    Label("Space \(index + 1)", systemImage: id == spaces.current ? "checkmark" : "rectangle")
+                                }
+                                .disabled(id == spaces.current)
+                            }
+                        }
                         Button("Previous Space", systemImage: "chevron.left") {
                             client.sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.swipeRight), scope: scope)
                         }
@@ -501,6 +512,12 @@ struct ContentView: View {
                 Button("Fit Display", systemImage: "arrow.down.right.and.arrow.up.left", action: mirrorZoom.reset)
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { changeMirrorZoom(1.25) }
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { changeMirrorZoom(0.8) }
+            }
+            if client.canPlayScopedAudio {
+                Button(client.scopedAudioPlaying ? "Mute Mac Audio" : "Hear Mac Audio",
+                       systemImage: client.scopedAudioPlaying ? "speaker.slash" : "speaker.wave.2") {
+                    client.setScopedAudioPlaying(!client.scopedAudioPlaying)
+                }
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -551,6 +568,9 @@ struct ContentView: View {
             }
             if let notice = client.viewerModeNotice {
                 Text(notice).font(.caption).foregroundStyle(Palette.muted)
+                    .padding(.bottom, AppShareDesign.Space.xs)
+            } else if mode == .mirror, client.viewerMirror?.inputPaused == true {
+                Text("Input paused while Mission Control is open.").font(.caption).foregroundStyle(Palette.muted)
                     .padding(.bottom, AppShareDesign.Space.xs)
             }
         }

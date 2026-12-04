@@ -65,9 +65,12 @@ extension StreamClient {
 
     static func scopedSoundGrant(in list: WindowList) -> String? {
         guard AudioOutput.supportsScopedAudio, list.scopedWindow == true, list.locked != true,
-              case .window(let id) = list.active, list.windows.contains(where: { $0.id == id }),
               let token = list.scopedAudio, UUID(uuidString: token)?.uuidString.lowercased() == token else { return nil }
-        return token
+        switch list.active {
+        case .desktop where ViewerModeState.mirrorPictureScope(in: list, paired: true) != nil: return token
+        case .window(let id) where list.windows.contains(where: { $0.id == id }): return token
+        default: return nil
+        }
     }
 
     func scopedAudioGrantChanged(_ grant: String?) {

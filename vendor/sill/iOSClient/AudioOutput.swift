@@ -480,7 +480,8 @@ final class AudioOutput {
                 return
             }
             if scopedSession {
-                guard let listening, f.grant == listening, f.subscription == subscription, f.source == AudioFormat.sourceApp,
+                let source = listedSource == .desktop ? AudioFormat.sourceDesktop : AudioFormat.sourceApp
+                guard let listening, f.grant == listening, f.subscription == subscription, f.source == source,
                       f.codec == AudioCodec.aacELD, f.sampleRate == 48_000, f.channels == 2,
                       let frames = f.framesPerPacket, frames == 480 || frames == 512,
                       let priming = f.primingFrames, (0..<frames).contains(priming),

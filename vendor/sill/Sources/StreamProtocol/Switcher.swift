@@ -208,14 +208,16 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     /// The live capture's input grant. View-only and older hosts omit it.
     public let controlScope: String?
     public let spaces: Spaces?
+    public let inputPaused: Bool?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
-                spaces: Spaces? = nil) {
+                spaces: Spaces? = nil, inputPaused: Bool? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
         self.controlScope = controlScope
         self.spaces = spaces
+        self.inputPaused = inputPaused
     }
 
     public static func isDisplayID(_ id: String) -> Bool {

@@ -4,7 +4,7 @@
 
 Use a window from your Mac on a Galaxy Fold, iPhone Duo, or iPad Pro. Tap controls directly. The device keyboard opens when a supported text or password field gains focus in a shared window with control enabled. Use the keyboard button in the stream header to type into the focused control when the keyboard does not open automatically. The Passwords unlock field takes characters available with one key or Shift on the Mac’s active layout when its window is shared. AppShare fits a controllable window to the available space as you rotate, fold or change the size of the viewer. The Mac app’s own minimum window size still applies. A trackpad is available in **Session controls**.
 
-After you connect, choose **App Windows** to find a window. **Running** shows the Mac’s open apps. Switch to **All Apps** to browse apps in the Mac’s Applications folders. Tap an app marked **Open & share** to start it on the Mac and share its window.
+After you connect, choose a view from **Tiles** or **List**. In **App Windows**, **Running** shows the Mac’s open apps. Switch to **All Apps** to browse apps in the Mac’s Applications folders. Tap an app marked **Open & share** to start it on the Mac and share its window.
 
 You can take a screenshot of a shared window with the usual device buttons and share it from the screenshot preview.
 
@@ -34,7 +34,9 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 Use the connected viewer’s mode control to change views. **App Windows** has searchable lists and lets you choose an exact window. During a window share, you can also open **Session controls → Choose App** to switch apps.
 
-**Full Screen Mirror** shows a Mac display to a paired viewer on the local network. Open **Window Previews** to browse windows across the Mac’s displays. When macOS can verify a minimized window or a window on another Space, it can appear in the gallery. If macOS provides no usable image, the card shows the window’s name and its preview status.
+**Full Screen Mirror** shows a Mac display to a paired viewer on the local network. In **Mirror controls**, pick a captureable display, zoom or fit the picture, and choose **Control Mac** to enable touch, pointer and keyboard input. Control requires Accessibility on the Mac. The Spaces list appears when AppShare can verify the selected display’s Mission Control layout. **Hear Mac Audio** plays the Mac’s sound in the viewer.
+
+Open **Window Previews** to browse windows across the Mac’s displays. When macOS can verify a minimized window or a window on another Space, it can appear in the gallery. If macOS provides no usable image, the card shows the window’s name and its preview status.
 
 ## Close a shared window or quit its app
 

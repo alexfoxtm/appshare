@@ -22,6 +22,8 @@ enum AudioKey: Equatable, CustomStringConvertible {
     /// arm of its recipient (kind 204's subscription). Another grant or another arm is another source and a
     /// new epoch, so nothing captured under one is sent under the next.
     case scopedApp(pid: Int32, display: UInt32, name: String, grant: UUID, subscription: UUID)
+    /// Whole-Mac audio, just for one Mirror capture and explicit viewer subscription.
+    case scopedDesktop(display: UInt32, grant: UUID, subscription: UUID)
 
     /// The same source: an app is the same by its pid and the display its capture is built on
     /// (the name is only shown; when its window moves to Sill's virtual display, or Sill's display
@@ -32,6 +34,8 @@ enum AudioKey: Equatable, CustomStringConvertible {
         case (.app(let p, let d1, _), .app(let q, let d2, _)): return p == q && d1 == d2
         case (.scopedApp(let p, let d1, _, let g, let s), .scopedApp(let q, let d2, _, let h, let t)):
             return p == q && d1 == d2 && g == h && s == t
+        case (.scopedDesktop(let d1, let g, let s), .scopedDesktop(let d2, let h, let t)):
+            return d1 == d2 && g == h && s == t
         default: return false
         }
     }
@@ -39,7 +43,7 @@ enum AudioKey: Equatable, CustomStringConvertible {
     var description: String {
         switch self {
         case .none: return "none"
-        case .desktop: return "desktop"
+        case .desktop, .scopedDesktop: return "desktop"
         case .test: return "test"
         case .app(let pid, _, let name): return "\(name) (pid \(pid))"
         case .scopedApp(let pid, _, let name, let grant, _): return "\(name) (pid \(pid), grant \(grant.uuidString.prefix(8)))"

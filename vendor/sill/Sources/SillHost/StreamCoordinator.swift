@@ -78,6 +78,9 @@ package final class StreamCoordinator {
     }
     private var mirrorCapture: MirrorCapture?
     private var mirrorWatch: Task<Void, Never>?
+    private var mirrorSpaces: (snapshot: MirrorSpaces.Snapshot, offer: ViewerMirrorState.Spaces)?
+    private var mirrorSpaceSwitch: Task<Void, Never>?
+    private var mirrorInputHeldForSpaces = false
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
         static let duration: TimeInterval = 300
@@ -5198,6 +5201,11 @@ package final class StreamCoordinator {
     /// Never the Desktop, never Send Audio's choice: the grant is the Mac's consent.
     private func scopedAudioKey() -> (AudioKey, String) {
         if shuttingDown { return (.none, "AppShare is quitting") }
+        if let mirror = mirrorCapture, let grant = publication.grant,
+           grant.generation == mirror.generation, grant.appAudio, lockReading == .unlocked,
+           let subscription = publication.subscription(for: mirror.generation) {
+            return (.scopedDesktop(display: mirror.display, grant: mirror.generation, subscription: subscription), "")
+        }
         guard let share = scopedShare, share.publication.appAudio else { return (.none, "Selected window audio is off") }
         guard let live = publication.grant, live == share.publication, active == share.source else {
             return (.none, "the approved window is not streaming")
@@ -5284,6 +5292,12 @@ package final class StreamCoordinator {
                 capture.boostAdaptive(scope: grant)
             }
             return .source(source, line: "Audio: capturing \(name)'s sound for the approved device only.")
+        case .scopedDesktop(let display, let generation, let subscription):
+            guard let mirror = mirrorCapture, mirror.display == display, mirror.generation == generation,
+                  publication.subscription(for: generation) == subscription, lockReading == .unlocked else {
+                return .failed("The listening request for this display ended.")
+            }
+            return .source(AudioCapture(filter: mirror.filter, queue: audio.queue), line: "Audio: capturing Mac sound for the Mirror viewer only.")
         }
     }
 
@@ -9151,10 +9165,16 @@ extension StreamCoordinator {
                 let canControl = AXIsProcessTrusted()
                 let controlScope = canControl && publication.grant?.control == true ? capture.generation.uuidString.lowercased() : nil
                 return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
-                                         canControl: canControl, controlScope: controlScope)
+                                         canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
+                                         inputPaused: mirrorInputHeldForSpaces ? true : nil)
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
-            if mirror != nil { list.active = .desktop }
+            if mirror != nil {
+                list.active = .desktop
+                if let grant = publication.grant, grant.recipient == id, grant.appAudio {
+                    list.scopedAudio = grant.generation.uuidString.lowercased()
+                }
+            }
         }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
@@ -10649,6 +10669,15 @@ extension StreamCoordinator {
         if let mirror = mirrorCapture, mirror.recipient == id {
             if message.kind == .keyframeRequest, publication.grant?.generation == mirror.generation, let encoder {
                 capture.recoverKeyframe(using: encoder)
+            } else if message.kind == .scopedAudioListen,
+                      message.payload.count <= ScopedAudioListen.maxPayloadBytes,
+                      let request = Wire.decode(ScopedAudioListen.self, from: message.payload),
+                      request.grant == mirror.generation.uuidString.lowercased(),
+                      WindowPickerMessage.isLowercaseUUID(request.subscription),
+                      let subscription = UUID(uuidString: request.subscription),
+                      scopedAudioHellos[id] === connection,
+                      publication.setListening(request.listen, generation: mirror.generation, subscription: subscription) {
+                audioFollow()
             }
             return
         }
@@ -10953,7 +10982,11 @@ extension StreamCoordinator {
         capture.revokeStarts()
         mirrorWatch?.cancel()
         mirrorWatch = nil
+        mirrorSpaceSwitch?.cancel()
+        mirrorSpaceSwitch = nil
+        mirrorSpaces = nil
         mirrorCapture = nil
+        audioFollow()
         finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
     }
 
@@ -11028,7 +11061,7 @@ extension StreamCoordinator {
         let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
         let generation = selection.id, epoch = UUID(), displayID = display.displayID
         let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
-                                            control: selection.control,
+                                            control: selection.control, appAudio: scopedAudioHellos[id] === connection,
                                             mirrorDisplay: displayID)
         let displayUUID = target.uuid.lowercased()
         let bounds = CGDisplayBounds(displayID)
@@ -11047,9 +11080,11 @@ extension StreamCoordinator {
                                     scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay)
             guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
                   session.activate(selection) else { fail(); return }
+            refreshMirrorSpaces(on: displayID)
             republishPickers()
             if let encoder { capture.recoverKeyframe(using: encoder) }
             mirrorWatch = Task { @MainActor in
+                var nextSpaceLook = ContinuousClock.now + .seconds(2)
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
@@ -11058,9 +11093,55 @@ extension StreamCoordinator {
                         fail("The Mac withdrew Accessibility access. Choose Full Screen Mirror to try again.")
                         return
                     }
+                    if ContinuousClock.now >= nextSpaceLook, mirrorSpaceSwitch == nil {
+                        nextSpaceLook = .now + .seconds(2)
+                        let previous = mirrorSpaces?.offer
+                        let wasHeld = mirrorInputHeldForSpaces
+                        refreshMirrorSpaces(on: displayID)
+                        if previous != mirrorSpaces?.offer || wasHeld != mirrorInputHeldForSpaces {
+                            republishPickers()
+                            if let encoder { capture.recoverKeyframe(using: encoder) }
+                        }
+                    }
                 }
             }
         } catch { fail() }
+    }
+
+    private func refreshMirrorSpaces(on display: UInt32) {
+        if mirrorInputHeldForSpaces, MirrorSpaces.overviewHidden { mirrorInputHeldForSpaces = false }
+        guard let snapshot = MirrorSpaces.snapshot(display: display), snapshot.selected.ids.count > 1 else {
+            mirrorSpaces = nil
+            return
+        }
+        guard mirrorSpaces?.snapshot != snapshot else { return }
+        let offer = ViewerMirrorState.Spaces(revision: UUID().uuidString.lowercased(), current: snapshot.selected.current,
+                                             ids: snapshot.selected.ids)
+        mirrorSpaces = offer.valid ? (snapshot, offer) : nil
+    }
+
+    private func switchMirrorSpace(_ gesture: TrackpadGesture, capture mirror: MirrorCapture,
+                                   authorized: @escaping @MainActor () -> Bool) {
+        guard let offer = mirrorSpaces, gesture.spaceRevision == offer.offer.revision,
+              let space = gesture.space, offer.offer.ids.contains(space), space != offer.offer.current,
+              mirrorSpaceSwitch == nil, !mirrorInputHeldForSpaces, authorized() else { return }
+        mirrorInputHeldForSpaces = true
+        injector.stopRepeating()
+        injector.releaseKeys(of: mirror.recipient, revoked: true)
+        republishPickers()
+        mirrorSpaceSwitch = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await MirrorSpaces.select(space, from: offer.snapshot, authorized: authorized) {
+                guard case .chord(_, _, let key, let flags) = GestureChords.chord(for: .missionControl, table: self.hotKeyTable()) else { return false }
+                self.injector.chord(keyCode: key, flags: flags)
+                return true
+            }
+            guard self.mirrorCapture?.epoch == mirror.epoch, !Task.isCancelled else { return }
+            self.mirrorSpaceSwitch = nil
+            self.refreshMirrorSpaces(on: mirror.display)
+            self.republishPickers()
+            if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+        }
     }
 
     private func handleMirrorControl(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
@@ -11081,8 +11162,12 @@ extension StreamCoordinator {
                   CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
             return true
         }
-        guard authorized() else { return }
+        guard authorized(), !mirrorInputHeldForSpaces else { return }
         if message.kind == .gesture, let gesture = Wire.decode(TrackpadGesture.self, from: message.payload) {
+            if gesture.gesture == TrackpadGesture.selectSpace {
+                switchMirrorSpace(gesture, capture: mirror, authorized: authorized)
+                return
+            }
             guard let pointer = CGEvent(source: nil)?.location, mirror.bounds.contains(pointer) else { return }
             let now = CFAbsoluteTimeGetCurrent()
             var recent = (gestureArrivals[id] ?? []).filter { now - $0 < 1 }

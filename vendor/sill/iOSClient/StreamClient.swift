@@ -1168,6 +1168,7 @@ final class StreamClient: ObservableObject {
     private var viewerModeRequest: ViewerModeRequest?
     private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
+    private var retiringMirrorControlGeneration: String?
 
     var canOpenViewerTerminal: Bool {
         !hasNegotiatedViewerModes || (viewerModePicked == .terminal && viewerModeState?.active == .terminal)
@@ -1186,8 +1187,10 @@ final class StreamClient: ObservableObject {
     var mirrorInputScope: String? {
         guard connected, pairedMacIsCurrent, viewerModePending == nil, active == .desktop,
               sceneInFront, !appInBackground, lockWhy == nil, lockShade == nil,
+              retiringMirrorControlGeneration == nil,
               scopedPictureScope == viewerModeState?.generation, displayView.acceptsNewPointer else { return nil }
-        return viewerMirror?.controlScope
+        guard let mirror = viewerMirror, mirror.inputPaused != true else { return nil }
+        return mirror.controlScope
     }
 
     func changeViewerMirror(display: String, control: Bool) {
@@ -1211,6 +1214,17 @@ final class StreamClient: ObservableObject {
         guard !packet.isEmpty else { return false }
         let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: packet)
         return sessionLink.sendOnCurrent(message.serialized(), connection: connection)
+    }
+
+    private func retireInactiveMirrorControl() {
+        guard !sceneInFront, let connection, let state = viewerModeState, let mirror = viewerMirror,
+              mirror.controlScope != nil, retiringMirrorControlGeneration != state.generation else { return }
+        let request = ViewerModeRequest(generation: state.generation, mode: .mirror, display: mirror.display, control: false)
+        let message = StreamMessage(kind: .viewerMode, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(request))
+        if sessionLink.sendOnCurrent(message.serialized(), connection: connection) {
+            retiringMirrorControlGeneration = state.generation
+        }
     }
 
     private func requestViewerMode(_ mode: ViewerMode, display: String? = nil, control: Bool? = nil) {
@@ -1249,6 +1263,7 @@ final class StreamClient: ObservableObject {
         let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if viewerModeState != next { viewerModeState = next }
+        if next?.mirror?.controlScope == nil { retiringMirrorControlGeneration = nil }
         if hasNegotiatedViewerModes, !canOpenViewerTerminal, macTerminal != nil { closeMacTerminal() }
         if locked {
             viewerModePending = nil
@@ -1275,6 +1290,7 @@ final class StreamClient: ObservableObject {
             openMacTerminal()
             if macTerminal != nil { viewerModeNeedsTerminal = false }
         }
+        retireInactiveMirrorControl()
     }
 
     @Published var hostScopedWindow = false {
@@ -2877,7 +2893,12 @@ final class StreamClient: ObservableObject {
     private var recordedViewerSceneActive = false
     func viewerSceneChanged(isActive: Bool) {
         recordedViewerSceneActive = isActive
-        if isActive { pictureBackInSill() } else { retireManualInput() }
+        if isActive {
+            pictureBackInSill()
+        } else {
+            retireManualInput()
+            retireInactiveMirrorControl()
+        }
     }
 
     var sceneInFront: Bool {
@@ -6230,6 +6251,7 @@ final class StreamClient: ObservableObject {
         viewerModePending = nil
         viewerModeRequest = nil
         viewerModeAttempt = nil
+        retiringMirrorControlGeneration = nil
         viewerModeNotice = nil
         viewerModeNeedsTerminal = false
         // Clear decoder state and any PiP pause in order with already queued render work.

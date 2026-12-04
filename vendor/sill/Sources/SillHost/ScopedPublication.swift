@@ -19,7 +19,10 @@ final class ScopedPublication: @unchecked Sendable {
 
         func permits(_ kind: StreamMessageKind, from client: ObjectIdentifier) -> Bool {
             guard recipient == client else { return false }
-            if mirrorDisplay != nil { return kind == .keyframeRequest || (control && (kind == .input || kind == .gesture)) }
+            if mirrorDisplay != nil {
+                return kind == .keyframeRequest || (control && (kind == .input || kind == .gesture))
+                    || (appAudio && kind == .scopedAudioListen)
+            }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag: return control
             case .clipboard: return clipboard
@@ -127,6 +130,7 @@ final class ScopedPublication: @unchecked Sendable {
         lock.withLock {
             guard live, let grant = value, grant.recipient == recipient else { return false }
             if grant.mirrorDisplay != nil {
+                if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
                 return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
             switch kind {

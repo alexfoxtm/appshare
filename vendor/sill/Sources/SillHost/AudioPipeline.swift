@@ -245,7 +245,13 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
             return
         }
         let (formatSource, app) = Self.formatSource(key)
-        let grant: ScopedAudioStamp? = if case .scopedApp(_, _, _, let g, let s) = key { .init(grant: g, subscription: s) } else { nil }
+        let grant: ScopedAudioStamp?
+        switch key {
+        case .scopedApp(_, _, _, let generation, let subscription), .scopedDesktop(_, let generation, let subscription):
+            grant = .init(grant: generation, subscription: subscription)
+        default:
+            grant = nil
+        }
         queue.async {
             self.live = g
             self.scope = grant
@@ -335,7 +341,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
     static func shown(_ key: AudioKey) -> String {
         switch key {
         case .app(_, _, let name), .scopedApp(_, _, let name, _, _): return name
-        case .desktop: return "Whole Mac"
+        case .desktop, .scopedDesktop: return "Whole Mac"
         case .test: return "Test Tone"
         case .none: return ""
         }
@@ -345,7 +351,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
     static func said(_ key: AudioKey) -> String {
         switch key {
         case .app(_, _, let name), .scopedApp(_, _, let name, _, _): return "\(name)'s sound"
-        case .desktop: return "the whole Mac's sound"
+        case .desktop, .scopedDesktop: return "the whole Mac's sound"
         case .test: return "the test tone"
         case .none: return "no sound"
         }
@@ -355,7 +361,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
     static func soundOf(_ key: AudioKey) -> String {
         switch key {
         case .app(_, _, let name), .scopedApp(_, _, let name, _, _): return "the sound of \(name)"
-        case .desktop: return "the sound of the whole Mac"
+        case .desktop, .scopedDesktop: return "the sound of the whole Mac"
         case .test: return "the test tone"
         case .none: return "no sound"
         }
@@ -364,7 +370,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
     private static func formatSource(_ key: AudioKey) -> (String, String?) {
         switch key {
         case .app(_, _, let name), .scopedApp(_, _, let name, _, _): return (AudioFormat.sourceApp, SafeText.label(name))
-        case .desktop: return (AudioFormat.sourceDesktop, nil)
+        case .desktop, .scopedDesktop: return (AudioFormat.sourceDesktop, nil)
         case .test, .none: return (AudioFormat.sourceTest, nil)
         }
     }

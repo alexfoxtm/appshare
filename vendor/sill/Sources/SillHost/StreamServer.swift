@@ -2977,6 +2977,7 @@ final class StreamServer {
                 return
             }
             if lockGate.withholds(.audio) { withheld(.audio, for: live.recipient); return }
+            if live.mirrorDisplay != nil, client.pickerForeground() == nil || client.scopedPictureGeneration != grant { return }
             if client.scopedAudioSent.map({ $0.stamp != stamp || $0.epoch != epoch }) ?? true {
                 guard let format = scopedAudioFormat, format.stamp == stamp, format.epoch == epoch else { return }
                 sendAudio(format.data, to: client)
