@@ -1160,6 +1160,78 @@ final class StreamClient: ObservableObject {
     /// with the session.
     @Published var hostVersion: String?
     @Published var hostProtocol: Int?
+    @Published private(set) var viewerModeState: ViewerModeState?
+    @Published private(set) var viewerModePicked: ViewerMode?
+    @Published private(set) var viewerModePending: ViewerMode?
+    @Published private(set) var viewerModeNotice: String?
+    private var viewerModeBasis: String?
+    private var viewerModeNeedsTerminal = false
+
+    func selectViewerMode(_ mode: ViewerMode) {
+        guard connected, sceneInFront, !appInBackground, lockWhy == nil, lockShade == nil,
+              !switchingWindow, let connection, viewerModePending == nil else { return }
+        viewerModeNotice = nil
+        guard let state = viewerModeState else {
+            if mode == .windows { viewerModePicked = .windows }
+            else { viewerModeNotice = "Update AppShare on the Mac to use this mode." }
+            return
+        }
+        guard pairedMacIsCurrent, state.offered.contains(mode),
+              WindowPickerMessage.isLowercaseUUID(state.generation) else { return }
+        if state.active == mode {
+            viewerModePicked = mode
+            if mode == .terminal { openMacTerminal() }
+            return
+        }
+        let request = ViewerModeRequest(generation: state.generation, mode: mode)
+        let message = StreamMessage(kind: .viewerMode, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(request))
+        guard sessionLink.sendOnCurrent(message.serialized(), connection: connection) else {
+            viewerModeNotice = "The connection ended."
+            return
+        }
+        viewerModeBasis = state.generation
+        viewerModePending = mode
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
+            guard let self, let connection, self.connection === connection,
+                  self.viewerModePending == mode, self.viewerModeBasis == request.generation else { return }
+            self.viewerModePending = nil
+            self.viewerModeBasis = nil
+            self.viewerModeNotice = "The Mac has not completed the mode change."
+        }
+    }
+
+    private func applyViewerMode(_ offered: ViewerModeState?, paired: Bool, locked: Bool) {
+        let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
+        if viewerModeState != next { viewerModeState = next }
+        if locked {
+            viewerModePending = nil
+            viewerModeBasis = nil
+            viewerModeNeedsTerminal = false
+            return
+        }
+        guard let next else { return }
+        if let pending = viewerModePending, next.active == pending {
+            if viewerModePicked == .terminal && pending != .terminal { closeMacTerminal() }
+            viewerModePending = nil
+            viewerModeBasis = nil
+            viewerModePicked = pending
+            viewerModeNeedsTerminal = pending == .terminal
+        } else if viewerModePending != nil, next.generation != viewerModeBasis, let note = next.note {
+            viewerModePending = nil
+            viewerModeBasis = nil
+            viewerModeNotice = SafeText.label(note, limit: WindowPickerState.maxNote)
+        } else if viewerModePending == nil, let active = next.active, let previous = viewerModePicked, previous != active {
+            if previous == .terminal { closeMacTerminal() }
+            viewerModePicked = active
+            viewerModeNeedsTerminal = active == .terminal
+        }
+        if viewerModeNeedsTerminal && next.active == .terminal && macTerminalOffered {
+            openMacTerminal()
+            if macTerminal != nil { viewerModeNeedsTerminal = false }
+        }
+    }
+
     @Published var hostScopedWindow = false {
         didSet {
             if hostScopedWindow { endBackgroundGrace() }
@@ -3895,7 +3967,7 @@ final class StreamClient: ObservableObject {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
             hello.sessionCheck = SessionCheck.version
-            hello.sessionThumbnails = 1
+            hello.viewerModes = ViewerModeState.version
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.compactQuality = 1
             hello.viewerCredit = 1
@@ -6103,6 +6175,12 @@ final class StreamClient: ObservableObject {
         apps = []
         videoSize = .zero
         hostScopedWindow = false
+        viewerModeState = nil
+        if windowSelection == nil { viewerModePicked = nil }
+        viewerModePending = nil
+        viewerModeBasis = nil
+        viewerModeNotice = nil
+        viewerModeNeedsTerminal = false
         // Clear decoder state and any PiP pause in order with already queued render work.
         let view = displayView
         queue.async {
@@ -7871,6 +7949,7 @@ final class StreamClient: ObservableObject {
                 if !focusOffered, self.scopedFieldFocus != nil { self.scopedFieldFocus = nil }
                 self.windows = list.windows
                 self.active = list.active
+                self.applyViewerMode(list.viewerModes, paired: pairedConnection && self.pairedMacIsCurrent, locked: why != nil)
                 if pairedConnection, why == nil, let scope = switchScope,
                    let advertised = list.scopedFrameRate, advertised.scope == scope {
                     self.scopedFrameRateConnection = from

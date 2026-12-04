@@ -2,12 +2,99 @@ import SwiftUI
 import Network
 import StreamProtocol
 
+private extension ViewerMode {
+    var title: String {
+        switch self {
+        case .mirror: "Full Screen Mirror"
+        case .windows: "App Windows"
+        case .terminal: "Terminal"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .mirror: "display"
+        case .windows: "macwindow.on.rectangle"
+        case .terminal: "terminal"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .mirror: "View a Mac display and browse its window previews."
+        case .windows: "Find and share one app window."
+        case .terminal: "Open a shell session on your Mac."
+        }
+    }
+}
+
+private struct ViewerModeChooser: View {
+    let mac: String
+    let current: ViewerMode?
+    let offered: [ViewerMode]
+    let pending: ViewerMode?
+    let notice: String?
+    let select: (ViewerMode) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppShareDesign.Space.md) {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    Text("Choose a mode").font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if !mac.isEmpty { Text(mac).font(.subheadline).foregroundStyle(Palette.muted) }
+                }
+                ForEach(ViewerMode.allCases, id: \.self) { mode in
+                    Button {
+                        select(mode)
+                    } label: {
+                        HStack(spacing: AppShareDesign.Space.md) {
+                            Image(systemName: mode.symbol)
+                                .font(.title2)
+                                .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                                Text(mode.title).font(.headline)
+                                Text(offered.contains(mode) ? mode.summary : "Unavailable on this connection.")
+                                    .font(.subheadline).foregroundStyle(Palette.muted)
+                            }
+                            Spacer(minLength: AppShareDesign.Space.xs)
+                            if pending == mode {
+                                ProgressView().accessibilityLabel("Switching mode")
+                            } else {
+                                Image(systemName: current == mode ? "checkmark" : "chevron.right")
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(AppShareDesign.Space.md)
+                        .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
+                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!offered.contains(mode) || pending != nil)
+                    .opacity(offered.contains(mode) ? 1 : 0.55)
+                    .accessibilityAddTraits(current == mode ? .isSelected : [])
+                }
+                if let notice { Text(notice).font(.subheadline).foregroundStyle(Palette.muted) }
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(AppShareDesign.Space.lg)
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(Palette.text)
+        .background(Palette.panel.ignoresSafeArea())
+    }
+}
+
 struct ContentView: View {
     @StateObject private var client = StreamClient()
     /// Tells the host what this device sees, once a second while connected. Also covers the DEBUG
     /// harness's `-SillLive 1` session, which runs on this same client.
     @StateObject private var statsReporter = ClientStatsReporter()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var choosingMode = false
+    @State private var showingMirrorPreviews = false
 
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
@@ -48,8 +135,32 @@ struct ContentView: View {
     private var app: some View {
         ZStack {
             if client.connected {
-                StreamScreen(client: client)
-                    .background(Color.black.ignoresSafeArea())
+                if let mode = client.viewerModePicked {
+                    VStack(spacing: 0) {
+                        connectedModeBar(mode)
+                        if mode == .terminal, client.macTerminal == nil {
+                            VStack(spacing: AppShareDesign.Space.sm) {
+                                if let notice = client.macTerminalNotice {
+                                    Text(notice).font(.subheadline).multilineTextAlignment(.center)
+                                }
+                                Button("Open Terminal", systemImage: "terminal") { client.openMacTerminal() }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(!client.macTerminalOffered)
+                            }
+                            .padding(AppShareDesign.Space.lg)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Palette.panel)
+                        } else {
+                            StreamScreen(client: client)
+                                .background(Color.black.ignoresSafeArea())
+                        }
+                    }
+                } else {
+                    ViewerModeChooser(mac: client.macName, current: nil,
+                                      offered: client.viewerModeState?.offered ?? [.windows],
+                                      pending: client.viewerModePending, notice: client.viewerModeNotice,
+                                      select: client.selectViewerMode)
+                }
             } else if client.reconnectingWindow {
                 WindowSwitchProgress(cancel: client.cancelWindowSelection)
             } else {
@@ -57,6 +168,24 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $choosingMode) {
+            ViewerModeChooser(mac: client.macName, current: client.viewerModePicked,
+                              offered: client.viewerModeState?.offered ?? [.windows],
+                              pending: client.viewerModePending, notice: client.viewerModeNotice) { mode in
+                client.selectViewerMode(mode)
+                if client.viewerModePending != nil || client.viewerModePicked == mode { choosingMode = false }
+            }
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showingMirrorPreviews, onDismiss: client.closeWindowPicker) {
+            ScopedWindowPicker(client: client, mirrorGallery: true) { showingMirrorPreviews = false }
+        }
+        .onChange(of: client.connected) { _, connected in
+            if !connected { choosingMode = false; showingMirrorPreviews = false }
+        }
+        .onChange(of: client.viewerModePicked) { _, mode in
+            if mode != .mirror { showingMirrorPreviews = false }
+        }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
         .background(WindowSessionObserver(client: client))
@@ -108,6 +237,41 @@ struct ContentView: View {
         .onReceive(EmbeddedNetwork.shared.$disconnectRevision.dropFirst()) { _ in
             client.stopEmbeddedConnections()
         }
+    }
+
+    private func connectedModeBar(_ mode: ViewerMode) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: AppShareDesign.Space.sm) {
+                Button {
+                    choosingMode = true
+                } label: {
+                    Label(mode.title, systemImage: mode.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(minHeight: AppShareDesign.MinTarget.ios)
+                }
+                .accessibilityHint("Switch mode")
+                .disabled(client.viewerModePending != nil)
+                Spacer(minLength: 0)
+                if client.viewerModePending != nil { ProgressView().accessibilityLabel("Switching mode") }
+                if mode == .mirror, client.windowPicker != nil {
+                    Button {
+                        showingMirrorPreviews = true
+                    } label: {
+                        Image(systemName: "photo.on.rectangle")
+                            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+                    }
+                    .accessibilityLabel("Window Previews")
+                }
+            }
+            if let notice = client.viewerModeNotice {
+                Text(notice).font(.caption).foregroundStyle(Palette.muted)
+                    .padding(.bottom, AppShareDesign.Space.xs)
+            }
+        }
+        .padding(.horizontal, AppShareDesign.Space.md)
+        .foregroundStyle(Palette.text)
+        .background(Palette.bar)
     }
 
     #if DEBUG

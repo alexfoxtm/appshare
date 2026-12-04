@@ -38,6 +38,9 @@ precondition(!WindowPickerGate.offers(scopedMode: false, policy: true, unlocked:
 
 // No per-choice confirmation: a trusted request is a lookup at once, and its fill is the list. No sheet, no answer.
 precondition(broker.state(for: a, key: keyA).state == .available)
+let modeRequest = ViewerModeRequest(generation: UUID().uuidString.lowercased(), mode: .mirror)
+precondition(ViewerModeRequest.parse(Wire.encode(modeRequest)) == modeRequest)
+precondition(ViewerModeRequest.parse(Wire.encode(ViewerModeRequest(generation: "stale", mode: .mirror))) == nil)
 let first = ready(a, keyA, at: 0)
 precondition(first.state == .ready && first.choices?.count == 2 && first.version == 1 && first.page == 0 && first.pageCount == 1)
 precondition(WindowPickerMessage.isLowercaseUUID(first.offer!))

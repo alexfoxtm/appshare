@@ -3681,10 +3681,11 @@ private struct ScopedPickerPresentation: ViewModifier {
     }
 }
 
-private struct ScopedWindowPicker: View {
+struct ScopedWindowPicker: View {
     @ObservedObject var client: StreamClient
     var inline = false
     var headerHeight: CGFloat = 0
+    var mirrorGallery = false
     let close: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -4010,7 +4011,7 @@ private struct ScopedWindowPicker: View {
         let favorites = remaining.filter { app in app.bundleID.map(selected.contains) == true }
         let rest = remaining.filter { app in app.bundleID.map(selected.contains) != true }
         let hasPinned = suggested != nil || !favorites.isEmpty
-        let offersPreviews = !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
+        let offersPreviews = mirrorGallery && !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
         return PickerRows(items: rest, id: \.id, columns: columns,
                           heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
             appButton(app, offer: offer, names: names, favorites: selected)
@@ -4164,7 +4165,7 @@ private struct ScopedWindowPicker: View {
             }
             .buttonStyle(.plain)
         } pinned: {
-            if !showsInstalledApps, app.windows.contains(where: { client.pickerPreviews[$0.id] != nil }) {
+            if mirrorGallery, !showsInstalledApps {
                 appPreviewStrip([app], offer: offer)
             }
         }
@@ -4337,7 +4338,7 @@ private struct ScopedWindowPicker: View {
         query = ""
         submittedQuery = ""
         requestProblem = nil
-        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: !inline || wantsInlinePreviews)
+        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: mirrorGallery && (!inline || wantsInlinePreviews))
         guard !Task.isCancelled else { return }
         guard requested else {
             loading = false
