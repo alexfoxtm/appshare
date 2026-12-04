@@ -4329,8 +4329,13 @@ struct ScopedWindowPicker: View {
         query = ""
         submittedQuery = ""
         requestProblem = nil
-        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: mirrorGallery)
+        let requested = mirrorGallery ? await client.requestMirrorWindowPreviews()
+            : await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: false)
         guard !Task.isCancelled else { return }
+        if mirrorGallery, requested, client.windowPicker?.state == .ready {
+            loading = false
+            return
+        }
         guard requested else {
             loading = false
             requestProblem = "The connection is busy. Try again."

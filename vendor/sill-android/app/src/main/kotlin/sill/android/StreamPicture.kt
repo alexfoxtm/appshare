@@ -32,6 +32,21 @@ internal data class StreamPicture(val frame: PixelRect, val visible: PixelRect) 
     fun contains(x: Float, y: Float) =
         x >= visible.left && x < visible.right && y >= visible.top && y < visible.bottom
 
+    /** The rail uses the upper letterbox, borrowing from the lower one only at fit. */
+    fun previewRailPlacement(slot: PixelRect, width: Int, height: Int, inset: Int, gap: Int,
+                             canShift: Boolean): Pair<PixelRect, Int>? {
+        val left = slot.left + inset
+        val right = slot.right - inset
+        if (right - left < width || visible.width == 0 || visible.height == 0) return null
+        val shift = (slot.top + 2 * gap + height - frame.top).coerceAtLeast(0)
+        if (shift > 0 && (!canShift || shift > slot.bottom - frame.bottom)) return null
+        val bottom = frame.top + shift - gap
+        return PixelRect(left, bottom - height, right, bottom) to shift
+    }
+
+    fun shiftDown(slot: PixelRect, offset: Int): StreamPicture = if (offset == 0) this else
+        place(frame.copy(top = frame.top + offset, bottom = frame.bottom + offset), slot, false, null, 0)
+
     fun canPan(slot: PixelRect): Boolean =
         slot.width > 0 && slot.height > 0 && (frame.width > slot.width || frame.height > slot.height)
 

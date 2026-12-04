@@ -809,5 +809,26 @@ for y in stride(from: CGFloat(400), through: 960, by: 0.5) {
     }
 }
 
+// Full Screen Mirror can borrow the lower surplus without resizing the desktop.
+do {
+    let pane = rect(0, 0, 880, 602)
+    let picture = rect(0, 53, 880, 496)
+    let island = rect(818, 0, 62, 95)
+    let duo = DuoPosture(hinge: .fullyOpen, occlusions: [island])
+    if let shelf = duo.mirrorPreviewShelf(in: pane, fittedVideo: picture) {
+        let shifted = picture.offsetBy(dx: 0, dy: shelf.pictureOffset)
+        check(shelf.frame == rect(0, 0, 818, 72), "mirror thumbnails stop before Duo occlusion")
+        check(shelf.pictureOffset == 19 && shifted.size == picture.size && pane.contains(shifted),
+              "mirror moves into lower letterbox at the original size")
+        check(shelf.frame.maxY <= shifted.minY, "mirror thumbnails never overlap the picture")
+    } else {
+        check(false, "mirror shelf fits the inner display")
+    }
+    check(DuoPosture(hinge: .closed).mirrorPreviewShelf(in: pane, fittedVideo: picture) == nil,
+          "Duo cover does not show a mirror shelf")
+    check(duo.mirrorPreviewShelf(in: pane, fittedVideo: rect(0, 17, 880, 568)) == nil,
+          "mirror shelf leaves a nearly full pane alone")
+}
+
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

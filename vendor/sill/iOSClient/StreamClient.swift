@@ -1653,6 +1653,16 @@ final class StreamClient: ObservableObject {
     }
 
     @MainActor
+    func requestMirrorWindowPreviews() async -> Bool {
+        guard viewerModePicked == .mirror, viewerModeState?.active == .mirror, sceneInFront,
+              lockWhy == nil, lockShade == nil, let picker = windowPicker else { return false }
+        if pickerOpen, !pickerWantsInstalledApps, pickerQuery.isEmpty,
+           pickerPreviewRequested || picker.previews != WindowPickerState.previewsVersion,
+           picker.state == .pending || picker.state == .ready { return true }
+        return await requestWindowChoices(showPreviews: true)
+    }
+
+    @MainActor
     func requestWindowChoices(allApps: Bool = false, showPreviews: Bool) async -> Bool {
         guard !Task.isCancelled, windowPicker != nil, !switchingWindow, let connection else { return false }
         guard !allApps || windowPicker?.allApps == WindowPickerState.allAppsVersion else { return false }

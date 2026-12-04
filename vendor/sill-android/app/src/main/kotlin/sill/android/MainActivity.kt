@@ -2665,7 +2665,10 @@ class MainActivity : Activity() {
                     val now = SystemClock.uptimeMillis()
                     val previews = syncPickerPreviews(now) ?: return@post
                     if (previews.receive(shot)) {
-                        choiceDialog.updatePreviewCards(previews.offer, previews.cardsFor(windowChoice.choices(now)))
+                        val choices = windowChoice.choices(now)
+                        val cards = previews.cardsFor(choices)
+                        choiceDialog.updatePreviewCards(previews.offer, cards)
+                        if (mirrorPreviewRailWanted()) streamView?.setMirrorPreviewCards(previews.offer, choices, cards)
                     }
                 } finally {
                     pickerPreviewSlots.release()
@@ -3039,9 +3042,14 @@ class MainActivity : Activity() {
             landing = !locked && (activeViewerMode == null ||
                 (activeViewerMode == ViewerMode.TERMINAL && macTerminalPane == null)),
         )
+        val gallery = mirrorGalleryAllowed(list)
+        val presented = gallery && session?.let { owner ->
+            MirrorCapture.from(list)?.let { decoder.hasPresentedMirrorPicture(owner, it.picture) }
+        } == true
         view.setViewerMirror(
             list?.viewerModes?.mirrorPictureScope?.takeIf { isViewerMirror(list) },
-            gallery = mirrorGalleryAllowed(list),
+            gallery = gallery,
+            presented = presented,
         )
         val mirror = list?.viewerModes?.mirror?.takeIf { isViewerMirror(list) }
         val grant = mirrorGrant?.takeIf { it.bound === session && it.capture == MirrorCapture.from(list) }
@@ -4023,13 +4031,26 @@ class MainActivity : Activity() {
         return list.scopedWindow == true && list.active == Source.None && list.locked != true
     }
 
+    private fun mirrorPreviewRailWanted(): Boolean {
+        val owner = session ?: return false
+        return inForeground && !stopped && !pickerPaused && streamView?.canHostMirrorPreviewRail == true &&
+            previewAskAllowed(owner, installed = false)
+    }
+
     private fun wantedInstalled(): Boolean = activeViewerMode == ViewerMode.WINDOWS &&
         catalogInstalled && windowChoice.supportsAllApps
 
     private fun syncPickerSurface(now: Long) {
         rememberCatalogSession()
         val inline = inlinePickerWanted()
-        if (!inline && !chooserOpen) stopPickerPreviews()
+        val mirrorRail = mirrorPreviewRailWanted()
+        if (!inline && !chooserOpen && !mirrorRail) stopPickerPreviews()
+        val previews = if (mirrorRail) syncPickerPreviews(now) else null
+        if (previews == null) streamView?.setMirrorPreviewCards()
+        else {
+            val choices = windowChoice.choices(now)
+            streamView?.setMirrorPreviewCards(previews.offer, choices, previews.cardsFor(choices))
+        }
         streamView?.setInlinePicker(inline)
         if (inline && chooserOpen) {
             chooserOpen = false
@@ -4054,7 +4075,7 @@ class MainActivity : Activity() {
         val request = pickerPreviewRequest ?: return null
         val owner = request.owner
         if (owner !== session || owner.isEnded || !sessionPaired(owner) || !inForeground || stopped || pickerPaused ||
-            (!chooserOpen && !inlinePickerWanted()) || wantedInstalled() ||
+            (!chooserOpen && !inlinePickerWanted() && !mirrorPreviewRailWanted()) || wantedInstalled() ||
             !WindowPicker.canSend(windowList, mirrorGallery = mirrorGalleryAllowed()) ||
             windowList?.windowPicker?.supportsPreviews != true) {
             stopPickerPreviews()
@@ -4082,6 +4103,7 @@ class MainActivity : Activity() {
         val owner = pickerPreviewRequest?.owner ?: return
         pickerPreviewRequest = null
         pickerPreviews = null
+        streamView?.setMirrorPreviewCards()
         choiceDialog.clearPreviews()
         if (notifyHost && owner === session && sessionPaired(owner)) {
             owner.sendWindowPicker(WindowPicker.cancelPreviewsBody())
@@ -4185,10 +4207,12 @@ class MainActivity : Activity() {
         installed: Boolean = wantedInstalled(),
         showPreviews: Boolean = chooserOpen,
         refreshReadyPreviews: Boolean = false,
+        mirrorRailOnly: Boolean = false,
     ) {
         val now = SystemClock.uptimeMillis()
         val bound = session ?: return
         if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null) return
+        if (mirrorRailOnly && !mirrorPreviewRailWanted()) return
         val phase = windowChoice.phase(now) ?: return
         val inline = inlinePickerWanted()
         val previews = showPreviews && previewAskAllowed(bound, installed)
@@ -4206,7 +4230,7 @@ class MainActivity : Activity() {
         val body = windowChoice.request(now, installed && windowChoice.supportsAllApps, previews, refreshReadyPreviews) ?: run {
             // A tap can land during catalog spacing or a page turn. Retry only for this same offer.
             val offer = windowChoice.offer(now)
-            if (refreshReadyPreviews && offer != null) {
+            if (refreshReadyPreviews && offer != null && !mirrorRailOnly) {
                 queuedPickerRefresh = QueuedPickerRefresh(bound, windowList?.launchID, previews, offer)
             }
             refreshOpenChooser(now)
@@ -4220,6 +4244,7 @@ class MainActivity : Activity() {
                 windowChoice.supportsOffscreenPreviews)
         }
         refreshPickerOffer()
+        if (mirrorRailOnly) return
         if (inline) {
             chooserOpen = false
             renderChooser(SystemClock.uptimeMillis(), inline = true)
@@ -4243,10 +4268,17 @@ class MainActivity : Activity() {
     private fun maybeRequestCatalog(now: Long) {
         if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null || windowChoice.opening) return
         val inline = inlinePickerWanted()
-        if (!inline && !chooserOpen) return
-        if (inline && (windowChoice.localNote != null || windowChoice.denialNote != null)) return
         val phase = windowChoice.phase(now) ?: return
         if (phase == WindowPicker.Phase.PENDING || phase == WindowPicker.Phase.DENIED) return
+        if (!inline && !chooserOpen) {
+            if (pickerPreviewRequest == null && mirrorPreviewRailWanted() &&
+                windowChoice.localNote == null && windowChoice.denialNote == null) {
+                onChoiceRequest(showPreviews = true, refreshReadyPreviews = phase == WindowPicker.Phase.READY,
+                    mirrorRailOnly = true)
+            }
+            return
+        }
+        if (inline && (windowChoice.localNote != null || windowChoice.denialNote != null)) return
         val wanted = wantedInstalled()
         val mismatch = phase == WindowPicker.Phase.READY && windowChoice.showsInstalled(now) != wanted
         if (phase == WindowPicker.Phase.AVAILABLE || mismatch) onChoiceRequest(wanted)
@@ -4315,12 +4347,18 @@ class MainActivity : Activity() {
 
     /** Cancel or a covered activity. A choose already on the socket stays until the Mac answers it. */
     private fun dismissPickerInput() {
-        stopPickerPreviews()
-        windowChoice.clearOutstandingInput()
+        val now = SystemClock.uptimeMillis()
+        val railOwnsCatalog = mirrorPreviewRailWanted() && pickerPreviewRequest != null &&
+            windowChoice.requestedPage == null && !windowChoice.searchOutstanding() &&
+            windowChoice.page(now) == 0 && windowChoice.echoedQuery(now).isEmpty()
+        if (!railOwnsCatalog) {
+            stopPickerPreviews()
+            windowChoice.clearOutstandingInput()
+        }
         queuedPickerRefresh = null
         chooserOpen = false
         choiceDialog.dismiss()
-        syncPickerSurface(SystemClock.uptimeMillis())
+        syncPickerSurface(now)
     }
 
     private fun pausePicker() {

@@ -2,6 +2,7 @@ package sill.android
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -108,7 +109,7 @@ internal class WindowChoiceDialog(
     private var previewCards: Map<String, PickerPreviews.Card>? = null
     private var previewAvailable = false
     private var previewBlock: LinearLayout? = null
-    private var previewRail: HorizontalScrollView? = null
+    private var previewRail: PickerPreviewRail? = null
 
     fun updatePreviewCards(offer: String, cards: Map<String, PickerPreviews.Card>) {
         if (this.offer != offer || previewCards == null) return
@@ -694,10 +695,8 @@ internal class WindowChoiceDialog(
 
     private fun addPreviewArea(body: LinearLayout, offer: String) {
         val block = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val rail = HorizontalScrollView(activity).apply {
-            isFocusable = false
-            addView(LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL })
-        }
+        val rail = PickerPreviewRail(activity, compact = false,
+            onChoose = if (galleryOnly) null else { id, key -> choose(id, key) })
         previewBlock = block
         previewRail = rail
         block.addView(sectionHeader("Window Previews", topSpace = DesignTokens.Space.XS_DP))
@@ -714,109 +713,9 @@ internal class WindowChoiceDialog(
 
     private fun fillPreviewBlock(block: LinearLayout, offer: String) {
         val rail = previewRail ?: return
-        val track = rail.getChildAt(0) as LinearLayout
-        val cards = previewCards.orEmpty()
-        for (index in track.childCount - 1 downTo 0) {
-            if (track.getChildAt(index).tag !in cards) track.removeViewAt(index)
-        }
-        var position = 0
-        for (group in WindowPicker.groups(rows)) {
-            for (choice in group.windows) {
-                val card = cards[choice.id] ?: continue
-                val existing = track.findViewWithTag<PreviewCard>(choice.id)
-                val view = existing ?: PreviewCard(group.name, choice, offer)
-                if (!view.show(card)) {
-                    if (existing != null) track.removeView(existing)
-                    continue
-                }
-                if (existing == null) {
-                    track.addView(view, position, LinearLayout.LayoutParams(dp(160), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(DesignTokens.Space.SM_DP)
-                    })
-                }
-                position++
-            }
-        }
-        val hasPreviews = track.childCount > 0
-        rail.visibility = if (hasPreviews) View.VISIBLE else View.GONE
-        block.getChildAt(1).visibility = if (hasPreviews) View.GONE else View.VISIBLE
-    }
-
-    private inner class PreviewCard(appName: String, choice: WindowPicker.Choice, offer: String) : LinearLayout(activity) {
-        private val title = choice.rowTitle()
-        private val name = "$title, $appName"
-        private val picture = ImageView(activity).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        private val fallback = text("", DesignTokens.Neutral.SUPPORTING, 12f).apply {
-            gravity = Gravity.CENTER
-            minimumHeight = dp(88)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        private var displayed: PickerPreviews.Card? = null
-
-        init {
-            orientation = LinearLayout.VERTICAL
-            background = GalaxyChrome.surface(activity)
-            foreground = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
-                GalaxyChrome.surface(activity))
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
-            isFocusable = true
-            tag = choice.id
-            if (!galleryOnly) setOnClickListener { choose(choice.id, offer) }
-            val inset = dp(DesignTokens.Space.SM_DP)
-            setPaddingRelative(inset, inset, inset, inset)
-            addView(FrameLayout(activity).apply {
-                setBackgroundColor(DesignTokens.Neutral.CANVAS)
-                addView(picture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(88)))
-                addView(fallback, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                ))
-            })
-            addView(text(title, DesignTokens.Neutral.TEXT, 14f).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(DesignTokens.Space.XS_DP) })
-            addView(text(appName, DesignTokens.Neutral.SUPPORTING, 12f).apply {
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
-        }
-
-        /** Only the picture changes. Focus and the click target stay on the original choice. */
-        fun show(card: PickerPreviews.Card): Boolean {
-            if (displayed == card) return true
-            val bitmap = card.jpeg?.let(::previewBitmap)
-            val detail = card.offscreenDetail
-            if (bitmap == null && detail == null) return false
-            displayed = card
-            picture.setImageBitmap(bitmap)
-            picture.visibility = if (bitmap != null) View.VISIBLE else View.GONE
-            fallback.visibility = if (bitmap == null) View.VISIBLE else View.GONE
-            fallback.text = detail?.let { "$it\nPreview unavailable" }
-            contentDescription = when {
-                bitmap == null -> "$name, $detail, Preview unavailable"
-                detail != null -> "$name, $detail"
-                else -> name
-            }
-            return true
-        }
-    }
-
-    private fun previewBitmap(bytes: ByteArray): Bitmap? {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        if (options.outWidth !in 1..320 || options.outHeight !in 1..320) return null
-        options.inJustDecodeBounds = false
-        options.inPreferredConfig = Bitmap.Config.RGB_565
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        rail.show(offer, rows, previewCards.orEmpty())
+        rail.visibility = if (rail.hasCards) View.VISIBLE else View.GONE
+        block.getChildAt(1).visibility = if (rail.hasCards) View.GONE else View.VISIBLE
     }
 
     private fun appList(body: LinearLayout, capturedOffer: String?, nameRunning: Boolean) {
@@ -1214,4 +1113,158 @@ internal class WindowChoiceDialog(
             }
         }
     }
+}
+
+/** One renderer for the gallery and its compact, view-only presentation above the mirror. */
+internal class PickerPreviewRail(
+    context: Context,
+    private val compact: Boolean,
+    private val onChoose: ((String, String) -> Unit)? = null,
+) : HorizontalScrollView(context) {
+    private val track = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    private var offer: String? = null
+    private val cardWidth get() = dp(if (compact) 120 else 160)
+    private val gap get() = dp(DesignTokens.Space.SM_DP)
+    private val imageHeight get() = dp(if (compact) 52 else 88)
+    private val inset get() = dp(if (compact) DesignTokens.Space.XS_DP else DesignTokens.Space.SM_DP)
+    private val titleGap get() = dp(DesignTokens.Space.XS_DP)
+
+    val hasCards get() = track.childCount > 0
+    val compactMinimumWidth get() = 2 * cardWidth + gap
+    val compactMinimumHeight: Int
+        get() {
+            val titleSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+            return imageHeight + 2 * inset + titleGap + kotlin.math.ceil(titleSize * 1.5).toInt()
+        }
+
+    init {
+        isFocusable = false
+        if (compact) {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+        }
+        addView(track)
+    }
+
+    fun show(offer: String?, choices: List<WindowPicker.Choice>, cards: Map<String, PickerPreviews.Card>) {
+        if (this.offer != offer) {
+            this.offer = offer
+            track.removeAllViews()
+            scrollTo(0, 0)
+        }
+        for (index in track.childCount - 1 downTo 0) {
+            if (track.getChildAt(index).tag !in cards) track.removeViewAt(index)
+        }
+        if (offer == null || cards.isEmpty()) return
+        var position = 0
+        for (group in WindowPicker.groups(choices)) {
+            for (choice in group.windows) {
+                val card = cards[choice.id] ?: continue
+                val existing = track.findViewWithTag<PreviewCard>(choice.id)
+                val view = existing ?: PreviewCard(group.name, choice, offer)
+                if (!view.show(card)) {
+                    if (existing != null) track.removeView(existing)
+                    continue
+                }
+                if (existing == null) {
+                    track.addView(view, position, LinearLayout.LayoutParams(cardWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = gap
+                    })
+                }
+                position++
+            }
+        }
+    }
+
+    private inner class PreviewCard(appName: String, choice: WindowPicker.Choice, offer: String) : LinearLayout(context) {
+        private val title = choice.rowTitle()
+        private val name = "$title, $appName"
+        private val picture = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val fallback = caption("", DesignTokens.Neutral.SUPPORTING, 12f).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = imageHeight
+            if (compact) {
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        }
+        private var displayed: PickerPreviews.Card? = null
+
+        init {
+            orientation = LinearLayout.VERTICAL
+            background = GalaxyChrome.surface(context)
+            if (!compact) {
+                foreground = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+                    GalaxyChrome.surface(context))
+            }
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            isFocusable = true
+            tag = choice.id
+            onChoose?.let { choose -> setOnClickListener { choose(choice.id, offer) } }
+            setPaddingRelative(inset, inset, inset, inset)
+            addView(FrameLayout(context).apply {
+                setBackgroundColor(DesignTokens.Neutral.CANVAS)
+                addView(picture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, imageHeight))
+                addView(fallback, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                ))
+            })
+            addView(caption(if (compact) choice.row() else title, DesignTokens.Neutral.TEXT,
+                if (compact) 13f else 14f).apply {
+                maxLines = if (compact) 1 else 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = titleGap })
+            if (!compact) {
+                addView(caption(appName, DesignTokens.Neutral.SUPPORTING, 12f).apply {
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
+        }
+
+        /** Only the picture changes. Focus and any click target stay on the original choice. */
+        fun show(card: PickerPreviews.Card): Boolean {
+            if (displayed == card) return true
+            val bitmap = card.jpeg?.let(::previewBitmap)
+            val detail = card.offscreenDetail
+            if (bitmap == null && detail == null) return false
+            displayed = card
+            picture.setImageBitmap(bitmap)
+            picture.visibility = if (bitmap != null) View.VISIBLE else View.GONE
+            fallback.visibility = if (bitmap == null) View.VISIBLE else View.GONE
+            fallback.text = if (compact) detail else detail?.let { "$it\nPreview unavailable" }
+            contentDescription = when {
+                bitmap == null -> "$name, $detail, Preview unavailable"
+                detail != null -> "$name, $detail"
+                else -> name
+            }
+            return true
+        }
+    }
+
+    private fun caption(value: String, color: Int, size: Float) = TextView(context).apply {
+        text = value
+        setTextColor(color)
+        textSize = size
+        if (!compact) setPadding(0, titleGap, 0, titleGap)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun previewBitmap(bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth !in 1..320 || options.outHeight !in 1..320) return null
+        options.inJustDecodeBounds = false
+        options.inPreferredConfig = Bitmap.Config.RGB_565
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 }

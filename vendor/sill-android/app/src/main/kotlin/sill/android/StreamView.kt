@@ -90,6 +90,7 @@ import sill.protocol.Modifiers
 import sill.protocol.PhoneText
 import sill.protocol.PictureScroll
 import sill.protocol.PictureStroke
+import sill.protocol.PickerPreviews
 import sill.protocol.PixelRect
 import sill.protocol.PointerAction
 import sill.protocol.RelativeCursor
@@ -236,6 +237,11 @@ class StreamView(
     private val mirrorKeyboardButton = ImageButton(context)
     private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
+    private var mirrorPicturePresented = false
+    private val mirrorPreviewRail = PickerPreviewRail(context, compact = true)
+    private var mirrorPreviewRailBounds: PixelRect? = null
+    private var mirrorPreviewPictureShift = 0
+    internal val canHostMirrorPreviewRail get() = mirrorPreviewRailBounds != null && mirrorPreviewRailEligible()
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
@@ -503,6 +509,8 @@ class StreamView(
         padHint.visibility = GONE
         addView(padHint, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(touch, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        mirrorPreviewRail.visibility = GONE
+        addView(mirrorPreviewRail, LayoutParams(1, 1))
 
         status.setTextColor(DesignTokens.Neutral.TEXT)
         status.textSize = 14f
@@ -2323,17 +2331,35 @@ class StreamView(
             list.scopedWindow == true && list.active == Source.Desktop && list.locked != true && list.offConsole != true
     }
 
-    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean) {
-        if (viewerMirrorPictureScope == pictureScope && mirrorGalleryAvailable == gallery) return
-        if (viewerMirrorPictureScope != pictureScope) setMirrorControls(null, pending = false, inputEnabled = false)
+    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean, presented: Boolean = false) {
+        val scopeChanged = viewerMirrorPictureScope != pictureScope
+        if (!scopeChanged && mirrorGalleryAvailable == gallery && mirrorPicturePresented == presented) return
+        if (scopeChanged) setMirrorControls(null, pending = false, inputEnabled = false)
         viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
+        mirrorPicturePresented = presented
+        if (scopeChanged || !gallery || !presented) {
+            mirrorPreviewRailBounds = null
+            setMirrorPreviewCards()
+        }
+        requestLayout()
         if (gallery) {
             val label = context.getString(R.string.viewer_window_gallery)
             mirrorGalleryButton.contentDescription = label
             mirrorGalleryButton.tooltipText = label
         }
         updateAppBar()
+    }
+
+    internal fun setMirrorPreviewCards(
+        offer: String? = null,
+        choices: List<WindowPicker.Choice> = emptyList(),
+        cards: Map<String, PickerPreviews.Card> = emptyMap(),
+    ) {
+        val hadCards = mirrorPreviewRail.hasCards
+        mirrorPreviewRail.show(offer, choices, cards)
+        if (!mirrorPreviewRail.hasCards) mirrorPreviewRail.visibility = GONE
+        if (hadCards != mirrorPreviewRail.hasCards) requestLayout()
     }
 
     internal fun setMirrorControls(
@@ -3375,6 +3401,17 @@ class StreamView(
         } else picture
     }
 
+    private fun mirrorPreviewRailEligible(): Boolean =
+        mirrorGalleryAvailable && mirrorPicturePresented && hasMirrorPicture() && fieldForeground &&
+            !waiting && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null
+
+    private fun mirrorPreviewPlacement(picture: StreamPicture, slot: PixelRect): Pair<PixelRect, Int>? {
+        if (!mirrorPreviewRailEligible()) return null
+        return picture.previewRailPlacement(slot, mirrorPreviewRail.compactMinimumWidth,
+            mirrorPreviewRail.compactMinimumHeight, dp(DesignTokens.Layout.GUTTER_DP),
+            dp(DesignTokens.Space.SM_DP), canShift = zoom == 1f && !keyboardCrop(slot))
+    }
+
     private fun videoRect(): RectF = displayedPicture.frame.toRectF()
 
     /** The letterboxed, zoomed, panned picture. Divider hits use this same rectangle. */
@@ -3401,7 +3438,14 @@ class StreamView(
         displayedSlot = slot
         laidOutTerminalPicture = canOpenTerminalKeyboard()
         if (laidOutTerminalPicture) post { onViewportChanged() }
-        val picture = projectPicture(slot)
+        val fittedPicture = projectPicture(slot)
+        val preview = mirrorPreviewPlacement(fittedPicture, slot)
+        mirrorPreviewRailBounds = preview?.first
+        val hasPreview = preview != null && mirrorPreviewRail.hasCards
+        val shift = preview?.second?.takeIf { hasPreview } ?: 0
+        if (zoom == 1f && mirrorPreviewPictureShift != shift) touch.cancelGesture()
+        mirrorPreviewPictureShift = shift
+        val picture = fittedPicture.shiftDown(slot, shift)
         if (!wholeHost && picture != displayedPicture) touch.pictureChangedUnderTap()
         displayedPicture = picture
         displayedPanShare = panShare()
@@ -3412,6 +3456,7 @@ class StreamView(
                 MeasureSpec.makeMeasureSpec(rect.height, MeasureSpec.EXACTLY))
             surface.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
+        positionStrip(mirrorPreviewRail, mirrorPreviewRailBounds.takeIf { hasPreview })
         positionInlineUi(videoRect(), slot.toRectF())
         terminalInput?.let { input ->
             if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)
@@ -3506,8 +3551,8 @@ class StreamView(
             dockPanes().firstNotNullOfOrNull { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
         } else null
         terminalKeysBounds = keys
-        positionKeyboardStrip(terminalKeys, keys.takeIf { keyStrip === terminalKeys })
-        positionKeyboardStrip(mirrorKeys, keys.takeIf { keyStrip === mirrorKeys })
+        positionStrip(terminalKeys, keys.takeIf { keyStrip === terminalKeys })
+        positionStrip(mirrorKeys, keys.takeIf { keyStrip === mirrorKeys })
         if (composerOpen && barRect != null) {
             val editor = terminalFoldLayout.largestPane(PixelRect(paneLeft, top, paneRight, bottom))
             val editorTop = if (barRect.overlaps(editor)) max(editor.top, barRect.bottom) else editor.top
@@ -3519,7 +3564,7 @@ class StreamView(
         }
     }
 
-    private fun positionKeyboardStrip(strip: View, bounds: PixelRect?) {
+    private fun positionStrip(strip: View, bounds: PixelRect?) {
         strip.visibility = if (bounds == null) GONE else VISIBLE
         if (bounds == null) return
         strip.measure(MeasureSpec.makeMeasureSpec(bounds.width, MeasureSpec.EXACTLY),
@@ -3763,7 +3808,8 @@ class StreamView(
 
     private fun zoomPicture(scale: Float, fromX: Float, fromY: Float, toX: Float, toY: Float) {
         val slot = pictureSlot()
-        val before = projectPicture(slot).frame
+        val fittedBefore = projectPicture(slot)
+        val before = if (zoom == 1f) fittedBefore.shiftDown(slot, mirrorPreviewPictureShift).frame else fittedBefore.frame
         if (before.width <= 0 || before.height <= 0) return
         val x = (fromX - before.left) / before.width
         val y = (fromY - before.top) / before.height

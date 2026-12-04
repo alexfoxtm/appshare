@@ -181,6 +181,8 @@ struct ContentView: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
+    @State private var mirrorShelfFits = false
+    @State private var mirrorShelfRefresh = 0
     @State private var showingMirrorControlHelp = false
     @State private var mirrorZoom = StreamZoomModel()
     @State private var mirrorOverlay = InputOverlayProxy()
@@ -275,8 +277,20 @@ struct ContentView: View {
             }
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingMirrorPreviews, onDismiss: client.closeWindowPicker) {
+        .sheet(isPresented: $showingMirrorPreviews, onDismiss: {
+            client.closeWindowPicker()
+            mirrorShelfRefresh &+= 1
+        }) {
             ScopedWindowPicker(client: client, mirrorGallery: true) { showingMirrorPreviews = false }
+        }
+        .task(id: mirrorShelfRequest) {
+            guard mirrorShelfRequest != nil else { return }
+            _ = await client.requestMirrorWindowPreviews()
+        }
+        .onChange(of: mirrorShelfRequest) { previous, current in
+            if previous != nil, current == nil, !showingMirrorPreviews, client.viewerModePicked == .mirror {
+                client.closeWindowPicker()
+            }
         }
         .alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
             Button("OK", role: .cancel) {}
@@ -414,7 +428,11 @@ struct ContentView: View {
                     let page = posture.scopedLaptop(size: geometry.size, glass: nil, headerHeight: 0, keysHeight: 0)?.picture
                         ?? posture.bookPicturePage(in: geometry.size)
                     VStack(spacing: 0) {
-                        mirrorSurface
+                        DuoMirrorPreviewLayout(videoSize: client.videoSize, zoom: mirrorZoom,
+                                               available: mirrorPreviewsAvailable, surface: mirrorSurface,
+                                               onAvailability: { mirrorShelfFits = $0 }) { height in
+                            mirrorPreviewStrip(height: height)
+                        }
                         if mirrorTrackpad, let scope = client.mirrorInputScope {
                             Trackpad(send: { client.sendViewerMirrorInput($0, scope: scope) },
                                      setPointer: { client.setOwnPointer($0, from: .trackpad) },
@@ -437,6 +455,65 @@ struct ContentView: View {
             }
         }
         .background(Palette.panel)
+    }
+
+    private var mirrorPreviewsAvailable: Bool {
+        client.connected && client.viewerModePicked == .mirror && client.viewerModeState?.active == .mirror
+            && scenePhase == .active && client.lockShade == nil && client.lockWhy == nil
+            && client.windowPicker?.previews == WindowPickerState.previewsVersion
+    }
+
+    private var mirrorShelfRequest: String? {
+        guard mirrorShelfFits, mirrorPreviewsAvailable, !choosingMode, !showingMirrorPreviews,
+              let picture = client.viewerModeState?.mirrorPictureScope else { return nil }
+        return "\(picture):\(mirrorShelfRefresh)"
+    }
+
+    @ViewBuilder private func mirrorPreviewStrip(height: CGFloat) -> some View {
+        if let picker = client.windowPicker {
+            let offscreen = picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
+                && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
+            let choices = (picker.choices ?? []).filter {
+                $0.kind == WindowPickerState.Choice.windowKind && $0.permitsPreview(offscreen: offscreen)
+            }
+            if picker.state == .ready, (picker.query ?? "").isEmpty, !choices.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: AppShareDesign.Space.xs) {
+                        ForEach(choices, id: \.id) { choice in
+                            let name = choice.title.isEmpty ? choice.app : choice.title
+                            Button { showingMirrorPreviews = true } label: {
+                                VStack(spacing: 2) {
+                                    Group {
+                                        if let image = client.pickerPreviews[choice.id] {
+                                            Image(uiImage: image).resizable().scaledToFit()
+                                        } else {
+                                            Image(systemName: "macwindow").foregroundStyle(Palette.muted)
+                                        }
+                                    }
+                                    .frame(height: max(22, height - 22))
+                                    .accessibilityHidden(true)
+                                    Text(name).font(.caption2).lineLimit(1)
+                                }
+                                .frame(width: max(64, (height - 22) * 1.6), height: height)
+                                .padding(.horizontal, AppShareDesign.Space.xs)
+                                .foregroundStyle(Palette.text)
+                                .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(name)
+                            .accessibilityValue(client.pickerPreviews[choice.id] == nil ? "Preview unavailable" : "")
+                            .accessibilityHint("Opens Window Previews")
+                        }
+                    }
+                    .padding(.horizontal, AppShareDesign.Space.xs)
+                }
+                .scrollIndicators(.hidden)
+                .accessibilityLabel("Window Previews")
+            } else if picker.state == .pending {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading window previews")
+            }
+        }
     }
 
     private var mirrorSurface: some View {
@@ -613,6 +690,43 @@ struct ContentView: View {
         }
     }
     #endif
+}
+
+private struct DuoMirrorPreviewLayout<Surface: View, Previews: View>: View {
+    @Environment(\.duoEnvironment) private var duoEnvironment
+    let videoSize: CGSize
+    @ObservedObject var zoom: StreamZoomModel
+    let available: Bool
+    let surface: Surface
+    let onAvailability: (Bool) -> Void
+    @ViewBuilder let previews: (CGFloat) -> Previews
+
+    var body: some View {
+        GeometryReader { geometry in
+            let pane = CGRect(origin: .zero, size: geometry.size)
+            let fitted = StreamFit.videoRect(in: pane, videoSize: videoSize)
+            let posture = DuoPosture.read(geometry, duoEnvironment)
+            let shelf = available ? posture.mirrorPreviewShelf(in: pane, fittedVideo: fitted) : nil
+            let visibleShelf = zoom.zoom.isZoomed ? nil : shelf
+            ZStack(alignment: .topLeading) {
+                surface
+                    .frame(width: pane.width, height: pane.height)
+                    .offset(y: visibleShelf?.pictureOffset ?? 0)
+                if let visibleShelf {
+                    let frame = visibleShelf.frame
+                    previews(frame.height)
+                        .frame(width: frame.width, height: frame.height)
+                        .clipped()
+                        .position(x: frame.midX, y: frame.midY)
+                }
+            }
+            .frame(width: pane.width, height: pane.height)
+            .contentShape(Rectangle())
+            .clipped()
+            .onChange(of: shelf != nil, initial: true) { _, fits in onAvailability(fits) }
+        }
+        .onDisappear { onAvailability(false) }
+    }
 }
 
 #if DEBUG

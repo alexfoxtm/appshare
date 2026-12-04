@@ -46,6 +46,7 @@ class VideoDecoder(
     private var picture: Picture? = null
     private var mirrorLease: MirrorCapture? = null
     private var presentedMirror: MirrorCapture? = null
+    private var presentedMirrorPicture: MirrorPicture? = null
     private var lastPresentationUs = 0L
     private var earliestMirrorPresentationUs = 0L
     private var submittingSize: Pair<Int, Int>? = null
@@ -96,6 +97,10 @@ class VideoDecoder(
 
     internal fun hasPresentedMirrorFrame(s: Session, expected: MirrorCapture): Boolean = synchronized(lock) {
         session === s && foreground && codec != null && presentedMirror == expected && mirrorLease == expected
+    }
+
+    internal fun hasPresentedMirrorPicture(s: Session, expected: MirrorPicture): Boolean = synchronized(lock) {
+        session === s && foreground && codec != null && presentedMirrorPicture == expected && picture?.mirror == expected
     }
 
     fun onWindowList(s: Session, list: WindowList) = synchronized(lock) {
@@ -279,11 +284,17 @@ class VideoDecoder(
                 val changed = synchronized(lock) {
                     val visibleSize = submittingSize
                     val lease = mirrorLease
-                    if (visibleSize != null && presentedMirror != lease &&
-                        acceptsMirrorPresentation(expected, lease, presentationUs, earliestMirrorPresentationUs,
-                            ownsDecoderOutput(generation, gen, codec, rendered), foreground)) {
+                    val currentCodec = ownsDecoderOutput(generation, gen, codec, rendered)
+                    if (visibleSize == null || !currentCodec || !foreground || picture?.mirror != expected) {
+                        return@synchronized false
+                    }
+                    val pictureChanged = presentedMirrorPicture != expected
+                    val controlChanged = presentedMirror != lease &&
+                        acceptsMirrorPresentation(expected, lease, presentationUs, earliestMirrorPresentationUs, currentCodec, foreground)
+                    if (pictureChanged || controlChanged) {
                         onVideoSize(visibleSize.first, visibleSize.second)
-                        presentedMirror = lease
+                        presentedMirrorPicture = expected
+                        if (controlChanged) presentedMirror = lease
                         true
                     } else false
                 }
@@ -433,8 +444,9 @@ class VideoDecoder(
     private fun release() {
         clearRecovery()
         submittingSize = null
-        if (presentedMirror != null) {
+        if (presentedMirror != null || presentedMirrorPicture != null) {
             presentedMirror = null
+            presentedMirrorPicture = null
             main.post(onMirrorPresentationChanged)
         }
         val c = codec ?: return

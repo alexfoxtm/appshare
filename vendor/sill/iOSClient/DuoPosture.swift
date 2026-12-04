@@ -114,6 +114,23 @@ struct DuoPosture: Equatable {
         }
     }
 
+    struct MirrorPreviewShelf: Equatable {
+        let frame: CGRect
+        let pictureOffset: CGFloat
+    }
+
+    /// Borrow the lower letterbox as needed while keeping the fitted desktop's size.
+    func mirrorPreviewShelf(in pane: CGRect, fittedVideo: CGRect) -> MirrorPreviewShelf? {
+        let picture = pane.intersection(fittedVideo)
+        guard onInnerDisplay, !picture.isEmpty else { return nil }
+        let above = picture.minY - pane.minY
+        let below = pane.maxY - picture.maxY
+        let height = min(72, above + below)
+        let frame = clearOfOcclusions(CGRect(x: pane.minX, y: pane.minY, width: pane.width, height: height))
+        guard frame.height >= 44, frame.width >= 120 else { return nil }
+        return MirrorPreviewShelf(frame: frame, pictureOffset: max(0, frame.maxY - picture.minY))
+    }
+
     static let unknown = DuoPosture()
 
     /// The overlay keeps its full backdrop and confines interactive content to one clear page.

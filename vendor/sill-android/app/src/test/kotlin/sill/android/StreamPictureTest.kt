@@ -124,6 +124,40 @@ class StreamPictureTest {
     }
 
     @Test
+    fun windowPreviewsUseUpperLetterboxOrBorrowOnlyTheMissingSpace() {
+        val slot = PixelRect(0, 80, 390, 700)
+        val ordinary = StreamPicture.place(PixelRect(0, 192, 390, 588), slot, false, null, 0)
+        val (upper, unchanged) = ordinary.previewRailPlacement(slot, 248, 86, 16, 8, canShift = true)!!
+        assertEquals(PixelRect(16, 98, 374, 184), upper)
+        assertEquals(0, unchanged)
+        assertEquals(ordinary, ordinary.shiftDown(slot, unchanged))
+
+        val taller = StreamPicture.place(PixelRect(0, 160, 390, 620), slot, false, null, 0)
+        val (rail, shift) = taller.previewRailPlacement(slot, 248, 86, 16, 8, canShift = true)!!
+        val picture = taller.shiftDown(slot, shift)
+        assertEquals(PixelRect(16, 88, 374, 174), rail)
+        assertEquals(22, shift)
+        assertEquals(PixelRect(0, 182, 390, 642), picture.frame)
+        assertEquals(picture.frame, picture.visible)
+        assertEquals(taller.point(195f, 390f, false), picture.point(195f, 412f, false))
+        assertNull(picture.point(195f, rail.bottom - 1f, false))
+    }
+
+    @Test
+    fun windowPreviewsDoNotClaimThePictureOrAnotherPaneWhenSpaceIsTight() {
+        val slot = PixelRect(0, 80, 390, 700)
+        val filling = StreamPicture.place(PixelRect(0, 120, 390, 660), slot, false, null, 0)
+        assertNull(filling.previewRailPlacement(slot, 248, 86, 16, 8, canShift = true))
+
+        val zoomed = StreamPicture.place(PixelRect(-40, 160, 430, 620), slot, false, null, 0)
+        assertNull(zoomed.previewRailPlacement(slot, 248, 86, 16, 8, canShift = false))
+
+        val pane = PixelRect(420, slot.top, 690, slot.bottom)
+        val fitted = StreamPicture.place(PixelRect(420, 192, 690, 588), pane, false, null, 0)
+        assertNull(fitted.previewRailPlacement(pane, 248, 86, 16, 8, canShift = true))
+    }
+
+    @Test
     fun accessibilityPanShowsOnlyDirectionsWithContentToReveal() {
         val slot = PixelRect(100, 100, 500, 400)
         val fit = StreamPicture.place(slot, slot, false, null, 0)
