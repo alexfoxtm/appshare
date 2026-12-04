@@ -126,8 +126,15 @@ extension FileUploadTransportTests {
         }
         let one = NSObject(), two = NSObject(), id = ObjectIdentifier(one), other = ObjectIdentifier(two)
         let modes = HostViewerModeSession(), peer = HostViewerModeSession(), gate = LockGate()
+        let automatic = HostViewerModeSession(automaticMirrorControl: true)
         let publication = ScopedPublication(), epoch = UUID(), picker = UUID()
         let offer = modes.offer([.mirror, .windows], at: gate.snapshot.revision)
+        let autoOffer = automatic.offer([.mirror, .windows], at: gate.snapshot.revision)
+        XCTAssertTrue(automatic.begin(.init(generation: autoOffer.generation, mode: .mirror),
+                                      at: gate.snapshot.revision)?.control == true)
+        let viewOnlyOffer = automatic.offer([.mirror, .windows], at: gate.snapshot.revision)
+        XCTAssertTrue(automatic.begin(.init(generation: viewOnlyOffer.generation, mode: .mirror, control: false),
+                                      at: gate.snapshot.revision)?.control == false)
         _ = peer.offer([.mirror, .windows], at: gate.snapshot.revision)
         let request = ViewerModeRequest(generation: offer.generation, mode: .mirror)
         XCTAssertNil(peer.begin(request, at: gate.snapshot.revision))

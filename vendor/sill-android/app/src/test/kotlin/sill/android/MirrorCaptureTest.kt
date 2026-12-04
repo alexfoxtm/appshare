@@ -21,6 +21,12 @@ class MirrorCaptureTest {
         val selected = viewing.copy(display = virtual)
         assertTrue(granted.acknowledges(viewing, physical, control = true))
         assertTrue(selected.acknowledges(granted, virtual, control = false))
+        assertTrue(selected.acknowledges(granted, virtual, control = null))
+        assertTrue(selected.copy(controlScope = generation).acknowledges(granted, virtual, control = null))
+        assertFalse(selected.copy(controlScope = scope).acknowledges(granted, virtual, control = null))
+        assertFalse(selected.copy(pictureScope = generation).acknowledges(
+            granted.copy(pictureScope = generation), virtual, control = null))
+        assertFalse(granted.acknowledges(granted, physical, control = null))
         assertFalse(viewing.acknowledges(viewing, physical, control = true))
         assertFalse(granted.acknowledges(granted, physical, control = true))
         assertFalse(granted.acknowledges(viewing, virtual, control = true))

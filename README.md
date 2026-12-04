@@ -34,7 +34,7 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 Use the connected viewer’s mode control to change views. **App Windows** has searchable lists and lets you choose an exact window. During a window share, you can also open **Session controls → Choose App** to switch apps.
 
-**Full Screen Mirror** shows a Mac display to a paired viewer on the local network. In **Mirror controls**, pick a captureable display, zoom or fit the picture, and choose **Control Mac** to enable touch, pointer and keyboard input. Control requires Accessibility on the Mac. The Spaces list appears when AppShare can verify the selected display’s Mission Control layout. **Hear Mac Audio** plays the Mac’s sound in the viewer.
+**Full Screen Mirror** shows a Mac display to a paired viewer on the local network. Touch, pointer and keyboard input are available automatically when AppShare has Accessibility permission on the Mac. In **Mirror controls**, pick a display, zoom or fit the picture, or turn on **Hear Mac Audio**. The Spaces list appears when AppShare can verify the selected display’s Mission Control layout.
 
 Open **Window Previews** to browse windows across the Mac’s displays. When macOS can verify a minimized window or a window on another Space, it can appear in the gallery. If macOS provides no usable image, the card shows the window’s name and its preview status.
 

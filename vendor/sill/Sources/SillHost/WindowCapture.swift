@@ -4,6 +4,41 @@ import CoreMedia
 
 extension SCStream: ScopedCaptureStream {}
 
+/// Why a Full Screen Mirror stream was not moved to another display in place.
+enum MirrorRetargetFailure: Error, Equatable, Sendable {
+    /// Refused before ScreenCaptureKit was asked. The stream, its callbacks and the reservation are as
+    /// they were: the caller starts cold with the same ticket, which stops this stream first.
+    case unsupported(Unsupported)
+    /// ScreenCaptureKit was asked. No frame was delivered, this stream is stopped and the slot is empty:
+    /// the caller starts cold with the same ticket.
+    case failed(Hot)
+
+    enum Unsupported: Equatable, Sendable {
+        /// `owned` is not the installed stream.
+        case notOwner
+        /// The stream was not started with `mirrorBounds`.
+        case noEvidence
+        /// Another retarget of this stream has not finished.
+        case busy
+        /// Not a plain scoped display stream, or another size or rate than it was started with.
+        case configuration
+        /// Not two different displays of one size, or the filter is not the stream's size and scale.
+        case geometry
+        /// The stream's frames have not all proven they are the source display's.
+        case sourceUnproven
+        case deadline
+    }
+
+    enum Hot: Equatable, Sendable {
+        case updateTimedOut
+        case updateError(domain: String, code: Int)
+        /// No frame proved it was the destination's before the deadline. `last` is what the newest one said.
+        case noDestinationFrame(last: MirrorFence.Verdict?)
+        /// The stream stopped, or reported a blank or stopped frame, while it was being moved.
+        case captureLost
+    }
+}
+
 /// Runs one ScreenCaptureKit stream (a window or a display) and hands out 420f pixel buffers.
 /// The coordinator stops and restarts it whenever the client picks a different source.
 final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -69,6 +104,28 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Full Screen Mirror only: what the installed stream's frames have proven about where they are
+    /// from. Guarded by stateLock, and rewritten whenever a stream is installed, so the identifier is
+    /// never a later stream at the same address.
+    private struct MirrorState {
+        let stream: ObjectIdentifier
+        var fence: MirrorFence
+        let fps: Int
+        let filterSize: CGSize
+        let filterScale: Float
+        /// A scoped stream with no crop, exact list, attachment handler or adaptive gate.
+        let plain: Bool
+        /// The retarget in flight. Until it commits, nothing is delivered and no loss is reported.
+        var retarget: UInt64?
+        /// The newest destination frame that proved itself while that retarget waits to commit.
+        var held: Frame?
+        var loss: ScopedLoss?
+    }
+    private var mirror: MirrorState?
+    private var retargetSerial: UInt64 = 0
+
+    private struct Unchecked<Value>: @unchecked Sendable { let value: Value }
+
     private var adaptive: AdaptiveCapture?
     /// Mirrors the active gate for IDR callers on the network or main queue. Guarded by stateLock.
     private var adaptiveEncoder: ObjectIdentifier?
@@ -78,6 +135,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     enum ScopedLoss {
         case frameStatus(Int)
         case streamError(Int, recoverable: Bool)
+        /// A retargeted mirror stream stopped proving its frames are the display it was moved to.
+        case mirrorProof
 
         var canRestart: Bool {
             if case .streamError(_, let recoverable) = self { return recoverable }
@@ -88,6 +147,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             switch self {
             case .frameStatus(let status): return "capture.frameStatus.\(status)"
             case .streamError(let code, _): return "capture.streamError.\(code)"
+            case .mirrorProof: return "capture.mirrorProof"
             }
         }
     }
@@ -130,6 +190,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.onAttachedFrame = nil
             adaptiveEncoder = nil
             scopedUnavailable = nil
+            mirror = nil
             return (expected, scoped)
         }
         await halt(stream, scoped: scoped)
@@ -160,7 +221,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
                attachedHandler: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)? = nil,
-               reserved: UInt64? = nil) async throws -> SCStream {
+               reserved: UInt64? = nil, mirrorBounds: CGRect? = nil) async throws -> SCStream {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -200,6 +261,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             if slot.previous != nil {
                 adaptiveEncoder = nil
                 self.scopedUnavailable = nil
+                mirror = nil
             }
             return (slot.owned, slot.previous, scoped, ticket)
         }
@@ -209,11 +271,20 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard stateLock.withLock({ reservation.owns(ticket) }) else { throw CancellationError() }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        // `mirrorBounds` only records what this stream's frames say about themselves. Delivery is as
+        // it is without it.
+        let mirrorState = mirrorBounds.map {
+            MirrorState(stream: ObjectIdentifier(stream), fence: MirrorFence(bounds: $0, width: width, height: height), fps: fps,
+                        filterSize: filter.contentRect.size, filterScale: filter.pointPixelScale,
+                        plain: scopedUnavailable != nil && sourceRect == nil && !exactWindowList && attachedHandler == nil
+                            && adaptiveOptions == nil && frameHandler != nil)
+        }
         // Register before starting: a stop error that arrives during start must not be swallowed
         // by the identity check in didStopWithError.
         let installed = stateLock.withLock { () -> Bool in
             guard reservation.owns(ticket) else { return false }
             self.stream = stream
+            mirror = mirrorState
             self.exactWindowList = exactWindowList
             if let frameHandler { self.onFrame = frameHandler }
             self.onAttachedFrame = attachedHandler
@@ -239,6 +310,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.onAttachedFrame = nil
                     adaptiveEncoder = nil
                     self.scopedUnavailable = nil
+                    mirror = nil
                 }
             }
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
@@ -254,6 +326,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.onAttachedFrame = nil
                 adaptiveEncoder = nil
                 self.scopedUnavailable = nil
+                mirror = nil
             }
             return true
         }
@@ -279,10 +352,232 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.onAttachedFrame = nil
                 adaptiveEncoder = nil
                 scopedUnavailable = nil
+                mirror = nil
             }
             return (self.stream, scopedUnavailable != nil)
         }
         await halt(stream, scoped: scoped)
+    }
+
+    /// Whether `expected` is the installed mirror stream and every complete frame it has produced said,
+    /// in its own attachment, that it was the display at `from` (`CGDisplayBounds`, global points).
+    func canRetargetMirror(owned expected: SCStream, from: CGRect) -> Bool {
+        stateLock.withLock {
+            guard stream === expected, let state = mirror, state.stream == ObjectIdentifier(expected), state.plain,
+                  state.retarget == nil, adaptiveEncoder == nil, onAttachedFrame == nil, !exactWindowList,
+                  scopedUnavailable != nil else { return false }
+            return state.fence.provesSource(from)
+        }
+    }
+
+    /// Moves the running mirror stream to another display of the same size without stopping it, and
+    /// returns that same stream once a frame of the destination has reached `frameHandler`.
+    ///
+    /// The stream's configuration is not touched (`updateConfiguration` wedged capture on macOS 27), so
+    /// size, rate, scale and cursor are what it was started with, and anything else is refused before
+    /// ScreenCaptureKit is asked. The predecessor's frame callback is dropped in the same locked step
+    /// that takes the cut, before the request. From then on a frame is delivered only when its own
+    /// attachment proves it (`MirrorFence`), on this stream for as long as it runs. A frame of the display
+    /// it left is never delivered to `frameHandler`, whenever it arrives.
+    ///
+    /// `until` bounds the framework call and the wait for the first destination frame together.
+    /// Throws `MirrorRetargetFailure`, or `CancellationError` when `reserved` no longer owns the slot.
+    @discardableResult
+    func retargetMirror(owned expected: SCStream, filter: SCContentFilter, width: Int, height: Int, fps: Int,
+                        from: CGRect, to: CGRect, until deadline: ContinuousClock.Instant,
+                        scopedUnavailable: ((ScopedLoss) -> Void)?,
+                        frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)?,
+                        reserved: UInt64) async throws -> SCStream {
+        enum Entry { case cancelled, refused(MirrorRetargetFailure.Unsupported), begun(UInt64) }
+        let began = ContinuousClock.now
+        let id = ObjectIdentifier(expected)
+        let filterSize = filter.contentRect.size, filterScale = filter.pointPixelScale
+        let entry = stateLock.withLock { () -> Entry in
+            guard reservation.owns(reserved) else { return .cancelled }
+            guard stream === expected else { return .refused(.notOwner) }
+            guard var state = mirror, state.stream == id else { return .refused(.noEvidence) }
+            guard state.retarget == nil else { return .refused(.busy) }
+            guard state.plain, adaptiveEncoder == nil, onAttachedFrame == nil, !exactWindowList,
+                  self.scopedUnavailable != nil, scopedUnavailable != nil, frameHandler != nil,
+                  width == state.fence.width, height == state.fence.height, fps == state.fps else { return .refused(.configuration) }
+            guard MirrorFence.retargetable(from: from, to: to),
+                  abs(filterSize.width - state.filterSize.width) <= 0.01, abs(filterSize.height - state.filterSize.height) <= 0.01,
+                  abs(filterScale - state.filterScale) < 0.001,
+                  abs(filterSize.width - to.width) <= 0.01, abs(filterSize.height - to.height) <= 0.01 else { return .refused(.geometry) }
+            guard state.fence.provesSource(from) else { return .refused(.sourceUnproven) }
+            guard ContinuousClock.now < deadline else { return .refused(.deadline) }
+            // Nothing above changed anything. From here the predecessor's callback is gone and no frame
+            // displayed up to now can pass, both before ScreenCaptureKit hears of the new filter.
+            retargetSerial &+= 1
+            state.retarget = retargetSerial
+            state.held = nil
+            state.loss = nil
+            state.fence.retarget(to: to, cut: mach_absolute_time())
+            mirror = state
+            onFrame = nil
+            completeFrameSeen = false
+            scopedFailure = nil
+            return .begun(retargetSerial)
+        }
+        let token: UInt64
+        switch entry {
+        case .cancelled: throw CancellationError()
+        case .refused(let reason): throw MirrorRetargetFailure.unsupported(reason)
+        case .begun(let serial): token = serial
+        }
+        let next = Unchecked(value: filter)
+        do {
+            try await expected.boundedUpdate(until: deadline) { completion in
+                expected.updateContentFilter(next.value, completionHandler: completion)
+            }
+        } catch {
+            await retireRetarget(expected, token: token)
+            guard stateLock.withLock({ reservation.owns(reserved) }) else { throw CancellationError() }
+            switch error as? ScopedCaptureUpdateFailure {
+            case .framework(let domain, let code): throw MirrorRetargetFailure.failed(.updateError(domain: domain, code: code))
+            case .timedOut, nil: throw MirrorRetargetFailure.failed(.updateTimedOut)
+            }
+        }
+        let updated = ContinuousClock.now
+        enum Look { case superseded, lost, ready, waiting(MirrorFence.Verdict?) }
+        while true {
+            let look = stateLock.withLock { () -> Look in
+                guard reservation.owns(reserved) else { return .superseded }
+                guard stream === expected, let state = mirror, state.stream == id, state.retarget == token,
+                      state.loss == nil else { return .lost }
+                if state.held != nil, state.fence.mode == .gated, state.fence.rejections == 0 { return .ready }
+                return .waiting(state.fence.lastVerdict)
+            }
+            switch look {
+            case .superseded:
+                await retireRetarget(expected, token: token)
+                throw CancellationError()
+            case .lost:
+                await retireRetarget(expected, token: token)
+                throw MirrorRetargetFailure.failed(.captureLost)
+            case .ready:
+                // On the sample queue: the held frame goes out before any frame that follows it.
+                if await commitRetarget(expected, token: token, reserved: reserved, scopedUnavailable: scopedUnavailable,
+                                        frameHandler: frameHandler) {
+                    let done = ContinuousClock.now
+                    print("Capture retargeted: \(width)×\(height) @\(fps) fps, filter \(filterSize) scale \(filterScale),"
+                          + " update \(Self.milliseconds(began, updated)) ms, first frame \(Self.milliseconds(updated, done)) ms")
+                    return expected
+                }
+            case .waiting(let last):
+                guard ContinuousClock.now < deadline else {
+                    await retireRetarget(expected, token: token)
+                    throw MirrorRetargetFailure.failed(.noDestinationFrame(last: last))
+                }
+                do { try await Task.sleep(for: .milliseconds(2)) } catch {
+                    await retireRetarget(expected, token: token)
+                    throw CancellationError()
+                }
+            }
+        }
+    }
+
+    private static func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock.Instant) -> Int {
+        let span = from.duration(to: to).components
+        return Int(span.seconds) * 1_000 + Int(span.attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// Installs the successor's callbacks and hands it the held frame, in one step with the last check
+    /// that this retarget still owns the stream and that its newest frame proved itself.
+    private func commitRetarget(_ expected: SCStream, token: UInt64, reserved: UInt64,
+                                scopedUnavailable: ((ScopedLoss) -> Void)?,
+                                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)?) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async(execute: DispatchWorkItem { [weak self] in
+                guard let self else { c.resume(returning: false); return }
+                let frame = self.stateLock.withLock { () -> Frame? in
+                    guard self.reservation.owns(reserved), self.stream === expected, var state = self.mirror,
+                          state.stream == ObjectIdentifier(expected), state.retarget == token, state.loss == nil,
+                          let held = state.held, state.fence.mode == .gated, state.fence.rejections == 0 else { return nil }
+                    state.retarget = nil
+                    state.held = nil
+                    self.mirror = state
+                    self.onFrame = frameHandler
+                    self.scopedUnavailable = scopedUnavailable
+                    self.completeFrameSeen = true
+                    return held
+                }
+                if let frame {
+                    Stats.shared.bump("cap.complete")
+                    self.deliverFrame(frame.pixels, pts: frame.pts, from: expected)
+                }
+                c.resume(returning: frame != nil)
+            })
+        }
+    }
+
+    /// A retarget that ScreenCaptureKit was asked for did not finish. The stream may show either
+    /// display now, so it is taken out of the slot and stopped, unless something else already took it.
+    private func retireRetarget(_ expected: SCStream, token: UInt64) async {
+        let took = stateLock.withLock { () -> Bool in
+            guard stream === expected, let state = mirror, state.stream == ObjectIdentifier(expected),
+                  state.retarget == token else { return false }
+            stream = nil
+            onFrame = nil
+            onAttachedFrame = nil
+            adaptiveEncoder = nil
+            scopedUnavailable = nil
+            mirror = nil
+            return true
+        }
+        if took { await halt(expected, scoped: true) }
+    }
+
+    private enum MirrorGate { case pass, held, dropped }
+
+    /// A mirror stream's complete frame, judged by its own attachment. A cold start passes every frame
+    /// and only keeps the evidence. A retargeted stream passes a frame only when it proves itself, and
+    /// holds the newest such frame until the retarget commits.
+    private func gateMirror(_ stream: SCStream, info: [SCStreamFrameInfo: Any]?, pixels: CVPixelBuffer, pts: CMTime) -> MirrorGate {
+        let id = ObjectIdentifier(stream)
+        guard stateLock.withLock({ stream === self.stream && mirror?.stream == id }) else { return .pass }
+        let now = mach_absolute_time()
+        let sample = Self.mirrorSample(info, buffer: pixels)
+        let (gate, line) = stateLock.withLock { () -> (MirrorGate, String?) in
+            // A stream that was replaced meanwhile is refused by the caller's own identity check.
+            guard stream === self.stream, var state = mirror, state.stream == id else { return (.pass, nil) }
+            let before = (mode: state.fence.mode, proven: state.fence.proven, refuted: state.fence.refuted)
+            let (verdict, deliver) = state.fence.observe(sample, now: now)
+            defer { mirror = state }
+            if before.mode == .observing {
+                if verdict == .proven { return (.pass, before.proven == 0 && !before.refuted ? "Capture: mirror frames carry the display rectangle \(state.fence.bounds)" : nil) }
+                return (.pass, before.refuted ? nil : "Capture: mirror frames do not prove their display (\(verdict)): expected \(state.fence.bounds)"
+                        + " \(state.fence.width)×\(state.fence.height), frame \(before.proven + 1), \(sample.words)")
+            }
+            if state.retarget != nil {
+                guard deliver else { return (.dropped, nil) }
+                state.held = (pixels, pts)
+                return (.held, nil)
+            }
+            guard !deliver else { return (.pass, nil) }
+            if state.fence.lostProof {
+                let loss = ScopedLoss.mirrorProof
+                scopedFailure = loss
+                scopedUnavailable?(loss)
+                return (.dropped, "Capture: retargeted mirror frames stopped proving their display (\(verdict)): expected \(state.fence.bounds), \(sample.words)")
+            }
+            return (.dropped, nil)
+        }
+        if let line { print(line) }
+        return gate
+    }
+
+    /// The attachments the mirror proof reads. A time that is not a whole number is no time.
+    private static func mirrorSample(_ info: [SCStreamFrameInfo: Any]?, buffer: CVPixelBuffer) -> MirrorSample {
+        let place = attachment(info)
+        func number(_ key: SCStreamFrameInfo) -> NSNumber? {
+            guard let value = info?[key] as? NSNumber, CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
+            return value
+        }
+        let displayed = number(.displayTime).flatMap { CFNumberIsFloatType($0) ? nil : $0.uint64Value }
+        return MirrorSample(screenRect: place?.screenRect, contentRect: place?.contentRect, contentScale: place?.contentScale,
+                            scaleFactor: number(.scaleFactor)?.doubleValue, displayTime: displayed,
+                            bufferWidth: CVPixelBufferGetWidth(buffer), bufferHeight: CVPixelBufferGetHeight(buffer))
     }
 
     private func halt(_ stream: SCStream?, scoped: Bool) async {
@@ -469,6 +764,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 // waits for a complete frame; a suspension after one is a loss of capture.
                 if status == .suspended, waitsForFirstFrame, !completeFrameSeen { return }
                 let loss = ScopedLoss.frameStatus(statusRaw)
+                if mirror?.retarget != nil, mirror?.stream == ObjectIdentifier(stream) {
+                    // A retarget in flight has no owner to tell yet. It fails on this, and its caller
+                    // starts cold. A suspension can clear before the destination's first pixels.
+                    if status != .suspended { mirror?.loss = loss }
+                    return
+                }
                 scopedFailure = loss
                 scopedUnavailable?(loss)
             }
@@ -477,6 +778,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
+        switch gateMirror(stream, info: attachments.first, pixels: pixelBuffer, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)) {
+        case .pass: break
+        case .held: Stats.shared.bump("cap.mirrorHeld"); return
+        case .dropped: Stats.shared.bump("cap.mirrorDropped"); return
+        }
         guard let (first, attached) = stateLock.withLock({ () -> (Bool, ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?)? in
             guard stream === self.stream else { return nil }
             let first = !completeFrameSeen
@@ -523,7 +829,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
             let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)
             scopedFailure = loss
-            scopedUnavailable?(loss)
+            // A retarget in flight learns of this from the empty slot and fails. Neither owner is told.
+            let retargeting = mirror?.retarget != nil && mirror?.stream == ObjectIdentifier(stream)
+            mirror = nil
+            if !retargeting { scopedUnavailable?(loss) }
             return (true, scopedUnavailable != nil, exactWindowList)
         }
         print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")

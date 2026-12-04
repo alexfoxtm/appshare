@@ -271,6 +271,8 @@ class MainActivity : Activity() {
     private var pendingMirrorSpace: PendingMirrorSpace? = null
     private var closingMirrorOverview: Runnable? = null
     @Volatile private var mirrorGrant: MirrorGrant? = null
+    private var automaticMirrorRearm: Pair<String?, String>? = null
+    private var automaticMirrorControlBlocked = false
     private var viewerModeResume: Pair<PairedMac, ViewerMode>? = null
     private var startModeTerminal = false
     private val windowChoice = WindowChoice()
@@ -379,6 +381,7 @@ class MainActivity : Activity() {
         syncSignIn()
         syncMacTerminal()
         inForeground = true
+        if (automaticMirrorRearm != null) automaticMirrorControlBlocked = false
         session?.takeIf { listedSession === it }?.let { windowList?.let(::syncViewerMode) }
         galaxyUpdate.onResume()
         fileTransfer.onResume()
@@ -449,8 +452,14 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         streamView?.stopGestures()
+        val list = windowList
+        val rearm = if (isViewerMirror(list) && list?.viewerModes?.mirror?.automaticControl == true &&
+            pendingViewerMode == null && pendingMirrorChange == null) {
+            MirrorCapture.from(list)?.let { it.launchID to it.display }
+        } else null
         session?.setViewerModeForeground(false)
-        clearMirrorControl()
+        clearMirrorControl(resetAutomatic = false)
+        automaticMirrorRearm = rearm
         renderViewerMode()
         soundCheckDialog?.dismiss()
         quitForegroundEpoch++
@@ -3054,6 +3063,7 @@ class MainActivity : Activity() {
         val changed = activeViewerMode != mode
         if (changed) clearMirrorControl()
         activeViewerMode = mode
+        automaticMirrorControlBlocked = false
         viewerModeNote = null
         if (changed) closeChooser()
         if (mode == ViewerMode.TERMINAL) {
@@ -3078,6 +3088,8 @@ class MainActivity : Activity() {
         val state = list.viewerModes
         if (state == null || viewerModeAcknowledged(mode, list)) {
             activateViewerMode(mode)
+            syncMirrorControl(list)
+            renderViewerMode()
             val now = SystemClock.uptimeMillis()
             windowChoice.observe(list, now, current?.mac != null, current?.mac?.macID,
                 mirrorGallery = mirrorGalleryAllowed(list))
@@ -3085,6 +3097,11 @@ class MainActivity : Activity() {
             syncPickerSurface(now)
             maybeRequestCatalog(now)
             return
+        }
+        val leavingAutomaticMirror = state.mirror?.automaticControl == true
+        if (leavingAutomaticMirror) {
+            clearMirrorControl()
+            automaticMirrorControlBlocked = true
         }
         if (!bound.requestViewerMode(mode.id, state)) {
             viewerModeNote = getString(R.string.viewer_mode_failed)
@@ -3101,7 +3118,7 @@ class MainActivity : Activity() {
             renderViewerMode()
         }
         pendingViewerMode = PendingViewerMode(mode, state, timeout)
-        clearMirrorControl()
+        if (!leavingAutomaticMirror) clearMirrorControl()
         pasteV?.let { main.removeCallbacks(it) }
         pasteV = null
         clipboard.disconnect()
@@ -3120,10 +3137,13 @@ class MainActivity : Activity() {
         if (list.locked == true || list.offConsole == true) {
             clearPendingViewerMode()
             clearMirrorControl()
+            if (activeViewerMode == ViewerMode.MIRROR) activeViewerMode = null
             renderViewerMode()
             return
         }
+        if (session?.windowList !== list) return
         val pending = pendingViewerMode
+        val switchingDisplay = pendingMirrorChange?.awaitingDisplay(list) == true
         if (pending != null && viewerModeAcknowledged(pending.mode, list)) {
             clearPendingViewerMode()
             activateViewerMode(pending.mode)
@@ -3132,14 +3152,15 @@ class MainActivity : Activity() {
             clearPendingViewerMode()
             viewerModeNote = state.note ?: getString(R.string.viewer_mode_failed)
             if (inForeground) tell(viewerModeNote.orEmpty())
-        } else if (pending == null && sawViewerModes && activeViewerMode?.let { !viewerModeAcknowledged(it, list) } == true) {
+        } else if (pending == null && !switchingDisplay && sawViewerModes &&
+            activeViewerMode?.let { !viewerModeAcknowledged(it, list, requireForeground = false) } == true) {
             clearMirrorControl()
             activeViewerMode = null
             startModeTerminal = false
             closeChooser()
             closeMacTerminal()
         }
-        syncMirrorControl(list)
+        if (!switchingDisplay) syncMirrorControl(list)
         val resume = viewerModeResume
         if (resume != null && activeViewerMode == null && inForeground && sessionPaired(session)) {
             viewerModeResume = null
@@ -3156,11 +3177,15 @@ class MainActivity : Activity() {
         pendingMirrorChange = null
     }
 
-    private fun clearMirrorControl() {
+    private fun clearMirrorControl(resetAutomatic: Boolean = true) {
         mirrorGrant = null
         clearPendingMirrorChange()
         clearPendingMirrorSpace()
         clearClosingMirrorOverview()
+        if (resetAutomatic) {
+            automaticMirrorRearm = null
+            automaticMirrorControlBlocked = false
+        }
     }
 
     private fun clearPendingMirrorSpace() {
@@ -3174,57 +3199,84 @@ class MainActivity : Activity() {
     }
 
     private fun syncMirrorControl(list: WindowList) {
+        if (!signInForeground || !inForeground || stopped || pendingViewerMode != null) return
         val bound = session
         val state = list.viewerModes
         val capture = MirrorCapture.from(list)
-        if (bound == null || !inForeground || stopped || pendingViewerMode != null ||
-            !isViewerMirror(list) || state == null || capture == null) {
-            clearMirrorControl()
+        val mirror = state?.mirror
+        if (bound == null || bound.windowList !== list) return
+        if (!isViewerMirror(list) || mirror == null || capture == null) {
+            clearMirrorControl(resetAutomatic = activeViewerMode != ViewerMode.MIRROR)
             return
+        }
+        val pending = pendingMirrorChange
+        if (pending != null) {
+            if (pending.bound !== bound || capture.launchID != pending.before.launchID) {
+                clearPendingMirrorChange()
+                return
+            }
+            if (capture.acknowledges(pending.before, pending.display, pending.control)) {
+                clearPendingMirrorChange()
+                automaticMirrorControlBlocked = false
+                if (pending.control == true && bound.admitsViewerMirrorControl(list)) mirrorGrant = MirrorGrant(bound, capture)
+            } else {
+                if (mirror.displays.none { it.id == pending.display } || (pending.control == true && !mirror.canControl) ||
+                    (state != pending.offer && state.note != null)) {
+                    clearPendingMirrorChange()
+                    tell(state.note ?: getString(R.string.viewer_mirror_request_failed))
+                }
+                return
+            }
         }
         mirrorGrant?.let { grant ->
             if (grant.bound !== bound || !grant.capture.sameControlGrant(capture)) mirrorGrant = null
             else if (grant.capture != capture) mirrorGrant = MirrorGrant(bound, capture)
         }
+        if (mirror.automaticControl && !automaticMirrorControlBlocked) {
+            val selected = capture.launchID to capture.display
+            when {
+                bound.admitsViewerMirrorControl(list) -> {
+                    if (mirrorGrant == null) mirrorGrant = MirrorGrant(bound, capture)
+                    automaticMirrorRearm = null
+                }
+                !mirror.canControl -> automaticMirrorRearm = selected
+                mirror.controlScope == null && !mirror.inputPaused && automaticMirrorRearm == selected -> {
+                    // Wait for any retired scope to disappear, then try once per foreground or permission return.
+                    automaticMirrorRearm = null
+                    requestMirrorChange(control = true)
+                }
+            }
+        }
         pendingMirrorSpace?.let { pending ->
-            val actual = state.mirror?.spaces
-            if (actual?.current == pending.id || mirrorGrant == null || actual != pending.offer || state.mirror?.inputPaused == true ||
+            val actual = mirror.spaces
+            if (actual?.current == pending.id || mirrorGrant == null || actual != pending.offer || mirror.inputPaused ||
                 (state.note != null && state.note != pending.note)) clearPendingMirrorSpace()
         }
-        if (mirrorGrant == null || state.mirror?.inputPaused != true) clearClosingMirrorOverview()
-        val pending = pendingMirrorChange ?: return
-        val mirror = state.mirror ?: return
-        if (pending.bound !== bound || capture.launchID != pending.before.launchID) {
-            clearPendingMirrorChange()
-            return
-        }
-        if (capture.acknowledges(pending.before, pending.display, pending.control)) {
-            clearPendingMirrorChange()
-            if (pending.control) mirrorGrant = MirrorGrant(bound, capture)
-        } else if (mirror.displays.none { it.id == pending.display } || (pending.control && !mirror.canControl) ||
-            (state != pending.offer && state.note != null)) {
-            clearPendingMirrorChange()
-            tell(state.note ?: getString(R.string.viewer_mirror_request_failed))
-        }
+        if (mirrorGrant == null || !mirror.inputPaused) clearClosingMirrorOverview()
     }
 
-    private fun requestMirrorChange(display: String? = null, control: Boolean = false) {
+    private fun requestMirrorChange(display: String? = null, control: Boolean? = null) {
         val bound = session ?: return
         val list = windowList ?: return
         val state = list.viewerModes ?: return
         val mirror = state.mirror ?: return
         val capture = MirrorCapture.from(list) ?: return
         val target = display ?: mirror.display
-        if (!inForeground || stopped || pendingViewerMode != null || pendingMirrorChange != null ||
+        val requestedControl = if (mirror.automaticControl) control else control ?: false
+        if (!signInForeground || !inForeground || stopped || pendingViewerMode != null || pendingMirrorChange != null ||
             !isViewerMirror(list) || mirror.displays.none { it.id == target } ||
-            (control && !mirror.canControl) || (display != null && display == mirror.display)) return
+            (requestedControl == true && !mirror.canControl) || (display != null && display == mirror.display)) return
 
         // A switch or Stop disarms local input immediately, even if the host cannot confirm it.
         mirrorGrant = null
+        if (display != null && mirror.automaticControl) {
+            automaticMirrorRearm = null
+            automaticMirrorControlBlocked = true
+        }
         clearPendingMirrorSpace()
         clearClosingMirrorOverview()
         closeChooser()
-        if (!bound.requestViewerMode(ViewerMode.MIRROR.id, state, display = target, control = control)) {
+        if (!bound.requestViewerMode(ViewerMode.MIRROR.id, state, display = target, control = requestedControl)) {
             tell(getString(R.string.viewer_mirror_request_failed))
             renderViewerMode()
             return
@@ -3232,10 +3284,10 @@ class MainActivity : Activity() {
         val timeout = Runnable {
             if (pendingMirrorChange?.offer !== state) return@Runnable
             clearPendingMirrorChange()
+            windowList?.let(::syncViewerMode)
             if (inForeground) tell(getString(R.string.viewer_mirror_request_timeout))
-            renderViewerMode()
         }
-        pendingMirrorChange = PendingMirrorChange(bound, state, capture, target, control, timeout)
+        pendingMirrorChange = PendingMirrorChange(bound, state, capture, target, requestedControl, timeout)
         main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
         renderViewerMode()
     }
@@ -3296,9 +3348,10 @@ class MainActivity : Activity() {
             permitsAppWindowInput(activeViewerMode, list, pendingViewerMode != null, sawViewerModes)
     }
 
-    private fun viewerModeAcknowledged(mode: ViewerMode, list: WindowList): Boolean =
+    private fun viewerModeAcknowledged(mode: ViewerMode, list: WindowList, requireForeground: Boolean = true): Boolean =
         list.scopedWindow == true && list.viewerModes?.active == mode.id &&
-            (mode != ViewerMode.MIRROR || session?.admitsViewerMirror(list) == true)
+            (mode != ViewerMode.MIRROR || (list.active == Source.Desktop &&
+                (!requireForeground || session?.admitsViewerMirror(list) == true)))
 
     private fun isViewerMirror(list: WindowList?): Boolean =
         activeViewerMode == ViewerMode.MIRROR && session?.admitsViewerMirror(list) == true
@@ -5144,8 +5197,14 @@ class MainActivity : Activity() {
     private data class PendingMirrorSpace(val offer: ViewerModes.Spaces, val id: String, val note: String?, val timeout: Runnable)
     private data class PendingMirrorChange(
         val bound: Session, val offer: ViewerModes.State, val before: MirrorCapture,
-        val display: String, val control: Boolean, val timeout: Runnable,
-    )
+        val display: String, val control: Boolean?, val timeout: Runnable,
+    ) {
+        fun awaitingDisplay(list: WindowList): Boolean {
+            val modes = list.viewerModes ?: return false
+            return display != before.display && list.launchID == before.launchID && list.scopedWindow == true &&
+                modes.active == null && ViewerMode.MIRROR.id in modes.offered && modes.note == null
+        }
+    }
 
     private data class QueuedPickerRefresh(
         val owner: Session,

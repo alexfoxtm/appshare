@@ -1731,7 +1731,7 @@ final class StreamServer {
            HostViewerModeSession.negotiates(version: hello.viewerModes, encrypted: client.route.encrypted,
                                             paired: client.route.pairedName != nil,
                                             local: !client.route.origin.awayFromLocalNetwork) {
-            client.viewerModes = HostViewerModeSession()
+            client.viewerModes = HostViewerModeSession(automaticMirrorControl: hello.mirrorAutomaticControl == 1)
         }
         client.helloSeen = true
         client.reportsPiPOwner = hello.pipPictureOwner == 1 && client.route.pairedName != nil

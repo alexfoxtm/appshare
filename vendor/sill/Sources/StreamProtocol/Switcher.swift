@@ -211,9 +211,12 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     public let inputPaused: Bool?
     /// The display capture's identity, stable across changes to the viewer offer and input grant.
     public let pictureScope: String?
+    /// The paired viewer opted in to Control when it explicitly chooses Mirror.
+    public let automaticControl: Bool?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
-                spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil) {
+                spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil,
+                automaticControl: Bool? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
@@ -221,6 +224,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         self.spaces = spaces
         self.inputPaused = inputPaused
         self.pictureScope = pictureScope
+        self.automaticControl = automaticControl
     }
 
     public static func isDisplayID(_ id: String) -> Bool {

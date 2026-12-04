@@ -181,6 +181,7 @@ struct ContentView: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
+    @State private var showingMirrorControlHelp = false
     @State private var mirrorZoom = StreamZoomModel()
     @State private var mirrorOverlay = InputOverlayProxy()
     @State private var mirrorKeyboard = false
@@ -277,12 +278,22 @@ struct ContentView: View {
         .sheet(isPresented: $showingMirrorPreviews, onDismiss: client.closeWindowPicker) {
             ScopedWindowPicker(client: client, mirrorGallery: true) { showingMirrorPreviews = false }
         }
+        .alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("On your Mac, open System Settings, then Privacy & Security → Accessibility, and turn on AppShare.")
+        }
         .onChange(of: client.connected) { _, connected in
-            if !connected { choosingMode = false; showingMirrorPreviews = false }
+            if !connected {
+                choosingMode = false
+                showingMirrorPreviews = false
+                showingMirrorControlHelp = false
+            }
         }
         .onChange(of: client.viewerModePicked) { _, mode in
             if mode != .mirror {
                 showingMirrorPreviews = false
+                showingMirrorControlHelp = false
                 mirrorTrackpad = false
                 mirrorZoom.reset()
             }
@@ -299,7 +310,11 @@ struct ContentView: View {
             if active != .mirror { showingMirrorPreviews = false }
         }
         .onChange(of: client.lockWhy) { _, why in
-            if why != nil { choosingMode = false; showingMirrorPreviews = false }
+            if why != nil {
+                choosingMode = false
+                showingMirrorPreviews = false
+                showingMirrorControlHelp = false
+            }
         }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -461,7 +476,7 @@ struct ContentView: View {
                 Section("Displays") {
                     ForEach(mirror.displays) { display in
                         Button {
-                            client.changeViewerMirror(display: display.id, control: false)
+                            client.selectMirrorDisplay(display.id)
                         } label: {
                             Label(SafeText.label(display.name, limit: 64),
                                   systemImage: display.id == mirror.display ? "checkmark" : "display")
@@ -469,13 +484,15 @@ struct ContentView: View {
                         .disabled(display.id == mirror.display)
                     }
                 }
-                if mirror.canControl {
+                if !mirror.canControl {
+                    Button("Accessibility on the Mac…", systemImage: "cursorarrow") {
+                        showingMirrorControlHelp = true
+                    }
+                } else if mirror.automaticControl != true {
                     let controlling = mirror.controlScope != nil
                     Button(controlling ? "Stop Control" : "Start Control", systemImage: "cursorarrow") {
                         client.changeViewerMirror(display: mirror.display, control: !controlling)
                     }
-                } else {
-                    Label("Start Control requires Accessibility on the Mac", systemImage: "cursorarrow")
                 }
                 if mirror.inputPaused == true, mirror.controlScope != nil {
                     Button("Close Mission Control", systemImage: "escape", action: client.dismissMirrorOverview)

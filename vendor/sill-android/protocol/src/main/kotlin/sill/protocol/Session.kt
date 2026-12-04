@@ -97,6 +97,8 @@ class Session(
     @Volatile private var supportsViewerModes = false
     @Volatile private var viewerModeForeground = true
     private val viewerModeEpoch = AtomicLong()
+    private val viewerModeLock = Any()
+    @Volatile private var retiredAutomaticMirrorScope: String? = null
     @Volatile private var closingWithGoodbye = false
     @Volatile var windowList: WindowList? = null
         private set
@@ -186,7 +188,7 @@ class Session(
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
-            sessionThumbnails = paired, viewerModes = supportsViewerModes))
+            sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -266,6 +268,14 @@ class Session(
             list.active == Source.Desktop && list.viewerModes?.active == "mirror"
     }
 
+    /** An automatic grant that was retired on pause cannot be reused on resume. */
+    fun admitsViewerMirrorControl(list: WindowList?): Boolean {
+        val mirror = list?.viewerModes?.mirror ?: return false
+        val scope = mirror.controlScope ?: return false
+        return mirror.canControl && admitsViewerMirror(list) &&
+            (!mirror.automaticControl || scope != retiredAutomaticMirrorScope)
+    }
+
     /** Queues kind 8 events for the current Mirror grant while the caller owns its rendered picture. */
     fun sendViewerMirrorInput(
         expected: ViewerModes.State,
@@ -324,7 +334,7 @@ class Session(
         val launch = windowList?.launchID
         return {
             val list = windowList
-            viewerModeEpoch.get() == epoch && admitsViewerMirror(list) && list?.launchID == launch &&
+            viewerModeEpoch.get() == epoch && admitsViewerMirrorControl(list) && list?.launchID == launch &&
                 list?.viewerModes == expected && stillCurrent() && viewerModeEpoch.get() == epoch
         }
     }
@@ -338,11 +348,13 @@ class Session(
 
     /** The viewer can lose foreground focus before the activity's background hold begins. */
     fun setViewerModeForeground(foreground: Boolean) {
-        if (viewerModeForeground == foreground) return
-        viewerModeForeground = foreground
-        if (!foreground) {
-            viewerModeEpoch.incrementAndGet()
-            stopBackgroundMirrorControl(windowList)
+        synchronized(viewerModeLock) {
+            if (viewerModeForeground == foreground) return
+            viewerModeForeground = foreground
+            if (!foreground) {
+                viewerModeEpoch.incrementAndGet()
+                stopBackgroundMirrorControl(windowList)
+            }
         }
     }
 
@@ -361,6 +373,7 @@ class Session(
         }
         if (!allowed()) return
         val request = ViewerModes.request(state.generation, "mirror", display = mirror.display, control = false) ?: return
+        if (mirror.automaticControl) retiredAutomaticMirrorScope = scope
         enqueueSend(Kind.VIEWER_MODE, request, allowed)
     }
 
@@ -1335,12 +1348,14 @@ class Session(
         if (scopeChanged || previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldFocus.scope(list) == null) scopedFieldFocus = null
         if (scopeChanged) scopedPictureScope = null
-        synchronized(macTerminalLock) {
-            windowList = list
-            if (!MacTerminal.offered(list) || previous?.launchID != list.launchID) revokeMacTerminal()
+        synchronized(viewerModeLock) {
+            synchronized(macTerminalLock) {
+                windowList = list
+                if (!MacTerminal.offered(list) || previous?.launchID != list.launchID) revokeMacTerminal()
+            }
+            if (!viewerModeForeground && (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID ||
+                    previous?.active != list.active)) stopBackgroundMirrorControl(list)
         }
-        if (!viewerModeForeground && (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID ||
-                previous?.active != list.active)) stopBackgroundMirrorControl(list)
         val scope = list.scopedWindowSwitch
         if (scopeChanged && scope != null) {
             requestKeyframe { windowList?.scopedWindowSwitch == scope && scopedPictureScope != scope }

@@ -2393,6 +2393,7 @@ class StreamView(
             canSendMirrorInput() -> R.string.viewer_mirror_controlling
             mirrorControls?.inputPaused == true -> R.string.viewer_mirror_input_paused
             mirrorControls?.controlScope != null -> R.string.viewer_mirror_control_pending
+            mirrorControls?.let { it.automaticControl && !it.canControl } == true -> R.string.viewer_mirror_accessibility
             else -> R.string.viewer_mirror_view_only
         }
         val status = context.getString(state)
@@ -2420,7 +2421,7 @@ class StreamView(
 
     private fun requestMirrorControl() {
         val mirror = mirrorControls ?: return
-        if (!mirrorActionsAvailable() || !mirror.canControl || mirrorChanging()) return
+        if (!mirrorActionsAvailable() || mirror.automaticControl || !mirror.canControl || mirrorChanging()) return
         val start = !canStopMirrorControl()
         cancelMirrorInput(notify = true)
         mirrorRequestedControl = start
@@ -2516,7 +2517,6 @@ class StreamView(
                 (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit)) add("composer")
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
-        // Only the rendered-frame lease makes the Control button look active.
         val controlling = canSendMirrorInput()
         if (viewerMirrorMode) {
             val displayLabel = mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_selected_display, it) }
@@ -2528,7 +2528,8 @@ class StreamView(
                 else R.string.viewer_mirror_start_control)
             mirrorControlButton.contentDescription = controlLabel
             mirrorControlButton.tooltipText = controlLabel
-            mirrorControlButton.isEnabled = mirrorControls?.canControl == true && !mirrorChanging()
+            mirrorControlButton.isEnabled = mirrorControls?.let { it.canControl && !it.automaticControl } == true &&
+                !mirrorChanging()
             if (mirrorControlButton.isSelected != controlling) {
                 mirrorControlButton.isSelected = controlling
                 mirrorControlButton.background = RippleDrawable(
@@ -2544,7 +2545,9 @@ class StreamView(
             touch.contentDescription = context.getString(R.string.viewer_mirror_picture)
         }
         offeredHeaderActions = buildList {
-            if (mirrorActionsAvailable() && mirrorControls?.canControl == true) add(mirrorControlButton)
+            if (mirrorActionsAvailable() && mirrorControls?.let { it.canControl && !it.automaticControl } == true) {
+                add(mirrorControlButton)
+            }
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
             if (mirrorActionsAvailable()) {
                 if ((mirrorControls?.displays?.size ?: 0) > 1) add(mirrorDisplayButton)
@@ -2941,7 +2944,7 @@ class StreamView(
             }
             val showsControl = mirrorActionsAvailable() && mirrorControls != null
             controlRow?.apply {
-                visibility = if (showsControl) VISIBLE else GONE
+                visibility = if (showsControl && mirrorControls?.automaticControl == false) VISIBLE else GONE
                 isEnabled = mirrorControlButton.isEnabled
                 text = mirrorControlButton.contentDescription
             }

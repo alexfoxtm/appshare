@@ -23,10 +23,14 @@ internal data class MirrorCapture(
     fun canCarryPresentation(to: MirrorCapture): Boolean =
         controlScope == to.controlScope && picture == to.picture && (!inputPaused || to.inputPaused)
 
-    /** Match the requested outcome. Starting control always needs a new host acknowledgement. */
-    fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean): Boolean =
-        launchID == before.launchID && display == requestedDisplay &&
-            if (control) controlScope != null && controlScope != before.controlScope else controlScope == null
+    /** A display change must identify its own picture and any newly granted control scope. */
+    fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean?): Boolean =
+        launchID == before.launchID && display == requestedDisplay && when (control) {
+            true -> controlScope != null && controlScope != before.controlScope
+            false -> controlScope == null
+            null -> display != before.display && (pictureScope == null || pictureScope != before.pictureScope) &&
+                (controlScope == null || controlScope != before.controlScope)
+        }
 
     companion object {
         fun from(list: WindowList?): MirrorCapture? {

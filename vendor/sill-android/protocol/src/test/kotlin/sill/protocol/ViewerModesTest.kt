@@ -26,6 +26,10 @@ class ViewerModesTest {
     @Test fun negotiatesAndSendsTheExactCurrentOffer() = withFixture { fixture ->
         assertEquals(1, Payloads.hello("1", "1", "Fixture", viewerModes = true)["viewerModes"])
         assertFalse("viewerModes" in Payloads.hello("1", "1", "Fixture"))
+        assertFalse("mirrorAutomaticControl" in Payloads.hello("1", "1", "Fixture", viewerModes = true))
+        assertFalse("mirrorAutomaticControl" in Payloads.hello("1", "1", "Fixture", mirrorAutomaticControl = true))
+        assertEquals(1, Payloads.hello("1", "1", "Fixture", viewerModes = true,
+            mirrorAutomaticControl = true)["mirrorAutomaticControl"])
         assertEquals(ViewerModes.State(generation, setOf("mirror", "windows"), "windows", "Ready"), state)
         fixture.publish(available)
         assertTrue(fixture.session.requestViewerMode("mirror", state))
@@ -298,6 +302,41 @@ class ViewerModesTest {
             Json.parseObject(release.payload))
     }
 
+    @Test fun automaticDisplaySelectionAndForegroundRearmUseFreshGrants() = withFixture { fixture ->
+        val session = fixture.session
+        val first = mirrorList(scope, automaticControl = true)
+        val second = mirrorList(nextGeneration, selected = otherDisplay, automaticControl = true)
+        val ready = mirrorList(selected = otherDisplay, automaticControl = true)
+        val renewed = mirrorList("ffffffff-ffff-4fff-8fff-ffffffffffff", selected = otherDisplay,
+            token = nextGeneration, automaticControl = true)
+        val firstState = assertNotNull(first.viewerModes)
+        val secondState = assertNotNull(second.viewerModes)
+        val events = listOf(Input.pointer(PointerAction.MOVE, 0.25, 0.5))
+
+        assertTrue(firstState.mirror?.automaticControl == true)
+        fixture.publish(first)
+        assertTrue(session.requestViewerMode("mirror", firstState, display = otherDisplay))
+        assertEquals(mapOf("generation" to generation, "mode" to "mirror", "display" to otherDisplay),
+            Json.parseObject(fixture.messages().single().payload))
+        fixture.publish(second)
+        assertTrue(session.admitsViewerMirrorControl(second))
+        fixture.withWriterBlocked {
+            assertTrue(session.sendViewerMirrorInput(secondState, events) { true })
+            session.setViewerModeForeground(false)
+            session.setViewerModeForeground(true)
+            assertFalse(session.admitsViewerMirrorControl(second))
+            assertFalse(session.sendViewerMirrorInput(secondState, events) { true })
+        }
+        assertEquals(mapOf("generation" to generation, "mode" to "mirror", "display" to otherDisplay, "control" to false),
+            Json.parseObject(fixture.messages().drop(1).single().payload))
+        fixture.publish(ready)
+        assertTrue(session.requestViewerMode("mirror", assertNotNull(ready.viewerModes), display = otherDisplay, control = true))
+        assertEquals(true, Json.parseObject(fixture.messages().last().payload)?.get("control"))
+        fixture.publish(renewed)
+        assertTrue(session.sendViewerMirrorInput(assertNotNull(renewed.viewerModes), events) { true })
+        assertEquals(Kind.INPUT, fixture.messages().last().kind)
+    }
+
     @Test fun selectsAnAdvertisedSpaceWithTheExactRevisionAndRenderedGrant() = withFixture { fixture ->
         val lastSpace = "18446744073709551615"
         val spaces = """{"revision":"$nextGeneration","current":"2","ids":["2","$lastSpace"]}"""
@@ -393,15 +432,17 @@ class ViewerModesTest {
         canControl: Boolean = true,
         spaces: String? = null,
         inputPaused: Boolean? = null,
+        automaticControl: Boolean? = null,
     ): WindowList {
         val scopeField = grant?.let { ",\"controlScope\":\"$it\"" }.orEmpty()
         val spacesField = spaces?.let { ",\"spaces\":$it" }.orEmpty()
         val pausedField = inputPaused?.let { ",\"inputPaused\":$it" }.orEmpty()
+        val automaticField = automaticControl?.let { ",\"automaticControl\":$it" }.orEmpty()
         return requireNotNull(WindowList.parse("""
             {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
             "viewerModes":{"generation":"$token","offered":["mirror","windows"],"active":"mirror","mirror":{
             "displays":[{"id":"$display","name":"Main"},{"id":"$otherDisplay","name":"Virtual"}],
-            "display":"$selected","canControl":$canControl$scopeField$spacesField$pausedField}}}
+            "display":"$selected","canControl":$canControl$scopeField$spacesField$pausedField$automaticField}}}
         """.trimIndent().toByteArray()))
     }
 

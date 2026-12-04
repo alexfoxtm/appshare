@@ -46,6 +46,7 @@
     <string name="viewer_mirror_selected_display">Display: %1$s</string>
     <string name="viewer_mirror_start_control">Start Control</string>
     <string name="viewer_mirror_stop_control">Stop Control</string>
+    <string name="viewer_mirror_accessibility">Accessibility required</string>
     <string name="viewer_mirror_accessibility_required">Allow Accessibility for AppShare on the Mac to use Control.</string>
     <string name="viewer_mirror_show_keyboard">Show Mac keyboard</string>
     <string name="viewer_mirror_hide_keyboard">Hide Mac keyboard</string>

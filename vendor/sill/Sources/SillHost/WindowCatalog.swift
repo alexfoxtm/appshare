@@ -4,6 +4,7 @@ import ScreenCaptureKit
 import ImageIO
 import UniformTypeIdentifiers
 import StreamProtocol
+import os
 
 /// Knows what is on the Mac: the on-screen windows, a small JPEG thumbnail of each, app icons,
 /// and the installed apps for the drawer. Everything here runs on the main actor; callbacks fire
@@ -27,6 +28,8 @@ final class WindowCatalog {
     /// out, so Sill's own windows (the pairing code above all) never reach a device. Nil when it
     /// is not listed (the CLI has no windows; see `resolveOwnApplication`).
     private(set) var ownApplication: SCRunningApplication?
+    private var mirrorApplication: SCRunningApplication?
+    private var triedMirrorIdentityPanel = false
     /// When the last look (`refreshWindows`) landed, on the clock that keeps counting while the Mac
     /// sleeps. Nil before the first. A capture is built from the look only while it will do
     /// (CatalogLook, the coordinator's `lookAgainIfStale`): after a spell with no device it can be a
@@ -298,28 +301,69 @@ final class WindowCatalog {
         }
     }
 
-    /// A menu-bar app can be absent from the general catalog while its windows are closed.
-    func mirrorOwnApplication(in content: SCShareableContent) async -> SCRunningApplication? {
+    /// A menu-bar app can be absent from the catalog while its windows are closed. Keep the
+    /// same-process ScreenCaptureKit identity once found so later display filters can exclude it.
+    func mirrorOwnApplication(in content: SCShareableContent, wanted: () -> Bool) async -> SCRunningApplication? {
         func ownApplication(in content: SCShareableContent) -> SCRunningApplication? {
             content.applications.first { $0.processID == Self.ownPID }
                 ?? content.windows.first(where: Self.isOwn)?.owningApplication
         }
-        if let own = self.ownApplication ?? ownApplication(in: content) { return own }
-        guard #available(macOS 14.4, *) else { return nil }
-        let result = await Self.captureContent(timeout: 0.5) { completion in
-            SCShareableContent.getCurrentProcessShareableContent(completionHandler: completion)
+        if let own = mirrorApplication ?? self.ownApplication ?? ownApplication(in: content) {
+            mirrorApplication = own
+            return own
         }
-        return result.content.flatMap(ownApplication)
+        if #available(macOS 14.4, *), wanted() {
+            let result = await Self.captureContent(timeout: 0.5) { completion in
+                SCShareableContent.getCurrentProcessShareableContent(completionHandler: completion)
+            }
+            if let own = result.content.flatMap(ownApplication) {
+                mirrorApplication = own
+                return own
+            }
+        }
+        guard wanted(), !triedMirrorIdentityPanel, NSApp != nil, let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
+        triedMirrorIdentityPanel = true
+        // The app otherwise may have no WindowServer entry. Advertise a tiny inert surface
+        // only while resolving the capture identity. It never takes focus or accepts events.
+        let visible = screen.visibleFrame
+        let panel = NSPanel(contentRect: CGRect(x: visible.minX + 1, y: visible.minY + 1, width: 20, height: 20),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.alphaValue = 0.04
+        panel.backgroundColor = .black
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        for _ in 0..<2 {
+            guard wanted() else { return nil }
+            if let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 0.4),
+               let own = ownApplication(in: all) {
+                mirrorApplication = own
+                return own
+            }
+        }
+        return nil
+    }
+
+    private final class CaptureCompletion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+
+        func first() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !done else { return false }
+            done = true
+            return true
+        }
     }
 
     private nonisolated static func captureContent(timeout: TimeInterval,
         _ invoke: (@escaping (SCShareableContent?, Error?) -> Void) -> Void
     ) async -> (content: SCShareableContent?, outcome: CaptureProbeOutcome) {
-        final class Once: @unchecked Sendable {
-            private let lock = NSLock(); private var done = false
-            func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
-        }
-        let once = Once()
+        let once = CaptureCompletion()
         return await withCheckedContinuation { c in
             invoke { content, error in
                 guard once.first() else { return }
@@ -547,7 +591,7 @@ final class WindowCatalog {
     }
 
     nonisolated static func thumbnailJPEG(for window: SCWindow, fitting box: CGSize = CGSize(width: 208, height: 132),
-                                         rejectBlank: Bool = false) async -> Data? {
+                                         rejectBlank: Bool = false, timeout: TimeInterval? = nil) async -> Data? {
         guard !Self.screenless, window.frame.width > 0, window.frame.height > 0 else { return nil }
         let scale = min(box.width / window.frame.width, box.height / window.frame.height)
         let config = SCStreamConfiguration()
@@ -555,9 +599,46 @@ final class WindowCatalog {
         config.height = max(2, Int(window.frame.height * scale))
         config.showsCursor = false
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-              !rejectBlank || Self.thumbnailHasPixels(image) else { return nil }
+        let image: CGImage?
+        if let timeout {
+            guard !Task.isCancelled else { return nil }
+            image = await Self.captureThumbnail(filter, configuration: config, timeout: timeout)
+        } else {
+            image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
+        guard let image, !rejectBlank || Self.thumbnailHasPixels(image) else { return nil }
         return Self.jpeg(image, quality: 0.6)
+    }
+
+    private nonisolated static let pickerCaptures = OSAllocatedUnfairLock(initialState: 0)
+
+    private nonisolated static func captureThumbnail(_ filter: SCContentFilter, configuration: SCStreamConfiguration,
+                                                     timeout: TimeInterval) async -> CGImage? {
+        guard pickerCaptures.withLock({ count in
+            guard count < 4 else { return false }
+            count += 1
+            return true
+        }) else { return nil }
+        let once = CaptureCompletion()
+        let deadline = DispatchTime.now() + timeout
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global().asyncAfter(deadline: deadline) {
+                if once.first() { continuation.resume(returning: nil) }
+            }
+            // The timeout covers the framework entry point as well as its callback. A stalled request
+            // still occupies a slot until its callback arrives.
+            DispatchQueue.global(qos: .utility).async(execute: DispatchWorkItem {
+                guard DispatchTime.now() < deadline else {
+                    pickerCaptures.withLock { $0 -= 1 }
+                    if once.first() { continuation.resume(returning: nil) }
+                    return
+                }
+                SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, error in
+                    pickerCaptures.withLock { $0 -= 1 }
+                    if once.first() { continuation.resume(returning: error == nil ? image : nil) }
+                }
+            })
+        }
     }
 
     // macOS can return a transparent or black surface for a minimized window.

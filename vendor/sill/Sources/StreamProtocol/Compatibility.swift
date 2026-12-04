@@ -138,6 +138,7 @@ public struct Hello: Codable, Sendable, Equatable {
     public var sessionCheck: Int?
     /// A paired viewer can explicitly request a presentation mode on this connection.
     public var viewerModes: Int?
+    public var mirrorAutomaticControl: Int?
     public var sessionThumbnails: Int?
     public var scopedFieldFocus: Int?
     /// 1 opts in to the Compact rung for an away, single-window stream.

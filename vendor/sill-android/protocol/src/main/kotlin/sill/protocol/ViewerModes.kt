@@ -5,6 +5,7 @@ import java.util.Collections
 /** Presentation modes advertised by the paired Mac for this connection. */
 object ViewerModes {
     internal const val KEY = "viewerModes"
+    internal const val AUTOMATIC_CONTROL_KEY = "mirrorAutomaticControl"
     internal const val VERSION = 1
     private const val MAX_REQUEST_BYTES = 256
     private const val MAX_SPACES = 32
@@ -22,6 +23,7 @@ object ViewerModes {
         val spaces: Spaces? = null,
         val inputPaused: Boolean = false,
         val pictureScope: String? = null,
+        val automaticControl: Boolean = false,
     )
 
     data class State(
@@ -76,7 +78,7 @@ object ViewerModes {
             (pictureScope != null && (pictureScope == controlScope || pictureScope in parsed))) return null
         return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
             parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false,
-            pictureScope = pictureScope)
+            pictureScope = pictureScope, automaticControl = mirror.bool("automaticControl") == true)
     }
 
     private fun parseSpaces(value: Map<String, Any?>?): Spaces? {

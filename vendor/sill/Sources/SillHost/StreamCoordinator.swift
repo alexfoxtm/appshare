@@ -76,7 +76,13 @@ package final class StreamCoordinator {
         let displays: [ViewerMirrorState.Display]
         let bounds: CGRect
     }
+    private struct MirrorRetarget {
+        let stream: SCStream
+        let previous: MirrorCapture
+    }
     private var mirrorCapture: MirrorCapture?
+    private var mirrorRetargetFailed = false
+    private var mirrorActivation: (epoch: UUID, publishFirstFrame: () -> Void)?
     private var mirrorWatch: Task<Void, Never>?
     private var mirrorSpaces: (snapshot: MirrorSpaces.Snapshot, offer: ViewerMirrorState.Spaces)?
     private var mirrorSpaceSwitch: Task<Void, Never>?
@@ -3866,7 +3872,7 @@ package final class StreamCoordinator {
                                exactFallback: (window: SCWindow, owner: VirtualStage.StageOwner)? = nil,
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, negotiatedFPS: Int? = nil,
-                               scopedStillWanted: (() -> Bool)? = nil) async throws {
+                               scopedStillWanted: (() -> Bool)? = nil, mirrorRetarget: MirrorRetarget? = nil) async throws {
         // A hardware encoder that makes no session of this size (VideoToolbox would quietly hand back a
         // software one): encoder and capture held to EncoderLimit (Saffsanity/sill#295).
         let asked = (width: width, height: height)
@@ -3915,13 +3921,15 @@ package final class StreamCoordinator {
         streamCallbackEpoch = callbackEpoch
         let exactCapture = exactStageToken != nil || exactFallback != nil
         // The capture queue holds the latest frame until the selected window and stream can commit.
-        let exactCaptureFrames = exactCapture
+        let exactCaptureFrames = (exactCapture || mirror)
             ? OSAllocatedUnfairLock(uncheckedState: (committed: false, pending: Optional<(CVPixelBuffer, CMTime)>.none))
             : nil
         var exactCaptureStream: SCStream?
         if virtualCapture { virtualDesktopCaptureToken = callbackEpoch }
+        let encoderStart = ProcessInfo.processInfo.systemUptime
         let enc = try HEVCEncoder(width: width, height: height, fps: rate, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
+        if mirror { print("Mirror pipeline: encoder ready in \(Int((ProcessInfo.processInfo.systemUptime - encoderStart) * 1_000)) ms.") }
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
                 guard let enc else { return }
@@ -4023,7 +4031,7 @@ package final class StreamCoordinator {
             let waitsForFirstFrame = mirror || (scopedGeneration.map { scopedStarting == $0 } ?? false)
             // A full display can spend longer in ScreenCaptureKit startup than a scoped window.
             // Mirror uses ordinary desktop capture's budget while retaining the scoped first-frame fence.
-            let scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(mirror ? 5 : 2) }
+            var scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(mirror ? 5 : 2) }
             let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
                 { [weak self] loss in
                     guard let captureEpoch,
@@ -4071,15 +4079,50 @@ package final class StreamCoordinator {
                                  !lock.reading.locked && gate.snapshot == lock && publication.contains(generation)
                              })
             }
-            // The slot is taken here, in the order the capture epochs were assigned. `start` runs off this
-            // actor, so a later start could otherwise reserve first and lose to the one it replaced.
-            let slot = capture.reserveStart()
-            let started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
+            let streamStart = ProcessInfo.processInfo.systemUptime
+            let mirrorBounds = mirror ? mirrorCapture?.bounds : nil
+            var retargeted: SCStream?
+            if let retarget = mirrorRetarget, let bounds = mirrorBounds,
+               retarget.previous.bounds != bounds,
+               retarget.previous.bounds.size == bounds.size,
+               retarget.previous.filter.pointPixelScale == filter.pointPixelScale,
+               capture.currentStream === retarget.stream {
+                do {
+                    let ticket = capture.reserveStart()
+                    retargeted = try await capture.retargetMirror(
+                        owned: retarget.stream, filter: filter, width: width, height: height, fps: rate,
+                        from: retarget.previous.bounds, to: bounds, until: ContinuousClock.now + .milliseconds(550),
+                        scopedUnavailable: onUnavailable, frameHandler: frameHandler, reserved: ticket)
+                } catch {
+                    guard !lockReading.locked, scopedStillWanted?() == true,
+                          let scopedGeneration, publication.contains(scopedGeneration) else { throw CancellationError() }
+                    if let failure = error as? MirrorRetargetFailure, case .failed = failure {
+                        mirrorRetargetFailed = true
+                    }
+                    scopedDeadline = ContinuousClock.now + .seconds(5)
+                    let detail = (error as? MirrorRetargetFailure).map { " (\($0))" } ?? ""
+                    print("Mirror filter switch did not prove the selected display\(detail). Starting a fresh capture.")
+                }
+            }
+            let started: SCStream
+            if let retargeted {
+                started = retargeted
+            } else {
+                // Reserve before the suspension, preserving the coordinator's capture order.
+                let slot = capture.reserveStart()
+                started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
                                                   sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
                                                   scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                                   waitForFirstFrame: waitsForFirstFrame, scopedDeadline: scopedDeadline,
                                                   scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
-                                                  frameHandler: frameHandler, attachedHandler: attachedHandler, reserved: slot)
+                                                  frameHandler: frameHandler, attachedHandler: attachedHandler,
+                                                  reserved: slot, mirrorBounds: mirrorBounds)
+            }
+            let streamReady = ProcessInfo.processInfo.systemUptime
+            if mirror {
+                let stage = retargeted == nil ? "start" : "filter switch"
+                print("Mirror pipeline: ScreenCaptureKit \(stage) in \(Int((streamReady - streamStart) * 1_000)) ms.")
+            }
             if exactCapture { exactCaptureStream = started }
             if let scopedGeneration {
                 if waitsForFirstFrame, let deadline = scopedDeadline {
@@ -4090,6 +4133,7 @@ package final class StreamCoordinator {
                         try await Task.sleep(for: .milliseconds(20))
                     }
                     guard ContinuousClock.now < deadline else { throw CancellationError() }
+                    if mirror { print("Mirror pipeline: complete frame wait \(Int((ProcessInfo.processInfo.systemUptime - streamReady) * 1_000)) ms.") }
                 }
                 let virtualLive = virtualCapture && virtualDesktopGrant == scopedGeneration
                     && virtualDesktopEpoch == captureEpoch && virtualDesktopHost.framesAllowed()
@@ -4168,9 +4212,16 @@ package final class StreamCoordinator {
                                                   onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
                                                   softwareEncoder: useSoftwareEncoder)
         }
-        exactCaptureFrames?.withLockUnchecked {
-            if let (pixels, pts) = $0.pending { enc.encode(pixels, pts: pts) }
-            $0 = (committed: true, pending: nil)
+        let publishFirstFrame: () -> Void = {
+            exactCaptureFrames?.withLockUnchecked {
+                if let (pixels, pts) = $0.pending { enc.encode(pixels, pts: pts, forceKeyframe: mirror) }
+                $0 = (committed: true, pending: nil)
+            }
+        }
+        if mirror, let captureEpoch {
+            mirrorActivation = (captureEpoch, publishFirstFrame)
+        } else {
+            publishFirstFrame()
         }
         // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
         // may already have fired, and that report was ignored (no current encoder yet).
@@ -9169,7 +9220,8 @@ extension StreamCoordinator {
                 return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
                                          inputPaused: mirrorInputHeldForSpaces ? true : nil,
-                                         pictureScope: capture.generation.uuidString.lowercased())
+                                         pictureScope: capture.generation.uuidString.lowercased(),
+                                         automaticControl: session.automaticMirrorControl ? true : nil)
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
             if let mirror {
@@ -10969,7 +11021,7 @@ extension StreamCoordinator {
         for id in viewerModes.keys { resetViewerMode(id) }
     }
 
-    private func stopMirror(for id: ObjectIdentifier) {
+    private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
         publication.revoke(mirror.generation)
         injector.stopRepeating()
@@ -10981,6 +11033,13 @@ extension StreamCoordinator {
         mirrorSpaceSwitch = nil
         mirrorInputHeldForSpaces = false
         mirrorSpaces = nil
+        mirrorActivation = nil
+        if let stream, capture.currentStream === stream {
+            // The previous grant is already revoked. Leave only the SCK session available for retarget.
+            capture.clearFrameHandler(owned: stream)
+            audioFollow()
+            return
+        }
         mirrorCapture = nil
         audioFollow()
         finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
@@ -11018,6 +11077,13 @@ extension StreamCoordinator {
             if let encoder { capture.recoverKeyframe(using: encoder) }
             return
         }
+        let retarget: MirrorRetarget? = {
+            guard !mirrorRetargetFailed, request.mode == .mirror, session.activeMode == .mirror,
+                  let display = request.display, let mirror = mirrorCapture, mirror.recipient == id,
+                  mirror.displayUUID != display, let stream = capture.currentStream,
+                  capture.canRetargetMirror(owned: stream, from: mirror.bounds) else { return nil }
+            return MirrorRetarget(stream: stream, previous: mirror)
+        }()
         guard offered.contains(request.mode),
               let next = session.begin(request, at: lock.revision) else {
             session.rejected(request)
@@ -11026,7 +11092,7 @@ extension StreamCoordinator {
             return
         }
         viewerModeOwner = id
-        stopMirror(for: id)
+        stopMirror(for: id, retaining: retarget?.stream)
         macTerminal.disconnect(id)
         cancelBackgroundHold()
         if scopedShare?.connection === connection {
@@ -11048,7 +11114,8 @@ extension StreamCoordinator {
                 return
             }
             if next.mode == .mirror {
-                await startViewerMirror(next, session: session, connection: connection, requestedAt: requestedAt, current: current)
+                await startViewerMirror(next, session: session, connection: connection, requestedAt: requestedAt,
+                                        retarget: retarget, current: current)
             } else if session.activate(next) {
                 republishPickers()
             }
@@ -11056,7 +11123,8 @@ extension StreamCoordinator {
     }
 
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
-                                   connection: NWConnection, requestedAt: TimeInterval, current: @escaping () -> Bool) async {
+                                   connection: NWConnection, requestedAt: TimeInterval, retarget: MirrorRetarget?,
+                                   current: @escaping () -> Bool) async {
         let id = ObjectIdentifier(connection)
         func milliseconds(since start: TimeInterval) -> Int {
             Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
@@ -11089,14 +11157,15 @@ extension StreamCoordinator {
             return ViewerMirrorState.Display(id: display.uuid.lowercased(), name: name.isEmpty ? "Display \(index + 1)" : name)
         }
         let accessibility = AXIsProcessTrusted()
-        guard !selection.control || accessibility else {
+        guard !selection.control || accessibility || session.automaticMirrorControl else {
             fail("accessibility", "Allow Accessibility for AppShare on the Mac, then try Control again.")
             return
         }
         // Exclude the host process (including present and future pairing windows) from the display filter.
         let filter: SCContentFilter
-        if let hostApp = await catalog.mirrorOwnApplication(in: content) {
+        if let hostApp = await catalog.mirrorOwnApplication(in: content, wanted: current) {
             filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
+            print("Mirror display filter excludes the AppShare process.")
         } else {
             // With no host identity to exclude, include known peer apps explicitly. A host pairing
             // window that appears after capture starts must stay outside the filter.
@@ -11107,7 +11176,7 @@ extension StreamCoordinator {
                 fail("capture filter", "The Mac couldn’t prepare a display preview. Choose Full Screen Mirror again.")
                 return
             }
-            print("Mirror display filter includes known apps while AppShare has no capture identity.")
+            print("Mirror display filter includes \(otherApps.count) known apps while AppShare has no capture identity.")
             filter = SCContentFilter(display: display, including: Array(otherApps.values), exceptingWindows: [])
         }
         guard current(), captureAllowed() else {
@@ -11136,9 +11205,12 @@ extension StreamCoordinator {
             try await startPipeline(source: .desktop, filter: filter, sourceRect: nil, displayScale: scale,
                                     width: evenPixels(CGFloat(display.width) * pixels), height: evenPixels(CGFloat(display.height) * pixels),
                                     describe: "Full Screen Mirror", title: "Full Screen Mirror", kind: .desktop, picture: .mirror(display: displayID),
-                                    scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay)
+                                    scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay,
+                                    mirrorRetarget: retarget)
+            let controls = selection.control && AXIsProcessTrusted()
             guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
-                  !selection.control || (AXIsProcessTrusted() && publication.setMirrorInput(true, generation: generation, epoch: epoch)),
+                  !selection.control || controls || session.automaticMirrorControl,
+                  !controls || publication.setMirrorInput(true, generation: generation, epoch: epoch),
                   session.activate(selection) else {
                 fail("capture activation", "The Mac display changed before capture was ready. Choose again.")
                 return
@@ -11146,7 +11218,10 @@ extension StreamCoordinator {
             print("Mirror capture ready in \(milliseconds(since: captureStartedAt)) ms (total \(milliseconds(since: requestedAt)) ms).")
             refreshMirrorSpaces(on: displayID)
             republishPickers()
-            if let encoder { capture.recoverKeyframe(using: encoder) }
+            if let activation = mirrorActivation, activation.epoch == epoch {
+                mirrorActivation = nil
+                activation.publishFirstFrame()
+            }
             mirrorWatch = Task { @MainActor in
                 var nextSpaceLook = ContinuousClock.now + .seconds(2)
                 var lastAccessibility = AXIsProcessTrusted()
@@ -11795,6 +11870,11 @@ extension StreamCoordinator {
         guard let content, current() else { return }
         let displays = content.displays.map(\.frame)
         var remaining = PickerPreview.maxOfferBytes
+        var attempted = 0
+        var queued = 0
+        defer {
+            print("Window previews: \(choices.count) eligible, \(attempted) requested, \(queued) queued.")
+        }
         for choice in choices {
             guard current(), captureAllowed() else { return }
             let source = choice.source
@@ -11808,14 +11888,16 @@ extension StreamCoordinator {
                   source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier),
                   !wasOnScreen || CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen, displays: displays),
                   source.kind != .offscreen || CatalogWindows.pickerIntersectsDisplay(window.frame, displays: displays),
-                  windowIsOpen(), current(), captureAllowed(),
-                  let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104),
-                                                               rejectBlank: !wasOnScreen),
+                  windowIsOpen(), current(), captureAllowed() else { continue }
+            attempted += 1
+            guard let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104),
+                                                               rejectBlank: !wasOnScreen, timeout: 0.75),
                   current(), windowIsOpen(), current(), captureAllowed(),
                   Self.application(matching: source)?.isHidden == false,
                   let payload = PickerPreview.encode(offer: offer, choice: choice.id, jpeg: jpeg) else { continue }
-            guard payload.count <= remaining else { break }
+            guard payload.count <= remaining else { continue }
             remaining -= payload.count
+            queued += 1
             server.sendScoped(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
                                             isKeyframe: false, payload: payload), to: connection,
                               generation: nil, offer: offer, listLock: lock, viewerForeground: interested)

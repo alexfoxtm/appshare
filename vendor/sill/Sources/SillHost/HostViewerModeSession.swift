@@ -31,6 +31,11 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var active: ViewerMode?
     private var note: String?
     private var mirror: ViewerMirrorState?
+    let automaticMirrorControl: Bool
+
+    init(automaticMirrorControl: Bool = false) {
+        self.automaticMirrorControl = automaticMirrorControl
+    }
 
     var selected: Selection? { lock.withLock { selection } }
     var activeMode: ViewerMode? { lock.withLock { active } }
@@ -74,7 +79,8 @@ final class HostViewerModeSession: @unchecked Sendable {
                   request.generation == generation.uuidString.lowercased() else { return nil }
             if let display = request.display, mirror?.displays.contains(where: { $0.id == display }) != true { return nil }
             if request.control == true, mirror?.canControl != true { return nil }
-            let next = Selection(mode: request.mode, lockRevision: revision, display: request.display, control: request.control == true)
+            let control = request.mode == .mirror && (request.control ?? automaticMirrorControl)
+            let next = Selection(mode: request.mode, lockRevision: revision, display: request.display, control: control)
             generation = UUID()
             selection = next
             active = nil
