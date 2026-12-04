@@ -170,18 +170,58 @@ public enum ViewerMode: String, Codable, CaseIterable, Sendable {
     case mirror, windows, terminal
 }
 
+public struct ViewerMirrorState: Codable, Equatable, Sendable {
+    public struct Display: Codable, Equatable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public static let maxDisplays = 32
+    public let displays: [Display]
+    public let display: String
+    public let canControl: Bool
+    /// The live capture's input grant. View-only and older hosts omit it.
+    public let controlScope: String?
+
+    public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil) {
+        self.displays = displays
+        self.display = display
+        self.canControl = canControl
+        self.controlScope = controlScope
+    }
+
+    public static func isDisplayID(_ id: String) -> Bool {
+        WindowPickerMessage.isLowercaseUUID(id) && id != "00000000-0000-0000-0000-000000000000"
+    }
+
+    public var valid: Bool {
+        let ids = displays.map(\.id)
+        return ids.count <= Self.maxDisplays && Set(ids).count == ids.count && ids.contains(display)
+            && ids.allSatisfy(Self.isDisplayID)
+            && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
+    }
+}
+
 public struct ViewerModeState: Codable, Equatable, Sendable {
     public static let version = 1
     public let generation: String
     public let offered: [ViewerMode]
     public let active: ViewerMode?
     public let note: String?
+    public let mirror: ViewerMirrorState?
 
-    public init(generation: String, offered: [ViewerMode], active: ViewerMode?, note: String? = nil) {
+    public init(generation: String, offered: [ViewerMode], active: ViewerMode?, note: String? = nil,
+                mirror: ViewerMirrorState? = nil) {
         self.generation = generation
         self.offered = offered
         self.active = active
         self.note = note
+        self.mirror = mirror
     }
 
     public static func mirrorPictureScope(in list: WindowList, paired: Bool) -> String? {
@@ -196,15 +236,21 @@ public struct ViewerModeState: Codable, Equatable, Sendable {
 public struct ViewerModeRequest: Codable, Equatable, Sendable {
     public let generation: String
     public let mode: ViewerMode
+    public let display: String?
+    public let control: Bool?
 
-    public init(generation: String, mode: ViewerMode) {
+    public init(generation: String, mode: ViewerMode, display: String? = nil, control: Bool? = nil) {
         self.generation = generation
         self.mode = mode
+        self.display = display
+        self.control = control
     }
 
     public static func parse(_ payload: Data) -> ViewerModeRequest? {
         guard payload.count <= 256, let request = try? JSONDecoder().decode(Self.self, from: payload),
-              WindowPickerMessage.isLowercaseUUID(request.generation) else { return nil }
+              WindowPickerMessage.isLowercaseUUID(request.generation),
+              request.mode == .mirror || (request.display == nil && request.control == nil),
+              request.display.map(ViewerMirrorState.isDisplayID) ?? true else { return nil }
         return request
     }
 }
