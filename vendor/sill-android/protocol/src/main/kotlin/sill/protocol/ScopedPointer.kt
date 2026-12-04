@@ -43,7 +43,6 @@ object ScopedPointer {
         val point = inside(x, y) ?: return null
         if (!dy.isFinite() || dy == 0.0) return null
         val clamped = dy.coerceIn(-1.0, 1.0)
-        if (clamped == 0.0) return null
         return Input.scroll(point.first, point.second, 0.0, clamped)
     }
 

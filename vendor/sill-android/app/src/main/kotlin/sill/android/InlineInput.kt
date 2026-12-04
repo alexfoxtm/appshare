@@ -169,13 +169,6 @@ internal class InlineInput(
         return caret
     }
 
-    fun readyForNewBaseline(segment: String): Boolean {
-        val editable = text ?: return false
-        return activeInput() && !changePosted &&
-            !hasComposition(editable) && selectionStart == editable.length && selectionEnd == editable.length &&
-            editable.toString() == segment
-    }
-
     /** Clean same-field grant rotation when every local character is already confirmed on the Mac. */
     fun canResetForReplacement(segment: String): Boolean {
         val editable = text ?: return false

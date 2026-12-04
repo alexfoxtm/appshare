@@ -78,15 +78,11 @@ internal object ChooserFixture {
 
     fun signedOutEmpty(): ChooserModel = ChooserModel(
         caps = setOf("networkSignedOut", "nearbyHint"),
-        looking = DiscoveryStyle.Copy.LOOKING,
-        networkStatus = DiscoveryStyle.Copy.SIGNED_OUT,
     )
 
     fun onePairedSignedOut(): ChooserModel = ChooserModel(
         caps = setOf("macs", "networkSignedOut"),
-        networkStatus = DiscoveryStyle.Copy.SIGNED_OUT,
         macs = listOf(ChooserEntry("Parity Mac A", "Paired")),
-        tiles = false,
     )
 }
 

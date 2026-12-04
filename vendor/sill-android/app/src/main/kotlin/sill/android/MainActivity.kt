@@ -46,7 +46,6 @@ import sill.android.embedded.resolveLanPairAddresses
 import sill.protocol.AccountSnapshot
 import sill.protocol.AppInfo
 import sill.protocol.AppShareRoute
-import sill.protocol.AudioPlaybackWire
 import sill.protocol.ClipboardClient
 import sill.protocol.ClipboardWire
 import sill.protocol.DesignTokens

@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
 
 /** Material 3 presentation for AppShare's native Android Views. */
 internal object GalaxyChrome {
-    enum class Tone { FILLED, TONAL, OUTLINED, TEXT }
+    enum class Tone { FILLED, TONAL, TEXT }
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).roundToInt()
@@ -47,18 +47,17 @@ internal object GalaxyChrome {
         val (fill, ink) = when (tone) {
             Tone.FILLED -> DesignTokens.Neutral.ACTION to DesignTokens.Neutral.ON_ACTION
             Tone.TONAL -> DesignTokens.Neutral.CONTROL to DesignTokens.Neutral.TEXT
-            Tone.OUTLINED, Tone.TEXT -> android.graphics.Color.TRANSPARENT to DesignTokens.Neutral.TEXT
+            Tone.TEXT -> android.graphics.Color.TRANSPARENT to DesignTokens.Neutral.TEXT
         }
         val radius = DesignTokens.Space.XL_DP
         val face = StateListDrawable().apply {
             addState(intArrayOf(-android.R.attr.state_enabled), surface(
                 context, if (tone == Tone.FILLED) DesignTokens.Neutral.CONTROL else fill, radius,
-                outlined = tone == Tone.OUTLINED,
             ))
             addState(intArrayOf(android.R.attr.state_focused), surface(
                 context, fill, radius, outlined = true,
             ).apply { setStroke(dp(context, DesignTokens.Layout.HAIRLINE_DP) * 2, ink) })
-            addState(intArrayOf(), surface(context, fill, radius, outlined = tone == Tone.OUTLINED))
+            addState(intArrayOf(), surface(context, fill, radius))
         }
         view.backgroundTintList = null
         view.background = RippleDrawable(

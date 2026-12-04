@@ -91,7 +91,6 @@ import sill.protocol.Modifiers
 import sill.protocol.PhoneText
 import sill.protocol.PictureScroll
 import sill.protocol.PictureStroke
-import sill.protocol.PickerPreviews
 import sill.protocol.PixelRect
 import sill.protocol.PointerAction
 import sill.protocol.RelativeCursor
@@ -100,7 +99,6 @@ import sill.protocol.SafeText
 import sill.protocol.ScrollPhase
 import sill.protocol.TrackpadMath
 import sill.protocol.ViewerModes
-import sill.protocol.ViewportSize
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -3658,11 +3656,6 @@ class StreamView(
         surface.holder.setFixedSize(w, h)
         resetZoom()
         touch.refitPicture()
-    }
-
-    fun showStatus(text: String?) {
-        status.text = text ?: ""
-        status.visibility = if (text == null) GONE else VISIBLE
     }
 
     private fun picturePane() = foldLayout.picture.takeIf {

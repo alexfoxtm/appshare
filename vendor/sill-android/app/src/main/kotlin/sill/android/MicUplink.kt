@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
-import sill.protocol.Kind
 import sill.protocol.MicCaptureMode
 import sill.protocol.MicCodec
 import sill.protocol.MicDatagram
@@ -299,6 +298,5 @@ class MicUplink(
     companion object {
         const val PERMISSION = Manifest.permission.RECORD_AUDIO
         const val PERMISSION_REQUEST = 48
-        const val KIND = Kind.MICROPHONE
     }
 }
