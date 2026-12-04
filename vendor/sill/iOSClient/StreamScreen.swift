@@ -2476,8 +2476,7 @@ struct StreamScreen: View {
             ZoomedStreamView(client: client, zoom: zoom, scopedPane: scopedPane,
                              keyboardMotion: inlineKeyboardFrame.motion)
             // Match the video's origin and the zoom's visible pane so touch mapping can undo the zoom.
-            if client.viewerModePicked != .mirror,
-               !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
+            if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
@@ -3755,7 +3754,7 @@ struct ScopedWindowPicker: View {
             pickerRail { columns in
                 VStack(spacing: AppShareDesign.Space.sm) {
                     if scenePhase == .active, let picker = client.windowPicker {
-                        if picker.allApps == WindowPickerState.allAppsVersion {
+                        if !mirrorGallery, picker.allApps == WindowPickerState.allAppsVersion {
                             catalogTabs
                         }
                         if picker.search == 1 {
@@ -3768,7 +3767,7 @@ struct ScopedWindowPicker: View {
             }
             .background(Palette.panel.ignoresSafeArea())
             .foregroundStyle(Palette.text)
-            .navigationTitle("Choose App")
+            .navigationTitle(mirrorGallery ? "Window Previews" : "Choose App")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: String.self) { appID in
                 if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,

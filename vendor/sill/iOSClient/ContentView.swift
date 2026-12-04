@@ -93,6 +93,7 @@ struct ContentView: View {
     /// harness's `-SillLive 1` session, which runs on this same client.
     @StateObject private var statsReporter = ClientStatsReporter()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
 
@@ -138,7 +139,9 @@ struct ContentView: View {
                 if let mode = client.viewerModePicked {
                     VStack(spacing: 0) {
                         connectedModeBar(mode)
-                        if mode == .terminal, client.lockShade != nil || client.lockWhy != nil {
+                        if mode == .mirror {
+                            mirrorPicture
+                        } else if mode == .terminal, client.lockShade != nil || client.lockWhy != nil {
                             connectedLock
                         } else if mode == .terminal, client.macTerminal == nil {
                             VStack(spacing: AppShareDesign.Space.sm) {
@@ -285,6 +288,30 @@ struct ContentView: View {
         .background(Palette.panel)
     }
 
+    private var mirrorPicture: some View {
+        Group {
+            if client.lockShade != nil || client.lockWhy != nil {
+                connectedLock
+            } else if client.viewerModeState?.active == .mirror && client.active == .desktop {
+                GeometryReader { geometry in
+                    let posture = DuoPosture.read(geometry, duoEnvironment)
+                    let page = posture.scopedLaptop(size: geometry.size, glass: nil, headerHeight: 0, keysHeight: 0)?.picture
+                        ?? posture.bookPicturePage(in: geometry.size)
+                    StreamView(client: client)
+                        .frame(width: page.width, height: page.height)
+                        .position(x: page.midX, y: page.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Mac display")
+                }
+            } else {
+                Text("Mirroring has stopped.")
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Palette.panel)
+    }
+
     private func connectedModeBar(_ mode: ViewerMode) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: AppShareDesign.Space.sm) {
@@ -315,7 +342,7 @@ struct ContentView: View {
                     }
                     .accessibilityLabel("Window Previews")
                 }
-                if mode == .terminal, client.macTerminal == nil {
+                if mode == .mirror || (mode == .terminal && client.macTerminal == nil) {
                     Button(action: client.disconnect) {
                         Image(systemName: "xmark.circle")
                             .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
