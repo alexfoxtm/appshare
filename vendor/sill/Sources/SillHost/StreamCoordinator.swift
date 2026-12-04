@@ -11518,6 +11518,16 @@ extension StreamCoordinator {
               let raw = row[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: raw as CFDictionary),
               !frame.isEmpty, mirrorFocusDisplay(for: frame, capture: mirror, displays: displays) != nil else { return nil }
+        // Restoring a retained window finds its AX element by title. A second CG surface with
+        // that owner and title can belong to a replacement for the original ordered-out window.
+        if source.kind != .window, windows.contains(where: { candidate in
+            (candidate[kCGWindowNumber as String] as? UInt32) != source.windowID
+                && (candidate[kCGWindowOwnerPID as String] as? pid_t) == source.pid
+                && (candidate[kCGWindowLayer as String] as? Int) == 0
+                && (candidate[kCGWindowName as String] as? String) == source.title
+        }) {
+            return nil
+        }
         return frame
     }
 
