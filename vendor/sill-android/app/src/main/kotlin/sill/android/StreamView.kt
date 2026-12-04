@@ -2087,8 +2087,12 @@ class StreamView(
                     tile.isSelected = tab.selected
                     val radius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
                     val fill = if (tab.selected) DesignTokens.Neutral.DIVIDER else DesignTokens.Neutral.CONTROL
-                    tile.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
-                        pill(fill, radius), null)
+                    val plate = pill(fill, radius).apply {
+                        if (tab.selected && list?.scopedWindow == true) {
+                            setStroke(dp(DesignTokens.Layout.HAIRLINE_DP), DesignTokens.Neutral.ACTION)
+                        }
+                    }
+                    tile.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), plate, null)
                 }
                 showTileFace(tile)
             }

@@ -265,7 +265,8 @@ class MainActivity : Activity() {
     private var pickerPreviews: PickerPreviews.Catalog? = null
     private val choiceDialog by lazy { WindowChoiceDialog(this, ::pickerDialogWorkspace) }
     private var chooserOpen = false
-    private var queuedPickerRefresh: Pair<Session, String?>? = null
+    /** Denial cooldown retry. [QueuedPickerRefresh.showPreviews] is the ask that was waiting. */
+    private var queuedPickerRefresh: QueuedPickerRefresh? = null
     /** All Apps tab. A new session starts on Running. */
     private var catalogInstalled = false
     private var catalogSession: Session? = null
@@ -2303,6 +2304,7 @@ class MainActivity : Activity() {
         if (next != null && session === next) return
         if (next != null) clearPendingNetwork()
         stopPickerPreviews(notifyHost = false)
+        queuedPickerRefresh = null
         if (session !== next) {
             closeMacTerminal()
             signIn?.clear(ScreenSignInLink.Cause.DISCONNECT)
@@ -3488,13 +3490,20 @@ class MainActivity : Activity() {
         windowChoice.expireSearch(now)
         if (chooserOpen && windowChoice.phase(now) == null) closeChooser()
         if (windowChoice.grantExpired(now) && !inlinePickerWanted()) chooserOpen = true
-        queuedPickerRefresh?.let { (owner, launch) ->
+        queuedPickerRefresh?.let { queued ->
             val phase = windowChoice.phase(now)
             val listening = (chooserOpen || inlinePickerWanted()) && !pickerPaused
             when {
-                !listening || !inForeground || session !== owner || windowList?.launchID != launch ||
+                !listening || !inForeground || session !== queued.owner || windowList?.launchID != queued.launchID ||
                     windowList?.locked == true -> queuedPickerRefresh = null
-                phase == WindowPicker.Phase.AVAILABLE -> onChoiceRequest()
+                queued.readyOffer != null -> {
+                    if (phase == WindowPicker.Phase.READY && !wantedInstalled() && windowChoice.offer(now) == queued.readyOffer) {
+                        onChoiceRequest(showPreviews = true, refreshReadyPreviews = true)
+                    } else {
+                        queuedPickerRefresh = null
+                    }
+                }
+                phase == WindowPicker.Phase.AVAILABLE -> onChoiceRequest(showPreviews = queued.showPreviews)
                 phase != WindowPicker.Phase.DENIED -> queuedPickerRefresh = null
             }
         }
@@ -3630,12 +3639,19 @@ class MainActivity : Activity() {
             (phase == WindowPicker.Phase.READY || phase == WindowPicker.Phase.PENDING)
         val note = windowChoice.denialNote ?: windowChoice.localNote
         val shown = when {
-            queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED -> WindowPicker.Phase.PENDING
+            queuedPickerRefresh?.readyOffer != null ||
+                (queuedPickerRefresh != null && phase == WindowPicker.Phase.DENIED) -> WindowPicker.Phase.PENDING
             mismatch || (inline && phase == WindowPicker.Phase.AVAILABLE && note == null) -> WindowPicker.Phase.PENDING
             else -> phase
         }
         val choices = if (!mismatch && shown == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
         val previewImages = previewCatalog?.imagesFor(choices)
+        val previewOwner = session
+        val previewOffer = windowChoice.offer(now)
+        val previewAvailable = previewOwner != null && previewAskAllowed(previewOwner, wanted)
+        val statusNote = if (shown == WindowPicker.Phase.PENDING) {
+            if (pickerPreviewSession != null || queuedPickerRefresh?.showPreviews == true) "Loading apps and previews…" else null
+        } else note
         val canSuggest = !wanted && session?.target?.pin != null && session?.target?.plain == false &&
             listedSession === session && RecentSharedApp.canSuggest(windowList)
         val recent = if (canSuggest) sessionMac?.let(store::lastSharedApp) else null
@@ -3658,10 +3674,17 @@ class MainActivity : Activity() {
 
         val onChoose = { id: String, offer: String -> onChoicePicked(id, offer) }
         val onRequest = { onChoiceRequest(showPreviews = true) }
+        val onPreview = {
+            if (previewOwner != null && session === previewOwner && previewOffer != null &&
+                windowChoice.offer(SystemClock.uptimeMillis()) == previewOffer && (inlinePickerWanted() || chooserOpen)) {
+                onChoiceRequest(showPreviews = true, refreshReadyPreviews = true)
+            }
+        }
         val onPage = { page: Int, offer: String -> onChoicePage(page, offer) }
         val onCatalog = { installed: Boolean ->
             if (installed != catalogInstalled) {
                 catalogInstalled = installed
+                queuedPickerRefresh = null
                 onChoiceRequest(installed)
             }
         }
@@ -3674,40 +3697,49 @@ class MainActivity : Activity() {
             val host = streamView?.inlinePickerHost ?: return
             choiceDialog.showInline(
                 host, shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
-                windowChoice.requestedPage, windowChoice.offer(now),
-                note,
+                windowChoice.requestedPage, previewOffer, statusNote,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery, previewImages,
-                previewAvailable = !wanted && windowChoice.supportsPreviews && sessionPaired(session),
+                search, query, searching, searchFailure, onQuery, previewImages, previewAvailable, onPreview,
             )
         } else {
             choiceDialog.show(
                 shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
-                windowChoice.requestedPage, windowChoice.offer(now),
-                note,
+                windowChoice.requestedPage, previewOffer, statusNote,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
                 recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery, previewImages,
+                search, query, searching, searchFailure, onQuery, previewImages, previewAvailable, onPreview,
             )
         }
     }
 
-    private fun onChoiceRequest(installed: Boolean = wantedInstalled(), showPreviews: Boolean = chooserOpen) {
+    private fun onChoiceRequest(
+        installed: Boolean = wantedInstalled(),
+        showPreviews: Boolean = chooserOpen,
+        refreshReadyPreviews: Boolean = false,
+    ) {
         val now = SystemClock.uptimeMillis()
         val bound = session ?: return
         if (!inForeground || stopped || pickerPaused || windowChoice.handoffPin != null) return
         val phase = windowChoice.phase(now) ?: return
         val inline = inlinePickerWanted()
+        val previews = showPreviews && previewAskAllowed(bound, installed)
+        if (refreshReadyPreviews && !previews) {
+            queuedPickerRefresh = null
+            refreshOpenChooser(now)
+            return
+        }
         if (phase == WindowPicker.Phase.DENIED && (chooserOpen || inline)) {
-            // The user asked for a fresh list. Keep that request on this session while the Mac's cooldown runs.
-            queuedPickerRefresh = bound to windowList?.launchID
+            queuedPickerRefresh = QueuedPickerRefresh(bound, windowList?.launchID, previews)
             refreshOpenChooser(now)
             return
         }
         if (phase != WindowPicker.Phase.AVAILABLE && phase != WindowPicker.Phase.READY) return
-        val previews = showPreviews && !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
-            windowList?.windowPicker?.supportsPreviews == true
-        val body = windowChoice.request(now, installed && windowChoice.supportsAllApps, previews) ?: run {
+        val body = windowChoice.request(now, installed && windowChoice.supportsAllApps, previews, refreshReadyPreviews) ?: run {
+            // A tap can land during catalog spacing or a page turn. Retry only for this same offer.
+            val offer = windowChoice.offer(now)
+            if (refreshReadyPreviews && offer != null) {
+                queuedPickerRefresh = QueuedPickerRefresh(bound, windowList?.launchID, previews, offer)
+            }
             refreshOpenChooser(now)
             return
         }
@@ -3724,6 +3756,11 @@ class MainActivity : Activity() {
             refreshChooser(SystemClock.uptimeMillis())
         }
     }
+
+    /** Running-catalog previews on a host that advertised them. Installed apps never opt in. */
+    private fun previewAskAllowed(bound: Session, installed: Boolean): Boolean =
+        !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
+            windowList?.windowPicker?.supportsPreviews == true
 
     private fun refreshOpenChooser(now: Long) {
         if (inlinePickerWanted()) renderChooser(now, inline = true)
@@ -4681,6 +4718,13 @@ class MainActivity : Activity() {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(top); bottomMargin = dp(bottom)
         }
+
+    private data class QueuedPickerRefresh(
+        val owner: Session,
+        val launchID: String?,
+        val showPreviews: Boolean,
+        val readyOffer: String? = null,
+    )
 
     companion object {
         private const val TAG = "AppShare"

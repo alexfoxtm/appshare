@@ -22,6 +22,13 @@ object PickerPreviews {
     fun representative(group: WindowPicker.AppGroup): WindowPicker.Choice =
         group.windows.firstOrNull(::eligible) ?: group.windows.first()
 
+    /**
+     * The only window a preview card may open. A JPEG for a later window does not move it.
+     * Null when the group has no on-screen window, so a card is not drawn for a placeholder.
+     */
+    fun cardTarget(group: WindowPicker.AppGroup): WindowPicker.Choice? =
+        representative(group).takeIf(::eligible)
+
     private fun eligible(choice: WindowPicker.Choice): Boolean =
         choice.kind == WindowPicker.WINDOW_KIND && choice.detail == null
 

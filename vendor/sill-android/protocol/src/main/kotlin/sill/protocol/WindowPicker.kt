@@ -745,8 +745,14 @@ class WindowChoice {
      * `allApps:true` with no offer. Running omits that flag and may opt into the closed last-shared row.
      * The other catalog's in-flight lookup, and a page turn, block this until they settle. Each catalog
      * waits [WindowPicker.CATALOG_SPACING_MS] after its own fresh request.
+     * [refreshReadyPreviews] is the viewer's explicit request to add previews to a ready Running list.
      */
-    fun request(now: Long, installed: Boolean = false, previews: Boolean = false): ByteArray? {
+    fun request(
+        now: Long,
+        installed: Boolean = false,
+        previews: Boolean = false,
+        refreshReadyPreviews: Boolean = false,
+    ): ByteArray? {
         if (installed && advertised?.supportsAllApps != true) return null
         val current = phase(now) ?: return null
         if (current == WindowPicker.Phase.PENDING && pendingFresh != null && pendingFresh != installed) return null
@@ -756,8 +762,9 @@ class WindowChoice {
             if (!switching) return null
             abandonPage()
         }
+        val previewReload = refreshReadyPreviews && previews && !installed && advertised?.supportsPreviews == true
         val reload = current == WindowPicker.Phase.AVAILABLE ||
-            (current == WindowPicker.Phase.READY && (choices(now).isEmpty() || switching))
+            (current == WindowPicker.Phase.READY && (choices(now).isEmpty() || switching || previewReload))
         if (!reload || current == WindowPicker.Phase.PENDING) return null
         val last = if (installed) installedFreshAt else runningFreshAt
         if (last != Long.MIN_VALUE && now - last < WindowPicker.CATALOG_SPACING_MS) return null

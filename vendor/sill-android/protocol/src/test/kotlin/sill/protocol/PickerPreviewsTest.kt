@@ -60,4 +60,36 @@ class PickerPreviewsTest {
         assertEquals(visible, PickerPreviews.representative(WindowPicker.groups(listOf(minimized, visible)).single()))
         assertEquals(minimized, PickerPreviews.representative(WindowPicker.groups(listOf(minimized)).single()))
     }
+
+    @Test fun previewCardStaysOnTheFirstOnScreenWindow() {
+        val minimized = WindowPicker.Choice(first, "Notes", "Draft", kind = WindowPicker.WINDOW_KIND, detail = "Minimized")
+        val visible = minimized.copy(id = later, title = "Project", detail = null)
+        val laterWindow = visible.copy(id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title = "Other")
+        val group = WindowPicker.groups(listOf(minimized, visible, laterWindow)).single()
+        assertEquals(visible, PickerPreviews.cardTarget(group))
+        assertNull(PickerPreviews.cardTarget(WindowPicker.groups(listOf(minimized)).single()))
+    }
+
+    @Test fun explicitPreviewRequestRefreshesReadyRunningListAfterCatalogSpacing() {
+        val choice = WindowChoice()
+        fun observe(picker: String, now: Long) {
+            val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+                "scopedWindow":true,"windowPicker":$picker}""".toByteArray())
+            choice.observe(assertNotNull(list), now = now, isPaired = true, id = "mac")
+        }
+
+        observe("""{"version":1,"state":"available","previews":1}""", now = 1)
+        assertNotNull(choice.request(2))
+        observe("""{"version":1,"state":"ready","previews":1,"offer":"$offer",
+            "choices":[{"id":"$first","app":"Notes","title":"Draft","kind":"window"}]}""", now = 3)
+        assertEquals(offer, choice.offer(4))
+        assertNull(choice.request(4, previews = true, refreshReadyPreviews = true))
+        val next = 2 + WindowPicker.CATALOG_SPACING_MS
+        assertNull(choice.request(next, previews = true))
+        val request = assertNotNull(choice.request(next, previews = true, refreshReadyPreviews = true))
+        val command = assertNotNull(Json.parseObject(request))
+        assertEquals(true, command["previews"])
+        assertFalse("offer" in command)
+        assertNull(choice.request(next, previews = true, refreshReadyPreviews = true))
+    }
 }
