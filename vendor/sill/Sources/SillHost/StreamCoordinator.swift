@@ -10817,6 +10817,7 @@ extension StreamCoordinator {
         if !synthetic {
             state.allApps = WindowPickerState.allAppsVersion
             state.previews = WindowPickerState.previewsVersion
+            state.windowPreviews = WindowPickerState.windowPreviewsVersion
         }
         state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
         return state
@@ -11096,7 +11097,8 @@ extension StreamCoordinator {
                     self.pickerChanged()
                     if self.pickerPreviewInterests[id] == lookup, let foreground {
                         await self.sendPickerPreviews(id: id, key: key, connection: connection,
-                                                      lookup: lookup, foreground: foreground)
+                                                      lookup: lookup, perWindow: request.windowPreviews == true,
+                                                      foreground: foreground)
                     }
                 }
             }
@@ -11162,7 +11164,7 @@ extension StreamCoordinator {
                         }
                     }
                     let agentApp = Self.pickerAgentApp(source)
-                    let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: true, agentApp: agentApp)
+                    let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: true)
                     let beforeReveal: (TimeInterval) async -> Bool = { deadline in
                         guard share.process.bundleIdentifier == ITermAutomation.bundleIdentifier,
                               let element = share.fitElement else { return stillOn() }
@@ -11222,7 +11224,7 @@ extension StreamCoordinator {
     }
 
     private func sendPickerPreviews(id: ObjectIdentifier, key: Data, connection: NWConnection,
-                                    lookup: UUID, foreground: @escaping @Sendable () -> Bool) async {
+                                    lookup: UUID, perWindow: Bool, foreground: @escaping @Sendable () -> Bool) async {
         defer {
             if pickerPreviewInterests[id] == lookup { pickerPreviewInterests[id] = nil }
         }
@@ -11234,18 +11236,24 @@ extension StreamCoordinator {
                 pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }
         guard current(), captureAllowed() else { return }
-        let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow)
+        let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow, perWindow: perWindow)
         guard !choices.isEmpty else { return }
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
         guard let content, current() else { return }
+        let displays = content.displays.map(\.frame)
+        var remaining = PickerPreview.maxOfferBytes
         for choice in choices {
             guard current(), captureAllowed() else { return }
             let source = choice.source
             guard let owner = Self.application(matching: source), !owner.isHidden,
                   let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid, title: source.title),
+                  source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier),
+                  CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen, displays: displays),
                   let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104)),
                   current(), captureAllowed(), Self.application(matching: source)?.isHidden == false,
                   let payload = PickerPreview.encode(offer: offer, choice: choice.id, jpeg: jpeg) else { continue }
+            guard payload.count <= remaining else { break }
+            remaining -= payload.count
             server.sendScoped(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
                                             isKeyframe: false, payload: payload), to: connection,
                               generation: nil, offer: offer, listLock: lock, viewerForeground: foreground)
@@ -11424,6 +11432,7 @@ extension StreamCoordinator {
                          isRegular: true, isHidden: current.isHidden, isScopedOwner: false, launched: nil)
         }
         guard wanted() else { return ([], nil) }
+        let displays = content?.displays.map(\.frame) ?? []
         let windows = (content?.windows ?? [])
             .filter { CatalogWindows.lists(WindowCatalog.plain($0), ownPID: own) }
             .map { window in
@@ -11436,7 +11445,9 @@ extension StreamCoordinator {
                 return RunningApps.Window(windowID: window.windowID, pid: pid,
                                           bundleID: window.owningApplication?.bundleIdentifier,
                                           appName: window.owningApplication?.applicationName,
-                                          title: window.title, isOnScreen: window.isOnScreen,
+                                          title: window.title,
+                                          isOnScreen: CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen,
+                                                                                   displays: displays),
                                           launched: launched)
             }
         var cancelled = false
@@ -11601,11 +11612,10 @@ extension StreamCoordinator {
     }
 
     private static func genericRevealBudget(_ source: WindowPickerBroker.Source, expires: TimeInterval,
-                                            switchingWindow: Bool, agentApp: Bool) -> AgentAppReveal.Budget? {
+                                            switchingWindow: Bool) -> AgentAppReveal.Budget? {
         guard AgentAppReveal.firstStep(bundleID: source.bundleID) == .reopen else { return nil }
         switch source.kind {
         case .app: break
-        case .window where !switchingWindow && agentApp: break
         case .window, .minimized, .closedApp, .installedApp: return nil
         }
         return AgentAppReveal.Budget(pickExpires: expires, switchingWindow: switchingWindow)
@@ -11677,8 +11687,7 @@ extension StreamCoordinator {
                 kind: .app(hidden: running.isHidden)
             )
             let agentApp = Self.pickerAgentApp(liveSource)
-            let budget = Self.genericRevealBudget(liveSource, expires: expires, switchingWindow: switchingWindow,
-                                                  agentApp: agentApp)
+            let budget = Self.genericRevealBudget(liveSource, expires: expires, switchingWindow: switchingWindow)
             return await resolvePick(liveSource, budget: budget, agentApp: agentApp, wanted: wanted,
                                      beforeReveal: beforeReveal)
         }
@@ -11747,9 +11756,8 @@ extension StreamCoordinator {
                     candidates = eligible
                 }
                 let main = candidates.count > 1 ? ScopedReveal.mainWindowTitle(pid: pid) : nil
-                if let chosenID = AgentAppReveal.chooseWindow(in: candidates.map { ($0.windowID, $0.title ?? "") },
-                                                              original: nil, afterReveal: finderWindowIDs != nil,
-                                                              preferredMainTitle: main),
+                if let chosenID = AgentAppReveal.chooseAppWindow(in: candidates.map { ($0.windowID, $0.title ?? "") },
+                                                                preferredMainTitle: main),
                    let window = candidates.first(where: { $0.windowID == chosenID }), current() {
                     return (ScopedWindowChoice(info: WindowCatalog.info(window), owner: launchedApp, launched: launched), nil)
                 }
@@ -11778,9 +11786,8 @@ extension StreamCoordinator {
         return (nil, pickerNow >= expires ? .init(WindowPickerBroker.timeoutNote, .timeout) : noWindowNote)
     }
 
-    /// Resolve an explicit pick against the same process, bundle and launch. For a first pick
-    /// of a menu-bar app whose chosen window vanished, reopen can reveal its replacement.
-    /// A minimized pick and an on-screen pick with an existing window stay exact.
+    /// Resolve an explicit pick against the same process, bundle and launch. An exact window
+    /// choice stays on its original ID. A running app row can still reveal one of its windows.
     private func resolvePick(_ source: WindowPickerBroker.Source, budget: AgentAppReveal.Budget?, agentApp: Bool,
                              wanted: @escaping () -> Bool,
                              beforeReveal: ((TimeInterval) async -> Bool)? = nil) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
@@ -11825,20 +11832,13 @@ extension StreamCoordinator {
         }
         func current() -> Bool { wanted() && sameInstance() && lockReading == .unlocked }
         let staleWindow = AgentAppReveal.Failure("That window is no longer available.", .staleWindow)
-        let recoverExact = source.kind == .window && first == .reopen && budget != nil && agentApp
-        let unavailable = recoverExact || source.kind != .window
-            ? AgentAppReveal.Failure(AgentAppReveal.unavailable(bundleID: source.bundleID, app: source.app,
-                                                               appPick: appPick || recoverExact), .unavailable)
-            : staleWindow
         if source.kind == .window {
-            let remaining = revealDeadline - pickerNow
-            guard remaining >= AgentAppReveal.Budget.pollInterval else { return (nil, .init(unavailable.note, .timeout)) }
-            let timeout = recoverExact ? AgentAppReveal.Budget.initialWait : CaptureAccessGate.probeTimeout
-            let (choice, failure) = await pickedChoice(source, timeout: min(remaining, timeout), wanted: current)
+            let (choice, failure) = await pickedChoice(source, wanted: current)
             guard current() else { return (nil, sameInstance() ? nil : gone) }
-            if let choice { return (choice, nil) }
-            guard recoverExact, captureAllowed() else { return (nil, failure ?? staleWindow) }
+            return (choice, choice == nil ? failure ?? staleWindow : nil)
         }
+        let unavailable = AgentAppReveal.Failure(AgentAppReveal.unavailable(bundleID: source.bundleID, app: source.app,
+                                                                            appPick: appPick), .unavailable)
         @MainActor func prepareReveal() async -> (ready: Bool, failure: AgentAppReveal.Failure?) {
             guard current() else { return (false, sameInstance() ? nil : gone) }
             if let beforeReveal, !(await beforeReveal(revealDeadline)) {
@@ -11862,7 +11862,7 @@ extension StreamCoordinator {
             return (nil, unavailable)
         }
         switch source.kind {
-        case .closedApp, .installedApp:
+        case .window, .closedApp, .installedApp:
             return (nil, unavailable)
         case .minimized:
             let preparation = await prepareReveal()
@@ -11874,7 +11874,7 @@ extension StreamCoordinator {
             }
             app.activate()
             return await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
-        case .app, .window:
+        case .app:
             typealias AppLook = AgentAppReveal.Look<ScopedWindowChoice, WindowPickerBroker.Source>
             @MainActor func inspect(_ timeout: TimeInterval, newWindowAfter previous: Set<CGWindowID>? = nil,
                                     checkDocument: Bool = false) async -> AppLook {
@@ -11890,12 +11890,10 @@ extension StreamCoordinator {
                 let newIDs = AgentAppReveal.newlyVisibleIDs(visibleIDs, after: previous)
                 let eligible = app.isHidden ? [] : mine.filter { newIDs.contains($0.windowID) }
                 func pick(_ windows: [SCWindow]) -> ScopedWindowChoice? {
-                    let original = recoverExact ? (source.windowID, source.title) : nil
-                    let main = original == nil && windows.count > 1 && source.pid > 0
+                    let main = windows.count > 1 && source.pid > 0
                         ? ScopedReveal.mainWindowTitle(pid: source.pid) : nil
-                    let id = AgentAppReveal.chooseWindow(in: windows.map { ($0.windowID, $0.title ?? "") },
-                                                         original: original, afterReveal: previous != nil,
-                                                         preferredMainTitle: main)
+                    let id = AgentAppReveal.chooseAppWindow(in: windows.map { ($0.windowID, $0.title ?? "") },
+                                                            preferredMainTitle: main)
                     guard let window = windows.first(where: { $0.windowID == id }),
                           let (owner, launched) = choiceForWindow(window) else { return nil }
                     return ScopedWindowChoice(info: WindowCatalog.info(window), owner: owner, launched: launched)
@@ -11971,7 +11969,7 @@ extension StreamCoordinator {
             }
             guard current() else { return (nil, sameInstance() ? nil : gone) }
             guard first == .finder || (!initial.hasWindow && !revealed.hasWindow) else {
-                return (nil, recoverExact ? staleWindow : unavailable)
+                return (nil, unavailable)
             }
             func canReveal() -> Bool { current() && pickerNow < revealDeadline }
             let previouslyVisible = first == .reopen ? initial.onScreenIDs.union(revealed.onScreenIDs) : nil
@@ -12047,7 +12045,7 @@ extension StreamCoordinator {
         for _ in 0..<20 where sharingOneWindow && wanted() { try? await Task.sleep(for: .milliseconds(100)) }
         if wanted(), !sharingOneWindow, let expires = pickerBroker.deadline(for: ticket) {
             let agentApp = revealedWindow == nil && Self.pickerAgentApp(source)
-            let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: false, agentApp: agentApp)
+            let budget = Self.genericRevealBudget(source, expires: expires, switchingWindow: false)
             let picked: ScopedWindowChoice?
             if let revealedWindow {
                 // The ticket's handoff already chose this window. The grant verifies its title, owner,

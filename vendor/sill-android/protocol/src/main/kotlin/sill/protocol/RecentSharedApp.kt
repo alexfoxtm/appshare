@@ -25,7 +25,7 @@ object RecentSharedApp {
             }?.let { return it }
         }
         return bundleID?.takeIf(::validBundleID)?.let { id ->
-            groups.firstOrNull { group -> group.windows.any { it.bundleID == id } }
+            groups.singleOrNull { group -> group.windows.any { it.bundleID == id } }
         }
     }
 

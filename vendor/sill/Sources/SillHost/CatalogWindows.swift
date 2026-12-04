@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Which of ScreenCaptureKit's on-screen windows the catalog lists: the tiles in a device's window
 /// strip (WindowCatalog.refreshWindows). Pure, on plain values, so `Tests/checks/catalog-windows`
@@ -78,6 +81,15 @@ enum CatalogWindows {
     /// Whether a device's window strip gets this window.
     static func lists(_ w: Window, ownPID: Int32) -> Bool {
         isAppWindow(w, ownPID: ownPID) && helper(w) == nil
+    }
+
+    /// The ScreenCaptureKit snapshot uses global coordinates, including displays left of or above the main one.
+    static func pickerVisible(_ frame: CGRect, onScreen: Bool, displays: [CGRect]) -> Bool {
+        guard onScreen else { return false }
+        return displays.isEmpty || displays.contains {
+            let visible = frame.intersection($0)
+            return !visible.isNull && visible.width > 0 && visible.height > 0
+        }
     }
 
     static func scopedSibling(_ window: Window, ownPID: Int32, pid: Int32, sameLaunch: Bool) -> Bool {

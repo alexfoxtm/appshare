@@ -261,7 +261,7 @@ class MainActivity : Activity() {
     private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
     private var userEnded = false
     private val windowChoice = WindowChoice()
-    private var pickerPreviewSession: Session? = null
+    private var pickerPreviewRequest: PickerPreviewRequest? = null
     private var pickerPreviews: PickerPreviews.Catalog? = null
     private val choiceDialog by lazy { WindowChoiceDialog(this, ::pickerDialogWorkspace) }
     private var chooserOpen = false
@@ -2609,7 +2609,8 @@ class MainActivity : Activity() {
             val bound = self()
             main.post {
                 try {
-                    if (pickerPreviewSession !== bound || session !== bound || bound.pickerPreviewOffer != shot.offer) return@post
+                    if (pickerPreviewRequest?.owner !== bound || session !== bound ||
+                        bound.pickerPreviewOffer != shot.offer) return@post
                     val now = SystemClock.uptimeMillis()
                     val previews = syncPickerPreviews(now) ?: return@post
                     if (previews.receive(shot)) {
@@ -3592,7 +3593,8 @@ class MainActivity : Activity() {
     }
 
     private fun syncPickerPreviews(now: Long): PickerPreviews.Catalog? {
-        val owner = pickerPreviewSession ?: return null
+        val request = pickerPreviewRequest ?: return null
+        val owner = request.owner
         if (owner !== session || owner.isEnded || !sessionPaired(owner) || !inForeground || stopped || pickerPaused ||
             (!chooserOpen && !inlinePickerWanted()) || wantedInstalled() || !WindowPicker.canSend(windowList) ||
             windowList?.windowPicker?.supportsPreviews != true) {
@@ -3609,7 +3611,7 @@ class MainActivity : Activity() {
             stopPickerPreviews()
             return null
         }
-        val catalog = previous ?: PickerPreviews.Catalog(offer).also { pickerPreviews = it }
+        val catalog = previous ?: PickerPreviews.Catalog(offer, request.windowPreviews).also { pickerPreviews = it }
         catalog.observePage(
             windowChoice.page(now), windowChoice.pageCount(now), windowChoice.echoedQuery(now), windowChoice.choices(now),
         )
@@ -3617,8 +3619,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopPickerPreviews(notifyHost: Boolean = true) {
-        val owner = pickerPreviewSession ?: return
-        pickerPreviewSession = null
+        val owner = pickerPreviewRequest?.owner ?: return
+        pickerPreviewRequest = null
         pickerPreviews = null
         choiceDialog.clearPreviews()
         if (notifyHost && owner === session && sessionPaired(owner)) {
@@ -3650,7 +3652,7 @@ class MainActivity : Activity() {
         val previewOffer = windowChoice.offer(now)
         val previewAvailable = previewOwner != null && previewAskAllowed(previewOwner, wanted)
         val statusNote = if (shown == WindowPicker.Phase.PENDING) {
-            if (pickerPreviewSession != null || queuedPickerRefresh?.showPreviews == true) "Loading apps and previews…" else null
+            if (pickerPreviewRequest != null || queuedPickerRefresh?.showPreviews == true) "Loading apps and previews…" else null
         } else note
         val canSuggest = !wanted && session?.target?.pin != null && session?.target?.plain == false &&
             listedSession === session && RecentSharedApp.canSuggest(windowList)
@@ -3746,7 +3748,7 @@ class MainActivity : Activity() {
         queuedPickerRefresh = null
         stopPickerPreviews()
         if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
-        else if (previews) pickerPreviewSession = bound
+        else if (previews) pickerPreviewRequest = PickerPreviewRequest(bound, windowChoice.supportsWindowPreviews)
         refreshPickerOffer()
         if (inline) {
             chooserOpen = false
@@ -4718,6 +4720,8 @@ class MainActivity : Activity() {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(top); bottomMargin = dp(bottom)
         }
+
+    private data class PickerPreviewRequest(val owner: Session, val windowPreviews: Boolean)
 
     private data class QueuedPickerRefresh(
         val owner: Session,

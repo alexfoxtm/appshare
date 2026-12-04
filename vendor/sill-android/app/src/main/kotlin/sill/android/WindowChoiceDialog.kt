@@ -36,7 +36,6 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
-import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.Surfaces
 import sill.protocol.WindowPicker
@@ -710,8 +709,10 @@ internal class WindowChoiceDialog(
         val rail = previewRail ?: return
         val track = rail.getChildAt(0) as LinearLayout
         val images = previewImages.orEmpty()
-        val targets = WindowPicker.groups(rows).mapNotNull { group ->
-            PickerPreviews.cardTarget(group)?.takeIf { it.id in images }?.let { group.name to it }
+        val targets = WindowPicker.groups(rows).flatMap { group ->
+            group.windows.mapNotNull { choice ->
+                if (choice.id in images) group.name to choice else null
+            }
         }
         val ids = targets.mapTo(HashSet()) { (_, choice) -> choice.id }
         for (index in track.childCount - 1 downTo 0) {

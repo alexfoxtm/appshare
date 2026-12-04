@@ -23,8 +23,7 @@ object PickerPreviews {
         group.windows.firstOrNull(::eligible) ?: group.windows.first()
 
     /**
-     * The only window a preview card may open. A JPEG for a later window does not move it.
-     * Null when the group has no on-screen window, so a card is not drawn for a placeholder.
+     * The legacy preview target stays on the first on-screen window. Null when none are on screen.
      */
     fun cardTarget(group: WindowPicker.AppGroup): WindowPicker.Choice? =
         representative(group).takeIf(::eligible)
@@ -33,7 +32,7 @@ object PickerPreviews {
         choice.kind == WindowPicker.WINDOW_KIND && choice.detail == null
 
     /** Compressed, in-memory images for one announced offer. Only page-proven choices can be read. */
-    class Catalog(val offer: String) {
+    class Catalog(val offer: String, private val windowPreviews: Boolean = false) {
         private val eligibility = mutableMapOf<String, Boolean>()
         private val seenPages = mutableSetOf<Int>()
         private val images = LinkedHashMap<String, ByteArray>()
@@ -72,10 +71,13 @@ object PickerPreviews {
             return allowed == true
         }
 
-        fun imagesFor(choices: List<WindowPicker.Choice>): Map<String, ByteArray> =
-            choices.mapNotNull { choice ->
+        fun imagesFor(choices: List<WindowPicker.Choice>): Map<String, ByteArray> {
+            val groups = WindowPicker.groups(choices)
+            val targets = if (windowPreviews) groups.flatMap { it.windows } else groups.mapNotNull(::cardTarget)
+            return targets.mapNotNull { choice ->
                 if (eligibility[choice.id] == true && eligible(choice)) images[choice.id]?.let { choice.id to it } else null
             }.toMap()
+        }
 
         private fun remove(choice: String) {
             imageBytes -= images.remove(choice)?.size ?: 0

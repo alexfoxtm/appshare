@@ -292,23 +292,12 @@ check("selection and window switch log a host-only stage on one line",
 
 let revealedWindows: [(id: UInt32, title: String)] = [(2, "Other"), (3, "Main")]
 check("an app pick after reveal prefers the unique main title or the first window",
-      Policy.chooseWindow(in: revealedWindows, original: nil, afterReveal: true, preferredMainTitle: "Main") == 3
-        && Policy.chooseWindow(in: revealedWindows, original: nil, afterReveal: true, preferredMainTitle: nil) == 2
-        && Policy.chooseWindow(in: [(2, "Other"), (3, "Main"), (4, "Main")],
-                               original: nil, afterReveal: true, preferredMainTitle: "Main") == 2)
+      Policy.chooseAppWindow(in: revealedWindows, preferredMainTitle: "Main") == 3
+        && Policy.chooseAppWindow(in: revealedWindows, preferredMainTitle: nil) == 2
+        && Policy.chooseAppWindow(in: [(2, "Other"), (3, "Main"), (4, "Main")],
+                               preferredMainTitle: "Main") == 2)
 check("an app pick after reveal accepts its single eligible window",
-      Policy.chooseWindow(in: [(2, "Other")], original: nil, afterReveal: true, preferredMainTitle: "Main") == 2)
-
-let original = (id: UInt32(1), title: "Settings")
-check("exact picks accept only a same-title replacement after reveal",
-      Policy.chooseWindow(in: [(2, "Settings")], original: original, afterReveal: true, preferredMainTitle: nil) == 2
-        && Policy.chooseWindow(in: [(2, "Other")], original: original, afterReveal: true, preferredMainTitle: "Other") == nil
-        && Policy.chooseWindow(in: [(1, "Settings")], original: original, afterReveal: false, preferredMainTitle: nil) == 1)
-check("exact recovery rejects existing siblings, ambiguity and a retitled original",
-      Policy.chooseWindow(in: [(2, "Settings")], original: original, afterReveal: false, preferredMainTitle: nil) == nil
-        && Policy.chooseWindow(in: [(2, "Settings"), (3, "Other")], original: original,
-                               afterReveal: true, preferredMainTitle: "Settings") == nil
-        && Policy.chooseWindow(in: [(1, "Other")], original: original, afterReveal: true, preferredMainTitle: nil) == nil)
+      Policy.chooseAppWindow(in: [(2, "Other")], preferredMainTitle: "Main") == 2)
 
 check("partial AX with retained inventory permits agent reveal and protects ordinary documents",
       Policy.canOpenWindow(hasAXWindows: nil, agentApp: true, knownWindow: true, visibleIDs: [])

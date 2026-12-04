@@ -4002,7 +4002,8 @@ private struct ScopedWindowPicker: View {
             ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
             : nil
         let suggested = showsInstalledApps ? nil : reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
-            apps.first(where: { $0.bundleID == bundleID })
+            let instances = apps.filter { $0.bundleID == bundleID }
+            return instances.count == 1 ? instances[0] : nil
         }
         let remaining = apps.filter { $0.id != suggested?.id }
         let selected = client.favoriteSharedApps
@@ -4059,11 +4060,12 @@ private struct ScopedWindowPicker: View {
 
     @ViewBuilder
     private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
-        let previews = apps.compactMap { app -> AppPreview? in
-            guard let choice = app.windows.first(where: {
-                $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil && client.pickerPreviews[$0.id] != nil
-            }), let image = client.pickerPreviews[choice.id] else { return nil }
-            return AppPreview(window: choice, name: app.name, image: image)
+        let previews = apps.flatMap { app in
+            app.windows.compactMap { choice -> AppPreview? in
+                guard choice.kind == WindowPickerState.Choice.windowKind, choice.detail == nil,
+                      let image = client.pickerPreviews[choice.id] else { return nil }
+                return AppPreview(window: choice, name: app.name, image: image)
+            }
         }
         PickerRowsHeading("Window Previews")
         if previews.isEmpty {
@@ -4073,7 +4075,7 @@ private struct ScopedWindowPicker: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             ScrollView(.horizontal) {
-                LazyHStack(spacing: AppShareDesign.Space.sm) {
+                LazyHStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
                         Button {
                             choose(preview.window, offer: offer)
@@ -4144,7 +4146,9 @@ private struct ScopedWindowPicker: View {
             }
             .buttonStyle(.plain)
         } pinned: {
-            EmptyView()
+            if !showsInstalledApps, app.windows.contains(where: { client.pickerPreviews[$0.id] != nil }) {
+                appPreviewStrip([app], offer: offer)
+            }
         }
     }
 

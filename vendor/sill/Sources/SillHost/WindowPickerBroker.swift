@@ -310,13 +310,14 @@ package struct WindowPickerBroker {
     }
 
     package func previewSources(for session: ObjectIdentifier, key: Data, offerID: UUID,
-                                now: TimeInterval) -> [(id: UUID, source: Source)] {
+                                now: TimeInterval, perWindow: Bool = false) -> [(id: UUID, source: Source)] {
         guard canPreview(offerID, for: session, key: key, now: now),
               let entry = entries[session], case .ready(let offer) = entry.phase else { return [] }
         var apps: Set<UUID> = []
         return offer.choices.indices.compactMap { index in
             let choice = offer.choices[index]
-            guard case .window = choice.source.kind, apps.insert(offer.appIDs[index]).inserted else { return nil }
+            guard case .window = choice.source.kind,
+                  perWindow || apps.insert(offer.appIDs[index]).inserted else { return nil }
             return choice
         }
     }
@@ -834,8 +835,13 @@ package enum WindowPickerCatalog {
         var out: [WindowPickerBroker.Source] = []
         for group in groups {
             let name = group.sources[0].app
-            let count = (seenNames[name] ?? 0) + 1
-            seenNames[name] = count
+            let count: Int
+            if group.sources[0].isClosedApp {
+                count = 1
+            } else {
+                count = (seenNames[name] ?? 0) + 1
+                seenNames[name] = count
+            }
             let app = count == 1 ? name : "\(name) (\(count))"
             let ordered = group.sources.filter { $0.kind == .window } + group.sources.filter { $0.kind == .minimized }
                 + group.sources.filter { if case .app = $0.kind { return true }; return false }

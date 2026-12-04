@@ -63,6 +63,53 @@ precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .
 precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, allApps: true, previews: true))) == nil)
 precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .cancelPreviews)))?.action == .cancelPreviews)
 precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .cancelPreviews, offer: first.offer))) == nil)
+let windowPreviewRequest = WindowPickerMessage(action: .request, previews: true, windowPreviews: true)
+precondition(WindowPickerMessage.parse(Wire.encode(windowPreviewRequest)) == windowPreviewRequest)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, windowPreviews: true))) == nil)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, offer: first.offer,
+                                                                       previews: true, windowPreviews: true))) == nil)
+precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, allApps: true,
+                                                                       previews: true, windowPreviews: true))) == nil)
+
+do {
+    let duplicateTitle = "Synthetic draft"
+    let sameInstance = [UInt32(701), 702].map {
+        WindowPickerBroker.Source(windowID: $0, pid: 11, launched: date, app: "Studio", title: duplicateTitle, bundleID: "x.studio")
+    }
+    let another = WindowPickerBroker.Source(windowID: 703, pid: 22, launched: date, app: "Studio",
+                                             title: duplicateTitle, bundleID: "x.studio")
+    let minimized = WindowPickerBroker.Source(windowID: 704, pid: 22, launched: date, app: "Studio",
+                                               title: duplicateTitle, bundleID: "x.studio", kind: .minimized)
+    let closed = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: date, app: "Studio", title: "",
+                                            bundleID: "x.closed", kind: .closedApp(bundlePath: "/synthetic/Closed.app"))
+    let arranged = WindowPickerCatalog.arrange([closed] + sameInstance + [another, minimized])
+    precondition(arranged.filter { $0.kind == .window }.map(\.app) == ["Studio", "Studio", "Studio (2)"])
+    precondition(arranged.filter { $0.kind == .window }.map(\.label) == [duplicateTitle, "\(duplicateTitle) · 2", duplicateTitle])
+    var fixture = WindowPickerBroker()
+    guard case .lookup(let lookup) = fixture.request(from: a, key: keyA, now: 1) else { fatalError("fixture lookup") }
+    precondition(fixture.fill(lookup, sources: arranged, now: 1) == a)
+    let listed = fixture.state(for: a, key: keyA)
+    let exactOffer = UUID(uuidString: listed.offer!)!
+    let exact = fixture.previewSources(for: a, key: keyA, offerID: exactOffer, now: 2, perWindow: true)
+    precondition(exact.map(\.source.windowID) == [701, 702, 703])
+    precondition(exact.map(\.source.pid) == [11, 11, 22])
+    precondition(Set(exact.map(\.id)).count == 3)
+    precondition(fixture.request(from: a, key: keyA, offer: listed.offer, query: duplicateTitle, now: 2) == .paged)
+    precondition(fixture.state(for: a, key: keyA).choices?.compactMap(\.id) == listed.choices?.compactMap(\.id))
+    for target in exact {
+        var choiceFixture = fixture
+        let picked = grant(choiceFixture.choose(offer: listed.offer!, id: target.id.uuidString.lowercased(),
+                                                 from: a, key: keyA, now: 2))?.0
+        precondition(picked == target.source)
+        precondition(choiceFixture.previewSources(for: a, key: keyA, offerID: exactOffer, now: 2, perWindow: true).isEmpty)
+    }
+    var revoked = fixture
+    revoked.forget(a)
+    fixture.cancelAll(now: 2)
+    precondition([revoked, fixture].allSatisfy {
+        $0.previewSources(for: a, key: keyA, offerID: exactOffer, now: 2, perWindow: true).isEmpty
+    })
+}
 // A list is not a choice under way, and another device may list at the same time.
 precondition(!broker.inProgress && !broker.reserved(against: keyB))
 let otherList = ready(b, keyB, at: 0)
@@ -86,6 +133,10 @@ precondition(page2.offer == page0.offer && page2.page == 2 && page2.choices?.cou
 precondition(page2.choices![0].title == "W96" && page2.choices![0].appID == page0.choices![0].appID)
 let multiPagePreviews = broker.previewSources(for: a, key: keyA, offerID: UUID(uuidString: page0.offer!)!, now: 10.1)
 precondition(multiPagePreviews.map(\.source) == [many[0]]) // one representative across every page
+let allPagePreviews = broker.previewSources(for: a, key: keyA, offerID: UUID(uuidString: page0.offer!)!,
+                                            now: 10.1, perWindow: true)
+precondition(allPagePreviews.map(\.source) == many)
+precondition(allPagePreviews[97].id.uuidString.lowercased() == page2.choices![1].id)
 precondition(broker.request(from: a, key: keyA, page: 9, offer: page0.offer, now: 10.2) == .paged)
 precondition(broker.state(for: a, key: keyA).page == 2)                               // clamped
 precondition(broker.request(from: b, key: keyB, page: 1, offer: page0.offer, now: 10.2) != .paged)   // not b's offer

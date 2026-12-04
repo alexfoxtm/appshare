@@ -38,6 +38,15 @@ check(scopedCandidates.allSatisfy { !CatalogWindows.scopedSibling($0, ownPID: ow
 
 let doc = win("Report.pages", app: "Pages", bundle: "com.apple.iWork.Pages")
 check(lists(doc), "an app's titled window on layer 0 is listed")
+let displays = [CGRect(x: 0, y: 0, width: 1600, height: 900),
+                CGRect(x: -1920, y: -300, width: 1920, height: 1080)]
+let primaryWindow = CGRect(x: 20, y: 20, width: 700, height: 500)
+let secondaryWindow = CGRect(x: -1800, y: -250, width: 700, height: 500)
+check([primaryWindow, secondaryWindow].allSatisfy { CatalogWindows.pickerVisible($0, onScreen: true, displays: displays) },
+      "picker accepts eligible windows in both display coordinate spaces")
+check(!CatalogWindows.pickerVisible(secondaryWindow, onScreen: false, displays: displays)
+      && !CatalogWindows.pickerVisible(CGRect(x: 1600, y: 20, width: 400, height: 400), onScreen: true, displays: displays),
+      "a window on an inactive Space or touching a display edge has no preview")
 // The live click sample includes a sibling even before it appears in the last published catalog.
 let liveAtClick: [UInt32] = [42, 41]
 let eligible: Set<UInt32> = [41, 42]

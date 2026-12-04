@@ -111,27 +111,14 @@ enum AgentAppReveal {
         return "Choose App: \(action) failed: \(note) [stage: \(stage.rawValue)]"
     }
 
-    static func chooseWindow(in eligible: [(id: UInt32, title: String)],
-                             original: (id: UInt32, title: String)?, afterReveal: Bool,
-                             preferredMainTitle: String?) -> UInt32? {
-        if let original {
-            return recoveredWindow(in: eligible, original: original, afterReveal: afterReveal)
-        }
+    /// For an app choice whose viewer has not named a particular window.
+    static func chooseAppWindow(in eligible: [(id: UInt32, title: String)],
+                                preferredMainTitle: String?) -> UInt32? {
         if let preferredMainTitle {
             let named = eligible.filter { $0.title == preferredMainTitle }
             if named.count == 1 { return named[0].id }
         }
         return eligible.first?.id
-    }
-
-    private static func recoveredWindow(in eligible: [(id: UInt32, title: String)],
-                                        original: (id: UInt32, title: String), afterReveal: Bool) -> UInt32? {
-        if eligible.contains(where: { $0.id == original.id && $0.title == original.title }) {
-            return original.id
-        }
-        guard afterReveal, eligible.count == 1, let replacement = eligible.first,
-              replacement.id != original.id, replacement.title == original.title else { return nil }
-        return replacement.id
     }
 
     static func canRetryGrantBounds(stage: Stage?, alreadyRetried: Bool, original: WindowPickerBroker.Source,

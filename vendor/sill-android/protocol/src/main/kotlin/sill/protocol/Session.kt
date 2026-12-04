@@ -413,8 +413,10 @@ class Session(
     fun sendWindowPicker(payload: ByteArray): Boolean {
         val list = windowList
         if (!WindowPicker.canSend(list) || ended.get()) return false
-        val supportsPreviews = paired && list?.windowPicker?.supportsPreviews == true
-        if (WindowPicker.readCommand(payload, supportsPreviews) == null) return false
+        val picker = if (paired) list?.windowPicker else null
+        val command = WindowPicker.readCommand(payload, supportsPreviews = picker?.supportsPreviews == true,
+            supportsWindowPreviews = picker?.supportsWindowPreviews == true)
+        if (command == null) return false
         val bytes = Wire.encode(Kind.WINDOW_PICKER, payload)
         return try {
             writer.execute {

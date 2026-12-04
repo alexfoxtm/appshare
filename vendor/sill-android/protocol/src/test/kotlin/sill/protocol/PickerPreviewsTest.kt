@@ -70,6 +70,83 @@ class PickerPreviewsTest {
         assertNull(PickerPreviews.cardTarget(WindowPicker.groups(listOf(minimized)).single()))
     }
 
+    @Test fun negotiatedPreviewsKeepExactChoicesInGroupAndSourceOrder() {
+        val unrelated = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val minimized = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        val otherProcess = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        val bundle = "com.example.Notes"
+        val choice = WindowChoice()
+        fun observe(picker: String, now: Long) {
+            val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+                "scopedWindow":true,"windowPicker":$picker}""".toByteArray())
+            choice.observe(assertNotNull(list), now = now, isPaired = true, id = "mac")
+        }
+        observe("""{"version":1,"state":"available","previews":1,"windowPreviews":1}""", 1)
+        val request = assertNotNull(choice.request(2, previews = true))
+        assertEquals(true, Json.parseObject(request)?.get("windowPreviews"))
+        assertEquals("request", WindowPicker.readCommand(request, supportsPreviews = true, supportsWindowPreviews = true))
+        assertTrue(choice.supportsWindowPreviews)
+        observe("""{"version":1,"state":"ready","previews":1,"windowPreviews":1,"offer":"$offer",
+            "choices":[
+                {"id":"$first","app":"Notes","title":"Draft","appID":"1","kind":"window","bundleID":"$bundle"},
+                {"id":"$unrelated","app":"Mail","title":"Inbox","kind":"window"},
+                {"id":"$later","app":"Notes","title":"Draft","appID":"1","kind":"window","bundleID":"$bundle"},
+                {"id":"$minimized","app":"Notes","title":"Archived","appID":"1","kind":"window","detail":"Minimized"},
+                {"id":"$otherProcess","app":"Notes","title":"Separate process","appID":"2","kind":"window","bundleID":"$bundle"}
+            ]}""", 3)
+        val choices = choice.choices(4)
+        val groups = WindowPicker.groups(choices)
+        assertEquals(listOf(listOf(unrelated), listOf(first, later, minimized), listOf(otherProcess)),
+            groups.map { group -> group.windows.map(WindowPicker.Choice::id) })
+        assertNull(RecentSharedApp.suggested(groups, bundle))
+
+        val previews = PickerPreviews.Catalog(offer, windowPreviews = true)
+        val legacy = PickerPreviews.Catalog(offer)
+        for (catalog in listOf(previews, legacy)) {
+            catalog.observePage(0, 1, "", choices)
+            assertTrue(catalog.receive(PickerPreviews.Shot(offer, later, jpeg)))
+        }
+        assertEquals(listOf(later), previews.imagesFor(choices).keys.toList())
+        assertTrue(legacy.imagesFor(choices).isEmpty())
+        for (catalog in listOf(previews, legacy)) {
+            for (id in listOf(otherProcess, first, unrelated)) {
+                assertTrue(catalog.receive(PickerPreviews.Shot(offer, id, jpeg)))
+            }
+            assertFalse(catalog.receive(PickerPreviews.Shot(offer, minimized, jpeg)))
+        }
+        assertEquals(listOf(unrelated, first, later, otherProcess), previews.imagesFor(choices).keys.toList())
+        assertEquals(listOf(unrelated, first, otherProcess), legacy.imagesFor(choices).keys.toList())
+        val picked = assertNotNull(choice.choose(later, 5))
+        assertEquals(mapOf("action" to "choose", "offer" to offer, "id" to later), Json.parseObject(picked))
+    }
+
+    @Test fun windowPreviewsRequireAValidAdvertisementAndAFreshRunningPreviewRequest() {
+        for (capability in listOf("", ""","windowPreviews":2""", ""","windowPreviews":true""", ""","windowPreviews":1.0""")) {
+            val choice = WindowChoice()
+            val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+                "scopedWindow":true,"windowPicker":{"version":1,"state":"available","previews":1$capability}}""".toByteArray())
+            choice.observe(assertNotNull(list), now = 1, isPaired = true, id = "mac")
+            val body = assertNotNull(Json.parseObject(assertNotNull(choice.request(2, previews = true))))
+            assertEquals(true, body["previews"])
+            assertFalse("windowPreviews" in body)
+        }
+        val extended = WindowPicker.requestBody(previews = true, windowPreviews = true)
+        assertNull(WindowPicker.readCommand(extended, supportsPreviews = true))
+        assertFalse("windowPreviews" in assertNotNull(Json.parseObject(WindowPicker.requestBody(windowPreviews = true))))
+        assertFalse("windowPreviews" in assertNotNull(Json.parseObject(
+            WindowPicker.requestBody(allApps = true, previews = true, windowPreviews = true))))
+        for (fields in listOf(
+            """"action":"request","windowPreviews":true""",
+            """"action":"request","previews":true,"windowPreviews":false""",
+            """"action":"request","previews":true,"windowPreviews":true,"allApps":true""",
+            """"action":"request","previews":true,"windowPreviews":true,"offer":"$offer","page":1""",
+            """"action":"request","previews":true,"windowPreviews":true,"offer":"$offer","query":"Draft"""",
+            """"action":"choose","offer":"$offer","id":"$first","windowPreviews":true""",
+        )) {
+            assertNull(WindowPicker.readCommand("{$fields}".toByteArray()))
+        }
+    }
+
     @Test fun explicitPreviewRequestRefreshesReadyRunningListAfterCatalogSpacing() {
         val choice = WindowChoice()
         fun observe(picker: String, now: Long) {
