@@ -272,6 +272,13 @@ check("SafeText: 500 characters → 64", SafeText.label(long).count == 64)
 check("SafeText: emoji and accents survive, cut at 64 characters", SafeText.label(String(repeating: "é", count: 70)).count == 64
       && SafeText.label("Noah’s iPad 🍎") == "Noah’s iPad 🍎")
 check("SafeText: nothing printable → empty", SafeText.label("\u{202E}\u{0000}\n ") == "")
+func trimmedScalars(_ s: String) -> [Unicode.Scalar] { Array(UploadNames.trimmed(s).unicodeScalars) }
+check("UploadNames.trimmed: white space goes from both ends and dots from the end, scalar by scalar",
+      trimmedScalars("\u{00A0}\u{3000}\t a .b. .\u{2003}") == Array("a .b".unicodeScalars)
+      && trimmedScalars(" .a") == Array(".a".unicodeScalars)
+      && trimmedScalars(" \u{00A0}\t").isEmpty && trimmedScalars("").isEmpty)
+check("UploadNames.trimmed: leading white space goes even before a combining mark, which stays",
+      trimmedScalars(" \u{301}x \u{301}. ") == Array("\u{301}x \u{301}".unicodeScalars))
 check("SafeText: private use removed", SafeText.label("i\u{E000}Pad") == "iPad")
 
 // MARK: - PairLink
