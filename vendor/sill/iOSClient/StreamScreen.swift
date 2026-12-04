@@ -2625,7 +2625,7 @@ struct StreamScreen: View {
             oneRow: oneRow,
             inlineFieldKeyboard: inlineFieldKeyboard,
             scopedFieldKeyboard: scopedFieldKeyboard,
-            showTrackpad: scopedTrackpadShown,
+            showTrackpad: scopedTrackpadShown, actionScenePhase: scenePhase, actionReduceMotion: reduceMotion,
             trackpad: toggleScopedTrackpad, fit: fitScopedWindow, zoomBy: changeScopedZoom,
             chooseWindow: showWindowPicker,
             updateFromMac: {
@@ -3194,6 +3194,9 @@ struct ScopedWindowHeader: View {
     let inlineFieldKeyboard: Bool
     let scopedFieldKeyboard: Bool
     let showTrackpad: Bool
+    // These environment values are read by the action closures supplied by StreamScreen.
+    let actionScenePhase: ScenePhase
+    let actionReduceMotion: Bool
     let trackpad: () -> Void
     let fit: () -> Void
     let zoomBy: (CGFloat) -> Void
@@ -3477,7 +3480,8 @@ struct ScopedWindowHeader: View {
             siblingPreviews: siblingPreviews, frameRate: client.scopedFrameRateOffer,
             sendFileOffered: sendFileOffered, sizesOffered: sizesOffered,
             client: ObjectIdentifier(client), owner: client.connection.map(ObjectIdentifier.init),
-            scope: client.scopedWindowSwitch, windowID: window?.id
+            scope: client.scopedWindowSwitch, windowID: window?.id,
+            scenePhase: actionScenePhase, reduceMotion: actionReduceMotion
         )
         return ScopedSessionMenu(state: state) {
             Menu {
@@ -3655,6 +3659,8 @@ private struct ScopedSessionMenuState: Equatable {
     let owner: ObjectIdentifier?
     let scope: String?
     let windowID: UInt32?
+    let scenePhase: ScenePhase
+    let reduceMotion: Bool
 }
 
 private struct ScopedSessionMenu<Content: View>: View, Equatable {
