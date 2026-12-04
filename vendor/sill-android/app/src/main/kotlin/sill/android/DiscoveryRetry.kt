@@ -14,12 +14,6 @@ internal object DiscoveryRetry {
 
     fun delay(failures: Int): Long = delays[failures.coerceIn(1, delays.size) - 1]
 
-    data class LanResume(val target: Target?, val attempt: Int) {
-        val refreshDiscovery: Boolean get() = target == null
-    }
-
-    fun lanResume(fresh: Target?, attempt: Int) = LanResume(fresh, maxOf(1, attempt))
-
     data class LanResumePlan(val target: Target?, val attempt: Int, val clearUserEnded: Boolean) {
         val refreshDiscovery: Boolean get() = target == null
     }
@@ -38,8 +32,7 @@ internal object DiscoveryRetry {
     ): LanResumePlan? {
         if (autoHold || userEnded) return null
         if (goodbyeReason == Goodbye.REMOVED || goodbyeReason == Goodbye.PAIRING_REQUIRED) return null
-        val resume = lanResume(fresh, attempt)
-        return LanResumePlan(resume.target, resume.attempt, clearUserEnded = true)
+        return LanResumePlan(fresh, maxOf(1, attempt), clearUserEnded = true)
     }
 
     fun isListed(target: Target, nearby: FoundMac?) =
