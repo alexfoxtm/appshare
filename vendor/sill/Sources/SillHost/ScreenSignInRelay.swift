@@ -497,11 +497,6 @@ final class ScreenSignInRelay: @unchecked Sendable {
         }
     }
 
-    /// The stored witness attributes this attempt's settled unlock only when it is still this connection, token and epoch.
-    func acceptedInteractiveUnlock(_ witness: DarkenFacts.SignInWitness?) -> Bool {
-        DarkenFacts.signInAttributesUnlock(witness: witness, connection: connectionID, attempt: token, epoch: stamp.fence)
-    }
-
     /// Screen Sharing's screen can no longer be read: the socket goes, the framebuffer is dropped, and the channel
     /// falls back to the plain wait for macOS's own unlock.
     private func dropScreen() {

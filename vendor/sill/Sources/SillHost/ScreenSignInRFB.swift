@@ -74,8 +74,6 @@ struct ScreenSignInRFB {
     var attached: Bool { phase == .attached }
     /// What Screen Sharing sent after its ServerInit, discarded (it sends nothing unasked; counted for the checks).
     private(set) var discardedAfterInit = 0
-    /// Whether Screen Sharing has answered with a version it may be (the relay then checks who answered).
-    var serverAnswered: Bool { phase != .serverVersion }
 
     mutating func fromServer(_ data: Data) -> Output {
         guard phase != .closed else { return Output() }

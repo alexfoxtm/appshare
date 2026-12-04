@@ -5,10 +5,6 @@ import ScreenCaptureKit
 /// `SCShareableContent` only, never a stream or a pixel, and never longer than `timeout` (a late
 /// answer is dropped). The outcome feeds CaptureAccessGate.
 enum CaptureAccessProbe {
-    /// The pure file spells the domain and code out; they must be the framework's own.
-    static let constantsMatch = CaptureProbeOutcome.streamErrorDomain == SCStreamErrorDomain
-        && CaptureProbeOutcome.userDeclinedCode == SCStreamError.Code.userDeclined.rawValue
-
     static func isRefusal(_ error: Error) -> Bool {
         let ns = error as NSError
         return ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.Code.userDeclined.rawValue

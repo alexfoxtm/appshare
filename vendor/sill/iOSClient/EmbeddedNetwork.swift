@@ -156,10 +156,6 @@ final class EmbeddedNetwork: ObservableObject {
         deferredStart = nil
     }
 
-    func foreground() {
-        foregroundIfNeeded(hasDirectMac: { false }, forceNow: true)
-    }
-
     /// Keeps Tailscale in standby on Wi-Fi so direct LAN discovery runs first. If no direct Wi-Fi
     /// Mac is detected within 3.5 s (or the device is on cellular/5G, or resuming a Tailscale
     /// session), starts Tailscale automatically.

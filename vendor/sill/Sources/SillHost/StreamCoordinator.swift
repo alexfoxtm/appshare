@@ -200,7 +200,7 @@ package final class StreamCoordinator {
     private var virtualDesktopElement: AXUIElement?
     private var virtualDesktopBoundCrop = CGRect.zero
     private let virtualDesktopFrames = VirtualDesktopFrameGate()
-    private var virtualDesktopWindow = (id: UInt32(0), local: CGRect.zero, focused: UInt32(0))
+    private var virtualDesktopWindow = (id: UInt32(0), local: CGRect.zero)
     private var virtualDesktopPID: Int32 = 0
     private var virtualDesktopAttemptSerial: UInt64 = 1
     private var virtualDesktopTicketByRevision: [UInt64: WindowPickerBroker.Ticket] = [:]
@@ -13826,7 +13826,7 @@ extension StreamCoordinator {
             guard let local = VirtualDesktopMode.localCrop(frame, display: display) else { return nil }
             virtualDesktopElement = nil
             virtualDesktopBoundCrop = local
-            virtualDesktopWindow = (exact == 0 ? 1 : exact, local, exact == 0 ? 1 : exact)
+            virtualDesktopWindow = (exact == 0 ? 1 : exact, local)
             let title = fallbackTitle.isEmpty ? bundle : fallbackTitle
             virtualDesktopPresented = (title: title, app: bundle, bundle: bundle)
             return PlacedVirtualWindow(windowID: virtualDesktopWindow.id, local: local)
@@ -13910,7 +13910,7 @@ extension StreamCoordinator {
         virtualDesktopPID = window.pid
         virtualDesktopElement = element
         virtualDesktopBoundCrop = local
-        virtualDesktopWindow = (window.id, local, 0)
+        virtualDesktopWindow = (window.id, local)
         let axTitle = Self.axTitle(element)
         let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? bundle
         let title = axTitle.isEmpty ? (fallbackTitle.isEmpty ? app : fallbackTitle) : axTitle
@@ -14496,7 +14496,7 @@ extension StreamCoordinator {
         if endCurtain { endVirtualDesktopCurtain(reason: reason, recipient: recipient) }
         virtualDesktopGrant = nil
         virtualDesktopEpoch = nil
-        virtualDesktopWindow = (0, .zero, 0)
+        virtualDesktopWindow = (0, .zero)
         if live != nil {
             virtualDesktopHold?.cancel()
             virtualDesktopHold = nil

@@ -114,14 +114,11 @@ struct AppShareStatusPanel: View {
             case .ready: "checkmark.circle"
             }
         }
-
-        var canCapture: Bool { self == .ready || self == .viewOnly || self == .noWindows }
     }
 
     static let width: CGFloat = 356
     private static let networkImage = Bundle.main.url(forResource: "AppShareNetwork", withExtension: "svg")
         .flatMap { NSImage(contentsOf: $0) }
-    static var hasCanonicalNetworkIcon: Bool { networkImage != nil }
     let session: Session
     var readiness: Readiness? = nil
     let attention: [StatusPresentation.Attention]
