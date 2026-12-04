@@ -77,28 +77,26 @@ private struct ViewerModeChooser: View {
     }
 
     private var header: some View {
-        let title = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-            Text(current == nil ? "Choose a view" : "Change view").font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            if !mac.isEmpty { Text("AppShare on \(mac)").font(.subheadline).foregroundStyle(Palette.muted) }
-        }
-        let picker = Picker("View layout", selection: $usesTiles) {
-            Text("Tiles").tag(true)
-            Text("List").tag(false)
-        }
-        .pickerStyle(.segmented)
-        .frame(width: 144)
-        .frame(minHeight: AppShareDesign.MinTarget.ios)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: AppShareDesign.Space.md) {
-                title.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 0)
-                picker
+        HStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
+            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                Text(current == nil ? "Choose a view" : "Change view").font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if !mac.isEmpty { Text("AppShare on \(mac)").font(.subheadline).foregroundStyle(Palette.muted) }
             }
-            VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
-                title
-                picker
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                Picker("View layout", selection: $usesTiles) {
+                    Label("Tiles", systemImage: "square.grid.2x2").tag(true)
+                    Label("List", systemImage: "list.bullet").tag(false)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+                    .contentShape(Rectangle())
             }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("View layout")
         }
     }
 
