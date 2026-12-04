@@ -84,12 +84,7 @@ class ClipboardClient {
 
     fun reset() {
         share = false
-        subscribed = false
-        hostLevel = null
-        lastSent = null
-        arrivals.clear()
-        receipt = null
-        streaming = false
+        disconnect()
     }
 
     /** Forget the connection's subscription without sending (the session is gone). */

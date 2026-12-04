@@ -138,8 +138,9 @@ data class WindowList(
             val picker = WindowPicker.parse(m.obj("windowPicker"))
             val fieldTapGeneration = ScopedFieldTap.GENERATION.takeIf { m["scopedFieldTap"] == it.toLong() }
             val fieldTapScope = m.str("fieldTapScope")?.takeIf { fieldTapGeneration != null && ScopedField.validToken(it) }
+            val scopedUnlockedWindow = scopedWindow == true && locked != true && active is Source.Window
             val approvedGrant = m.str(WindowPicker.SCOPED_SWITCH_KEY)?.takeIf {
-                scopedWindow == true && locked != true && active is Source.Window && ScopedField.validToken(it)
+                scopedUnlockedWindow && ScopedField.validToken(it)
             }
             return WindowList(
                 macName = m.str("macName") ?: "Mac",
@@ -166,7 +167,7 @@ data class WindowList(
                 ),
                 terminalInput = terminalInput,
                 terminalKeyExtras = TerminalShortcut.GENERATION.takeIf {
-                    scopedWindow == true && locked != true && active is Source.Window && terminalInput == 1 &&
+                    scopedUnlockedWindow && terminalInput == 1 &&
                         m["terminalKeyExtras"] == it.toLong()
                 },
                 scopedField = m.str("scopedField"),
@@ -177,7 +178,7 @@ data class WindowList(
                 offConsole = m.bool("offConsole"),
                 scopedAudio = m.str("scopedAudio"),
                 scopedMic = m.str("scopedMic")?.takeIf(ScopedField::validToken),
-                scopedMicSetup = if (scopedWindow == true && locked != true && active is Source.Window)
+                scopedMicSetup = if (scopedUnlockedWindow)
                     ScopedMicrophoneSetup.entries.find { it.wire == m.str("scopedMicSetup") } else null,
                 inlineField = InlineField.parseGrant(m.obj("inlineField")),
                 windowPicker = picker,

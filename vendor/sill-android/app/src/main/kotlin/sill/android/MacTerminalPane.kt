@@ -1013,7 +1013,7 @@ internal class MacTerminalPane(
         private var lastY = 0f
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
+            when (val action = event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     touchX = event.x
@@ -1074,27 +1074,21 @@ internal class MacTerminalPane(
                     scrollRemainder -= lines
                     scrollHistory(lines)
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(startTouchSelection)
-                    val adjusting = longPressed || editStart != null
+                    val adjusting = action == MotionEvent.ACTION_UP && (longPressed || editStart != null)
                     editStart = null
                     handleOrigin = null
                     edgeDirection = 0
                     removeCallbacks(edgeScroll)
                     gestureAnchor = null
-                    if (adjusting && hasSelection()) showSelectionActions()
-                    else if (!dragged && !adjusting) {
-                        if (selection != null) clearSelection()
-                        else performClick()
+                    if (action == MotionEvent.ACTION_UP) {
+                        if (adjusting && hasSelection()) showSelectionActions()
+                        else if (!dragged && !adjusting) {
+                            if (selection != null) clearSelection()
+                            else performClick()
+                        }
                     }
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    removeCallbacks(startTouchSelection)
-                    editStart = null
-                    handleOrigin = null
-                    edgeDirection = 0
-                    removeCallbacks(edgeScroll)
-                    gestureAnchor = null
                 }
             }
             return true

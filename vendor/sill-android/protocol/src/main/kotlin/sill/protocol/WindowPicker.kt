@@ -253,27 +253,18 @@ object WindowPicker {
         val catalogLegal = catalog == null || (
             installedCatalog && supportsAllApps && (phase == Phase.PENDING || phase == Phase.READY)
             )
-        if (!catalogLegal) {
-            return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews,
-                ignored = true)
+        if (catalogLegal && phase == Phase.READY) {
+            ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch,
+                supportsPreviews, supportsWindowPreviews, supportsOffscreenPreviews)?.let { return it }
         }
-        if (phase != Phase.READY) {
-            val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
-            return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                installedCatalog = installedCatalog && phase == Phase.PENDING,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
-        }
-        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch,
-            supportsPreviews, supportsWindowPreviews, supportsOffscreenPreviews)
-            ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
+        val reportedPhase = if (catalogLegal && phase != Phase.READY) phase else Phase.AVAILABLE
+        val note = if (reportedPhase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
+        return Advertised(reportedPhase, null, emptyList(), note = note, supportsIcons = supportsIcons,
+            supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+            installedCatalog = installedCatalog && reportedPhase == Phase.PENDING,
+            supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
+            supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews,
+            ignored = !catalogLegal)
     }
 
     fun requestBody(

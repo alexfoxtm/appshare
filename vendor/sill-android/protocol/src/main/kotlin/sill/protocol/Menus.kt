@@ -94,7 +94,7 @@ object MacMenus {
     }
 
     fun press(version: Int, id: String, title: String, token: Int): Map<String, Any?> =
-        linkedMapOf("version" to version, "id" to id, "title" to title, "token" to token)
+        fetch(version, id, title, token)
 }
 
 sealed class MenuPress {
