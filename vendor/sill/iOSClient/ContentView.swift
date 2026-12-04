@@ -588,6 +588,7 @@ struct ContentView: View {
                 .position(x: page.midX, y: page.midY)
         }
         .background(Palette.panel.ignoresSafeArea())
+        .tint(Palette.accent)
         .presentationDragIndicator(.visible)
     }
 
