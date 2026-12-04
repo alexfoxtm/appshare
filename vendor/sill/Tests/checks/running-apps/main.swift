@@ -119,8 +119,8 @@ let helperOffScreen = window(13, pid: 1704, bundle: "com.anthropic.claudefordesk
 let minimizedSources = RunningApps.sources(apps: [claude, helper, notes],
                                           windows: [windows[0], notesMinimized, helperOffScreen],
                                           ownPID: ownPID, ownBundleID: ownBundle,
-                                          minimized: { app in
-                                              app.pid == 20 ? ["Minimized note", "Docked"] : ["Docked"]
+                                          windowStates: { app in
+                                              app.pid == 20 ? ["Minimized note": true, "Docked": true] : ["Docked": true]
                                           })
 check(minimizedSources.contains { $0.kind == .minimized && $0.title == "Minimized note" && $0.pid == 20 },
       "the app's own minimized window stays a choice")
@@ -132,12 +132,16 @@ let otherSpace = RunningApps.Window(windowID: 19, pid: notes.pid, bundleID: note
                                    launched: launch, intersectsDisplay: true)
 let detached = window(18, pid: notes.pid, bundle: notes.bundleID, title: "Detached", onScreen: false)
 let offscreenChoices = RunningApps.sources(apps: [notes],
-    windows: [otherSpace, detached, notesMinimized], ownPID: ownPID, minimized: { _ in ["Minimized note"] })
-check(offscreenChoices.map(\.windowID) == [14, 19] && offscreenChoices.map(\.kind) == [.minimized, .offscreen],
-      "enumerates the exact minimized and other-Space windows and omits a detached window")
+    windows: [otherSpace, detached, notesMinimized], ownPID: ownPID,
+    windowStates: { _ in ["Minimized note": true, "Other desktop": false, "Detached": false] })
+check(offscreenChoices.map(\.windowID) == [19, 14] && offscreenChoices.map(\.kind) == [.offscreen, .minimized],
+      "enumerates exact open off-screen windows and omits a detached window")
+let retained = RunningApps.sources(apps: [notes], windows: [otherSpace], ownPID: ownPID)
+check(retained.count == 1 && retained.first?.kind == .app(hidden: false),
+      "an unverified retained surface cannot replace the app row or gain a window preview")
 
 let ended = RunningApps.sources(apps: [notes], windows: [notesMinimized], ownPID: ownPID,
-                               minimized: { _ in nil })
+                               windowStates: { _ in nil })
 check(ended.isEmpty, "an app whose launch identity changed during the minimized lookup is left out")
 
 let live = app("com.example.both", "Both", pid: 81)

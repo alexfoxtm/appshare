@@ -157,11 +157,12 @@ package enum RunningApps {
     }
 
     /// The rows for one snapshot: exact on-screen, minimized and off-screen choices, or the app row when there
-    /// is none. `minimized` yields the app's minimized window titles (AX; empty for a pid -1 app).
+    /// is none. `windowStates` proves that an off-screen title belongs to a live standard window and
+    /// maps that title to its minimized state. An empty result leaves unverified surfaces out.
     /// Nil means the process's launch identity no longer matches, and that app is left out.
     /// Off-screen helpers and windows stranded on a detached display are excluded.
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
-                                minimized: (App) -> Set<String>? = { _ in [] }) -> [WindowPickerBroker.Source] {
+                                windowStates: (App) -> [String: Bool]? = { _ in [:] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
         var out: [WindowPickerBroker.Source] = []
         for app in rows {
@@ -180,26 +181,23 @@ package enum RunningApps {
                     let offScreen = mine.filter {
                         !$0.isOnScreen && !($0.title ?? "").isEmpty && $0.pid == app.pid && app.pid > 0
                     }
-                    let titles: Set<String>
+                    let states: [String: Bool]
                     if offScreen.isEmpty {
-                        titles = []
-                    } else if let found = minimized(app) {
-                        titles = found
+                        states = [:]
+                    } else if let found = windowStates(app) {
+                        states = found
                     } else {
                         continue
                     }
-                    let minimizedWindows = titles.sorted().compactMap { title -> Window? in
-                        let matches = offScreen.filter { $0.title == title }
-                        return matches.count == 1 ? matches.first : nil
-                    }
-                    let minimizedIDs = Set(minimizedWindows.map(\.windowID))
-                    for window in minimizedWindows + offScreen.filter({
-                        !minimizedIDs.contains($0.windowID) && $0.intersectsDisplay
-                    }) {
-                        let kind: WindowPickerBroker.Source.Kind = minimizedIDs.contains(window.windowID) ? .minimized : .offscreen
+                    let surfaceCounts = Dictionary(grouping: mine.filter { $0.pid == app.pid }, by: \.title)
+                    for window in offScreen {
+                        guard let title = window.title, let minimized = states[title],
+                              surfaceCounts[title]?.count == 1,
+                              minimized || window.intersectsDisplay else { continue }
                         choices.append(.init(windowID: window.windowID, pid: app.pid, launched: launched,
-                                             app: window.appName ?? app.name, title: window.title ?? "",
-                                             bundleID: window.bundleID ?? app.bundleID, kind: kind))
+                                             app: window.appName ?? app.name, title: title,
+                                             bundleID: window.bundleID ?? app.bundleID,
+                                             kind: minimized ? .minimized : .offscreen))
                     }
                 }
             }

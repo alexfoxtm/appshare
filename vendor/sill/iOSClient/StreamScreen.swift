@@ -4090,7 +4090,7 @@ private struct ScopedWindowPicker: View {
                                     } else {
                                         VStack(spacing: AppShareDesign.Space.xs) {
                                             Image(systemName: "macwindow")
-                                            Text("No image yet").font(.caption)
+                                            Text("Preview unavailable").font(.caption)
                                         }
                                         .foregroundStyle(Palette.muted)
                                     }
@@ -4117,7 +4117,7 @@ private struct ScopedWindowPicker: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text([windowTitle(preview.window), preview.name, preview.window.detail]
                             .compactMap { $0 }.joined(separator: ", ")))
-                        .accessibilityValue(preview.image == nil ? "No image yet" : "")
+                        .accessibilityValue(preview.image == nil ? "Preview unavailable" : "")
                     }
                 }
             }

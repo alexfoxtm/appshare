@@ -11249,15 +11249,20 @@ extension StreamCoordinator {
             guard current(), captureAllowed() else { return }
             let source = choice.source
             let wasOnScreen = source.kind == .window
+            func windowIsOpen() -> Bool {
+                wasOnScreen || ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == (source.kind == .minimized)
+            }
             guard let owner = Self.application(matching: source), !owner.isHidden,
                   let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
                                                       title: source.title, requireOnScreen: wasOnScreen),
                   source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier),
                   !wasOnScreen || CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen, displays: displays),
                   source.kind != .offscreen || CatalogWindows.pickerIntersectsDisplay(window.frame, displays: displays),
+                  windowIsOpen(), current(), captureAllowed(),
                   let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104),
                                                                rejectBlank: !wasOnScreen),
-                  current(), captureAllowed(), Self.application(matching: source)?.isHidden == false,
+                  current(), windowIsOpen(), current(), captureAllowed(),
+                  Self.application(matching: source)?.isHidden == false,
                   let payload = PickerPreview.encode(offer: offer, choice: choice.id, jpeg: jpeg) else { continue }
             guard payload.count <= remaining else { break }
             remaining -= payload.count
@@ -11461,14 +11466,14 @@ extension StreamCoordinator {
         var cancelled = false
         var sources = RunningApps.sources(apps: apps, windows: windows, ownPID: own,
                                           ownBundleID: Bundle.main.bundleIdentifier,
-                                          minimized: { app in
-                                              guard app.pid > 0, let launched = app.launched else { return [] }
+                                          windowStates: { app in
+                                              guard app.pid > 0, let launched = app.launched else { return [:] }
                                               guard !cancelled, wanted() else { cancelled = true; return [] }
-                                              let titles = ScopedReveal.uniquelyMinimizedTitles(pid: app.pid)
+                                              let states = ScopedReveal.uniqueWindowStates(pid: app.pid)
                                               // The AX call can outlive the process. Do not list it under a reused pid.
                                               guard let current = NSRunningApplication(processIdentifier: app.pid),
                                                     launched.matches(current) else { return nil }
-                                              return titles
+                                              return states
                                           })
         if cancelled || !wanted() { return ([], nil) }
         var preferredBundleID: String?
@@ -11885,8 +11890,13 @@ extension StreamCoordinator {
             if exact.isOnScreen {
                 return (ScopedWindowChoice(info: WindowCatalog.info(exact), owner: app, launched: source.launched), nil)
             }
+            guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == false else {
+                return (nil, staleWindow)
+            }
             let preparation = await prepareReveal()
             guard preparation.ready, !app.isHidden else { return (nil, preparation.failure ?? unavailable) }
+            guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == false,
+                  current() else { return (nil, staleWindow) }
             app.activate()
             let (choice, revealFailure) = await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
             if choice == nil, revealFailure?.stage == .unavailable {
@@ -12477,7 +12487,8 @@ extension StreamCoordinator {
             })
             guard let choice, choice.id == exactWindow, virtualDesktopStill(fence, connection: connection) else {
                 retireVirtualDesktopAttempt(owner)
-                return .denied(String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
+                return .denied(source.kind == .offscreen ? "Show this window on the Mac, then choose it again."
+                    : String(describing: VirtualDesktopMode.Reason.unapprovedWindow))
             }
         }
         if let path = source.launchPath, revealed == nil, exactWindow == 0 {

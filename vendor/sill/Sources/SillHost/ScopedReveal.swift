@@ -42,13 +42,11 @@ enum ScopedReveal {
         return value(app, kAXWindowsAttribute) as? [AXUIElement]
     }
 
-    /// The titles of the app's minimized standard windows that name exactly one of its windows (a title shared
-    /// by two windows, minimized or not, is never listed: the pick could not tell them apart).
-    static func uniquelyMinimizedTitles(pid: pid_t) -> Set<String> {
-        let all = windows(pid: pid)
-        var counts: [String: Int] = [:]
-        for window in all { counts[window.title, default: 0] += 1 }
-        return Set(all.filter { $0.minimized && !$0.title.isEmpty && counts[$0.title] == 1 }.map(\.title))
+    /// A retained WindowServer surface is insufficient evidence of an open window. Match a
+    /// disclosed title only when it identifies one live standard window in this process.
+    static func uniqueWindowStates(pid: pid_t) -> [String: Bool] {
+        let byTitle = Dictionary(grouping: windows(pid: pid), by: \.title)
+        return byTitle.compactMapValues { $0.count == 1 && !$0[0].title.isEmpty ? $0[0].minimized : nil }
     }
 
     /// Unminimizes and raises the one window of the app titled `title`, if it is the only one so titled and is
