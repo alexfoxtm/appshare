@@ -292,13 +292,36 @@ final class WindowCatalog {
     nonisolated static func lookupContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool,
                                           timeout: TimeInterval) async -> (content: SCShareableContent?, outcome: CaptureProbeOutcome) {
         if screenless { return (nil, .failed(code: 0)) }   // TEST ONLY: ScreenCaptureKit never asked
+        return await captureContent(timeout: timeout) { completion in
+            SCShareableContent.getExcludingDesktopWindows(excludingDesktopWindows, onScreenWindowsOnly: onScreenWindowsOnly,
+                                                            completionHandler: completion)
+        }
+    }
+
+    /// A menu-bar app can be absent from the general catalog while its windows are closed.
+    func mirrorOwnApplication(in content: SCShareableContent) async -> SCRunningApplication? {
+        func ownApplication(in content: SCShareableContent) -> SCRunningApplication? {
+            content.applications.first { $0.processID == Self.ownPID }
+                ?? content.windows.first(where: Self.isOwn)?.owningApplication
+        }
+        if let own = self.ownApplication ?? ownApplication(in: content) { return own }
+        guard #available(macOS 14.4, *) else { return nil }
+        let result = await Self.captureContent(timeout: 0.5) { completion in
+            SCShareableContent.getCurrentProcessShareableContent(completionHandler: completion)
+        }
+        return result.content.flatMap(ownApplication)
+    }
+
+    private nonisolated static func captureContent(timeout: TimeInterval,
+        _ invoke: (@escaping (SCShareableContent?, Error?) -> Void) -> Void
+    ) async -> (content: SCShareableContent?, outcome: CaptureProbeOutcome) {
         final class Once: @unchecked Sendable {
             private let lock = NSLock(); private var done = false
             func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
         }
         let once = Once()
         return await withCheckedContinuation { c in
-            SCShareableContent.getExcludingDesktopWindows(excludingDesktopWindows, onScreenWindowsOnly: onScreenWindowsOnly) { content, error in
+            invoke { content, error in
                 guard once.first() else { return }
                 let ns = error.map { $0 as NSError }
                 let outcome = CaptureProbeOutcome.classify(windowCount: content?.windows.count,

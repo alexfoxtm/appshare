@@ -11028,21 +11028,27 @@ extension StreamCoordinator {
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
                                    connection: NWConnection, current: @escaping () -> Bool) async {
         let id = ObjectIdentifier(connection)
-        func fail(_ note: String = "The Mac display could not be shared. Check Screen Recording access and choose again.") {
+        func fail(_ stage: String, _ note: String, error: Error? = nil) {
             guard session.selected == selection else { return }
+            let detail = error.map { " \(($0 as NSError).domain) code \(($0 as NSError).code)" } ?? ""
+            print("Mirror start failed (\(stage))\(detail).")
             resetViewerMode(id, note: note)
             republishPickers()
         }
-        guard current(), await requalifyCapture(), current(),
-              let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
-                                                                  timeout: CaptureAccessGate.probeTimeout),
-              current(), captureAllowed(),
-              let hostApp = content.applications.first(where: { $0.processID == WindowCatalog.ownPID })
-                    ?? content.windows.first(where: WindowCatalog.isOwn)?.owningApplication else { fail(); return }
+        guard current(), await requalifyCapture(), current() else {
+            fail("access", captureReadiness.deviceNote ?? "The Mac could not confirm Screen Recording access. Choose again.")
+            return
+        }
+        let lookup = await WindowCatalog.lookupContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
+                                                        timeout: CaptureAccessGate.probeTimeout)
+        guard current(), captureAllowed(), let content = lookup.content else {
+            fail("display catalog \(lookup.outcome)", "The Mac couldn’t list its displays. Choose Full Screen Mirror again.")
+            return
+        }
         let stops = catalog.mirrorStops(in: content.displays)
         let target = selection.display == nil ? stops.first : stops.first { $0.uuid.lowercased() == selection.display }
         guard let target, let display = content.displays.first(where: { $0.displayID == target.id }) else {
-            fail("That display is no longer available. Choose Full Screen Mirror again.")
+            fail("display selection", "That display is no longer available. Choose Full Screen Mirror again.")
             return
         }
         let displays = stops.enumerated().map { index, display in
@@ -11050,11 +11056,30 @@ extension StreamCoordinator {
             return ViewerMirrorState.Display(id: display.uuid.lowercased(), name: name.isEmpty ? "Display \(index + 1)" : name)
         }
         guard !selection.control || AXIsProcessTrusted() else {
-            fail("Allow Accessibility for AppShare on the Mac, then try Control again.")
+            fail("accessibility", "Allow Accessibility for AppShare on the Mac, then try Control again.")
             return
         }
         // Exclude the host process (including present and future pairing windows) from the display filter.
-        let filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
+        let filter: SCContentFilter
+        if let hostApp = await catalog.mirrorOwnApplication(in: content) {
+            filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
+        } else {
+            // With no host identity to exclude, include known peer apps explicitly. A host pairing
+            // window that appears after capture starts must stay outside the filter.
+            let apps = content.applications + content.windows.compactMap(\.owningApplication)
+            let otherApps = Dictionary(apps.filter { $0.processID != WindowCatalog.ownPID }.map { ($0.processID, $0) },
+                                       uniquingKeysWith: { first, _ in first })
+            guard !otherApps.isEmpty else {
+                fail("capture filter", "The Mac couldn’t prepare a display preview. Choose Full Screen Mirror again.")
+                return
+            }
+            print("Mirror display filter includes known apps while AppShare has no capture identity.")
+            filter = SCContentFilter(display: display, including: Array(otherApps.values), exceptingWindows: [])
+        }
+        guard current(), captureAllowed() else {
+            fail("filter setup", "The Mac display changed before capture was ready. Choose again.")
+            return
+        }
         let scale = Self.displayScale(of: filter)
         let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
         let generation = selection.id, epoch = UUID(), displayID = display.displayID
@@ -11077,7 +11102,10 @@ extension StreamCoordinator {
                                     describe: "Full Screen Mirror", title: "Full Screen Mirror", kind: .desktop, picture: .mirror(display: displayID),
                                     scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay)
             guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
-                  session.activate(selection) else { fail(); return }
+                  session.activate(selection) else {
+                fail("capture activation", "The Mac display changed before capture was ready. Choose again.")
+                return
+            }
             refreshMirrorSpaces(on: displayID)
             republishPickers()
             if let encoder { capture.recoverKeyframe(using: encoder) }
@@ -11086,9 +11114,12 @@ extension StreamCoordinator {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
-                    guard stillOnDisplay(), scopedCaptureStillAllowed(), publication.grant == grant else { fail(); return }
+                    guard stillOnDisplay(), scopedCaptureStillAllowed(), publication.grant == grant else {
+                        fail("live capture", "The Mac display stopped sharing. Choose Full Screen Mirror again.")
+                        return
+                    }
                     if grant.control, !AXIsProcessTrusted() {
-                        fail("The Mac withdrew Accessibility access. Choose Full Screen Mirror to try again.")
+                        fail("accessibility revoked", "The Mac withdrew Accessibility access. Choose Full Screen Mirror to try again.")
                         return
                     }
                     if ContinuousClock.now >= nextSpaceLook, mirrorSpaceSwitch == nil {
@@ -11103,7 +11134,9 @@ extension StreamCoordinator {
                     }
                 }
             }
-        } catch { fail() }
+        } catch {
+            fail("capture pipeline", "The selected display did not start streaming. Choose Full Screen Mirror again.", error: error)
+        }
     }
 
     private func refreshMirrorSpaces(on display: UInt32) {
