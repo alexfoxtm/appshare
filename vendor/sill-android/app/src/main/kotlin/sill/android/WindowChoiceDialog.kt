@@ -60,6 +60,7 @@ internal class WindowChoiceDialog(
     private var inlineHost: FrameLayout? = null
     private var inline = false
     private var galleryOnly = false
+    var onMirrorFocus: ((String, String) -> Unit)? = null
     private var phase: WindowPicker.Phase? = null
     private var rows: List<WindowPicker.Choice> = emptyList()
     private var page = 0
@@ -696,7 +697,8 @@ internal class WindowChoiceDialog(
     private fun addPreviewArea(body: LinearLayout, offer: String) {
         val block = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val rail = PickerPreviewRail(activity, compact = false,
-            onChoose = if (galleryOnly) null else { id, key -> choose(id, key) })
+            onChoose = { id, key -> if (galleryOnly) onMirrorFocus?.invoke(id, key) else choose(id, key) },
+            canChoose = { !galleryOnly || (onMirrorFocus != null && it.mirrorFocusable == true) })
         previewBlock = block
         previewRail = rail
         block.addView(sectionHeader("Window Previews", topSpace = DesignTokens.Space.XS_DP))
@@ -880,10 +882,11 @@ internal class WindowChoiceDialog(
         val only = group.windows.singleOrNull()?.id
         val key = group.key
         val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)),
-            accessory = only == null, clickable = only == null || !galleryOnly) {
+            accessory = only == null, clickable = only == null || !galleryOnly ||
+                (onMirrorFocus != null && group.windows.singleOrNull()?.mirrorFocusable == true)) {
             if (only != null) {
                 val token = capturedOffer ?: return@row
-                choose(only, token)
+                if (galleryOnly) onMirrorFocus?.invoke(only, token) else choose(only, token)
             } else {
                 drill = key
                 present()
@@ -926,9 +929,10 @@ internal class WindowChoiceDialog(
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
             val id = window.id
-            row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false, clickable = !galleryOnly) {
+            row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false,
+                clickable = !galleryOnly || (onMirrorFocus != null && window.mirrorFocusable == true)) {
                 val token = capturedOffer ?: return@row
-                choose(id, token)
+                if (galleryOnly) onMirrorFocus?.invoke(id, token) else choose(id, token)
             }
         }
         body.addView(sectionHeader(group.name, topSpace = DesignTokens.Space.SM_DP))
@@ -1120,6 +1124,7 @@ internal class PickerPreviewRail(
     context: Context,
     private val compact: Boolean,
     private val onChoose: ((String, String) -> Unit)? = null,
+    private val canChoose: (WindowPicker.Choice) -> Boolean = { true },
 ) : HorizontalScrollView(context) {
     private val track = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private var offer: String? = null
@@ -1202,9 +1207,9 @@ internal class PickerPreviewRail(
             }
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
-            isFocusable = true
+            isFocusable = onChoose != null && canChoose(choice)
             tag = choice.id
-            onChoose?.let { choose -> setOnClickListener { choose(choice.id, offer) } }
+            onChoose?.takeIf { canChoose(choice) }?.let { choose -> setOnClickListener { choose(choice.id, offer) } }
             setPaddingRelative(inset, inset, inset, inset)
             addView(FrameLayout(context).apply {
                 setBackgroundColor(DesignTokens.Neutral.CANVAS)

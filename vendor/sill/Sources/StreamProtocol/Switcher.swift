@@ -686,15 +686,19 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         /// 1 when this choice opens on the Mac's approved Virtual Desktop. Omitted otherwise, so an
         /// older device keeps the choice it already understood.
         public var virtualDesktop: Int?
+        /// With `mirrorFocus`, this exact window can be focused on the current mirrored display.
+        public var mirrorFocusable: Bool?
         public init(id: String, app: String, title: String, kind: String? = nil, appID: String? = nil,
-                    detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil, virtualDesktop: Int? = nil) {
+                    detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil, virtualDesktop: Int? = nil,
+                    mirrorFocusable: Bool? = nil) {
             self.id = id; self.app = app; self.title = title; self.kind = kind; self.appID = appID
             self.detail = detail; self.iconPNG = iconPNG; self.bundleID = bundleID.flatMap(Self.validBundleID)
             self.virtualDesktop = virtualDesktop
+            self.mirrorFocusable = mirrorFocusable
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, app, title, kind, appID, detail, iconPNG, bundleID, virtualDesktop
+            case id, app, title, kind, appID, detail, iconPNG, bundleID, virtualDesktop, mirrorFocusable
         }
 
         public init(from decoder: Decoder) throws {
@@ -712,6 +716,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
             bundleID = rawBundleID.flatMap(Self.validBundleID)
             let marked = try? values.decode(Int.self, forKey: .virtualDesktop)
             virtualDesktop = marked == 1 ? 1 : nil
+            mirrorFocusable = try? values.decode(Bool.self, forKey: .mirrorFocusable)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -725,6 +730,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
             try values.encodeIfPresent(iconPNG, forKey: .iconPNG)
             try values.encodeIfPresent(bundleID, forKey: .bundleID)
             try values.encodeIfPresent(virtualDesktop, forKey: .virtualDesktop)
+            try values.encodeIfPresent(mirrorFocusable, forKey: .mirrorFocusable)
         }
 
         public static func validBundleID(_ value: String) -> String? {
@@ -757,6 +763,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public static let previewsVersion = 1
     public static let windowPreviewsVersion = 1
     public static let offscreenPreviewsVersion = 1
+    public static let mirrorFocusVersion = 1
     public static let installedCatalog = "installed"
     /// Choices on one page.
     public static let maxChoices = 48
@@ -799,6 +806,8 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public var windowPreviews: Int?
     /// The host can attempt exact window captures for off-screen and minimized choices on request.
     public var offscreenPreviews: Int?
+    /// A Control-authorized Mirror gesture can focus an exact on-screen window from this offer.
+    public var mirrorFocus: Int?
     /// Scoped installed-app catalog capability. The running picker remains the default.
     public var allApps: Int?
     /// The installed catalog is named only while its lookup or offer is current.
@@ -811,10 +820,12 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public init(state: Phase, offer: String? = nil, choices: [Choice]? = nil, page: Int? = nil,
                 pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil,
                 allApps: Int? = nil, catalog: String? = nil, search: Int? = nil, query: String? = nil,
-                previews: Int? = nil, windowPreviews: Int? = nil, offscreenPreviews: Int? = nil) {
+                previews: Int? = nil, windowPreviews: Int? = nil, offscreenPreviews: Int? = nil,
+                mirrorFocus: Int? = nil) {
         self.previews = previews
         self.windowPreviews = windowPreviews
         self.offscreenPreviews = offscreenPreviews
+        self.mirrorFocus = mirrorFocus
         self.version = Self.version; self.state = state; self.offer = offer; self.choices = choices
         self.page = page; self.pageCount = pageCount; self.note = note; self.icons = icons
         self.reopenLast = reopenLast

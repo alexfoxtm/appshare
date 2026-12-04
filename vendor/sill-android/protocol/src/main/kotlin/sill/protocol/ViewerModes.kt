@@ -104,6 +104,13 @@ object ViewerModes {
             "spaceRevision" to spaces.revision), scope))
     }
 
+    internal fun focusMirrorWindow(mirror: Mirror, offer: String, choice: String): ByteArray? {
+        val scope = mirror.controlScope?.takeIf { mirror.canControl && !mirror.inputPaused } ?: return null
+        if (!ScopedField.validToken(offer) || !ScopedField.validToken(choice)) return null
+        return Json.bytes(WindowPicker.scopedPayload(mapOf("gesture" to "focusMirrorWindow",
+            "pickerOffer" to offer, "pickerChoice" to choice), scope))
+    }
+
     internal fun request(generation: String, mode: String, display: String? = null, control: Boolean? = null): ByteArray? {
         if (!ScopedField.validToken(generation) || mode !in modes) return null
         if ((display != null || control != null) && mode != "mirror") return null

@@ -135,6 +135,7 @@ object WindowPicker {
         val virtualDesktop: Int? = null,
         /** Exact preview markers must not be created by cleaning a display label. */
         val detailMatchesWire: Boolean = true,
+        val mirrorFocusable: Boolean? = null,
     ) {
         /** The native row. The id stays off the screen; it is not a window id. */
         fun row(): String = when {
@@ -222,10 +223,15 @@ object WindowPicker {
         val supportsPreviews: Boolean = false,
         val supportsWindowPreviews: Boolean = false,
         val supportsOffscreenPreviews: Boolean = false,
+        val supportsMirrorFocus: Boolean = false,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
-    fun parse(raw: Map<String, Any?>?): Advertised? {
+    fun parse(raw: Map<String, Any?>?): Advertised? = parseAdvertisement(raw)?.copy(
+        supportsMirrorFocus = raw?.get("mirrorFocus") == 1L,
+    )
+
+    private fun parseAdvertisement(raw: Map<String, Any?>?): Advertised? {
         if (raw == null) return null
         if (raw.long("version")?.toInt() != VERSION) return null
         val phase = when (raw.str("state")) {
@@ -444,6 +450,7 @@ object WindowPicker {
                 bundleID = row.str("bundleID")?.takeIf(RecentSharedApp::validBundleID),
                 virtualDesktop = exactOne(row["virtualDesktop"]),
                 detailMatchesWire = rawDetail == detail,
+                mirrorFocusable = row.bool("mirrorFocusable"),
             ))
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,

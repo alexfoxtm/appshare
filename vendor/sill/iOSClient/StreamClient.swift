@@ -1223,6 +1223,8 @@ final class StreamClient: ObservableObject {
     }
 
     func sendViewerMirrorInput(_ event: InputEvent, scope: String) {
+        guard mirrorInputScope == scope else { return }
+        if TextInputRules.movesCaret(event) { onCaretMayMove?() }
         _ = sendViewerMirrorMessage(.input, payload: Wire.encode(event), scope: scope)
     }
 
@@ -1235,6 +1237,23 @@ final class StreamClient: ObservableObject {
         guard viewerMirror?.inputPaused == true, let scope = mirrorControlScope else { return }
         let gesture = TrackpadGesture(gesture: TrackpadGesture.closeSpaceOverview)
         _ = sendViewerMirrorMessage(.gesture, payload: Wire.encode(gesture), scope: scope, dismissingOverview: true)
+    }
+
+    func canFocusMirrorWindow(_ choice: WindowPickerState.Choice) -> Bool {
+        guard let picker = windowPicker, picker.mirrorFocus == WindowPickerState.mirrorFocusVersion,
+              picker.state == .ready, picker.offer != nil, mirrorInputScope != nil,
+              choice.kind == WindowPickerState.Choice.windowKind, choice.mirrorFocusable == true else { return false }
+        return picker.choices?.contains(choice) == true
+    }
+
+    @discardableResult
+    func focusMirrorWindow(_ choice: WindowPickerState.Choice) -> Bool {
+        guard canFocusMirrorWindow(choice), let offer = windowPicker?.offer,
+              let scope = mirrorInputScope else { return false }
+        onCaretMayMove?()
+        let gesture = TrackpadGesture(gesture: TrackpadGesture.focusMirrorWindow,
+                                      pickerOffer: offer, pickerChoice: choice.id)
+        return sendViewerMirrorGesture(gesture, scope: scope)
     }
 
     private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String,
@@ -7866,7 +7885,8 @@ final class StreamClient: ObservableObject {
             let mirrorScope = ViewerModeState.mirrorPictureScope(in: list, paired: pairedConnection)
             let pictureScope = switchScope ?? mirrorScope
             let inputPicture = mirrorScope == nil ? nil : list.viewerModes?.mirrorInputPicture
-            if inputPicture != listedMirrorInputPicture {
+            let inputPictureChanged = inputPicture != listedMirrorInputPicture
+            if inputPictureChanged {
                 listedMirrorInputPicture = inputPicture
                 incomingMirrorInputPicture = inputPicture
             }
@@ -7877,6 +7897,9 @@ final class StreamClient: ObservableObject {
                 lastParameterSets = nil
                 lastKeyframe = nil
                 if pictureScope != nil { send(.keyframeRequest, Data()) }
+            } else if inputPictureChanged, inputPicture != nil {
+                // A new control grant on the same display still needs a frame of its own.
+                send(.keyframeRequest, Data())
             }
             if list.scopedWindow == true, list.locked != true, case .window(let windowID) = list.active {
                 pendingRememberWindowID = windowID

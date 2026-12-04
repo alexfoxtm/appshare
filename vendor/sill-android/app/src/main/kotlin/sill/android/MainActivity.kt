@@ -3318,6 +3318,34 @@ class MainActivity : Activity() {
         renderViewerMode()
     }
 
+    private fun focusMirrorWindow(id: String, offer: String) {
+        val now = SystemClock.uptimeMillis()
+        val choice = windowChoice.choices(now).firstOrNull { it.id == id && it.mirrorFocusable == true }
+        if (windowList?.windowPicker?.supportsMirrorFocus != true || choice == null) {
+            showMirrorGallery()
+            return
+        }
+        val grant = currentMirrorInputGrant() ?: run {
+            tell(getString(R.string.viewer_mirror_focus_needs_control))
+            return
+        }
+        val state = windowList?.viewerModes ?: return
+        if (windowChoice.offer(now) != offer || windowChoice.phase(now) != WindowPicker.Phase.READY) return
+        if (grant.bound.focusViewerMirrorWindow(state, offer, choice) {
+                val current = SystemClock.uptimeMillis()
+                presentsMirrorGrant(grant) && windowChoice.offer(current) == offer &&
+                    windowChoice.choices(current).any { it == choice }
+            }) {
+            dismissPickerInput()
+        }
+    }
+
+    private fun sendMirrorGesture(gesture: String) {
+        val grant = currentMirrorInputGrant() ?: return
+        val state = windowList?.viewerModes ?: return
+        grant.bound.sendViewerMirrorGesture(state, gesture) { presentsMirrorGrant(grant) }
+    }
+
     private fun sendMirrorInput(events: List<Map<String, Any?>>): Boolean {
         val grant = currentMirrorInputGrant() ?: return false
         val state = windowList?.viewerModes ?: return false
@@ -3469,10 +3497,13 @@ class MainActivity : Activity() {
         }
         sv.onChooseWindow = { onChooseWindow() }
         sv.onMirrorGallery = ::showMirrorGallery
+        sv.onMirrorWindow = ::focusMirrorWindow
+        choiceDialog.onMirrorFocus = ::focusMirrorWindow
         sv.onMirrorDisplay = { requestMirrorChange(display = it) }
         sv.onMirrorControl = { requestMirrorChange(control = it) }
         sv.onMirrorInput = ::sendMirrorInput
         sv.onMirrorSpace = ::selectMirrorSpace
+        sv.onMirrorGesture = ::sendMirrorGesture
         sv.onCloseMirrorOverview = ::closeMirrorOverview
         sv.onChooseViewerMode = ::chooseViewerMode
         sv.onUnlockMac = {

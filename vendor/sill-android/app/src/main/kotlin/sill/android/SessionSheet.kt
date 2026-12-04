@@ -34,17 +34,19 @@ internal class SessionSheet(context: Context) : LinearLayout(context) {
         addView(ScrollView(context).apply { addView(body) }, LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
     }
 
-    fun settingsHeader(host: String, done: () -> Unit) {
+    fun settingsHeader(host: String, done: () -> Unit) = header("Settings", host, done)
+
+    fun header(title: String, detail: String, done: () -> Unit) {
         val heading = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(TextView(context).apply {
-                text = "Settings"
+                text = title
                 textSize = 24f
                 typeface = Typeface.create(Typeface.DEFAULT, 600, false)
                 setTextColor(Neutral.TEXT)
                 isAccessibilityHeading = true
             })
-            addView(caption(host).apply {
+            addView(caption(detail).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })

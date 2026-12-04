@@ -4070,7 +4070,7 @@ struct ScopedWindowPicker: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
-                        VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                        let card = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                             Group {
                                 if let image = preview.image {
                                     Image(uiImage: image).resizable().scaledToFit()
@@ -4104,6 +4104,15 @@ struct ScopedWindowPicker: View {
                         .accessibilityLabel(Text([windowTitle(preview.window), preview.name, preview.window.detail]
                             .compactMap { $0 }.joined(separator: ", ")))
                         .accessibilityValue(preview.image == nil ? "Preview unavailable" : "")
+                        if client.canFocusMirrorWindow(preview.window) {
+                            Button {
+                                if client.focusMirrorWindow(preview.window) { close() }
+                            } label: { card.contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Brings this Mac window forward")
+                        } else {
+                            card
+                        }
                     }
                 }
             }
@@ -4115,8 +4124,8 @@ struct ScopedWindowPicker: View {
         let detail = appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1)
         let hasWindowsToBrowse = app.windows.count > 1
         return HStack(spacing: AppShareDesign.Space.xs) {
-            if mirrorGallery && !hasWindowsToBrowse {
-                pickerRow(app.name, detail: detail, icon: app.iconPNG, accessory: false)
+            if mirrorGallery, !hasWindowsToBrowse, let window = app.windows.first {
+                mirrorWindowRow(window, title: app.name, detail: detail, icon: app.iconPNG)
             } else {
                 Button {
                     if !hasWindowsToBrowse, let window = app.windows.first {
@@ -4148,17 +4157,32 @@ struct ScopedWindowPicker: View {
 
     private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {
         PickerRows(items: app.windows, id: \.id, columns: columns, heading: nil) { window in
-            let row = pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG, accessory: false)
             if mirrorGallery {
-                row
+                mirrorWindowRow(window, title: windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG)
             } else {
-                Button { choose(window, offer: offer) } label: { row }
-                    .buttonStyle(.plain)
+                Button { choose(window, offer: offer) } label: {
+                    pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG, accessory: false)
+                }
+                .buttonStyle(.plain)
             }
         } pinned: {
             if mirrorGallery, !showsInstalledApps {
                 appPreviewStrip([app])
             }
+        }
+    }
+
+    @ViewBuilder
+    private func mirrorWindowRow(_ window: WindowPickerState.Choice, title: String, detail: String?, icon: String?) -> some View {
+        let row = pickerRow(title, detail: detail, icon: icon, accessory: false)
+        if client.canFocusMirrorWindow(window) {
+            Button {
+                if client.focusMirrorWindow(window) { close() }
+            } label: { row.contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .accessibilityHint("Brings this Mac window forward")
+        } else {
+            row
         }
     }
 

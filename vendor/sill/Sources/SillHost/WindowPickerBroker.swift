@@ -318,6 +318,18 @@ package struct WindowPickerBroker {
         return offer.id == offerID && !offer.includesAllApps && now < offer.expires
     }
 
+    /// Resolve a disclosed on-screen window without consuming the Mirror gallery's offer.
+    package func mirrorFocusSource(offer: String, choice: String, for session: ObjectIdentifier,
+                                   key: Data, now: TimeInterval) -> Source? {
+        guard WindowPickerMessage.isLowercaseUUID(offer), WindowPickerMessage.isLowercaseUUID(choice),
+              let offerID = UUID(uuidString: offer), let choiceID = UUID(uuidString: choice),
+              canPreview(offerID, for: session, key: key, now: now),
+              let entry = entries[session], case .ready(let live) = entry.phase,
+              let found = live.choices.first(where: { $0.id == choiceID }),
+              found.source.kind == .window else { return nil }
+        return found.source
+    }
+
     package func previewSources(for session: ObjectIdentifier, key: Data, offerID: UUID,
                                 now: TimeInterval, perWindow: Bool = false,
                                 offscreen: Bool = false) -> [(id: UUID, source: Source)] {

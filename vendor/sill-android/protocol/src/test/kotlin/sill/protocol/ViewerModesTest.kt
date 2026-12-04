@@ -176,6 +176,56 @@ class ViewerModesTest {
         }
     }
 
+    @Test fun focusesOnlyTheOfferedWindowUnderTheRenderedControlGrant() = withFixture { fixture ->
+        val offer = "55555555-5555-4555-8555-555555555555"
+        val choice = "66666666-6666-4666-8666-666666666666"
+        val picker = assertNotNull(WindowPicker.parse(mapOf("version" to 1L, "state" to "ready",
+            "offer" to offer, "mirrorFocus" to 1L, "choices" to listOf(mapOf("id" to choice,
+                "app" to "Notes", "title" to "Fixture", "kind" to "window", "mirrorFocusable" to true)))))
+        assertTrue(picker.supportsMirrorFocus)
+        assertEquals(true, picker.choices.single().mirrorFocusable)
+        val selected = picker.choices.single()
+        val list = mirrorList(scope).copy(windowPicker = picker.copy(choices = emptyList()))
+        fixture.publish(list)
+        val state = assertNotNull(list.viewerModes)
+        assertTrue(fixture.session.focusViewerMirrorWindow(state, offer, selected) { true })
+        val sent = fixture.messages().single()
+        assertEquals(Kind.GESTURE, sent.kind)
+        assertEquals(mapOf("gesture" to "focusMirrorWindow", "pickerOffer" to offer,
+            "pickerChoice" to choice, "scopedWindowSwitch" to scope), Json.parseObject(sent.payload))
+        assertFalse(fixture.session.focusViewerMirrorWindow(state, offer, selected) { false })
+        assertFalse(fixture.session.focusViewerMirrorWindow(state, offer, selected.copy(id = generation, mirrorFocusable = false)) { true })
+        fixture.publish(list.copy(windowPicker = list.windowPicker?.copy(supportsMirrorFocus = false)))
+        assertFalse(fixture.session.focusViewerMirrorWindow(state, offer, selected) { true })
+    }
+
+    @Test fun retiresQueuedMirrorFocusWhenItsCatalogOrControlChanges() = withFixture { fixture ->
+        val offer = "55555555-5555-4555-8555-555555555555"
+        val choice = "66666666-6666-4666-8666-666666666666"
+        val picker = WindowPicker.Advertised(WindowPicker.Phase.READY, offer,
+            listOf(WindowPicker.Choice(choice, "Notes", "Fixture", kind = "window", mirrorFocusable = true)),
+            supportsMirrorFocus = true)
+        val selected = picker.choices.single()
+        val list = mirrorList(scope).copy(windowPicker = picker)
+        val state = assertNotNull(list.viewerModes)
+        fixture.publish(list)
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.focusViewerMirrorWindow(state, offer, selected) { true })
+            fixture.publish(list.copy(windowPicker = picker.copy(offer = nextGeneration)))
+        }
+        assertTrue(fixture.messages().isEmpty())
+        fixture.publish(list.copy(windowPicker = picker.copy(choices = picker.choices.map {
+            it.copy(mirrorFocusable = false)
+        })))
+        assertFalse(fixture.session.focusViewerMirrorWindow(state, offer, selected.copy(mirrorFocusable = false)) { true })
+        fixture.publish(list)
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.focusViewerMirrorWindow(state, offer, selected) { true })
+            fixture.publish(mirrorList())
+        }
+        assertTrue(fixture.messages().isEmpty())
+    }
+
     @Test fun requestsMirrorOptionsAndSendsOnlyAcknowledgedScopedInput() = withFixture { fixture ->
         val session = fixture.session
         val ready = mirrorList()

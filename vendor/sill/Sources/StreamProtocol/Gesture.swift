@@ -18,12 +18,18 @@ public struct TrackpadGesture: Codable, Equatable, Sendable {
     /// Exact Space switch for an acknowledged Mirror control grant.
     public var space: String?
     public var spaceRevision: String?
+    /// Exact disclosed window to focus within the current Mirror display.
+    public var pickerOffer: String?
+    public var pickerChoice: String?
 
-    public init(gesture: String, fingers: Int? = nil, space: String? = nil, spaceRevision: String? = nil) {
+    public init(gesture: String, fingers: Int? = nil, space: String? = nil, spaceRevision: String? = nil,
+                pickerOffer: String? = nil, pickerChoice: String? = nil) {
         self.gesture = gesture
         self.fingers = fingers
         self.space = space
         self.spaceRevision = spaceRevision
+        self.pickerOffer = pickerOffer
+        self.pickerChoice = pickerChoice
     }
 
     /// The fingers move up: Mission Control.
@@ -40,6 +46,7 @@ public struct TrackpadGesture: Codable, Equatable, Sendable {
     public static let spread = "spread"
     public static let selectSpace = "selectSpace"
     public static let closeSpaceOverview = "closeSpaceOverview"
+    public static let focusMirrorWindow = "focusMirrorWindow"
     /// Every name this build sends and takes, in that order.
     public static let names = [swipeUp, swipeDown, swipeLeft, swipeRight, pinch, spread]
 

@@ -90,6 +90,27 @@ precondition(previews.map(\.source.windowID) == [one.windowID, two.windowID])
 precondition(broker.previewSources(for: b, key: keyB, offerID: previewOffer, now: 0).isEmpty)
 precondition(broker.previewSources(for: a, key: keyB, offerID: previewOffer, now: 0).isEmpty)
 precondition(broker.previewSources(for: a, key: keyA, offerID: previewOffer, now: 120).isEmpty)
+// A Mirror focus preserves the ready offer and resolves only its exact on-screen window.
+let focusChoice = first.choices![0].id
+precondition(broker.mirrorFocusSource(offer: first.offer!, choice: focusChoice, for: a, key: keyA, now: 0) == one)
+precondition(broker.state(for: a, key: keyA).offer == first.offer)
+let focusGesture = TrackpadGesture(gesture: TrackpadGesture.focusMirrorWindow,
+                                   pickerOffer: first.offer, pickerChoice: focusChoice)
+precondition(Wire.decode(TrackpadGesture.self, from: Wire.encode(focusGesture)) == focusGesture)
+let focusCapability = WindowPickerState(state: .available, mirrorFocus: WindowPickerState.mirrorFocusVersion)
+precondition(Wire.decode(WindowPickerState.self, from: Wire.encode(focusCapability)) == focusCapability)
+var focusableChoice = first.choices![0]
+focusableChoice.mirrorFocusable = true
+precondition(Wire.decode(WindowPickerState.Choice.self, from: Wire.encode(focusableChoice))?.mirrorFocusable == true)
+focusableChoice.mirrorFocusable = false
+precondition(Wire.decode(WindowPickerState.Choice.self, from: Wire.encode(focusableChoice))?.mirrorFocusable == false)
+precondition(Wire.decode(WindowPickerState.Choice.self, from: Wire.encode(first.choices![0]))?.mirrorFocusable == nil)
+// A different connection, pairing, expired offer or guessed choice never resolves a window.
+precondition(broker.mirrorFocusSource(offer: first.offer!, choice: focusChoice, for: b, key: keyA, now: 0) == nil)
+precondition(broker.mirrorFocusSource(offer: first.offer!, choice: focusChoice, for: a, key: keyB, now: 0) == nil)
+precondition(broker.mirrorFocusSource(offer: first.offer!, choice: focusChoice, for: a, key: keyA, now: 120) == nil)
+precondition(broker.mirrorFocusSource(offer: first.offer!, choice: UUID().uuidString.lowercased(), for: a, key: keyA, now: 0) == nil)
+precondition(broker.mirrorFocusSource(offer: "invalid", choice: focusChoice, for: a, key: keyA, now: 0) == nil)
 let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
 let previewPacket = PickerPreview.encode(offer: previewOffer, choice: previews[0].id, jpeg: jpeg)!
 let decodedPreview = PickerPreview.decode(previewPacket)!
@@ -144,6 +165,9 @@ do {
     precondition(fixture.request(from: a, key: keyA, offer: listed.offer, query: duplicateTitle, now: 2) == .paged)
     precondition(fixture.state(for: a, key: keyA).choices?.compactMap(\.id) == listed.choices?.compactMap(\.id))
     for target in extended {
+        let focus = fixture.mirrorFocusSource(offer: listed.offer!, choice: target.id.uuidString.lowercased(),
+                                              for: a, key: keyA, now: 2)
+        precondition(focus == (target.source.kind == .window ? target.source : nil))
         var choiceFixture = fixture
         let picked = grant(choiceFixture.choose(offer: listed.offer!, id: target.id.uuidString.lowercased(),
                                                  from: a, key: keyA, now: 2))?.0

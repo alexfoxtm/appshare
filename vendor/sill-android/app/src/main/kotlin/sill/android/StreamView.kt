@@ -238,7 +238,8 @@ class StreamView(
     private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
     private var mirrorPicturePresented = false
-    private val mirrorPreviewRail = PickerPreviewRail(context, compact = true)
+    private val mirrorPreviewRail = PickerPreviewRail(context, compact = true,
+        onChoose = { id, offer -> onMirrorWindow(id, offer) })
     private var mirrorPreviewRailBounds: PixelRect? = null
     private var mirrorPreviewPictureShift = 0
     internal val canHostMirrorPreviewRail get() = mirrorPreviewRailBounds != null && mirrorPreviewRailEligible()
@@ -398,10 +399,12 @@ class StreamView(
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
     var onMirrorGallery: () -> Unit = {}
+    var onMirrorWindow: (String, String) -> Unit = { _, _ -> }
     var onMirrorDisplay: (String) -> Unit = {}
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
+    var onMirrorGesture: (String) -> Unit = {}
     var onCloseMirrorOverview: () -> Unit = {}
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
@@ -2447,7 +2450,8 @@ class StreamView(
 
     private fun requestMirrorControl() {
         val mirror = mirrorControls ?: return
-        if (!mirrorActionsAvailable() || mirror.automaticControl || !mirror.canControl || mirrorChanging()) return
+        if (!mirrorActionsAvailable() || !mirror.canControl || mirrorChanging() ||
+            (mirror.automaticControl && canStopMirrorControl())) return
         val start = !canStopMirrorControl()
         cancelMirrorInput(notify = true)
         mirrorRequestedControl = start
@@ -2831,8 +2835,152 @@ class StreamView(
             pane.right + origin[0], pane.bottom + origin[1])
     }
 
+    private fun showMirrorControls() {
+        controlsMenu?.dismiss()
+        val mirror = mirrorControls ?: return
+        val panel = SessionSheet(context)
+        val sheet = AlertDialog.Builder(context).setView(panel).create()
+        panel.header(context.getString(R.string.viewer_mirror_controls), hostList?.macName.orEmpty()) { sheet.dismiss() }
+        fun perform(action: () -> Unit) {
+            if (controlsMenu === sheet && sheet.isShowing && viewerMirrorMode) {
+                sheet.dismiss()
+                action()
+            }
+        }
+        fun command(group: LinearLayout, label: String, glyph: ViewerGlyph, action: () -> Unit): Button =
+            panel.command(label, glyph) { perform(action) }.also {
+                group.addView(it, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+        fun choice(group: LinearLayout, label: String, action: () -> Unit): android.widget.RadioButton =
+            android.widget.RadioButton(context).apply {
+                text = label
+                textSize = 16f
+                setTextColor(DesignTokens.Neutral.TEXT)
+                buttonTintList = ColorStateList.valueOf(DesignTokens.Neutral.TEXT)
+                minHeight = dp(DesignTokens.MinTarget.ANDROID)
+                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                setOnClickListener { perform(action) }
+                group.addView(this, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+        val input = panel.group(context.getString(R.string.viewer_mirror_input_title))
+        val status = panel.caption(mirrorStatus()).apply {
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, 0)
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            input.addView(this)
+        }
+        val control = command(input, "", ViewerGlyph.POINTER, ::requestMirrorControl)
+        val keyboard = command(input, context.getString(R.string.viewer_mirror_show_keyboard), ViewerGlyph.KEYBOARD) {
+            toggleMirrorKeyboard(fromSheet = true)
+        }
+        val direct = choice(input, context.getString(R.string.viewer_mirror_direct_touch)) {
+            if (canSendMirrorInput() && trackpadMode) toggleTrackpad()
+        }
+        val trackpad = choice(input, context.getString(R.string.viewer_mirror_trackpad)) {
+            if (canSendMirrorInput() && !trackpadMode) toggleTrackpad()
+        }
+        val help = panel.caption(context.getString(R.string.viewer_mirror_gesture_help)).apply {
+            val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+            setPaddingRelative(gutter, 0, gutter, dp(DesignTokens.Space.SM_DP))
+            input.addView(this)
+        }
+        val closeOverview = command(input, context.getString(R.string.viewer_mirror_close_overview), ViewerGlyph.CLOSE) {
+            if (mirrorOverviewCloseAvailable) onCloseMirrorOverview()
+        }
+        val displays = panel.group(context.getString(R.string.viewer_mirror_displays_title))
+        val displayRows = mirror.displays.associate { display -> display.id to choice(displays, display.name) {
+            val current = mirrorControls
+            if (mirrorActionsAvailable() && !mirrorChanging() && current?.displays == mirror.displays &&
+                display.id != current.display) onMirrorDisplay(display.id)
+        } }
+        val spaces = panel.group(context.getString(R.string.viewer_mirror_spaces_title))
+        val spaceOffer = mirror.spaces
+        val spaceRows = spaceOffer?.ids?.mapIndexed { index, id -> id to choice(spaces,
+            context.getString(R.string.viewer_mirror_space_number, index + 1)) {
+            val current = mirrorControls?.spaces
+            if (canSendMirrorInput() && current == spaceOffer && id != current.current) onMirrorSpace(current, id)
+        } }?.toMap().orEmpty()
+        if (spaceRows.isEmpty()) {
+            spaces.addView(panel.caption(context.getString(R.string.viewer_mirror_spaces_unavailable)).apply {
+                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                setPadding(gutter, gutter, gutter, gutter)
+            })
+        }
+        val gestureRows = listOf(
+            R.string.viewer_mirror_previous_space to "swipeRight",
+            R.string.viewer_mirror_next_space to "swipeLeft",
+            R.string.viewer_mirror_mission_control to "swipeUp",
+        ).map { (label, gesture) -> command(spaces, context.getString(label), ViewerGlyph.VIEWS) {
+            if (canSendMirrorInput()) onMirrorGesture(gesture)
+        } }
+        val zoom = panel.group(context.getString(R.string.viewer_mirror_zoom_title))
+        command(zoom, context.getString(R.string.viewer_mirror_fit), ViewerGlyph.FIT, ::resetZoom)
+        command(zoom, context.getString(R.string.viewer_mirror_zoom_in), ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
+        command(zoom, context.getString(R.string.viewer_mirror_zoom_out), ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
+        val audio = panel.group(context.getString(R.string.viewer_mirror_audio_title))
+        val audioRow = command(audio, mirrorAudioLabel(), ViewerGlyph.SPEAKER, ::toggleMirrorAudio)
+        val navigation = panel.group()
+        command(navigation, context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW) {
+            if (mirrorGalleryAvailable && hasMirrorPicture()) onMirrorGallery()
+        }
+        if (canChangeViewerMode) command(navigation, context.getString(R.string.viewer_change_view), ViewerGlyph.VIEWS,
+            ::showViewerModeOptions)
+        command(navigation, "Settings", ViewerGlyph.SETTINGS, ::showSettings)
+        panel.disconnectFooter("Disconnect") { perform(onDisconnect) }
+        val refreshRows = {
+            val current = mirrorControls
+            if (!viewerMirrorMode || current == null) sheet.dismiss()
+            else {
+                val controlling = canSendMirrorInput()
+                status.text = mirrorStatus()
+                control.visibility = if (current.automaticControl && canStopMirrorControl()) GONE else VISIBLE
+                control.text = context.getString(if (canStopMirrorControl()) R.string.viewer_mirror_stop_control
+                    else R.string.viewer_mirror_start_control)
+                control.isEnabled = current.canControl && mirrorActionsAvailable() && !mirrorChanging() &&
+                    (!current.automaticControl || !canStopMirrorControl())
+                keyboard.isEnabled = controlling
+                keyboard.text = context.getString(if (mirrorInput != null) R.string.viewer_mirror_hide_keyboard
+                    else R.string.viewer_mirror_show_keyboard)
+                direct.isChecked = !trackpadMode
+                trackpad.isChecked = trackpadMode
+                direct.isEnabled = controlling
+                trackpad.isEnabled = controlling
+                help.text = context.getString(if (!current.canControl) R.string.viewer_mirror_accessibility_required
+                    else R.string.viewer_mirror_gesture_help)
+                closeOverview.visibility = if (mirrorOverviewCloseAvailable) VISIBLE else GONE
+                for ((id, row) in displayRows) {
+                    row.isChecked = id == current.display
+                    row.isEnabled = mirrorActionsAvailable() && !mirrorChanging() &&
+                        current.displays == mirror.displays && id != current.display
+                }
+                for ((id, row) in spaceRows) {
+                    row.isChecked = id == current.spaces?.current
+                    row.isEnabled = controlling && current.spaces == spaceOffer && id != current.spaces?.current
+                }
+                gestureRows.forEach { it.isEnabled = controlling }
+                audioRow.text = if (mirrorAudioGrant() == null) context.getString(R.string.viewer_mirror_audio_unavailable)
+                    else mirrorAudioLabel()
+                audioRow.isEnabled = mirrorAudioGrant() != null
+            }
+        }
+        controlsMenu = sheet
+        refreshOverflowRows = refreshRows
+        refreshRows()
+        sheet.setOnDismissListener {
+            if (controlsMenu === sheet) controlsMenu = null
+            if (refreshOverflowRows === refreshRows) refreshOverflowRows = null
+        }
+        GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace,
+            alignEndOnWidePane = true)
+    }
+
     private fun showAppControls() {
         if (viewerModeLandingVisible) return
+        if (viewerMirrorMode) {
+            showMirrorControls()
+            return
+        }
         controlsMenu?.dismiss()
         val list = hostList
         val renderedStamp = fieldStamp

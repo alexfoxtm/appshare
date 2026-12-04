@@ -310,6 +310,29 @@ class Session(
         }
     }
 
+    /** Focus only a choice from the current Mirror catalog under its rendered control grant. */
+    fun focusViewerMirrorWindow(
+        expected: ViewerModes.State, offer: String, choice: WindowPicker.Choice, stillCurrent: () -> Boolean,
+    ): Boolean {
+        val picker = windowList?.windowPicker ?: return false
+        if (!picker.supportsMirrorFocus || picker.phase != WindowPicker.Phase.READY || picker.offer != offer ||
+            choice.kind != "window" || choice.mirrorFocusable != true) return false
+        val payload = expected.mirror?.let { ViewerModes.focusMirrorWindow(it, offer, choice.id) } ?: return false
+        val current = mirrorControlFence(expected, stillCurrent) ?: return false
+        fun allowed() = current() && windowList?.windowPicker?.let {
+            it.supportsMirrorFocus && it.phase == WindowPicker.Phase.READY && it.offer == offer
+        } == true
+        return allowed() && enqueueSend(Kind.GESTURE, payload, ::allowed)
+    }
+
+    fun sendViewerMirrorGesture(expected: ViewerModes.State, gesture: String, stillCurrent: () -> Boolean): Boolean {
+        if (gesture !in setOf("swipeRight", "swipeLeft", "swipeUp")) return false
+        val scope = expected.mirror?.controlScope ?: return false
+        val current = mirrorControlFence(expected, stillCurrent) ?: return false
+        val payload = Json.bytes(WindowPicker.scopedPayload(mapOf("gesture" to gesture), scope))
+        return current() && enqueueSend(Kind.GESTURE, payload, current)
+    }
+
     /** Exact Space selection is a controlled Mirror gesture on the advertised display. */
     fun selectViewerMirrorSpace(expected: ViewerModes.State, id: String, stillCurrent: () -> Boolean): Boolean {
         val payload = expected.mirror?.let { ViewerModes.selectSpace(it, id) } ?: return false
