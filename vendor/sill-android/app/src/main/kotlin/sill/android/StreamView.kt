@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -74,6 +75,7 @@ import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
 import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
+import sill.protocol.SessionThumbnails
 import sill.protocol.ScopedPointer
 import sill.protocol.Shortcuts
 import sill.protocol.TerminalShortcut
@@ -210,7 +212,12 @@ class StreamView(
     private val minimumWindowTabWidth get() = dp(96)
     private val windowTabsScroll = HorizontalScrollView(context)
     private val windowTabsRow = LinearLayout(context)
+    private val hostFlipButton = Button(context, null, android.R.attr.borderlessButtonStyle)
+    private val chooseHeaderButton = Button(context, null, android.R.attr.borderlessButtonStyle)
     private var windowTabs = emptyList<WindowPicker.Tab>()
+    private var rememberedWindow: Long? = null
+    private var tileJpegs: Map<Long, ByteArray> = emptyMap()
+    private val chooseHeaderWidth get() = dp(128)
     private data class PendingScopedSwitch(val target: Long, val timeout: Runnable)
     private var pendingScopedSwitch: PendingScopedSwitch? = null
     private val appTitle = TextView(context)
@@ -345,6 +352,19 @@ class StreamView(
     var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
+    /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
+    var onSelectSource: (Source) -> Unit = {}
+    /**
+     * The Mac is already in whole-desktop mode on a local paired session. A scoped or remote
+     * share leaves this false, so the header never asks for the Desktop.
+     */
+    var localPairedDesktop = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) rememberedWindow = null
+            bar.requestLayout()
+        }
     var onSwitchWindow: (WindowList, Long) -> Boolean = { _, _ -> false }
     var onUnlockMac: () -> Unit = {}
     var onMacTerminal: () -> Unit = {}
@@ -608,7 +628,24 @@ class StreamView(
                     windowTabsScroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
                         if (right - left != oldRight - oldLeft) revealActiveTab()
                     }
+                    styleHeaderChoice(hostFlipButton) { selectWholeHost() }
+                    styleHeaderChoice(chooseHeaderButton) {
+                        if (chooseWindowSlot() == null || waiting || inlineChooser) return@styleHeaderChoice
+                        onChooseWindow()
+                    }
+                    val chooseLabel = Surfaces.SESSION_MORE.firstOrNull { it.id == "chooseWindow" }?.label ?: "Choose App"
+                    chooseHeaderButton.text = chooseLabel
+                    chooseHeaderButton.contentDescription = chooseLabel
+                    hostFlipButton.visibility = GONE
+                    chooseHeaderButton.visibility = GONE
+                    val choiceGap = dp(DesignTokens.Space.SM_DP)
+                    bar.addView(hostFlipButton, LinearLayout.LayoutParams(minimumWindowTabWidth, LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = choiceGap
+                    })
                     bar.addView(windowTabsScroll, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    bar.addView(chooseHeaderButton, LinearLayout.LayoutParams(chooseHeaderWidth, LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = choiceGap
+                    })
                     bar.addView(headerActions, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
                 }
                 "macMenus" -> headerAction(menusButton, ViewerGlyph.APP_MENU, slot.label, onMenus)
@@ -674,9 +711,26 @@ class StreamView(
         titleGroup.measure(MeasureSpec.makeMeasureSpec(maxTitle.coerceAtLeast(0), MeasureSpec.AT_MOST),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val title = titleGroup.measuredWidth
-        val showTabs = windowTabs.isNotEmpty() && spare - (if (split) 0 else title) >= minimumWindowTabWidth + tabGap
+        val room = (spare - (if (split) 0 else title)).coerceAtLeast(0)
+        val tileNeed = minimumWindowTabWidth + tabGap
+        val chooseNeed = chooseHeaderWidth + tabGap
+        val flip = if (localPairedDesktop) SessionThumbnails.hostFlip(hostList, rememberedWindow, localPaired = true) else null
+        val fitted = SessionThumbnails.fit(
+            room, tileNeed, chooseNeed,
+            wantTiles = windowTabs.isNotEmpty(),
+            wantChoose = chooseWindowSlot() != null && !waiting && !inlineChooser,
+            wantFlip = flip != null && windowTabs.isEmpty(),
+        )
+        val showTabs = fitted.tiles
+        hostFlipButton.visibility = if (fitted.hostFlip) VISIBLE else GONE
+        chooseHeaderButton.visibility = if (fitted.chooseApp) VISIBLE else GONE
+        if (fitted.hostFlip && flip != null) {
+            hostFlipButton.text = flip.caption
+            hostFlipButton.contentDescription = flip.caption
+        }
+        val titleShares = showTabs || fitted.hostFlip || fitted.chooseApp
         titleGroup.layoutParams.width = if (split) pages.first().width - gutter - iconRoom else
-            if (showTabs) title else (usable - iconRoom - step - actions).coerceAtLeast(0)
+            if (titleShares) title else (usable - iconRoom - step - actions).coerceAtLeast(0)
         // The weighted slot also keeps actions trailing when no tab fits.
         windowTabsRow.visibility = if (showTabs) VISIBLE else GONE
         windowTabsScroll.minimumHeight = if (showTabs) dp(DesignTokens.MinTarget.ANDROID) else 0
@@ -705,11 +759,17 @@ class StreamView(
         (titleGroup.layoutParams as LinearLayout.LayoutParams).marginStart = dp(DesignTokens.Layout.ICON_GAP_DP)
         bar.minimumHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
         for (i in 0 until windowTabsRow.childCount) {
-            val tab = windowTabsRow.getChildAt(i) as Button
+            val tab = windowTabsRow.getChildAt(i) as? WindowTile ?: continue
             tab.minHeight = target
-            tab.minWidth = minimumWindowTabWidth
-            tab.maxWidth = dp(160)
+            tab.minimumWidth = minimumWindowTabWidth
+            tab.caption.maxWidth = dp(88)
+            tab.image.layoutParams.width = dp(48)
+            tab.image.layoutParams.height = dp(32)
         }
+        hostFlipButton.minHeight = target
+        chooseHeaderButton.minHeight = target
+        (hostFlipButton.layoutParams as? LinearLayout.LayoutParams)?.width = minimumWindowTabWidth
+        (chooseHeaderButton.layoutParams as? LinearLayout.LayoutParams)?.width = chooseHeaderWidth
         requestLayout()
     }
 
@@ -1101,6 +1161,9 @@ class StreamView(
             }
         }
         hostList = list
+        if (localPairedDesktop && list.scopedWindow != true && list.locked != true && list.active is Source.Window) {
+            rememberedWindow = (list.active as Source.Window).id
+        }
         if (fieldStamp != sessionStamp || previous?.scopedWindowSwitch != list.scopedWindowSwitch ||
             list.locked == true || !list.sessionCheck) sessionInputNotice = null
         fieldStamp = sessionStamp
@@ -1715,6 +1778,9 @@ class StreamView(
         field.disconnect()
         hostList = null
         sessionInputNotice = null
+        rememberedWindow = null
+        tileJpegs = emptyMap()
+        releaseTileBitmaps()
         clearPendingScopedSwitch()
         updateInputNotice()
         menuReady = false
@@ -1978,42 +2044,34 @@ class StreamView(
         val tabs = WindowPicker.scopedTabs(hostList)
         if (tabs != windowTabs) {
             if (tabs.map { it.id } != windowTabs.map { it.id }) {
+                releaseTileBitmaps()
                 windowTabsRow.removeAllViews()
                 for (tab in tabs) {
-                    val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                        isAllCaps = false
-                        isSingleLine = true
-                        ellipsize = TextUtils.TruncateAt.END
-                        textSize = 14f
-                        setTextColor(DesignTokens.Neutral.TEXT)
-                        background = null
-                        minHeight = dp(DesignTokens.MinTarget.ANDROID)
-                        minWidth = minimumWindowTabWidth
-                        maxWidth = dp(160)
-                        val inset = dp(DesignTokens.Space.SM_DP)
-                        setPaddingRelative(inset, 0, inset, 0)
-                        setOnClickListener {
-                            if (bar.visibility == VISIBLE) hostList?.let { requestScopedSwitch(it, tab.id) }
-                        }
+                    val tile = WindowTile(context, tab.id)
+                    tile.setOnClickListener {
+                        if (bar.visibility != VISIBLE || !tile.isEnabled) return@setOnClickListener
+                        hostList?.let { requestScopedSwitch(it, tile.windowId) }
                     }
-                    windowTabsRow.addView(button, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    windowTabsRow.addView(tile, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(DesignTokens.Space.XS_DP)
                     })
                 }
             }
             tabs.forEachIndexed { index, tab ->
-                val button = windowTabsRow.getChildAt(index) as Button
-                if (button.text != tab.title) {
-                    button.text = tab.title
-                    button.contentDescription = tab.title
+                val tile = windowTabsRow.getChildAt(index) as WindowTile
+                tile.windowId = tab.id
+                if (tile.caption.text != tab.title) {
+                    tile.caption.text = tab.title
+                    tile.contentDescription = tab.title
                 }
-                if (button.background == null || button.isSelected != tab.selected) {
-                    button.isSelected = tab.selected
+                if (tile.background == null || tile.isSelected != tab.selected) {
+                    tile.isSelected = tab.selected
                     val radius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
                     val fill = if (tab.selected) DesignTokens.Neutral.DIVIDER else DesignTokens.Neutral.CONTROL
-                    button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+                    tile.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
                         pill(fill, radius), null)
                 }
+                showTileFace(tile)
             }
             windowTabs = tabs
             bar.requestLayout()
@@ -2021,6 +2079,96 @@ class StreamView(
         }
         for (index in tabs.indices) {
             windowTabsRow.getChildAt(index).isEnabled = !switching && pendingScopedSwitch == null
+        }
+    }
+
+    /** Kind 3 and kind 213 bytes for the current listed windows. Absent ids keep the icon and caption. */
+    fun setTileJpegs(pictures: Map<Long, ByteArray>) {
+        if (samePictures(tileJpegs, pictures)) return
+        tileJpegs = pictures
+        refreshTileFaces()
+    }
+
+    private fun refreshTileFaces() {
+        for (index in 0 until windowTabsRow.childCount) {
+            (windowTabsRow.getChildAt(index) as? WindowTile)?.let(::showTileFace)
+        }
+    }
+
+    private fun showTileFace(tile: WindowTile) {
+        val jpeg = tileJpegs[tile.windowId]
+        if (jpeg != null && (tile.bound === jpeg || tile.bound?.contentEquals(jpeg) == true) && tile.decoded?.isRecycled == false) return
+        tile.decoded?.takeUnless { it.isRecycled }?.recycle()
+        tile.decoded = null
+        tile.bound = jpeg
+        val bitmap = jpeg?.let(::decodeTile)
+        if (bitmap != null) {
+            tile.decoded = bitmap
+            tile.image.setImageBitmap(bitmap)
+            tile.image.scaleType = ImageView.ScaleType.FIT_CENTER
+            return
+        }
+        val window = hostList?.windows?.firstOrNull { it.id == tile.windowId }
+        val icon = window?.bundleID?.let(iconForApp)
+        if (icon != null) {
+            tile.image.setImageBitmap(icon)
+            tile.image.scaleType = ImageView.ScaleType.FIT_CENTER
+        } else {
+            tile.image.setImageDrawable(viewerIcon(ViewerGlyph.WINDOW))
+            tile.image.scaleType = ImageView.ScaleType.CENTER
+        }
+    }
+
+    private fun decodeTile(jpeg: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val edge = dp(160)
+        var sample = 1
+        while (bounds.outWidth / sample > edge * 2 || bounds.outHeight / sample > edge * 2) sample *= 2
+        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun releaseTileBitmaps() {
+        for (index in 0 until windowTabsRow.childCount) {
+            val tile = windowTabsRow.getChildAt(index) as? WindowTile ?: continue
+            tile.decoded?.takeUnless { it.isRecycled }?.recycle()
+            tile.decoded = null
+            tile.bound = null
+        }
+    }
+
+    private fun samePictures(current: Map<Long, ByteArray>, next: Map<Long, ByteArray>): Boolean {
+        if (current.size != next.size) return false
+        for ((id, bytes) in next) {
+            val had = current[id] ?: return false
+            if (had !== bytes && !had.contentEquals(bytes)) return false
+        }
+        return true
+    }
+
+    private fun selectWholeHost() {
+        val list = hostList ?: return
+        if (!localPairedDesktop || !HostScope.wholeHost(list) || list.scopedWindow == true) return
+        val flip = SessionThumbnails.hostFlip(list, rememberedWindow, localPaired = true) ?: return
+        if (flip.source == Source.Desktop && list.scopedWindow == true) return
+        onSelectSource(flip.source)
+    }
+
+    private fun styleHeaderChoice(button: Button, action: () -> Unit) {
+        button.isAllCaps = false
+        button.isSingleLine = true
+        button.ellipsize = TextUtils.TruncateAt.END
+        button.textSize = 14f
+        button.setTextColor(DesignTokens.Neutral.TEXT)
+        button.minHeight = dp(DesignTokens.MinTarget.ANDROID)
+        button.minimumWidth = 0
+        button.setPaddingRelative(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), 0)
+        val radius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
+        button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+            pill(DesignTokens.Neutral.CONTROL, radius), null)
+        button.setOnClickListener {
+            if (bar.visibility == VISIBLE) action()
         }
     }
 
@@ -4306,6 +4454,37 @@ class StreamView(
     }
 
     fun addSurfaceCallback(cb: SurfaceHolder.Callback) = surface.holder.addCallback(cb)
+
+    private class WindowTile(context: Context, var windowId: Long) : LinearLayout(context) {
+        val image = ImageView(context)
+        val caption = TextView(context)
+        var bound: ByteArray? = null
+        var decoded: Bitmap? = null
+
+        init {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            val density = resources.displayMetrics.density
+            val inset = (8 * density).toInt()
+            setPaddingRelative(inset, 0, inset, 0)
+            minimumWidth = (96 * density).toInt()
+            minHeight = (48 * density).toInt()
+            image.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            image.scaleType = ImageView.ScaleType.FIT_CENTER
+            addView(image, LinearLayout.LayoutParams((48 * density).toInt(), (32 * density).toInt()))
+            caption.isSingleLine = true
+            caption.ellipsize = TextUtils.TruncateAt.END
+            caption.textSize = 14f
+            caption.maxWidth = (88 * density).toInt()
+            caption.setTextColor(DesignTokens.Neutral.TEXT)
+            caption.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(caption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = inset
+            })
+        }
+    }
 
     private class LockMark(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

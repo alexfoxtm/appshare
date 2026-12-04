@@ -89,6 +89,7 @@ import sill.protocol.ScopedMicrophoneSetup
 import sill.protocol.ScreenSignInLink
 import sill.protocol.Session
 import sill.protocol.SessionCheck
+import sill.protocol.SessionThumbnails
 import sill.protocol.SessionListener
 import sill.protocol.Shortcuts
 import sill.protocol.Source
@@ -213,6 +214,8 @@ class MainActivity : Activity() {
     private var micNonce = 0L
     private var foldWatch: FoldWatch? = null
     private val thumbnails = ConcurrentHashMap<Long, ByteArray>()
+    private val tileReel = SessionThumbnails.Reel()
+    private var tileEpoch = 0
     private val icons = ConcurrentHashMap<String, ByteArray>()
     @Volatile private var apps: List<AppInfo> = emptyList()
     private var busy = false
@@ -618,6 +621,7 @@ class MainActivity : Activity() {
             // pausing live video/mic/audio/input immediately. Pause liveness timeout before Android's
             // cgroup freezer freezes this process, and tell the Mac to pause capture.
             session?.setBackgroundPaused(true)
+            replaceTileStream()
             session?.sendGoodbye("background")
             decoder.setForeground(false)
             streamView?.setFieldForeground(false)
@@ -2505,6 +2509,20 @@ class MainActivity : Activity() {
                     menuDialog?.dismiss()
                     streamView?.setRemoteMenusAvailable(false)
                 }
+                val pictureReplaced = previous != null && (
+                    previous.launchID != list.launchID || previous.scopedWindowSwitch != list.scopedWindowSwitch ||
+                    previous.locked != list.locked || (previous.scopedWindow == true) != (list.scopedWindow == true))
+                if (pictureReplaced) {
+                    tileEpoch++
+                    tileReel.replace()
+                    thumbnails.clear()
+                } else {
+                    thumbnails.keys.retainAll(list.windows.map { it.id }.toSet())
+                }
+                if (sessionPaired(self()) && tilesForeground()) {
+                    for ((id, jpeg) in thumbnails) tileReel.offerThumbnail(id, jpeg, list, paired = true, foreground = true)
+                }
+                syncTiles(list)
                 if (list.scopedWindowSwitchFailed) dismissQuitConfirm() else retireQuitIfStale()
                 directWindowAction?.let { if (!windowActionIsCurrent(it)) cancelWindowAction() }
                 reconnectAttempt = 0
@@ -2559,7 +2577,28 @@ class MainActivity : Activity() {
                 }
             }
         }
-        override fun onThumbnail(windowID: Long, jpeg: ByteArray) { thumbnails[windowID] = jpeg }
+        override fun onThumbnail(windowID: Long, jpeg: ByteArray) {
+            val copy = jpeg.copyOf()
+            val epoch = tileEpoch
+            val bound = self()
+            main.post {
+                if (epoch != tileEpoch || session !== bound) return@post
+                thumbnails[windowID] = copy
+                if (tileReel.offerThumbnail(windowID, copy, windowList, sessionPaired(bound), tilesForeground())) {
+                    syncTiles(windowList)
+                }
+            }
+        }
+        override fun onSessionThumbnail(shot: SessionThumbnails.Shot) {
+            val copy = SessionThumbnails.Shot(shot.scope, shot.windowID, shot.jpeg.copyOf())
+            val epoch = tileEpoch
+            val bound = self()
+            main.post {
+                if (epoch != tileEpoch || session !== bound) return@post
+                if (!tileReel.offer(copy, windowList, sessionPaired(bound), tilesForeground())) return@post
+                syncTiles(windowList)
+            }
+        }
         override fun onAppIcon(bundleID: String, png: ByteArray) { icons[bundleID] = png }
         override fun onAppList(apps: List<AppInfo>) { this@MainActivity.apps = apps }
         override fun onClipboard(payload: ByteArray) {
@@ -2921,6 +2960,14 @@ class MainActivity : Activity() {
             val bound = session
             inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
         }
+        sv.localPairedDesktop = localPairedDesktop()
+        sv.setTileJpegs(tileReel.sync(windowList, sessionPaired(session), tilesForeground()))
+        sv.onSelectSource = { source ->
+            val list = windowList ?: return@onSelectSource
+            if (!localPairedDesktop() || !HostScope.wholeHost(list) || list.scopedWindow == true) return@onSelectSource
+            if (source == Source.Desktop && !HostScope.wholeHost(list)) return@onSelectSource
+            session?.select(source)
+        }
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
         sv.drawMode = prefs.getBoolean("drawMode", false)
         sv.onDrawModeChange = { on -> prefs.edit().putBoolean("drawMode", on).apply() }
@@ -3162,6 +3209,8 @@ class MainActivity : Activity() {
         val sv = streamView ?: return
         sv.setRemoteMenusAvailable(false)
         sv.setTransferBanner(null)
+        sv.setTileJpegs(emptyMap())
+        sv.localPairedDesktop = false
         streamView = null
         foldWatch?.stop()
         foldWatch = null
@@ -3177,7 +3226,7 @@ class MainActivity : Activity() {
         detachAudio()
         micRow = null
         decoder.shutdown()
-        thumbnails.clear()
+        replaceTileStream()
         windowList = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.insetsController?.show(WindowInsets.Type.systemBars())
@@ -3262,6 +3311,30 @@ class MainActivity : Activity() {
         streamView?.onFieldSession(fieldStamp)
     }
 
+    private fun sessionPaired(s: Session?): Boolean =
+        s != null && listedSession === s && s.target.pin != null && !s.target.plain
+
+    private fun tilesForeground(): Boolean = inForeground && !stopped
+
+    /** Whole-desktop is the Mac's own mode, and only on a paired session that is not a remote peer. */
+    private fun localPairedDesktop(): Boolean {
+        val route = current ?: return false
+        return sessionPaired(session) && route.nodeId == null && HostScope.wholeHost(windowList)
+    }
+
+    private fun replaceTileStream() {
+        tileEpoch++
+        tileReel.replace()
+        thumbnails.clear()
+        streamView?.setTileJpegs(emptyMap())
+    }
+
+    private fun syncTiles(list: WindowList?) {
+        val shown = tileReel.sync(list, sessionPaired(session), tilesForeground())
+        streamView?.localPairedDesktop = localPairedDesktop()
+        streamView?.setTileJpegs(shown)
+    }
+
     /** Drops the old picture, mic, and menus. The Surface and the stream view stay up. */
     private fun clearLiveHandles() {
         stopMic()
@@ -3269,7 +3342,7 @@ class MainActivity : Activity() {
         menus.reset()
         dismissQuitConfirm()
         clipboard.disconnect()
-        thumbnails.clear()
+        replaceTileStream()
         decoder.reset()
     }
 
