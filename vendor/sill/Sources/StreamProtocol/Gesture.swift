@@ -39,6 +39,7 @@ public struct TrackpadGesture: Codable, Equatable, Sendable {
     /// Out: Show Desktop.
     public static let spread = "spread"
     public static let selectSpace = "selectSpace"
+    public static let closeSpaceOverview = "closeSpaceOverview"
     /// Every name this build sends and takes, in that order.
     public static let names = [swipeUp, swipeDown, swipeLeft, swipeRight, pinch, spread]
 

@@ -9169,8 +9169,9 @@ extension StreamCoordinator {
                                          inputPaused: mirrorInputHeldForSpaces ? true : nil)
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
-            if mirror != nil {
+            if let mirror {
                 list.active = .desktop
+                if mirror.controlScope != nil { list.keyRepeat = KeyRepeat.generation }
                 if let grant = publication.grant, grant.recipient == id, grant.appAudio {
                     list.scopedAudio = grant.generation.uuidString.lowercased()
                 }
@@ -10975,6 +10976,7 @@ extension StreamCoordinator {
         mirrorWatch = nil
         mirrorSpaceSwitch?.cancel()
         mirrorSpaceSwitch = nil
+        mirrorInputHeldForSpaces = false
         mirrorSpaces = nil
         mirrorCapture = nil
         audioFollow()
@@ -10987,7 +10989,12 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard viewerModes[id] === session, lockGate.snapshot == lock, foreground() else { return }
         guard offeredViewerModes(to: connection).contains(request.mode),
-              let next = session.begin(request, at: lock.revision) else { publishPicker(id); return }
+              let next = session.begin(request, at: lock.revision) else {
+            session.rejected(request)
+            publishPicker(id)
+            if let encoder { capture.recoverKeyframe(using: encoder) }
+            return
+        }
         viewerModeOwner = id
         stopMirror(for: id)
         macTerminal.disconnect(id)
@@ -11122,11 +11129,11 @@ extension StreamCoordinator {
         republishPickers()
         mirrorSpaceSwitch = Task { @MainActor [weak self] in
             guard let self else { return }
-            _ = await MirrorSpaces.select(space, from: offer.snapshot, authorized: authorized) {
+            _ = await MirrorSpaces.select(space, from: offer.snapshot, authorized: authorized, openOverview: {
                 guard case .chord(_, _, let key, let flags) = GestureChords.chord(for: .missionControl, table: self.hotKeyTable()) else { return false }
                 self.injector.chord(keyCode: key, flags: flags)
                 return true
-            }
+            }, dismissOverview: { self.injector.chord(keyCode: 53, flags: 0) })
             guard self.mirrorCapture?.epoch == mirror.epoch, !Task.isCancelled else { return }
             self.mirrorSpaceSwitch = nil
             self.refreshMirrorSpaces(on: mirror.display)
@@ -11163,8 +11170,14 @@ extension StreamCoordinator {
         }
         guard ScopedWindowSwitch.matches(message.payload, scope: scope) else { return }
         let authorized = { [weak self] in current() && self?.publication.grant?.control == true && AXIsProcessTrusted() }
-        guard authorized(), !mirrorInputHeldForSpaces else { return }
+        guard authorized() else { return }
         if message.kind == .gesture, let gesture = Wire.decode(TrackpadGesture.self, from: message.payload) {
+            if gesture.gesture == TrackpadGesture.closeSpaceOverview {
+                guard mirrorInputHeldForSpaces, mirrorSpaceSwitch == nil, MirrorSpaces.overviewVisible else { return }
+                injector.chord(keyCode: 53, flags: 0)
+                return
+            }
+            guard !mirrorInputHeldForSpaces else { return }
             if gesture.gesture == TrackpadGesture.selectSpace {
                 switchMirrorSpace(gesture, capture: mirror, authorized: authorized)
                 return
@@ -11180,7 +11193,7 @@ extension StreamCoordinator {
             }
             return
         }
-        guard message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+        guard !mirrorInputHeldForSpaces, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
         if injector.releasesWhatItHolds(event, from: id) {
             injector.apply(event, in: .null, from: id)
             return

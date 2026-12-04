@@ -192,6 +192,13 @@ extension FileUploadTransportTests {
                 XCTAssertTrue(publication.activateCapture(epoch, generation: selection.id))
                 XCTAssertTrue(modes.activate(selection))
                 let scope = selection.id.uuidString.lowercased()
+                let published = modes.offer([.mirror], at: lock.revision,
+                    mirror: .init(displays: availability.displays, display: screen, canControl: true, controlScope: scope))
+                let paused = modes.offer([.mirror], at: lock.revision,
+                    mirror: .init(displays: availability.displays, display: screen, canControl: true, controlScope: scope,
+                                  inputPaused: true))
+                XCTAssertEqual(paused.generation, published.generation)
+                XCTAssertFalse(modes.publishes(published), "A pending older list must not clear a newer input hold")
                 let raw = Wire.encode(InputEvent.pointer(.move, x: 0.3, y: 0.4))
                 let input = ScopedWindowSwitch.encode(raw, scope: scope)
                 send(.input, input, on: viewer)

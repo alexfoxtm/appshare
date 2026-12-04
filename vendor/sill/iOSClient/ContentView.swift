@@ -477,6 +477,9 @@ struct ContentView: View {
                         client.changeViewerMirror(display: mirror.display, control: !controlling)
                     }
                 }
+                if mirror.inputPaused == true, mirror.controlScope != nil {
+                    Button("Close Mission Control", systemImage: "escape", action: client.dismissMirrorOverview)
+                }
                 if let scope = client.mirrorInputScope {
                     Button(mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") {
                         mirrorOverlay.toggleKeyboard()

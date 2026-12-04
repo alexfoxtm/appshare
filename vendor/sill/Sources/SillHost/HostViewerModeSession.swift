@@ -40,19 +40,31 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     func publishes(_ state: ViewerModeState) -> Bool {
-        lock.withLock { state.generation == generation.uuidString.lowercased() && state.active == active && state.mirror == mirror }
+        lock.withLock {
+            state.generation == generation.uuidString.lowercased() && state.active == active
+                && state.mirror == mirror && state.note == note
+        }
     }
 
     func offer(_ modes: [ViewerMode], at revision: UInt64, mirror: ViewerMirrorState? = nil) -> ViewerModeState {
         lock.withLock {
-            if self.revision != revision || offered != modes || self.mirror != mirror {
+            let displayOfferChanged = self.mirror?.displays != mirror?.displays || self.mirror?.display != mirror?.display
+                || self.mirror?.canControl != mirror?.canControl || self.mirror?.controlScope != mirror?.controlScope
+            if self.revision != revision || offered != modes || displayOfferChanged {
                 generation = UUID()
                 offered = modes
                 self.revision = revision
-                self.mirror = mirror
             }
+            self.mirror = mirror
             return ViewerModeState(generation: generation.uuidString.lowercased(), offered: offered,
                                    active: active, note: note, mirror: mirror)
+        }
+    }
+
+    func rejected(_ request: ViewerModeRequest) {
+        lock.withLock {
+            if request.generation == generation.uuidString.lowercased() { generation = UUID() }
+            note = "The Mac’s available views changed. Choose again."
         }
     }
 

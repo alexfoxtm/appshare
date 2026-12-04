@@ -1185,12 +1185,16 @@ final class StreamClient: ObservableObject {
     }
 
     var mirrorInputScope: String? {
+        guard viewerMirror?.inputPaused != true else { return nil }
+        return mirrorControlScope
+    }
+
+    private var mirrorControlScope: String? {
         guard connected, pairedMacIsCurrent, viewerModePending == nil, active == .desktop,
               sceneInFront, !appInBackground, lockWhy == nil, lockShade == nil,
               retiringMirrorControlGeneration == nil,
               scopedPictureScope == viewerModeState?.generation, displayView.acceptsNewPointer else { return nil }
-        guard let mirror = viewerMirror, mirror.inputPaused != true else { return nil }
-        return mirror.controlScope
+        return viewerMirror?.controlScope
     }
 
     func changeViewerMirror(display: String, control: Bool) {
@@ -1208,8 +1212,15 @@ final class StreamClient: ObservableObject {
         sendViewerMirrorMessage(.gesture, payload: Wire.encode(gesture), scope: scope)
     }
 
-    private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String) -> Bool {
-        guard mirrorInputScope == scope, let connection else { return false }
+    func dismissMirrorOverview() {
+        guard viewerMirror?.inputPaused == true, let scope = mirrorControlScope else { return }
+        let gesture = TrackpadGesture(gesture: TrackpadGesture.closeSpaceOverview)
+        _ = sendViewerMirrorMessage(.gesture, payload: Wire.encode(gesture), scope: scope, dismissingOverview: true)
+    }
+
+    private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String,
+                                         dismissingOverview: Bool = false) -> Bool {
+        guard (dismissingOverview ? mirrorControlScope : mirrorInputScope) == scope, let connection else { return false }
         let packet = ScopedWindowSwitch.encode(payload, scope: scope)
         guard !packet.isEmpty else { return false }
         let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: packet)
@@ -1217,7 +1228,8 @@ final class StreamClient: ObservableObject {
     }
 
     private func retireInactiveMirrorControl() {
-        guard !sceneInFront, let connection, let state = viewerModeState, let mirror = viewerMirror,
+        guard !sceneInFront || retiringMirrorControlGeneration != nil,
+              let connection, let state = viewerModeState, let mirror = viewerMirror,
               mirror.controlScope != nil, retiringMirrorControlGeneration != state.generation else { return }
         let request = ViewerModeRequest(generation: state.generation, mode: .mirror, display: mirror.display, control: false)
         let message = StreamMessage(kind: .viewerMode, timestamp: Date().timeIntervalSince1970,

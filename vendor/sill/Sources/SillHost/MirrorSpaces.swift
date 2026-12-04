@@ -70,22 +70,39 @@ enum MirrorSpaces {
         overview()?.isEmpty == true
     }
 
-    static func select(_ id: String, from expected: Snapshot, authorized: () -> Bool, toggleOverview: () -> Bool) async -> Bool {
+    static var overviewVisible: Bool {
+        overview()?.isEmpty == false
+    }
+
+    static func select(_ id: String, from expected: Snapshot, authorized: () -> Bool,
+                       openOverview: () -> Bool, dismissOverview: () -> Void) async -> Bool {
         let display = expected.selected.display
         guard id != expected.selected.current, let index = expected.selected.ids.firstIndex(of: id),
               authorized(), overviewHidden, snapshot(display: display) == expected, authorized(),
-              toggleOverview() else { return false }
+              openOverview() else { return false }
         let deadline = ContinuousClock.now + .seconds(2)
         var pressed = false
+        var ownedOverview: [AXUIElement]?
         while !Task.isCancelled, authorized(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled, authorized(), snapshot(display: display, composed: false) == expected else { break }
+            guard !Task.isCancelled, authorized(), let observed = overview() else { break }
+            if observed.isEmpty {
+                if ownedOverview != nil { return false }
+                continue
+            }
+            if let ownedOverview, !sameOverview(ownedOverview, observed) { return false }
+            ownedOverview = observed
+            guard snapshot(display: display, composed: false) == expected else { break }
             guard let buttons = spaceButtons(display: display, count: expected.selected.ids.count) else { continue }
             guard authorized(), snapshot(display: display, composed: false) == expected else { break }
             pressed = AXUIElementPerformAction(buttons[index], kAXPressAction as CFString) == .success
             break
         }
-        guard pressed else { return false }
+        guard pressed else {
+            if !Task.isCancelled, authorized(), let ownedOverview, let observed = overview(),
+               sameOverview(ownedOverview, observed) { dismissOverview() }
+            return false
+        }
         let settle = ContinuousClock.now + .seconds(2)
         while !Task.isCancelled, authorized(), ContinuousClock.now < settle {
             try? await Task.sleep(for: .milliseconds(100))
@@ -94,7 +111,13 @@ enum MirrorSpaces {
             if result.selected.current == id { return true }
             if result.selected.current != expected.selected.current { return false }
         }
+        if !Task.isCancelled, authorized(), let ownedOverview, let observed = overview(),
+           sameOverview(ownedOverview, observed) { dismissOverview() }
         return false
+    }
+
+    private static func sameOverview(_ first: [AXUIElement], _ second: [AXUIElement]) -> Bool {
+        !first.isEmpty && first.count == second.count && zip(first, second).allSatisfy { CFEqual($0.0, $0.1) }
     }
 
     private static func spaceID(_ value: Any?) -> String? {
