@@ -3391,6 +3391,14 @@ struct ScopedWindowHeader: View {
             .frame(width: 48, height: 32)
             .background(Palette.bar, in: RoundedRectangle(cornerRadius: 5))
             .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(alignment: .bottomTrailing) {
+                if tab.selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Palette.panel, Palette.text)
+                }
+            }
             .accessibilityHidden(true)
             Text(tab.title)
                 .font(.caption.weight(tab.selected ? .semibold : .regular))
@@ -3704,15 +3712,6 @@ private struct ScopedWindowPicker: View {
                         if picker.search == 1 {
                             searchField
                         }
-                        if inline, !wantsInlinePreviews, !showsInstalledApps, picker.state == .ready,
-                           picker.previews == WindowPickerState.previewsVersion {
-                            Button("Show App Previews", systemImage: "photo.on.rectangle") {
-                                wantsInlinePreviews = true
-                                requestID = UUID()
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(minHeight: AppShareDesign.MinTarget.ios)
-                        }
                         pickerContents(picker, columns: columns)
                     }
                 }
@@ -3903,7 +3902,9 @@ private struct ScopedWindowPicker: View {
     @ViewBuilder
     private func pickerContents(_ picker: WindowPickerState, columns: Int) -> some View {
         if loading {
-            status(searchInFlight ? "Searching…" : "Loading apps…", busy: true)
+            let message = searchInFlight ? "Searching…" :
+                inline && wantsInlinePreviews && !showsInstalledApps ? "Loading apps and previews…" : "Loading apps…"
+            status(message, busy: true)
         } else if let requestProblem {
             status("Couldn’t Load Apps", detail: requestProblem)
         } else if picker.state == .denied {
@@ -3961,12 +3962,25 @@ private struct ScopedWindowPicker: View {
         let favorites = remaining.filter { app in app.bundleID.map(selected.contains) == true }
         let rest = remaining.filter { app in app.bundleID.map(selected.contains) != true }
         let hasPinned = suggested != nil || !favorites.isEmpty
+        let offersPreviews = !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
         return PickerRows(items: rest, id: \.id, columns: columns,
-                          heading: hasPinned && !rest.isEmpty ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
+                          heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
             appButton(app, offer: offer, names: names, favorites: selected)
         } pinned: {
-            if (!inline || wantsInlinePreviews), !showsInstalledApps, client.windowPicker?.previews == WindowPickerState.previewsVersion {
-                appPreviewStrip(apps, offer: offer)
+            if offersPreviews {
+                if inline, !wantsInlinePreviews {
+                    Button {
+                        wantsInlinePreviews = true
+                        requestID = UUID()
+                    } label: {
+                        Label("Show Window Previews", systemImage: "photo.on.rectangle")
+                            .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    appPreviewStrip(apps, offer: offer)
+                }
             }
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
@@ -3992,47 +4006,54 @@ private struct ScopedWindowPicker: View {
     private struct AppPreview: Identifiable {
         let window: WindowPickerState.Choice
         let name: String
-        let icon: String?
+        let image: UIImage
         var id: String { window.id }
     }
 
     @ViewBuilder
     private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
-        let previews = apps.compactMap { app in
-            let choices = app.windows.filter { $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil }
-            return (choices.first { client.pickerPreviews[$0.id] != nil } ?? choices.first)
-                .map { AppPreview(window: $0, name: app.name, icon: app.iconPNG) }
+        let previews = apps.compactMap { app -> AppPreview? in
+            guard let choice = app.windows.first(where: {
+                $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil && client.pickerPreviews[$0.id] != nil
+            }), let image = client.pickerPreviews[choice.id] else { return nil }
+            return AppPreview(window: choice, name: app.name, image: image)
         }
-        if !previews.isEmpty {
+        PickerRowsHeading("Window Previews")
+        if previews.isEmpty {
+            Text("No window previews available. Choose a window from the list below.")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
                         Button {
                             choose(preview.window, offer: offer)
                         } label: {
-                            VStack(spacing: AppShareDesign.Space.xs) {
-                                ZStack {
-                                    if let image = client.pickerPreviews[preview.window.id] {
-                                        Image(uiImage: image).resizable().scaledToFit()
-                                    } else {
-                                        PickerAppIcon(encoded: preview.icon)
-                                    }
-                                }
-                                .frame(width: 116, height: 72)
-                                .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
-                                Text(preview.name).font(.caption.weight(.semibold)).lineLimit(1)
-                                    .frame(width: 116)
+                            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                                Image(uiImage: preview.image).resizable().scaledToFit()
+                                    .frame(width: 144, height: 88)
+                                    .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                                    .accessibilityHidden(true)
+                                Text(windowTitle(preview.window))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(2)
+                                Text(preview.name)
+                                    .font(.caption)
+                                    .foregroundStyle(Palette.muted)
+                                    .lineLimit(1)
                             }
-                            .padding(AppShareDesign.Space.xs)
+                            .frame(width: 144, alignment: .leading)
+                            .padding(AppShareDesign.Space.sm)
                             .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(preview.name), \(windowTitle(preview.window))")
+                        .accessibilityLabel("\(windowTitle(preview.window)), \(preview.name)")
                     }
                 }
             }
-            .scrollIndicators(.hidden)
-            .accessibilityLabel("Running App Previews")
         }
     }
 
