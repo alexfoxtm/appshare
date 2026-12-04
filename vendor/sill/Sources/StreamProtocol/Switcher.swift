@@ -183,6 +183,13 @@ public struct ViewerModeState: Codable, Equatable, Sendable {
         self.active = active
         self.note = note
     }
+
+    public static func mirrorPictureScope(in list: WindowList, paired: Bool) -> String? {
+        guard paired, list.scopedWindow == true, list.locked != true, list.offConsole != true,
+              list.active == .desktop, let mode = list.viewerModes, mode.active == .mirror,
+              WindowPickerMessage.isLowercaseUUID(mode.generation) else { return nil }
+        return mode.generation
+    }
 }
 
 /// A mode change is valid only for the exact offer on the authenticated connection.

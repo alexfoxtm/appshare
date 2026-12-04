@@ -1482,7 +1482,7 @@ struct StreamScreen: View {
     }
 
     private var canRestoreMacTerminal: Bool {
-        !terminalInputBlocked && client.lockWhy == nil && client.lockShade == nil && client.macSignIn == nil
+        client.canOpenViewerTerminal && !terminalInputBlocked && client.lockWhy == nil && client.lockShade == nil && client.macSignIn == nil
             && client.macTerminalPersistenceOffered && client.macTerminalScene != nil && client.macTerminal == nil
     }
 
@@ -2476,7 +2476,8 @@ struct StreamScreen: View {
             ZoomedStreamView(client: client, zoom: zoom, scopedPane: scopedPane,
                              keyboardMotion: inlineKeyboardFrame.motion)
             // Match the video's origin and the zoom's visible pane so touch mapping can undo the zoom.
-            if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
+            if client.viewerModePicked != .mirror,
+               !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
@@ -3326,7 +3327,7 @@ struct ScopedWindowHeader: View {
     @ViewBuilder
     private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
         let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
-            + (client.macTerminalOffered ? 1 : 0)
+            + (client.macTerminalOffered && !client.hasNegotiatedViewerModes ? 1 : 0)
         let target = CGFloat(AppShareDesign.MinTarget.ios)
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
         VStack(alignment: .leading, spacing: 6) {
@@ -3456,7 +3457,7 @@ struct ScopedWindowHeader: View {
     }
 
     @ViewBuilder private var terminalButton: some View {
-        if client.macTerminalOffered {
+        if client.macTerminalOffered && !client.hasNegotiatedViewerModes {
             Button(action: terminal) { icon("terminal") }
                 .buttonStyle(.borderless)
                 .background(client.macTerminal == nil ? .clear : Palette.controlOpen, in: Circle())

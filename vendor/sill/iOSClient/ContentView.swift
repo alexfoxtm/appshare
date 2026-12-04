@@ -138,14 +138,19 @@ struct ContentView: View {
                 if let mode = client.viewerModePicked {
                     VStack(spacing: 0) {
                         connectedModeBar(mode)
-                        if mode == .terminal, client.macTerminal == nil {
+                        if mode == .terminal, client.lockShade != nil || client.lockWhy != nil {
+                            connectedLock
+                        } else if mode == .terminal, client.macTerminal == nil {
                             VStack(spacing: AppShareDesign.Space.sm) {
                                 if let notice = client.macTerminalNotice {
                                     Text(notice).font(.subheadline).multilineTextAlignment(.center)
+                                } else if !client.macTerminalOffered || !client.canOpenViewerTerminal {
+                                    Text("Terminal is unavailable on this connection.")
+                                        .font(.subheadline).foregroundStyle(Palette.muted)
                                 }
                                 Button("Open Terminal", systemImage: "terminal") { client.openMacTerminal() }
                                     .buttonStyle(.borderedProminent)
-                                    .disabled(!client.macTerminalOffered)
+                                    .disabled(!client.macTerminalOffered || !client.canOpenViewerTerminal)
                             }
                             .padding(AppShareDesign.Space.lg)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -155,11 +160,11 @@ struct ContentView: View {
                                 .background(Color.black.ignoresSafeArea())
                         }
                     }
+                } else if client.sessionListed, !client.hasNegotiatedViewerModes {
+                    StreamScreen(client: client)
+                        .background(Color.black.ignoresSafeArea())
                 } else {
-                    ViewerModeChooser(mac: client.macName, current: nil,
-                                      offered: client.viewerModeState?.offered ?? [.windows],
-                                      pending: client.viewerModePending, notice: client.viewerModeNotice,
-                                      select: client.selectViewerMode)
+                    connectedLanding
                 }
             } else if client.reconnectingWindow {
                 WindowSwitchProgress(cancel: client.cancelWindowSelection)
@@ -170,7 +175,7 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $choosingMode) {
             ViewerModeChooser(mac: client.macName, current: client.viewerModePicked,
-                              offered: client.viewerModeState?.offered ?? [.windows],
+                              offered: client.viewerModeState?.offered ?? [],
                               pending: client.viewerModePending, notice: client.viewerModeNotice) { mode in
                 client.selectViewerMode(mode)
                 if client.viewerModePending != nil || client.viewerModePicked == mode { choosingMode = false }
@@ -185,6 +190,12 @@ struct ContentView: View {
         }
         .onChange(of: client.viewerModePicked) { _, mode in
             if mode != .mirror { showingMirrorPreviews = false }
+        }
+        .onChange(of: client.viewerModeState?.active) { _, active in
+            if active != .mirror { showingMirrorPreviews = false }
+        }
+        .onChange(of: client.lockWhy) { _, why in
+            if why != nil { choosingMode = false; showingMirrorPreviews = false }
         }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -239,22 +250,63 @@ struct ContentView: View {
         }
     }
 
+    private var connectedLanding: some View {
+        VStack(spacing: 0) {
+            if client.lockShade != nil || client.lockWhy != nil {
+                connectedLock
+            } else if client.sessionListed {
+                ViewerModeChooser(mac: client.macName, current: nil,
+                                  offered: client.viewerModeState?.offered ?? [],
+                                  pending: client.viewerModePending, notice: client.viewerModeNotice,
+                                  select: client.selectViewerMode)
+            } else {
+                ProgressView("Connecting to Mac…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button("Disconnect", systemImage: "xmark.circle", action: client.disconnect)
+                .frame(minHeight: AppShareDesign.MinTarget.ios)
+                .padding(.horizontal, AppShareDesign.Space.md)
+        }
+        .foregroundStyle(Palette.text)
+        .background(Palette.panel.ignoresSafeArea())
+    }
+
+    private var connectedLock: some View {
+        Group {
+            if client.lockShade != nil {
+                LockedMacShade(client: client)
+            } else if let why = client.lockWhy {
+                Text(LockedMac.title(mac: client.macName, shade: .locked(why)))
+                    .multilineTextAlignment(.center)
+                    .padding(AppShareDesign.Space.lg)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.panel)
+    }
+
     private func connectedModeBar(_ mode: ViewerMode) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: AppShareDesign.Space.sm) {
                 Button {
                     choosingMode = true
                 } label: {
-                    Label(mode.title, systemImage: mode.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .frame(minHeight: AppShareDesign.MinTarget.ios)
+                    HStack(spacing: AppShareDesign.Space.xs) {
+                        Label(mode.title, systemImage: mode.symbol)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .frame(minHeight: AppShareDesign.MinTarget.ios)
                 }
                 .accessibilityHint("Switch mode")
-                .disabled(client.viewerModePending != nil)
+                .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
                 Spacer(minLength: 0)
                 if client.viewerModePending != nil { ProgressView().accessibilityLabel("Switching mode") }
-                if mode == .mirror, client.windowPicker != nil {
+                if mode == .mirror, client.viewerModeState?.active == .mirror,
+                   client.windowPicker != nil, client.lockWhy == nil, client.lockShade == nil {
                     Button {
                         showingMirrorPreviews = true
                     } label: {
@@ -262,6 +314,13 @@ struct ContentView: View {
                             .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
                     }
                     .accessibilityLabel("Window Previews")
+                }
+                if mode == .terminal, client.macTerminal == nil {
+                    Button(action: client.disconnect) {
+                        Image(systemName: "xmark.circle")
+                            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+                    }
+                    .accessibilityLabel("Disconnect")
                 }
             }
             if let notice = client.viewerModeNotice {

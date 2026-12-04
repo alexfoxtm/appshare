@@ -882,7 +882,7 @@ final class StreamClient: ObservableObject {
     /// This connection has delivered a window list, and the host's launch ID it carried
     /// (`WindowList.launchID`; nil from an older host): a move hands the session only to a
     /// connection whose first list names the same host (`moveProbed`), so none starts before.
-    private var sessionListed = false
+    @Published private(set) var sessionListed = false
     private var sessionHost: String?
     /// The network listing (its `sightings.since`) a move found to be another Mac: not tried again
     /// while it lasts (DiscoveryPolicy.moveToNetwork).
@@ -1161,24 +1161,26 @@ final class StreamClient: ObservableObject {
     @Published var hostVersion: String?
     @Published var hostProtocol: Int?
     @Published private(set) var viewerModeState: ViewerModeState?
+    @Published private(set) var hasNegotiatedViewerModes = false
     @Published private(set) var viewerModePicked: ViewerMode?
     @Published private(set) var viewerModePending: ViewerMode?
     @Published private(set) var viewerModeNotice: String?
     private var viewerModeBasis: String?
+    private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
+
+    var canOpenViewerTerminal: Bool {
+        !hasNegotiatedViewerModes || (viewerModePicked == .terminal && viewerModeState?.active == .terminal)
+    }
 
     func selectViewerMode(_ mode: ViewerMode) {
         guard connected, sceneInFront, !appInBackground, lockWhy == nil, lockShade == nil,
-              !switchingWindow, let connection, viewerModePending == nil else { return }
+              !switchingWindow, let connection, let state = viewerModeState, viewerModePending == nil else { return }
         viewerModeNotice = nil
-        guard let state = viewerModeState else {
-            if mode == .windows && hostScopedWindow { viewerModePicked = .windows }
-            else { viewerModeNotice = "Update AppShare on the Mac to use this mode." }
-            return
-        }
         guard pairedMacIsCurrent, state.offered.contains(mode),
               WindowPickerMessage.isLowercaseUUID(state.generation) else { return }
         if state.active == mode {
+            if mode != .terminal, macTerminal != nil { closeMacTerminal() }
             viewerModePicked = mode
             if mode == .terminal { openMacTerminal() }
             return
@@ -1190,11 +1192,13 @@ final class StreamClient: ObservableObject {
             viewerModeNotice = "The connection ended."
             return
         }
+        let attempt = UUID()
+        viewerModeAttempt = attempt
         viewerModeBasis = state.generation
         viewerModePending = mode
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
             guard let self, let connection, self.connection === connection,
-                  self.viewerModePending == mode, self.viewerModeBasis == request.generation else { return }
+                  self.viewerModePending == mode, self.viewerModeAttempt == attempt else { return }
             self.viewerModePending = nil
             self.viewerModeBasis = nil
             self.viewerModeNotice = "The Mac has not completed the mode change."
@@ -1203,7 +1207,9 @@ final class StreamClient: ObservableObject {
 
     private func applyViewerMode(_ offered: ViewerModeState?, paired: Bool, locked: Bool) {
         let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
+        if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if viewerModeState != next { viewerModeState = next }
+        if hasNegotiatedViewerModes, !canOpenViewerTerminal, macTerminal != nil { closeMacTerminal() }
         if locked {
             viewerModePending = nil
             viewerModeBasis = nil
@@ -1212,7 +1218,6 @@ final class StreamClient: ObservableObject {
         }
         guard let next else { return }
         if let pending = viewerModePending, next.active == pending {
-            if viewerModePicked == .terminal && pending != .terminal { closeMacTerminal() }
             viewerModePending = nil
             viewerModeBasis = nil
             viewerModePicked = pending
@@ -1432,6 +1437,7 @@ final class StreamClient: ObservableObject {
 
     var showsInlineAppPicker: Bool {
         connected && hostScopedWindow && active == .none && lockWhy == nil && lockShade == nil
+            && (!hasNegotiatedViewerModes || viewerModeState?.active == .windows)
             && !switchingWindow && windowPicker?.allApps == WindowPickerState.allAppsVersion
     }
 
@@ -1552,7 +1558,8 @@ final class StreamClient: ObservableObject {
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
         let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
         if picker.state != .pending {
-            let previews = showPreviews && !allApps && picker.previews == WindowPickerState.previewsVersion
+            let previews = showPreviews && viewerModePicked == .mirror && viewerModeState?.active == .mirror
+                && !allApps && picker.previews == WindowPickerState.previewsVersion
             let perWindow = previews && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
             pickerPreviewRequested = false
             guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
@@ -1652,7 +1659,8 @@ final class StreamClient: ObservableObject {
     }
 
     private func updateWindowPicker(_ list: WindowList, locked: Bool) {
-        guard list.scopedWindow == true, list.active != .desktop, !locked,
+        guard list.scopedWindow == true, list.active != .desktop || ViewerModeState.mirrorPictureScope(in: list, paired: pairedMacIsCurrent) != nil,
+              !locked,
               let picker = list.windowPicker, picker.version == WindowPickerState.version else {
             if windowPicker != nil { windowPicker = nil }
             return
@@ -2422,7 +2430,7 @@ final class StreamClient: ObservableObject {
     }
 
     func openMacTerminal(restoring: Bool = false) {
-        guard macTerminal == nil, macTerminalOffered, pairedMacIsCurrent,
+        guard macTerminal == nil, canOpenViewerTerminal, macTerminalOffered, pairedMacIsCurrent,
               connected, sceneInFront, !appInBackground, goodbye == nil,
               lockWhy == nil, lockShade == nil, macSignIn == nil, let connection,
               macTerminalOfferLock.withLock({ macTerminalOfferOwner == ObjectIdentifier(connection) }) else { return }
@@ -6174,10 +6182,12 @@ final class StreamClient: ObservableObject {
         apps = []
         videoSize = .zero
         hostScopedWindow = false
+        hasNegotiatedViewerModes = false
         viewerModeState = nil
         if windowSelection == nil { viewerModePicked = nil }
         viewerModePending = nil
         viewerModeBasis = nil
+        viewerModeAttempt = nil
         viewerModeNotice = nil
         viewerModeNeedsTerminal = false
         // Clear decoder state and any PiP pause in order with already queued render work.
@@ -7685,13 +7695,15 @@ final class StreamClient: ObservableObject {
             let from = receivedOn
             link.noteWindowList(listReceipt, on: from)
             let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
-            if switchScope != listedPictureScope {
-                if listedPictureScope != nil, switchScope != nil { onScopedPictureChange?() }
-                listedPictureScope = switchScope
-                incomingPictureScope = switchScope
+            let mirrorScope = ViewerModeState.mirrorPictureScope(in: list, paired: pairedConnection)
+            let pictureScope = switchScope ?? mirrorScope
+            if pictureScope != listedPictureScope {
+                if listedPictureScope != nil, pictureScope != nil { onScopedPictureChange?() }
+                listedPictureScope = pictureScope
+                incomingPictureScope = pictureScope
                 lastParameterSets = nil
                 lastKeyframe = nil
-                if switchScope != nil { send(.keyframeRequest, Data()) }
+                if pictureScope != nil { send(.keyframeRequest, Data()) }
             }
             if list.scopedWindow == true, list.locked != true, case .window(let windowID) = list.active {
                 pendingRememberWindowID = windowID
@@ -7708,7 +7720,9 @@ final class StreamClient: ObservableObject {
             sound.windowList(owner: ObjectIdentifier(from), scoped: list.scopedWindow == true,
                              locked: list.locked == true, source: list.active, grant: scopedAudio)
             if list.scopedWindow == true || scopedFrameAdmission != nil {
-                if list.scopedWindow == true, case .window = list.active {
+                if mirrorScope != nil {
+                    scopedFrameAdmission = true
+                } else if list.scopedWindow == true, case .window = list.active {
                     scopedFrameAdmission = true
                 } else {
                     scopedFrameAdmission = false
@@ -7872,13 +7886,15 @@ final class StreamClient: ObservableObject {
                 if self.lockView != view { self.lockView = view }
                 self.updateWindowPicker(list, locked: why != nil)
                 if let selection = self.windowSelection {
-                    if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
+                    if selection.source == .desktop, list.viewerModes?.active == .windows, switchScope != nil {
+                        self.windowSelection = nil
+                    } else if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
                                                           launchID: selection.launchID,
                                                           currentMacID: self.session?.macID, list: list) {
                         self.windowSelection = nil
                     } else if list.windowPicker == nil || list.windowPicker?.state == .denied {
                         self.failWindowSelection(note: list.windowPicker?.note)
-                    } else if why != nil || list.scopedWindow != true || list.active == .desktop {
+                    } else if why != nil || list.scopedWindow != true || (list.active == .desktop && mirrorScope == nil) {
                         self.windowSelection = nil
                     }
                 }
@@ -8054,6 +8070,7 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === receivedOn, self.pickerOpen, !self.pickerWantsInstalledApps,
                       self.sceneInFront, !self.appInBackground, self.goodbye == nil, self.lockWhy == nil,
+                      self.viewerModePicked == .mirror, self.viewerModeState?.active == .mirror,
                       self.pickerPreviewRequested, self.pickerPreviewOffer == preview.offer,
                       self.pickerPreviewChoices?.contains(preview.choice) != false,
                       self.pickerPreviews[preview.choice] == nil,

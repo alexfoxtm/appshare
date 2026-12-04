@@ -41,6 +41,12 @@ precondition(broker.state(for: a, key: keyA).state == .available)
 let modeRequest = ViewerModeRequest(generation: UUID().uuidString.lowercased(), mode: .mirror)
 precondition(ViewerModeRequest.parse(Wire.encode(modeRequest)) == modeRequest)
 precondition(ViewerModeRequest.parse(Wire.encode(ViewerModeRequest(generation: "stale", mode: .mirror))) == nil)
+var mirrorList = WindowList(macName: "Mac", windows: [], active: .desktop)
+mirrorList.scopedWindow = true
+mirrorList.viewerModes = ViewerModeState(generation: modeRequest.generation, offered: [.mirror], active: .mirror)
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == modeRequest.generation)
+mirrorList.locked = true
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == nil)
 let first = ready(a, keyA, at: 0)
 precondition(first.state == .ready && first.choices?.count == 2 && first.version == 1 && first.page == 0 && first.pageCount == 1)
 precondition(WindowPickerMessage.isLowercaseUUID(first.offer!))
