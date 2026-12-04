@@ -3,7 +3,6 @@ Sources/SillHost/WindowPickerBroker.swift
 Sources/SillHost/LastSharedAppStore.swift
 Sources/SillHost/ScopedPublication.swift
 Sources/StreamProtocol/Switcher.swift
-Sources/StreamProtocol/ViewerMode.swift
 Sources/StreamProtocol/ScopedDivider.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/RemoteIdentity.swift

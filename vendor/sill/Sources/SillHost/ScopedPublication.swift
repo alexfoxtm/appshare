@@ -14,12 +14,12 @@ final class ScopedPublication: @unchecked Sendable {
         var appAudio: Bool = false
         /// A verified virtual surface. Ordinary window grants leave this false.
         var verifiedSurface: Bool = false
-        /// The main display selected for one view-only Mirror capture. Its stream has its own epoch.
+        /// The display selected for one Mirror capture. Its stream has its own epoch.
         var mirrorDisplay: UInt32? = nil
 
         func permits(_ kind: StreamMessageKind, from client: ObjectIdentifier) -> Bool {
             guard recipient == client else { return false }
-            if mirrorDisplay != nil { return kind == .keyframeRequest }
+            if mirrorDisplay != nil { return kind == .keyframeRequest || (control && (kind == .input || kind == .gesture)) }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag: return control
             case .clipboard: return clipboard

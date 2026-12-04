@@ -469,12 +469,25 @@ final class WindowCatalog {
         }
     }
 
+    func mirrorStops(in displays: [SCDisplay]) -> [DesktopDisplays.Display] {
+        let online = displays.filter { CGDisplayIsActive($0.displayID) > 0 }.map(described)
+            .filter { ViewerMirrorState.isDisplayID($0.uuid.lowercased()) }
+        let stops = DesktopDisplays.candidates(online, main: CGMainDisplayID())
+        // A Mac without physical or external virtual monitors can still have a system-provided display.
+        return Array((stops.isEmpty ? online.filter { $0.role == .standIn && $0.online } : stops)
+            .prefix(ViewerMirrorState.maxDisplays))
+    }
+
+    static func displayUUID(_ id: CGDirectDisplayID) -> String? {
+        CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+    }
+
     /// A display as DesktopDisplays judges it: its UUID, frame, what it is (the stage's by the IDs the stage made, or
     /// by its identity read now: DesktopDisplays.role), whether it is there now, the display it mirrors, its refresh
     /// rate and its name.
     private func described(_ d: SCDisplay) -> DesktopDisplays.Display {
         let id = d.displayID
-        let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+        let uuid = Self.displayUUID(id)
         let mirrors = CGDisplayMirrorsDisplay(id)
         let refresh = CGDisplayCopyDisplayMode(id).map { $0.refreshRate }
         let role = DesktopDisplays.role(vendor: CGDisplayVendorNumber(id), product: CGDisplayModelNumber(id),

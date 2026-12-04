@@ -66,7 +66,17 @@ package final class StreamCoordinator {
     private var scopedShare: ScopedWindowShare?
     private var viewerModes: [ObjectIdentifier: HostViewerModeSession] = [:]
     private var viewerModeOwner: ObjectIdentifier?
-    private var mirrorCapture: (recipient: ObjectIdentifier, generation: UUID, epoch: UUID, display: CGDirectDisplayID, filter: SCContentFilter)?
+    private struct MirrorCapture {
+        let recipient: ObjectIdentifier
+        let generation: UUID
+        let epoch: UUID
+        let display: CGDirectDisplayID
+        let filter: SCContentFilter
+        let displayUUID: String
+        let displays: [ViewerMirrorState.Display]
+        let bounds: CGRect
+    }
+    private var mirrorCapture: MirrorCapture?
     private var mirrorWatch: Task<Void, Never>?
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
@@ -1347,6 +1357,12 @@ package final class StreamCoordinator {
             Task { @MainActor in
                 guard let self, self.lockGate.snapshot == arrived, self.publication.grant?.generation == generation else { return }
                 self.handleScoped(message, from: connection, arrived: arrived.reading)
+            }
+        }
+        server.onMirrorControl = { [weak self] message, connection, arrived, generation, foreground in
+            Task { @MainActor in
+                guard let foreground else { return }
+                self?.handleMirrorControl(message, from: connection, generation: generation, lock: arrived, foreground: foreground)
             }
         }
         server.onViewerMode = { [weak self] request, modes, connection, lock, foreground, done in
@@ -9130,8 +9146,15 @@ extension StreamCoordinator {
         if let connection = connections[id] { advertiseUpload(connection, at: lock, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if let session = viewerModes[id], let connection = connections[id] {
-            list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision)
-            if list.viewerModes?.active == .mirror, mirrorCapture?.recipient == id { list.active = .desktop }
+            let mirror: ViewerMirrorState? = mirrorCapture.flatMap { capture in
+                guard capture.recipient == id, session.activeMode == .mirror else { return nil }
+                let canControl = AXIsProcessTrusted()
+                let controlScope = canControl && publication.grant?.control == true ? capture.generation.uuidString.lowercased() : nil
+                return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
+                                         canControl: canControl, controlScope: controlScope)
+            }
+            list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
+            if mirror != nil { list.active = .desktop }
         }
         if !synthetic, !shuttingDown, !revoked.contains(id), sessionPaired(id),
            let connection = connections[id], fileReceiveHellos[id] === connection, routes[id]?.encrypted == true {
@@ -10925,6 +10948,8 @@ extension StreamCoordinator {
     private func stopMirror(for id: ObjectIdentifier) {
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
         publication.revoke(mirror.generation)
+        injector.stopRepeating()
+        injector.releaseKeys(of: id, revoked: true)
         capture.revokeStarts()
         mirrorWatch?.cancel()
         mirrorWatch = nil
@@ -10972,33 +10997,48 @@ extension StreamCoordinator {
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
                                    connection: NWConnection, current: @escaping () -> Bool) async {
         let id = ObjectIdentifier(connection)
-        func fail() {
+        func fail(_ note: String = "The Mac display could not be shared. Check Screen Recording access and choose again.") {
             guard session.selected == selection else { return }
-            resetViewerMode(id, note: "The Mac display could not be shared. Check Screen Recording access and choose again.")
+            resetViewerMode(id, note: note)
             republishPickers()
         }
         guard current(), await requalifyCapture(), current(),
               let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
                                                                   timeout: CaptureAccessGate.probeTimeout),
               current(), captureAllowed(),
-              let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }),
-              CGDisplayIsActive(display.displayID) > 0,
               let hostApp = content.applications.first(where: { $0.processID == WindowCatalog.ownPID })
                     ?? content.windows.first(where: WindowCatalog.isOwn)?.owningApplication else { fail(); return }
-        let role = DesktopDisplays.role(vendor: CGDisplayVendorNumber(display.displayID), product: CGDisplayModelNumber(display.displayID),
-                                        madeByStage: catalog.stageDisplayIDs.contains(display.displayID))
-        guard role == .screen || role == .standIn else { fail(); return }
+        let stops = catalog.mirrorStops(in: content.displays)
+        let target = selection.display == nil ? stops.first : stops.first { $0.uuid.lowercased() == selection.display }
+        guard let target, let display = content.displays.first(where: { $0.displayID == target.id }) else {
+            fail("That display is no longer available. Choose Full Screen Mirror again.")
+            return
+        }
+        let displays = stops.enumerated().map { index, display in
+            let name = SafeText.label(display.name ?? "", limit: 64)
+            return ViewerMirrorState.Display(id: display.uuid.lowercased(), name: name.isEmpty ? "Display \(index + 1)" : name)
+        }
+        guard !selection.control || AXIsProcessTrusted() else {
+            fail("Allow Accessibility for AppShare on the Mac, then try Control again.")
+            return
+        }
         // Exclude the host process (including present and future pairing windows) from the display filter.
         let filter = SCContentFilter(display: display, excludingApplications: [hostApp], exceptingWindows: [])
         let scale = Self.displayScale(of: filter)
         let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
         let generation = selection.id, epoch = UUID(), displayID = display.displayID
         let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
+                                            control: selection.control,
                                             mirrorDisplay: displayID)
-        mirrorCapture = (id, generation, epoch, displayID, filter)
+        let displayUUID = target.uuid.lowercased()
+        let bounds = CGDisplayBounds(displayID)
+        mirrorCapture = MirrorCapture(recipient: id, generation: generation, epoch: epoch, display: displayID,
+                                      filter: filter, displayUUID: displayUUID, displays: displays, bounds: bounds)
         publication.prepare(grant)
         func stillOnDisplay() -> Bool {
-            current() && mirrorCapture?.epoch == epoch && CGMainDisplayID() == displayID && CGDisplayIsActive(displayID) > 0
+            current() && mirrorCapture?.epoch == epoch && CGDisplayIsOnline(displayID) > 0
+                && CGDisplayIsActive(displayID) > 0 && WindowCatalog.displayUUID(displayID)?.lowercased() == displayUUID
+                && CGDisplayBounds(displayID) == bounds
         }
         do {
             try await startPipeline(source: .desktop, filter: filter, sourceRect: nil, displayScale: scale,
@@ -11014,9 +11054,71 @@ extension StreamCoordinator {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
                     guard stillOnDisplay(), scopedCaptureStillAllowed(), publication.grant == grant else { fail(); return }
+                    if grant.control, !AXIsProcessTrusted() {
+                        fail("The Mac withdrew Accessibility access. Choose Full Screen Mirror to try again.")
+                        return
+                    }
                 }
             }
         } catch { fail() }
+    }
+
+    private func handleMirrorControl(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
+                                     lock: LockGate.Snapshot, foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        let scope = generation.uuidString.lowercased()
+        guard ScopedWindowSwitch.matches(message.payload, scope: scope),
+              let mirror = mirrorCapture, mirror.recipient == id, mirror.generation == generation else { return }
+        let authorized = { [weak self, weak connection] in
+            guard let self, let connection, self.connections[id] === connection, connection.state == .ready,
+                  foreground(), self.lockGate.snapshot == lock, lock.reading == .unlocked,
+                  !self.revoked.contains(id), self.routes[id]?.encrypted == true,
+                  self.routes[id]?.origin.awayFromLocalNetwork == false, self.sessionPaired(id), AXIsProcessTrusted(),
+                  let grant = self.publication.grant, grant.recipient == id, grant.control,
+                  grant.generation == generation, self.mirrorCapture?.epoch == mirror.epoch,
+                  self.viewerModes[id]?.admitsMirror(generation: generation, at: lock.revision) == true,
+                  CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
+                  CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
+            return true
+        }
+        guard authorized() else { return }
+        if message.kind == .gesture, let gesture = Wire.decode(TrackpadGesture.self, from: message.payload) {
+            guard let pointer = CGEvent(source: nil)?.location, mirror.bounds.contains(pointer) else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            var recent = (gestureArrivals[id] ?? []).filter { now - $0 < 1 }
+            guard recent.count < Self.gesturesPerSecond else { return }
+            recent.append(now)
+            gestureArrivals[id] = recent
+            if case .chord(_, _, let key, let flags) = gestureChords.resolve(gesture.gesture, table: hotKeyTable()) {
+                injector.chord(keyCode: key, flags: flags)
+            }
+            return
+        }
+        guard message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+        if injector.releasesWhatItHolds(event, from: id) {
+            injector.apply(event, in: .null, from: id)
+            return
+        }
+        let pointerAllowed: (CGPoint) -> Bool = { point in
+            authorized() && mirror.bounds.contains(point)
+                && Self.frontWindow(at: point)?.pid != WindowCatalog.ownPID
+        }
+        let keyboardAllowed = {
+            guard authorized(), let app = NSWorkspace.shared.frontmostApplication,
+                  app.processIdentifier != WindowCatalog.ownPID,
+                  case .window(let focused)? = WindowSizer.focusedWindow(pid: app.processIdentifier),
+                  let frame = WindowSizer.frame(of: focused), frame.intersects(mirror.bounds) else { return false }
+            return true
+        }
+        switch event {
+        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y):
+            guard let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds), pointerAllowed(point) else { return }
+        case .key, .text:
+            guard keyboardAllowed() else { return }
+        default:
+            return
+        }
+        injector.apply(event, in: mirror.bounds, from: id, repeatAuthorization: keyboardAllowed, scrollAuthorization: pointerAllowed)
     }
 
     /// This session's picker as its list says it: omitted without Sill.app's policy, while locked, for a

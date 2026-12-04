@@ -455,6 +455,7 @@ final class StreamServer {
                         @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
     var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
+    var onMirrorControl: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -2646,7 +2647,15 @@ final class StreamServer {
                        grant.permits(header.kind, from: id) {
                         let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                     isKeyframe: header.isKeyframe, payload: payload)
-                        if header.kind == .microphone {
+                        if let display = grant.mirrorDisplay, header.kind == .input || header.kind == .gesture {
+                            if payload.count <= 65_536, client.scopedPictureGeneration == grant.generation,
+                               CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0,
+                               client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,
+                               ScopedWindowSwitch.matches(payload, scope: grant.generation.uuidString.lowercased()),
+                               let foreground = client.pickerForeground() {
+                                self.onMirrorControl?(message, c, lockAtArrival, grant.generation, foreground)
+                            }
+                        } else if header.kind == .microphone {
                             self.onMicrophoneMessage?(message, c, arrived, { publication.grant == grant })
                         } else if header.kind == .input, grant.verifiedSurface, let onVerifiedInput = self.onVerifiedInput {
                             // The capture, window and frame proof are read here, on the queue that admitted the
@@ -2810,7 +2819,7 @@ final class StreamServer {
         guard console.reading == .unlocked, !client.revoked, !client.evicted, client.pickerForeground() != nil,
               client.route.encrypted, !client.route.origin.awayFromLocalNetwork,
               client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
-              CGMainDisplayID() == display, CGDisplayIsActive(display) > 0 else { return false }
+              CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0 else { return false }
         return scopedPublication?.allowsMirror(display: display, generation: generation, epoch: epoch, to: id) == true
     }
 

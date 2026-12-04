@@ -183,6 +183,10 @@ struct ContentView: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
+    @State private var mirrorZoom = StreamZoomModel()
+    @State private var mirrorOverlay = InputOverlayProxy()
+    @State private var mirrorKeyboard = false
+    @State private var mirrorTrackpad = false
 
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
@@ -279,7 +283,19 @@ struct ContentView: View {
             if !connected { choosingMode = false; showingMirrorPreviews = false }
         }
         .onChange(of: client.viewerModePicked) { _, mode in
-            if mode != .mirror { showingMirrorPreviews = false }
+            if mode != .mirror {
+                showingMirrorPreviews = false
+                mirrorTrackpad = false
+                mirrorZoom.reset()
+            }
+        }
+        .onChange(of: client.viewerMirror?.display) { _, _ in mirrorZoom.reset() }
+        .onChange(of: client.mirrorInputScope) { _, scope in
+            if scope == nil { mirrorOverlay.setKeyboard(shown: false) }
+            mirrorOverlay.update(attached: scope != nil && HardwareKeyboardMonitor.shared.attached)
+        }
+        .onReceive(HardwareKeyboardMonitor.shared.$attached) { attached in
+            mirrorOverlay.update(attached: attached && client.mirrorInputScope != nil)
         }
         .onChange(of: client.viewerModeState?.active) { _, active in
             if active != .mirror { showingMirrorPreviews = false }
@@ -384,11 +400,22 @@ struct ContentView: View {
                     let posture = DuoPosture.read(geometry, duoEnvironment)
                     let page = posture.scopedLaptop(size: geometry.size, glass: nil, headerHeight: 0, keysHeight: 0)?.picture
                         ?? posture.bookPicturePage(in: geometry.size)
-                    StreamView(client: client)
+                    VStack(spacing: 0) {
+                        mirrorSurface
+                        if mirrorTrackpad, let scope = client.mirrorInputScope {
+                            Trackpad(send: { client.sendViewerMirrorInput($0, scope: scope) },
+                                     setPointer: { client.setOwnPointer($0, from: .trackpad) },
+                                     feed: { let feed = client.pointerFeedState; return (feed.anchor, feed.reseeds) },
+                                     onFingers: { client.trackpadFingers($0) }, latched: [], onModifiersConsumed: {},
+                                     sendGesture: { client.sendViewerMirrorGesture(TrackpadGesture(gesture: $0.rawValue, fingers: $1), scope: scope) },
+                                     acceptsNewPointer: { client.mirrorInputScope == scope })
+                                .frame(height: min(130, page.height / 3))
+                                .padding(AppShareDesign.Space.sm)
+                                .id(scope)
+                        }
+                    }
                         .frame(width: page.width, height: page.height)
                         .position(x: page.midX, y: page.midY)
-                        .allowsHitTesting(false)
-                        .accessibilityLabel("Mac display")
                 }
             } else {
                 Text("Mirroring has stopped.")
@@ -397,6 +424,90 @@ struct ContentView: View {
             }
         }
         .background(Palette.panel)
+    }
+
+    private var mirrorSurface: some View {
+        let scope = client.mirrorInputScope
+        return ZStack {
+            ZoomedStreamView(client: client, zoom: mirrorZoom)
+                .accessibilityLabel("Mac display")
+            if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
+                InputOverlay(videoSize: client.videoSize,
+                             send: { if let scope { client.sendViewerMirrorInput($0, scope: scope) } },
+                             setOwnPointer: { point, origin in if scope != nil { client.setOwnPointer(point, from: origin) } },
+                             proxy: mirrorOverlay, isKeyboardShown: $mirrorKeyboard,
+                             sendGesture: { gesture, fingers in
+                                 guard let scope else { return false }
+                                 return client.sendViewerMirrorGesture(TrackpadGesture(gesture: gesture.rawValue, fingers: fingers), scope: scope)
+                             }, hostKeyRepeat: { scope == nil ? nil : client.hostKeyRepeat },
+                             readZoom: { mirrorZoom.zoom }, writeZoom: mirrorZoom.set,
+                             acceptsNewPointer: { client.displayView.acceptsNewPointer },
+                             inputGrantToken: { scope == client.mirrorInputScope ? scope : nil })
+                    .id(scope ?? client.viewerModeState?.generation)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private func changeMirrorZoom(_ factor: CGFloat) {
+        var zoom = mirrorZoom.zoom
+        let middle = CGPoint(x: zoom.pane.width / 2, y: zoom.pane.height / 2)
+        zoom.pinch(factor: factor, from: middle, to: middle, in: zoom.pane)
+        mirrorZoom.set(zoom)
+    }
+
+    private var mirrorControls: some View {
+        Menu {
+            if let mirror = client.viewerMirror {
+                Section("Displays") {
+                    ForEach(mirror.displays) { display in
+                        Button {
+                            client.changeViewerMirror(display: display.id, control: false)
+                        } label: {
+                            Label(SafeText.label(display.name, limit: 64),
+                                  systemImage: display.id == mirror.display ? "checkmark" : "display")
+                        }
+                        .disabled(display.id == mirror.display)
+                    }
+                }
+                if mirror.canControl {
+                    let controlling = mirror.controlScope != nil
+                    Button(controlling ? "Stop Control" : "Control Mac", systemImage: "cursorarrow") {
+                        client.changeViewerMirror(display: mirror.display, control: !controlling)
+                    }
+                }
+                if let scope = client.mirrorInputScope {
+                    Button(mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") {
+                        mirrorOverlay.toggleKeyboard()
+                    }
+                    Button(mirrorTrackpad ? "Hide Trackpad" : "Show Trackpad", systemImage: "rectangle.dashed") {
+                        mirrorTrackpad.toggle()
+                    }
+                    Section("Spaces") {
+                        Button("Previous Space", systemImage: "chevron.left") {
+                            client.sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.swipeRight), scope: scope)
+                        }
+                        Button("Next Space", systemImage: "chevron.right") {
+                            client.sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.swipeLeft), scope: scope)
+                        }
+                        Button("Mission Control", systemImage: "rectangle.3.group") {
+                            client.sendViewerMirrorGesture(TrackpadGesture(gesture: TrackpadGesture.swipeUp), scope: scope)
+                        }
+                    }
+                }
+            }
+            Section("Zoom") {
+                Button("Fit Display", systemImage: "arrow.down.right.and.arrow.up.left", action: mirrorZoom.reset)
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { changeMirrorZoom(1.25) }
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { changeMirrorZoom(0.8) }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
+        }
+        .accessibilityLabel("Mirror controls")
+        .disabled(client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil)
     }
 
     private func connectedModeBar(_ mode: ViewerMode) -> some View {
@@ -429,6 +540,7 @@ struct ContentView: View {
                     }
                     .accessibilityLabel("Window Previews")
                 }
+                if mode == .mirror { mirrorControls }
                 if mode == .mirror || (mode == .terminal && client.macTerminal == nil) {
                     Button(action: client.disconnect) {
                         Image(systemName: "xmark.circle")

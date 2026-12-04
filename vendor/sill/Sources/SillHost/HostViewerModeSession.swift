@@ -7,7 +7,16 @@ final class HostViewerModeSession: @unchecked Sendable {
     struct Selection: Equatable, Sendable {
         let mode: ViewerMode
         let lockRevision: UInt64
+        let display: String?
+        let control: Bool
         let id = UUID()
+
+        init(mode: ViewerMode, lockRevision: UInt64, display: String? = nil, control: Bool = false) {
+            self.mode = mode
+            self.lockRevision = lockRevision
+            self.display = display
+            self.control = control
+        }
     }
 
     static func negotiates(version: Int?, encrypted: Bool, paired: Bool, local: Bool) -> Bool {
@@ -21,6 +30,7 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var selection: Selection?
     private var active: ViewerMode?
     private var note: String?
+    private var mirror: ViewerMirrorState?
 
     var selected: Selection? { lock.withLock { selection } }
     var activeMode: ViewerMode? { lock.withLock { active } }
@@ -30,18 +40,19 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     func publishes(_ state: ViewerModeState) -> Bool {
-        lock.withLock { state.generation == generation.uuidString.lowercased() && state.active == active }
+        lock.withLock { state.generation == generation.uuidString.lowercased() && state.active == active && state.mirror == mirror }
     }
 
-    func offer(_ modes: [ViewerMode], at revision: UInt64) -> ViewerModeState {
+    func offer(_ modes: [ViewerMode], at revision: UInt64, mirror: ViewerMirrorState? = nil) -> ViewerModeState {
         lock.withLock {
-            if self.revision != revision || offered != modes {
+            if self.revision != revision || offered != modes || self.mirror != mirror {
                 generation = UUID()
                 offered = modes
                 self.revision = revision
+                self.mirror = mirror
             }
             return ViewerModeState(generation: generation.uuidString.lowercased(), offered: offered,
-                                   active: active, note: note)
+                                   active: active, note: note, mirror: mirror)
         }
     }
 
@@ -49,11 +60,14 @@ final class HostViewerModeSession: @unchecked Sendable {
         lock.withLock {
             guard self.revision == revision, offered.contains(request.mode),
                   request.generation == generation.uuidString.lowercased() else { return nil }
-            let next = Selection(mode: request.mode, lockRevision: revision)
+            if let display = request.display, mirror?.displays.contains(where: { $0.id == display }) != true { return nil }
+            if request.control == true, mirror?.canControl != true { return nil }
+            let next = Selection(mode: request.mode, lockRevision: revision, display: request.display, control: request.control == true)
             generation = UUID()
             selection = next
             active = nil
             note = nil
+            mirror = nil
             return next
         }
     }
@@ -81,6 +95,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             selection = nil
             active = nil
             self.note = note
+            mirror = nil
         }
     }
 }

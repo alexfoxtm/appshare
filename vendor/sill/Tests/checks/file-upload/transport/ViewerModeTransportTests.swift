@@ -161,6 +161,59 @@ extension FileUploadTransportTests {
         XCTAssertNotEqual(modes.offer([.mirror, .windows], at: gate.snapshot.revision).generation, offer.generation)
     }
 
+    func testMirrorControlRequiresTheCurrentDisplayGrantAndForegroundOwner() throws {
+        let server = try StreamServer(advertise: false)
+        let publication = ScopedPublication()
+        server.scopedPublication = publication
+        var negotiated: HostViewerModeSession?
+        server.onClientHello = { _, _, modes in if let modes { negotiated = modes } }
+        var received: [UUID] = []
+        server.onMirrorControl = { _, _, _, generation, foreground in
+            if foreground?() == true { received.append(generation) }
+        }
+        try withPeer(reverseFiles: false, server: server, credit: false) { _, _, other in
+            try withPeer(reverseFiles: false, server: server, viewerModeVersion: 1, credit: false) { _, host, viewer in
+                try pong(viewer)
+                let modes = try XCTUnwrap(negotiated)
+                let lock = server.lockGate.snapshot
+                let screen = UUID().uuidString.lowercased()
+                let availability = ViewerMirrorState(displays: [.init(id: screen, name: "Test display")], display: screen, canControl: true)
+                let offer = modes.offer([.mirror], at: lock.revision, mirror: availability)
+                XCTAssertNil(modes.begin(.init(generation: offer.generation, mode: .mirror,
+                                              display: UUID().uuidString.lowercased(), control: true), at: lock.revision))
+                let selection = try XCTUnwrap(modes.begin(.init(generation: offer.generation, mode: .mirror,
+                                                               display: screen, control: true), at: lock.revision))
+                XCTAssertTrue(selection.control)
+                XCTAssertEqual(selection.display, screen)
+                let epoch = UUID()
+                publication.prepare(.init(generation: selection.id, recipient: ObjectIdentifier(host), clipboard: false,
+                                          microphone: false, control: true, mirrorDisplay: CGMainDisplayID()))
+                XCTAssertTrue(publication.bindCapture(epoch, generation: selection.id))
+                XCTAssertTrue(publication.activateCapture(epoch, generation: selection.id))
+                XCTAssertTrue(modes.activate(selection))
+                let scope = selection.id.uuidString.lowercased()
+                let raw = Wire.encode(InputEvent.pointer(.move, x: 0.3, y: 0.4))
+                let input = ScopedWindowSwitch.encode(raw, scope: scope)
+                send(.input, input, on: viewer)
+                try pong(viewer)
+                XCTAssertTrue(received.isEmpty, "Input waits until the display list reaches the viewer")
+                let list = StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Data([1]))
+                server.sendScoped(list, to: host, generation: selection.id, listLock: lock)
+                XCTAssertEqual(try message(viewer).0, .windowList)
+                send(.input, input, on: other)
+                try pong(other)
+                send(.input, ScopedWindowSwitch.encode(raw, scope: offer.generation), on: viewer)
+                send(.input, input, on: viewer)
+                try pong(viewer)
+                XCTAssertEqual(received, [selection.id])
+                send(.goodbye, Wire.encode(Goodbye(reason: "background")), on: viewer)
+                send(.input, input, on: viewer)
+                try pong(viewer)
+                XCTAssertEqual(received, [selection.id])
+            }
+        }
+    }
+
     private func pong(_ connection: NWConnection) throws {
         let marker = Data([0x42])
         send(.ping, marker, on: connection)
