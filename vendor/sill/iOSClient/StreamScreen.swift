@@ -3695,7 +3695,6 @@ struct ScopedWindowPicker: View {
     @State private var loading = true
     @State private var requestProblem: String?
     @State private var showsInstalledApps = false
-    @State private var wantsInlinePreviews = false
     @State private var query = ""
     @State private var submittedQuery = ""
     @State private var searchRequestID = UUID()
@@ -3815,7 +3814,6 @@ struct ScopedWindowPicker: View {
                 loading = true
                 requestID = UUID()
             } else {
-                wantsInlinePreviews = false
                 client.closeWindowPicker()
             }
         }
@@ -3952,8 +3950,7 @@ struct ScopedWindowPicker: View {
     @ViewBuilder
     private func pickerContents(_ picker: WindowPickerState, columns: Int) -> some View {
         if loading {
-            let message = searchInFlight ? "Searching…" :
-                inline && wantsInlinePreviews && !showsInstalledApps ? "Loading apps and previews…" : "Loading apps…"
+            let message = searchInFlight ? "Searching…" : (mirrorGallery ? "Loading windows…" : "Loading apps…")
             status(message, busy: true)
         } else if let requestProblem {
             status("Couldn’t Load Apps", detail: requestProblem)
@@ -3967,6 +3964,8 @@ struct ScopedWindowPicker: View {
                 status("No Matching Apps", detail: "Try another app or window name.")
             } else if showsInstalledApps {
                 status("No Apps to Share", detail: "AppShare couldn’t find any apps it can open on this Mac.")
+            } else if mirrorGallery {
+                status("No Open Windows", detail: "Open an app window on the Mac, then try again.")
             } else {
                 status("No Shareable Windows", detail: "Open an app window on the Mac, then try again.")
             }
@@ -4019,19 +4018,7 @@ struct ScopedWindowPicker: View {
             appButton(app, offer: offer, names: names, favorites: selected)
         } pinned: {
             if offersPreviews {
-                if inline, !wantsInlinePreviews {
-                    Button {
-                        wantsInlinePreviews = true
-                        requestID = UUID()
-                    } label: {
-                        Label("Show Window Previews", systemImage: "photo.on.rectangle")
-                            .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    appPreviewStrip(apps)
-                }
+                appPreviewStrip(apps)
             }
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
@@ -4073,7 +4060,7 @@ struct ScopedWindowPicker: View {
                 return AppPreview(window: choice, name: app.name, image: image)
             }
         }
-        PickerRowsHeading("Window Previews")
+        if !path.isEmpty { PickerRowsHeading("Window Previews") }
         if previews.isEmpty {
             Text("No window images are available. Window names appear below.")
                 .font(.subheadline)
@@ -4341,7 +4328,7 @@ struct ScopedWindowPicker: View {
         query = ""
         submittedQuery = ""
         requestProblem = nil
-        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: mirrorGallery && (!inline || wantsInlinePreviews))
+        let requested = await client.requestWindowChoices(allApps: showsInstalledApps, showPreviews: mirrorGallery)
         guard !Task.isCancelled else { return }
         guard requested else {
             loading = false
