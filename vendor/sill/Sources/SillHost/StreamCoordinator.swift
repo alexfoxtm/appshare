@@ -10818,6 +10818,7 @@ extension StreamCoordinator {
             state.allApps = WindowPickerState.allAppsVersion
             state.previews = WindowPickerState.previewsVersion
             state.windowPreviews = WindowPickerState.windowPreviewsVersion
+            state.offscreenPreviews = WindowPickerState.offscreenPreviewsVersion
         }
         state.choices = virtualDesktopChoices(state.choices, for: id, connection: connections[id])
         return state
@@ -11098,7 +11099,7 @@ extension StreamCoordinator {
                     if self.pickerPreviewInterests[id] == lookup, let foreground {
                         await self.sendPickerPreviews(id: id, key: key, connection: connection,
                                                       lookup: lookup, perWindow: request.windowPreviews == true,
-                                                      foreground: foreground)
+                                                      offscreen: request.offscreenPreviews == true, foreground: foreground)
                     }
                 }
             }
@@ -11224,7 +11225,8 @@ extension StreamCoordinator {
     }
 
     private func sendPickerPreviews(id: ObjectIdentifier, key: Data, connection: NWConnection,
-                                    lookup: UUID, perWindow: Bool, foreground: @escaping @Sendable () -> Bool) async {
+                                    lookup: UUID, perWindow: Bool, offscreen: Bool,
+                                    foreground: @escaping @Sendable () -> Bool) async {
         defer {
             if pickerPreviewInterests[id] == lookup { pickerPreviewInterests[id] = nil }
         }
@@ -11236,7 +11238,8 @@ extension StreamCoordinator {
                 pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }
         guard current(), captureAllowed() else { return }
-        let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow, perWindow: perWindow)
+        let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow,
+                                                  perWindow: perWindow, offscreen: offscreen)
         guard !choices.isEmpty else { return }
         let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
         guard let content, current() else { return }
@@ -11245,11 +11248,15 @@ extension StreamCoordinator {
         for choice in choices {
             guard current(), captureAllowed() else { return }
             let source = choice.source
+            let wasOnScreen = source.kind == .window
             guard let owner = Self.application(matching: source), !owner.isHidden,
-                  let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid, title: source.title),
+                  let window = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
+                                                      title: source.title, requireOnScreen: wasOnScreen),
                   source.ownsProcess(bundle: window.owningApplication?.bundleIdentifier),
-                  CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen, displays: displays),
-                  let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104)),
+                  !wasOnScreen || CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen, displays: displays),
+                  source.kind != .offscreen || CatalogWindows.pickerIntersectsDisplay(window.frame, displays: displays),
+                  let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: CGSize(width: 160, height: 104),
+                                                               rejectBlank: !wasOnScreen),
                   current(), captureAllowed(), Self.application(matching: source)?.isHidden == false,
                   let payload = PickerPreview.encode(offer: offer, choice: choice.id, jpeg: jpeg) else { continue }
             guard payload.count <= remaining else { break }
@@ -11448,7 +11455,8 @@ extension StreamCoordinator {
                                           title: window.title,
                                           isOnScreen: CatalogWindows.pickerVisible(window.frame, onScreen: window.isOnScreen,
                                                                                    displays: displays),
-                                          launched: launched)
+                                          launched: launched,
+                                          intersectsDisplay: CatalogWindows.pickerIntersectsDisplay(window.frame, displays: displays))
             }
         var cancelled = false
         var sources = RunningApps.sources(apps: apps, windows: windows, ownPID: own,
@@ -11546,10 +11554,11 @@ extension StreamCoordinator {
         }
     }
 
-    private static func exactPickerWindow(in windows: [SCWindow], id: UInt32, pid: pid_t, title: String?) -> SCWindow? {
+    private static func exactPickerWindow(in windows: [SCWindow], id: UInt32, pid: pid_t, title: String?,
+                                          requireOnScreen: Bool = true) -> SCWindow? {
         windows.first {
-            $0.windowID == id && $0.isOnScreen && CatalogWindows.matchesPick(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID,
-                                                                            pid: pid, title: title)
+            $0.windowID == id && (!requireOnScreen || $0.isOnScreen)
+                && CatalogWindows.matchesPick(WindowCatalog.plain($0), ownPID: WindowCatalog.ownPID, pid: pid, title: title)
         }
     }
 
@@ -11616,7 +11625,7 @@ extension StreamCoordinator {
         guard AgentAppReveal.firstStep(bundleID: source.bundleID) == .reopen else { return nil }
         switch source.kind {
         case .app: break
-        case .window, .minimized, .closedApp, .installedApp: return nil
+        case .window, .minimized, .offscreen, .closedApp, .installedApp: return nil
         }
         return AgentAppReveal.Budget(pickExpires: expires, switchingWindow: switchingWindow)
     }
@@ -11864,6 +11873,26 @@ extension StreamCoordinator {
         switch source.kind {
         case .window, .closedApp, .installedApp:
             return (nil, unavailable)
+        case .offscreen:
+            let (content, failure) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+            guard current(), !app.isHidden else { return (nil, sameInstance() ? unavailable : gone) }
+            guard let content,
+                  let exact = Self.exactPickerWindow(in: content.windows, id: source.windowID, pid: source.pid,
+                                                     title: source.title, requireOnScreen: false),
+                  source.ownsProcess(bundle: exact.owningApplication?.bundleIdentifier) else {
+                return (nil, failure ?? staleWindow)
+            }
+            if exact.isOnScreen {
+                return (ScopedWindowChoice(info: WindowCatalog.info(exact), owner: app, launched: source.launched), nil)
+            }
+            let preparation = await prepareReveal()
+            guard preparation.ready, !app.isHidden else { return (nil, preparation.failure ?? unavailable) }
+            app.activate()
+            let (choice, revealFailure) = await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
+            if choice == nil, revealFailure?.stage == .unavailable {
+                return (nil, .init("Show this window on the Mac, then choose it again.", .unavailable))
+            }
+            return (choice, revealFailure)
         case .minimized:
             let preparation = await prepareReveal()
             guard preparation.ready else { return (nil, preparation.failure) }
@@ -12770,7 +12799,7 @@ extension StreamCoordinator {
 
     private static func virtualDesktopLaunchURL(_ source: WindowPickerBroker.Source) -> URL? {
         switch source.kind {
-        case .window, .minimized: return nil
+        case .window, .minimized, .offscreen: return nil
         case .app: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleID)
         case .closedApp(let path), .installedApp(let path): return URL(fileURLWithPath: path)
         }

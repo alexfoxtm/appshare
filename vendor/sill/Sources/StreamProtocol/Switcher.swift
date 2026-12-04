@@ -600,6 +600,13 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         public static let installedKind = "installed"
         public static let reopenDetail = "Closed · Open & share"
         public static let installedDetail = "Open & share"
+        public static let minimizedDetail = "Minimized"
+        public static let offscreenDetail = "Off-screen"
+
+        public func permitsPreview(offscreen: Bool) -> Bool {
+            kind == Self.windowKind && (detail == nil ||
+                (offscreen && (detail == Self.minimizedDetail || detail == Self.offscreenDetail)))
+        }
     }
 
     public static let version = 1
@@ -607,6 +614,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public static let allAppsVersion = 1
     public static let previewsVersion = 1
     public static let windowPreviewsVersion = 1
+    public static let offscreenPreviewsVersion = 1
     public static let installedCatalog = "installed"
     /// Choices on one page.
     public static let maxChoices = 48
@@ -647,6 +655,8 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public var previews: Int?
     /// Host can return a preview for each eligible window after the viewer opts in.
     public var windowPreviews: Int?
+    /// The host can attempt exact window captures for off-screen and minimized choices on request.
+    public var offscreenPreviews: Int?
     /// Scoped installed-app catalog capability. The running picker remains the default.
     public var allApps: Int?
     /// The installed catalog is named only while its lookup or offer is current.
@@ -659,9 +669,10 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
     public init(state: Phase, offer: String? = nil, choices: [Choice]? = nil, page: Int? = nil,
                 pageCount: Int? = nil, note: String? = nil, icons: Int? = nil, reopenLast: Int? = nil,
                 allApps: Int? = nil, catalog: String? = nil, search: Int? = nil, query: String? = nil,
-                previews: Int? = nil, windowPreviews: Int? = nil) {
+                previews: Int? = nil, windowPreviews: Int? = nil, offscreenPreviews: Int? = nil) {
         self.previews = previews
         self.windowPreviews = windowPreviews
+        self.offscreenPreviews = offscreenPreviews
         self.version = Self.version; self.state = state; self.offer = offer; self.choices = choices
         self.page = page; self.pageCount = pageCount; self.note = note; self.icons = icons
         self.reopenLast = reopenLast
@@ -718,6 +729,7 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
     public var reopenLast: Bool?
     public var previews: Bool?
     public var windowPreviews: Bool?
+    public var offscreenPreviews: Bool?
     /// A fresh request for the installed catalog instead of the running catalog.
     public var allApps: Bool?
     /// Filters only the named live offer. Omit on page turns and send an empty string to clear.
@@ -725,13 +737,14 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
 
     public init(action: Action, offer: String? = nil, id: String? = nil, page: UInt? = nil, icons: Bool? = nil,
                 reopenLast: Bool? = nil, allApps: Bool? = nil, query: String? = nil, previews: Bool? = nil,
-                windowPreviews: Bool? = nil) {
+                windowPreviews: Bool? = nil, offscreenPreviews: Bool? = nil) {
         self.action = action; self.offer = offer; self.id = id; self.page = page; self.icons = icons
         self.reopenLast = reopenLast
         self.allApps = allApps
         self.query = query
         self.previews = previews
         self.windowPreviews = windowPreviews
+        self.offscreenPreviews = offscreenPreviews
     }
 
     /// Decodes a bounded payload, rejecting a choose without two lowercase UUIDs and a page past the cap.
@@ -746,10 +759,11 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
             if let query = message.query, message.offer == nil || !isValidQuery(query) { return nil }
             if message.previews != nil && (message.offer != nil || message.allApps == true || (message.page ?? 0) != 0) { return nil }
             if let windowPreviews = message.windowPreviews, !windowPreviews || message.previews != true { return nil }
+            if let offscreen = message.offscreenPreviews, !offscreen || message.windowPreviews != true { return nil }
             return message
         case .choose:
             guard message.reopenLast == nil, message.allApps == nil, message.query == nil, message.previews == nil,
-                  message.windowPreviews == nil,
+                  message.windowPreviews == nil, message.offscreenPreviews == nil,
                   let offer = message.offer, let id = message.id,
                   isLowercaseUUID(offer), isLowercaseUUID(id) else { return nil }
             return message

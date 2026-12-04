@@ -510,7 +510,8 @@ final class WindowCatalog {
         }
     }
 
-    nonisolated static func thumbnailJPEG(for window: SCWindow, fitting box: CGSize = CGSize(width: 208, height: 132)) async -> Data? {
+    nonisolated static func thumbnailJPEG(for window: SCWindow, fitting box: CGSize = CGSize(width: 208, height: 132),
+                                         rejectBlank: Bool = false) async -> Data? {
         guard !Self.screenless, window.frame.width > 0, window.frame.height > 0 else { return nil }
         let scale = min(box.width / window.frame.width, box.height / window.frame.height)
         let config = SCStreamConfiguration()
@@ -518,8 +519,26 @@ final class WindowCatalog {
         config.height = max(2, Int(window.frame.height * scale))
         config.showsCursor = false
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+              !rejectBlank || Self.thumbnailHasPixels(image) else { return nil }
         return Self.jpeg(image, quality: 0.6)
+    }
+
+    // macOS can return a transparent or black surface for a minimized window.
+    nonisolated private static func thumbnailHasPixels(_ image: CGImage) -> Bool {
+        let size = 16
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        return pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: size, height: size,
+                                          bitsPerComponent: 8, bytesPerRow: size * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+            return stride(from: 0, to: buffer.count, by: 4).contains { offset in
+                buffer[offset + 3] > 0 && (buffer[offset] != 0 || buffer[offset + 1] != 0 || buffer[offset + 2] != 0)
+            }
+        }
     }
 
     // MARK: Icons

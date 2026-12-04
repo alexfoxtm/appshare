@@ -127,6 +127,15 @@ check(minimizedSources.contains { $0.kind == .minimized && $0.title == "Minimize
 check(!minimizedSources.contains { $0.kind == .minimized && $0.title == "Docked" },
       "an off-screen helper window is not one of the app's minimized windows")
 
+let otherSpace = RunningApps.Window(windowID: 19, pid: notes.pid, bundleID: notes.bundleID,
+                                   appName: notes.name, title: "Other desktop", isOnScreen: false,
+                                   launched: launch, intersectsDisplay: true)
+let detached = window(18, pid: notes.pid, bundle: notes.bundleID, title: "Detached", onScreen: false)
+let offscreenChoices = RunningApps.sources(apps: [notes],
+    windows: [otherSpace, detached, notesMinimized], ownPID: ownPID, minimized: { _ in ["Minimized note"] })
+check(offscreenChoices.map(\.windowID) == [14, 19] && offscreenChoices.map(\.kind) == [.minimized, .offscreen],
+      "enumerates the exact minimized and other-Space windows and omits a detached window")
+
 let ended = RunningApps.sources(apps: [notes], windows: [notesMinimized], ownPID: ownPID,
                                minimized: { _ in nil })
 check(ended.isEmpty, "an app whose launch identity changed during the minimized lookup is left out")

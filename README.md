@@ -32,7 +32,7 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 ## Switch windows and return to the desktop
 
-Open **Choose App → Running** from the viewer to see available window previews. If the Running list opened automatically, tap **Show Window Previews** to request them. Compatible hosts can show a separate preview for each eligible visible window across the Mac’s displays. Tap a preview to share the window named on the card, or tap an app in the list to see its other windows. Choices without a preview remain available from the list. AppShare requests these snapshots only while the paired viewer has the chooser open.
+Open **Choose App → Running → Show Window Previews** to see exact windows across the Mac’s displays, including minimized windows and windows outside the active Space when macOS lists them. AppShare captures a window image when macOS provides one. A window without an image still has a named card and a selectable row. The paired viewer requests these snapshots explicitly while its chooser is open.
 
 Use the thumbnails on the viewer to switch windows. The current window has a preview even when it is the only one open. In the viewer’s **Session controls**, choose **Show More Window Previews** to see images of other switchable windows from the same shared app.
 

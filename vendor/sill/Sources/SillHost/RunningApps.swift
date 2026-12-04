@@ -37,14 +37,17 @@ package enum RunningApps {
         package let appName: String?
         package let title: String?
         package let isOnScreen: Bool
+        package let intersectsDisplay: Bool
         /// The owning process's launch, when the catalog has already read it. A folded helper uses this
         /// so the choice is not stamped with the parent app's launch.
         package let launched: WindowOwnerLaunch?
         package init(windowID: UInt32, pid: Int32, bundleID: String?, appName: String?,
-                     title: String?, isOnScreen: Bool, launched: WindowOwnerLaunch? = nil) {
+                     title: String?, isOnScreen: Bool, launched: WindowOwnerLaunch? = nil,
+                     intersectsDisplay: Bool = false) {
             self.windowID = windowID; self.pid = pid; self.bundleID = bundleID
             self.appName = appName; self.title = title; self.isOnScreen = isOnScreen
             self.launched = launched
+            self.intersectsDisplay = intersectsDisplay
         }
     }
 
@@ -153,10 +156,10 @@ package enum RunningApps {
                      ownerBundleID: ownerBundle, folded: true)
     }
 
-    /// The rows for one snapshot: the app's on-screen windows as choices, or the app row when there
+    /// The rows for one snapshot: exact on-screen, minimized and off-screen choices, or the app row when there
     /// is none. `minimized` yields the app's minimized window titles (AX; empty for a pid -1 app).
     /// Nil means the process's launch identity no longer matches, and that app is left out.
-    /// Off-screen helper windows are not the app's minimized windows.
+    /// Off-screen helpers and windows stranded on a detached display are excluded.
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
                                 minimized: (App) -> Set<String>? = { _ in [] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
@@ -185,12 +188,18 @@ package enum RunningApps {
                     } else {
                         continue
                     }
-                    for title in titles.sorted() {
+                    let minimizedWindows = titles.sorted().compactMap { title -> Window? in
                         let matches = offScreen.filter { $0.title == title }
-                        guard matches.count == 1, let window = matches.first else { continue }
+                        return matches.count == 1 ? matches.first : nil
+                    }
+                    let minimizedIDs = Set(minimizedWindows.map(\.windowID))
+                    for window in minimizedWindows + offScreen.filter({
+                        !minimizedIDs.contains($0.windowID) && $0.intersectsDisplay
+                    }) {
+                        let kind: WindowPickerBroker.Source.Kind = minimizedIDs.contains(window.windowID) ? .minimized : .offscreen
                         choices.append(.init(windowID: window.windowID, pid: app.pid, launched: launched,
-                                             app: window.appName ?? app.name, title: title,
-                                             bundleID: app.bundleID, kind: .minimized))
+                                             app: window.appName ?? app.name, title: window.title ?? "",
+                                             bundleID: window.bundleID ?? app.bundleID, kind: kind))
                     }
                 }
             }

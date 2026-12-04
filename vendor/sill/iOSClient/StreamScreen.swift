@@ -4054,16 +4054,19 @@ private struct ScopedWindowPicker: View {
     private struct AppPreview: Identifiable {
         let window: WindowPickerState.Choice
         let name: String
-        let image: UIImage
+        let image: UIImage?
         var id: String { window.id }
     }
 
     @ViewBuilder
     private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
+        let offscreen = client.windowPicker?.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
+            && client.windowPicker?.windowPreviews == WindowPickerState.windowPreviewsVersion
         let previews = apps.flatMap { app in
             app.windows.compactMap { choice -> AppPreview? in
-                guard choice.kind == WindowPickerState.Choice.windowKind, choice.detail == nil,
-                      let image = client.pickerPreviews[choice.id] else { return nil }
+                guard choice.permitsPreview(offscreen: offscreen) else { return nil }
+                let image = client.pickerPreviews[choice.id]
+                guard image != nil || offscreen else { return nil }
                 return AppPreview(window: choice, name: app.name, image: image)
             }
         }
@@ -4081,10 +4084,20 @@ private struct ScopedWindowPicker: View {
                             choose(preview.window, offer: offer)
                         } label: {
                             VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                                Image(uiImage: preview.image).resizable().scaledToFit()
-                                    .frame(width: 144, height: 88)
-                                    .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
-                                    .accessibilityHidden(true)
+                                Group {
+                                    if let image = preview.image {
+                                        Image(uiImage: image).resizable().scaledToFit()
+                                    } else {
+                                        VStack(spacing: AppShareDesign.Space.xs) {
+                                            Image(systemName: "macwindow")
+                                            Text("No image yet").font(.caption)
+                                        }
+                                        .foregroundStyle(Palette.muted)
+                                    }
+                                }
+                                .frame(width: 144, height: 88)
+                                .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                                .accessibilityHidden(true)
                                 Text(windowTitle(preview.window))
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(2)
@@ -4092,6 +4105,9 @@ private struct ScopedWindowPicker: View {
                                     .font(.caption)
                                     .foregroundStyle(Palette.muted)
                                     .lineLimit(1)
+                                if let detail = preview.window.detail {
+                                    Text(detail).font(.caption).foregroundStyle(Palette.muted)
+                                }
                             }
                             .frame(width: 144, alignment: .leading)
                             .padding(AppShareDesign.Space.sm)
@@ -4099,7 +4115,9 @@ private struct ScopedWindowPicker: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(windowTitle(preview.window)), \(preview.name)")
+                        .accessibilityLabel(Text([windowTitle(preview.window), preview.name, preview.window.detail]
+                            .compactMap { $0 }.joined(separator: ", ")))
+                        .accessibilityValue(preview.image == nil ? "No image yet" : "")
                     }
                 }
             }

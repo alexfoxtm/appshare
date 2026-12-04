@@ -65,6 +65,8 @@ package struct WindowPickerBroker {
             case window
             /// One exact window of a visible app, minimized now (unminimized on pick).
             case minimized
+            /// An exact window reported outside the current on-screen set.
+            case offscreen
             /// A running app instance for which the catalog has no exact window choice.
             case app(hidden: Bool)
             /// The paired device's exact last confirmed shared app, currently closed on the Mac.
@@ -77,7 +79,7 @@ package struct WindowPickerBroker {
             func allowsOwner(isRegular: Bool) -> Bool {
                 switch self {
                 case .window: return true
-                case .minimized, .app: return isRegular
+                case .minimized, .offscreen, .app: return isRegular
                 case .closedApp, .installedApp: return false
                 }
             }
@@ -108,7 +110,7 @@ package struct WindowPickerBroker {
             switch kind {
             case .app(hidden: true): return "Hidden app"
             case .app(hidden: false), .closedApp, .installedApp: return ""
-            case .window, .minimized: return title.isEmpty ? "Untitled window" : title
+            case .window, .minimized, .offscreen: return title.isEmpty ? "Untitled window" : title
             }
         }
 
@@ -134,7 +136,8 @@ package struct WindowPickerBroker {
         var detail: String? {
             switch kind {
             case .window: return nil
-            case .minimized: return "Minimized"
+            case .minimized: return WindowPickerState.Choice.minimizedDetail
+            case .offscreen: return WindowPickerState.Choice.offscreenDetail
             case .app(hidden: true): return "Hidden"
             case .app(hidden: false): return nil
             case .closedApp: return WindowPickerState.Choice.reopenDetail
@@ -149,7 +152,7 @@ package struct WindowPickerBroker {
         var launchPath: String? {
             switch kind {
             case .closedApp(let path), .installedApp(let path): return path
-            case .window, .minimized, .app: return nil
+            case .window, .minimized, .offscreen, .app: return nil
             }
         }
 
@@ -310,16 +313,20 @@ package struct WindowPickerBroker {
     }
 
     package func previewSources(for session: ObjectIdentifier, key: Data, offerID: UUID,
-                                now: TimeInterval, perWindow: Bool = false) -> [(id: UUID, source: Source)] {
+                                now: TimeInterval, perWindow: Bool = false,
+                                offscreen: Bool = false) -> [(id: UUID, source: Source)] {
         guard canPreview(offerID, for: session, key: key, now: now),
               let entry = entries[session], case .ready(let offer) = entry.phase else { return [] }
         var apps: Set<UUID> = []
-        return offer.choices.indices.compactMap { index in
+        let visible = offer.choices.indices.compactMap { index -> (id: UUID, source: Source)? in
             let choice = offer.choices[index]
             guard case .window = choice.source.kind,
                   perWindow || apps.insert(offer.appIDs[index]).inserted else { return nil }
             return choice
         }
+        guard perWindow, offscreen else { return visible }
+        return visible + offer.choices.filter { $0.source.kind == .offscreen }
+            + offer.choices.filter { $0.source.kind == .minimized }
     }
 
     package func state(for session: ObjectIdentifier, key: Data?) -> WindowPickerState {
@@ -342,7 +349,7 @@ package struct WindowPickerBroker {
                                  let appID = offer.appIDs[index]
                                  let choiceKind: String
                                  switch choice.source.kind {
-                                 case .window, .minimized: choiceKind = WindowPickerState.Choice.windowKind
+                                 case .window, .minimized, .offscreen: choiceKind = WindowPickerState.Choice.windowKind
                                  case .app: choiceKind = WindowPickerState.Choice.appKind
                                  case .closedApp: choiceKind = WindowPickerState.Choice.reopenKind
                                  case .installedApp: choiceKind = WindowPickerState.Choice.installedKind
@@ -441,7 +448,7 @@ package struct WindowPickerBroker {
                 switch source.kind {
                 case .closedApp: return false
                 case .installedApp: return !source.bundleID.isEmpty && bundles.insert(source.bundleID).inserted
-                case .window, .minimized, .app: return true
+                case .window, .minimized, .offscreen, .app: return true
                 }
             }
         } else {
@@ -466,7 +473,7 @@ package struct WindowPickerBroker {
                 switch instance.source.kind {
                 case .closedApp: png = closedAppIcon
                 case .installedApp: png = installedIcons[instance.source.bundleID]
-                case .window, .minimized, .app:
+                case .window, .minimized, .offscreen, .app:
                     switch Self.iconKey(for: instance.source) {
                     case .pid(let pid): png = iconsByPID[pid]
                     case .bundle(let id): png = iconsByBundle[id]
@@ -819,7 +826,7 @@ package enum WindowPickerCatalog {
             if group.sources.contains(where: \.isClosedApp) { return -2 }
             if let preferred, group.sources.contains(where: { $0.bundleID == preferred }) { return -1 }
             if group.sources.contains(where: { $0.kind == .window }) { return 0 }
-            if group.sources.contains(where: { $0.kind == .minimized }) { return 1 }
+            if group.sources.contains(where: { $0.kind == .minimized || $0.kind == .offscreen }) { return 1 }
             return 2
         }
         groups.sort {
@@ -844,6 +851,7 @@ package enum WindowPickerCatalog {
             }
             let app = count == 1 ? name : "\(name) (\(count))"
             let ordered = group.sources.filter { $0.kind == .window } + group.sources.filter { $0.kind == .minimized }
+                + group.sources.filter { $0.kind == .offscreen }
                 + group.sources.filter { if case .app = $0.kind { return true }; return false }
                 + group.sources.filter(\.isClosedApp)
             var seenTitles: [String: Int] = [:]

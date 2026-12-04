@@ -1486,7 +1486,8 @@ final class StreamClient: ObservableObject {
             pickerPreviewRequested = false
             guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
                                          allApps: allApps ? true : nil, previews: previews ? true : nil,
-                                         windowPreviews: perWindow ? true : nil),
+                                         windowPreviews: perWindow ? true : nil,
+                                         offscreenPreviews: perWindow && picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion ? true : nil),
                                    on: connection) else { return false }
             pickerPreviewRequested = previews
             pickerLastRequest[allApps] = .now
@@ -1494,7 +1495,7 @@ final class StreamClient: ObservableObject {
         if picker.state == .ready || picker.state == .denied {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                              allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews)
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews)
         }
         return true
     }
@@ -1508,7 +1509,7 @@ final class StreamClient: ObservableObject {
         if let picker = windowPicker, picker.state == .ready {
             windowPicker = WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                              allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews)
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews)
         }
     }
 
@@ -1547,7 +1548,7 @@ final class StreamClient: ObservableObject {
         if let picker = windowPicker {
             setWindowPicker(.init(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                   allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews))
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
         }
     }
 
@@ -1612,12 +1613,12 @@ final class StreamClient: ObservableObject {
                                               icons: picker.icons, reopenLast: picker.reopenLast,
                                               allApps: picker.allApps, catalog: picker.catalog, search: picker.search,
                                               previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews))
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
         } else if !pickerOpen || switchingWindow {
             clearPickerPreviews()
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                               allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews))
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
         } else {
             receiveWindowPickerPage(picker)
         }
@@ -1666,9 +1667,9 @@ final class StreamClient: ObservableObject {
             complete.page = nil
             complete.pageCount = nil
             if pickerPreviewOffer == offer, pickerPreviewChoices == nil, (picker.query ?? "").isEmpty {
-                let eligible = Set(pages.choices.lazy.filter {
-                    $0.kind == WindowPickerState.Choice.windowKind && $0.detail == nil
-                }.map(\.id))
+                let offscreen = picker.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
+                    && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
+                let eligible = Set(pages.choices.lazy.filter { $0.permitsPreview(offscreen: offscreen) }.map(\.id))
                 pickerPreviewChoices = eligible
                 // Early pictures can precede their page, but only choices in the complete offer remain.
                 if !pickerPreviews.keys.allSatisfy(eligible.contains) {
@@ -1679,7 +1680,7 @@ final class StreamClient: ObservableObject {
         } else {
             setWindowPicker(WindowPickerState(state: .available, icons: picker.icons, reopenLast: picker.reopenLast,
                                               allApps: picker.allApps, search: picker.search, query: picker.query, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews))
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
             let request = WindowPickerMessage(action: .request, offer: offer, page: UInt(pages.next))
             if let connection, sendWindowPicker(request, on: connection) { pickerPages = pages }
             else {
@@ -1689,7 +1690,7 @@ final class StreamClient: ObservableObject {
                 setWindowPicker(.init(state: .denied, note: "The connection ended while loading the app list.",
                                       icons: picker.icons, reopenLast: picker.reopenLast,
                                       allApps: picker.allApps, search: picker.search, previews: picker.previews,
-                                             windowPreviews: picker.windowPreviews))
+                                             windowPreviews: picker.windowPreviews, offscreenPreviews: picker.offscreenPreviews))
             }
         }
     }

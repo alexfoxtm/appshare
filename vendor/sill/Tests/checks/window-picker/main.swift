@@ -80,9 +80,11 @@ do {
                                              title: duplicateTitle, bundleID: "x.studio")
     let minimized = WindowPickerBroker.Source(windowID: 704, pid: 22, launched: date, app: "Studio",
                                                title: duplicateTitle, bundleID: "x.studio", kind: .minimized)
+    let offscreen = WindowPickerBroker.Source(windowID: 705, pid: 11, launched: date, app: "Studio",
+                                               title: duplicateTitle, bundleID: "x.studio", kind: .offscreen)
     let closed = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: date, app: "Studio", title: "",
                                             bundleID: "x.closed", kind: .closedApp(bundlePath: "/synthetic/Closed.app"))
-    let arranged = WindowPickerCatalog.arrange([closed] + sameInstance + [another, minimized])
+    let arranged = WindowPickerCatalog.arrange([closed] + sameInstance + [another, minimized, offscreen])
     precondition(arranged.filter { $0.kind == .window }.map(\.app) == ["Studio", "Studio", "Studio (2)"])
     precondition(arranged.filter { $0.kind == .window }.map(\.label) == [duplicateTitle, "\(duplicateTitle) · 2", duplicateTitle])
     var fixture = WindowPickerBroker()
@@ -94,9 +96,18 @@ do {
     precondition(exact.map(\.source.windowID) == [701, 702, 703])
     precondition(exact.map(\.source.pid) == [11, 11, 22])
     precondition(Set(exact.map(\.id)).count == 3)
+    let extendedRequest = WindowPickerMessage(action: .request, previews: true, windowPreviews: true, offscreenPreviews: true)
+    precondition(WindowPickerMessage.parse(Wire.encode(extendedRequest)) == extendedRequest)
+    precondition(WindowPickerMessage.parse(Wire.encode(WindowPickerMessage(action: .request, previews: true,
+                                                                           offscreenPreviews: true))) == nil)
+    let extended = fixture.previewSources(for: a, key: keyA, offerID: exactOffer, now: 2,
+                                          perWindow: true, offscreen: true)
+    precondition(extended.map(\.source.windowID) == [701, 702, 703, 705, 704])
+    precondition(listed.choices?.filter { $0.permitsPreview(offscreen: true) }.count == 5)
+    precondition(listed.choices?.filter { $0.permitsPreview(offscreen: false) }.count == 3)
     precondition(fixture.request(from: a, key: keyA, offer: listed.offer, query: duplicateTitle, now: 2) == .paged)
     precondition(fixture.state(for: a, key: keyA).choices?.compactMap(\.id) == listed.choices?.compactMap(\.id))
-    for target in exact {
+    for target in extended {
         var choiceFixture = fixture
         let picked = grant(choiceFixture.choose(offer: listed.offer!, id: target.id.uuidString.lowercased(),
                                                  from: a, key: keyA, now: 2))?.0

@@ -85,8 +85,11 @@ enum CatalogWindows {
 
     /// The ScreenCaptureKit snapshot uses global coordinates, including displays left of or above the main one.
     static func pickerVisible(_ frame: CGRect, onScreen: Bool, displays: [CGRect]) -> Bool {
-        guard onScreen else { return false }
-        return displays.isEmpty || displays.contains {
+        onScreen && (displays.isEmpty || pickerIntersectsDisplay(frame, displays: displays))
+    }
+
+    static func pickerIntersectsDisplay(_ frame: CGRect, displays: [CGRect]) -> Bool {
+        displays.contains {
             let visible = frame.intersection($0)
             return !visible.isNull && visible.width > 0 && visible.height > 0
         }
