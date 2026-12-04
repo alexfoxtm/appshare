@@ -298,18 +298,64 @@ class ViewerModesTest {
             Json.parseObject(release.payload))
     }
 
+    @Test fun selectsAnAdvertisedSpaceWithTheExactRevisionAndRenderedGrant() = withFixture { fixture ->
+        val lastSpace = "18446744073709551615"
+        val spaces = """{"revision":"$nextGeneration","current":"2","ids":["2","$lastSpace"]}"""
+        val list = mirrorList(scope, spaces = spaces)
+        val expected = assertNotNull(list.viewerModes)
+        fixture.publish(list)
+        assertEquals(ViewerModes.Spaces(nextGeneration, "2", listOf("2", lastSpace)), expected.mirror?.spaces)
+        assertFalse(fixture.session.selectViewerMirrorSpace(expected, "2") { true })
+        assertFalse(fixture.session.selectViewerMirrorSpace(expected, "3") { true })
+        assertFalse(fixture.session.selectViewerMirrorSpace(expected, lastSpace) { false })
+        assertTrue(fixture.session.selectViewerMirrorSpace(expected, lastSpace) { true })
+        val request = fixture.messages().single()
+        assertEquals(Kind.GESTURE, request.kind)
+        assertEquals(mapOf("gesture" to "selectSpace", "space" to lastSpace, "spaceRevision" to nextGeneration,
+            "scopedWindowSwitch" to scope), Json.parseObject(request.payload))
+
+        fixture.withWriterBlocked {
+            assertTrue(fixture.session.selectViewerMirrorSpace(expected, lastSpace) { true })
+            fixture.publish(mirrorList(scope, spaces = spaces.replace(nextGeneration, otherDisplay)))
+            assertFalse(fixture.session.selectViewerMirrorSpace(expected, lastSpace) { true })
+        }
+        assertEquals(1, fixture.messages().size)
+    }
+
+    @Test fun invalidOrMissingSpacesCannotSelectAndLeaveMirrorAvailable() = withFixture { fixture ->
+        fun spaces(current: String, ids: String, revision: String = nextGeneration) =
+            """{"revision":"$revision","current":"$current","ids":$ids}"""
+        val invalid = listOf(null, spaces("2", """["1","1"]"""), spaces("1", """["1","1"]"""),
+            spaces("0", """["0"]"""), spaces("01", """["01"]"""), spaces("1", """[1]"""),
+            spaces("18446744073709551616", """["18446744073709551616"]"""),
+            spaces("1", (1..33).joinToString(prefix = "[", postfix = "]") { "\"$it\"" }),
+            spaces("1", """["1"]""", nextGeneration.uppercase()))
+        for (value in invalid) {
+            val list = mirrorList(scope, spaces = value)
+            fixture.publish(list)
+            val expected = assertNotNull(list.viewerModes)
+            val mirror = assertNotNull(expected.mirror)
+            assertNull(mirror.spaces)
+            assertTrue(fixture.session.admitsViewerMirror(fixture.session.windowList))
+            assertFalse(fixture.session.selectViewerMirrorSpace(expected, "1") { true })
+        }
+        assertTrue(fixture.messages().isEmpty())
+    }
+
     private fun mirrorList(
         grant: String? = null,
         selected: String = display,
         token: String = generation,
         canControl: Boolean = true,
+        spaces: String? = null,
     ): WindowList {
         val scopeField = grant?.let { ",\"controlScope\":\"$it\"" }.orEmpty()
+        val spacesField = spaces?.let { ",\"spaces\":$it" }.orEmpty()
         return requireNotNull(WindowList.parse("""
             {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
             "viewerModes":{"generation":"$token","offered":["mirror","windows"],"active":"mirror","mirror":{
             "displays":[{"id":"$display","name":"Main"},{"id":"$otherDisplay","name":"Virtual"}],
-            "display":"$selected","canControl":$canControl$scopeField}}}
+            "display":"$selected","canControl":$canControl$scopeField$spacesField}}}
         """.trimIndent().toByteArray()))
     }
 

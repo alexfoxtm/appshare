@@ -7,15 +7,20 @@ object ViewerModes {
     internal const val KEY = "viewerModes"
     internal const val VERSION = 1
     private const val MAX_REQUEST_BYTES = 256
+    private const val MAX_SPACES = 32
     internal const val MAX_MIRROR_INPUT_EVENTS = 32
     private const val ZERO_UUID = "00000000-0000-0000-0000-000000000000"
     private const val KEY_MODIFIERS = Modifiers.SHIFT or Modifiers.CONTROL or Modifiers.OPTION or Modifiers.COMMAND
     private val modes = setOf("mirror", "windows", "terminal")
 
     data class Display(val id: String, val name: String)
+    data class Spaces(val revision: String, val current: String, val ids: List<String>)
 
     /** [canControl] permits requesting Control. Only [controlScope] permits sending input. */
-    data class Mirror(val displays: List<Display>, val display: String, val canControl: Boolean, val controlScope: String?)
+    data class Mirror(
+        val displays: List<Display>, val display: String, val canControl: Boolean, val controlScope: String?,
+        val spaces: Spaces? = null,
+    )
 
     data class State(
         val generation: String,
@@ -60,7 +65,31 @@ object ViewerModes {
             if (parsed.put(id, Display(id, name)) != null) return null
         }
         if (selected !in parsed || controlScope == generation || controlScope in parsed) return null
-        return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope)
+        return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
+            parseSpaces(mirror.obj("spaces")))
+    }
+
+    private fun parseSpaces(value: Map<String, Any?>?): Spaces? {
+        val spaces = value ?: return null
+        val revision = spaces.str("revision")?.takeIf(ScopedField::validToken) ?: return null
+        val current = spaces.str("current") ?: return null
+        val raw = spaces.list("ids")?.takeIf { it.size in 1..MAX_SPACES } ?: return null
+        val ids = raw.map { value ->
+            val id = value as? String ?: return null
+            val number = id.toULongOrNull() ?: return null
+            if (number == 0uL || number.toString() != id) return null
+            id
+        }
+        if (current !in ids || ids.toSet().size != ids.size) return null
+        return Spaces(revision, current, Collections.unmodifiableList(ids))
+    }
+
+    internal fun selectSpace(mirror: Mirror, id: String): ByteArray? {
+        val scope = mirror.controlScope?.takeIf { mirror.canControl } ?: return null
+        val spaces = mirror.spaces ?: return null
+        if (id == spaces.current || id !in spaces.ids) return null
+        return Json.bytes(WindowPicker.scopedPayload(mapOf("gesture" to "selectSpace", "space" to id,
+            "spaceRevision" to spaces.revision), scope))
     }
 
     internal fun request(generation: String, mode: String, display: String? = null, control: Boolean? = null): ByteArray? {

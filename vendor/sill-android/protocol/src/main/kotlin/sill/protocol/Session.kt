@@ -272,16 +272,8 @@ class Session(
         events: List<Map<String, Any?>>,
         stillCurrent: () -> Boolean,
     ): Boolean {
-        val mirror = expected.mirror?.takeIf { it.canControl } ?: return false
-        val scope = mirror.controlScope ?: return false
-        val epoch = viewerModeEpoch.get()
-        val launch = windowList?.launchID
-        fun current(): Boolean {
-            if (viewerModeEpoch.get() != epoch || !stillCurrent()) return false
-            val list = windowList
-            return admitsViewerMirror(list) && list?.launchID == launch && list?.viewerModes == expected &&
-                viewerModeEpoch.get() == epoch
-        }
+        val scope = expected.mirror?.controlScope ?: return false
+        val current = mirrorControlFence(expected, stillCurrent) ?: return false
         if (events.size !in 1..ViewerModes.MAX_MIRROR_INPUT_EVENTS || !current()) return false
         val frames = events.map { event ->
             Wire.encode(Kind.INPUT, ViewerModes.mirrorInput(event, scope) ?: return false)
@@ -305,6 +297,24 @@ class Session(
             true
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             false
+        }
+    }
+
+    /** Exact Space selection is a controlled Mirror gesture on the advertised display. */
+    fun selectViewerMirrorSpace(expected: ViewerModes.State, id: String, stillCurrent: () -> Boolean): Boolean {
+        val payload = expected.mirror?.let { ViewerModes.selectSpace(it, id) } ?: return false
+        val current = mirrorControlFence(expected, stillCurrent) ?: return false
+        return current() && enqueueSend(Kind.GESTURE, payload, current)
+    }
+
+    private fun mirrorControlFence(expected: ViewerModes.State, stillCurrent: () -> Boolean): (() -> Boolean)? {
+        if (expected.mirror?.canControl != true || expected.mirror.controlScope == null) return null
+        val epoch = viewerModeEpoch.get()
+        val launch = windowList?.launchID
+        return {
+            val list = windowList
+            viewerModeEpoch.get() == epoch && admitsViewerMirror(list) && list?.launchID == launch &&
+                list?.viewerModes == expected && stillCurrent() && viewerModeEpoch.get() == epoch
         }
     }
 

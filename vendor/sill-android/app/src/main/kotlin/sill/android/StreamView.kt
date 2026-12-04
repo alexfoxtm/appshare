@@ -239,6 +239,8 @@ class StreamView(
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
+    private var mirrorSpacePending = false
+    private var mirrorSpacePicker: AlertDialog? = null
     private var mirrorInputEnabled = false
     private var mirrorRequestedControl: Boolean? = null
     private var mirrorRequestedDisplay: String? = null
@@ -392,6 +394,7 @@ class StreamView(
     var onMirrorDisplay: (String) -> Unit = {}
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
+    var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
     /**
@@ -1156,7 +1159,10 @@ class StreamView(
     }
 
     fun setFieldForeground(foreground: Boolean) {
-        if (!foreground && viewerMirrorMode) cancelMirrorInput(notify = true)
+        if (!foreground && viewerMirrorMode) {
+            cancelMirrorInput(notify = true)
+            mirrorSpacePicker?.dismiss()
+        }
         fieldForeground = foreground
         if (!foreground) terminalKeyboardOnFocus = null
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
@@ -2329,11 +2335,11 @@ class StreamView(
 
     internal fun setMirrorControls(
         mirror: ViewerModes.Mirror?, pending: Boolean, inputEnabled: Boolean,
-        hostControlActive: Boolean = mirror?.controlScope != null,
+        hostControlActive: Boolean = mirror?.controlScope != null, spacePending: Boolean = false,
     ) {
         val previous = mirrorControls
         if (previous == mirror && mirrorPending == pending && mirrorInputEnabled == inputEnabled &&
-            mirrorHostControlActive == hostControlActive &&
+            mirrorHostControlActive == hostControlActive && mirrorSpacePending == spacePending &&
             (pending || !mirrorChanging())) return
         val displayChanged = previous?.display != mirror?.display
         if (displayChanged || previous?.controlScope != mirror?.controlScope ||
@@ -2342,10 +2348,12 @@ class StreamView(
             cancelMirrorInput(notify = false)
         }
         if (displayChanged || previous?.displays != mirror?.displays || pending) mirrorDisplayPicker?.dismiss()
+        if (previous?.spaces != mirror?.spaces || pending || spacePending || !inputEnabled) mirrorSpacePicker?.dismiss()
         mirrorControls = mirror
         mirrorPending = pending
         mirrorInputEnabled = inputEnabled
         mirrorHostControlActive = hostControlActive
+        mirrorSpacePending = spacePending
         if (!pending) {
             mirrorRequestedDisplay = null
             mirrorRequestedControl = null
@@ -2365,11 +2373,13 @@ class StreamView(
     private fun mirrorChanging() = mirrorPending || mirrorRequestedDisplay != null || mirrorRequestedControl != null
 
     private fun canSendMirrorInput() = mirrorActionsAvailable() && fieldForeground &&
-        mirrorInputEnabled && !mirrorChanging() && mirrorControls?.canControl == true && mirrorControls?.controlScope != null
+        mirrorInputEnabled && !mirrorChanging() && !mirrorSpacePending &&
+        mirrorControls?.canControl == true && mirrorControls?.controlScope != null
 
     private fun mirrorStatus(): String {
         val state = when {
             mirrorRequestedDisplay != null -> R.string.viewer_mirror_display_pending
+            mirrorSpacePending -> R.string.viewer_mirror_space_pending
             mirrorRequestedControl == true -> R.string.viewer_mirror_control_pending
             mirrorChanging() -> R.string.viewer_mirror_updating
             canSendMirrorInput() -> R.string.viewer_mirror_controlling
@@ -2418,6 +2428,27 @@ class StreamView(
             }.create()
         mirrorDisplayPicker = picker
         picker.setOnDismissListener { if (mirrorDisplayPicker === picker) mirrorDisplayPicker = null }
+        GalaxyChrome.show(picker, anchor = this, workspace = ::sessionSheetWorkspace)
+    }
+
+    private fun showMirrorSpaces() {
+        val mirror = mirrorControls ?: return
+        val spaces = mirror.spaces ?: return
+        if (!canSendMirrorInput() || spaces.ids.size < 2) return
+        mirrorSpacePicker?.dismiss()
+        val labels = spaces.ids.indices.map { context.getString(R.string.viewer_mirror_space_number, it + 1) }.toTypedArray()
+        val picker = AlertDialog.Builder(context)
+            .setTitle(R.string.viewer_mirror_choose_space)
+            .setSingleChoiceItems(labels, spaces.ids.indexOf(spaces.current)) { dialog, index ->
+                val selected = spaces.ids[index]
+                dialog.dismiss()
+                if (selected != spaces.current && mirrorControls == mirror && canSendMirrorInput()) {
+                    cancelMirrorInput(notify = true)
+                    onMirrorSpace(spaces, selected)
+                }
+            }.create()
+        mirrorSpacePicker = picker
+        picker.setOnDismissListener { if (mirrorSpacePicker === picker) mirrorSpacePicker = null }
         GalaxyChrome.show(picker, anchor = this, workspace = ::sessionSheetWorkspace)
     }
 
@@ -2840,6 +2871,7 @@ class StreamView(
                 action = { if (mirrorGalleryAvailable && hasMirrorPicture()) onMirrorGallery() })
         }
         val displayRow = mirrorGroup?.let { row(it, "", ViewerGlyph.MIRROR, nav = true, action = ::showMirrorDisplays) }
+        val spaceRow = mirrorGroup?.let { row(it, "", ViewerGlyph.VIEWS, nav = true, action = ::showMirrorSpaces) }
         val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
         val keyboardRow = mirrorGroup?.let { row(it, "", ViewerGlyph.KEYBOARD) { toggleMirrorKeyboard(fromSheet = true) } }
         val trackpadRow = mirrorGroup?.let { row(it, "", ViewerGlyph.TRACKPAD) {
@@ -2865,6 +2897,15 @@ class StreamView(
                 item.text = button.contentDescription
             }
             mirrorRow(displayRow, mirrorDisplayButton)
+            val spaces = mirrorControls?.spaces
+            spaceRow?.apply {
+                visibility = if (spaces != null && mirrorActionsAvailable()) VISIBLE else GONE
+                isEnabled = canSendMirrorInput() && (spaces?.ids?.size ?: 0) > 1
+                if (spaces != null) {
+                    text = context.getString(R.string.viewer_mirror_space_current,
+                        spaces.ids.indexOf(spaces.current) + 1, spaces.ids.size)
+                }
+            }
             mirrorRow(controlRow, mirrorControlButton)
             mirrorRow(keyboardRow, mirrorKeyboardButton)
             trackpadRow?.visibility = if (canSendMirrorInput()) VISIBLE else GONE
@@ -3146,6 +3187,7 @@ class StreamView(
         dismissScopedKeyboard()
         controlsMenu?.dismiss()
         mirrorDisplayPicker?.dismiss()
+        mirrorSpacePicker?.dismiss()
         settingsDialog?.dismiss()
         viewerModeSheet?.dialog?.dismiss()
         viewerModeFade?.cancel()

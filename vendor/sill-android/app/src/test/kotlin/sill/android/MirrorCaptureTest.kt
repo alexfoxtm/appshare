@@ -41,7 +41,9 @@ class MirrorCaptureTest {
         assertFalse(acceptsMirrorPresentation(presented, presented, codecCurrent = false, foreground = true))
         assertFalse(acceptsMirrorPresentation(presented, presented, codecCurrent = true, foreground = false))
         assertFalse(acceptsMirrorPresentation(viewing, viewing, codecCurrent = true, foreground = true))
-        for (next in listOf(presented.copy(display = virtual), presented.copy(generation = "replacement"), viewing)) {
+        val nextSpace = presented.copy(space = "2")
+        assertTrue(presented.sameControlGrant(nextSpace))
+        for (next in listOf(presented.copy(display = virtual), presented.copy(generation = "replacement"), viewing, nextSpace)) {
             assertFalse(acceptsMirrorPresentation(presented, next, codecCurrent = true, foreground = true))
         }
         assertNull(MirrorCapture.from(list.copy(locked = true)))

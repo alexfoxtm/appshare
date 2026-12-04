@@ -9,7 +9,10 @@ internal data class MirrorCapture(
     val launchID: String?,
     val display: String,
     val controlScope: String?,
+    val space: String? = null,
 ) {
+    fun sameControlGrant(other: MirrorCapture): Boolean = controlScope != null && copy(space = other.space) == other
+
     /** Match the requested outcome. Starting control always needs a new host acknowledgement. */
     fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean): Boolean =
         launchID == before.launchID && display == requestedDisplay &&
@@ -21,7 +24,7 @@ internal data class MirrorCapture(
                 list.locked == true || list.offConsole == true) return null
             val state = list.viewerModes?.takeIf { it.active == "mirror" } ?: return null
             val mirror = state.mirror ?: return null
-            return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope)
+            return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope, mirror.spaces?.current)
         }
     }
 }

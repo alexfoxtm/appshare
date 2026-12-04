@@ -24,6 +24,11 @@
     <string name="viewer_mirror_controlling">Control on</string>
     <string name="viewer_mirror_control_pending">Waiting for control…</string>
     <string name="viewer_mirror_display_pending">Changing display…</string>
+    <string name="viewer_mirror_choose_space">Choose Space</string>
+    <string name="viewer_mirror_space_number">Space %1$d</string>
+    <string name="viewer_mirror_space_current">Space %1$d of %2$d</string>
+    <string name="viewer_mirror_space_pending">Changing Space…</string>
+    <string name="viewer_mirror_space_timeout">The Mac hasn’t confirmed the Space change. Try again.</string>
     <string name="viewer_mirror_updating">Updating Mirror…</string>
     <string name="viewer_mirror_request_failed">The Mac couldn’t update Mirror.</string>
     <string name="viewer_mirror_request_timeout">The Mac hasn’t confirmed the Mirror change. Try again.</string>
