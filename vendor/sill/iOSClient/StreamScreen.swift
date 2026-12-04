@@ -3715,7 +3715,9 @@ struct ScopedWindowPicker: View {
     private var apps: [AppGroup] {
         let picker = client.windowPicker
         let allowReopen = client.canSuggestWindowPickerReopen
-        let choices = (picker?.choices ?? []).filter { allowReopen || $0.kind != WindowPickerState.Choice.reopenKind }
+        let choices = (picker?.choices ?? []).filter {
+            mirrorGallery ? $0.kind == WindowPickerState.Choice.windowKind : allowReopen || $0.kind != WindowPickerState.Choice.reopenKind
+        }
         return Dictionary(grouping: choices, by: appKey).compactMap { id, windows in
             guard let first = windows.first else { return nil }
             let label = SafeText.label(first.app, limit: WindowPickerState.maxApp)
@@ -4002,12 +4004,12 @@ struct ScopedWindowPicker: View {
         let reopenSuggested = client.canSuggestWindowPickerReopen
             ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
             : nil
-        let suggested = showsInstalledApps ? nil : reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
+        let suggested = showsInstalledApps || mirrorGallery ? nil : reopenSuggested ?? client.suggestedWindowPickerBundleID.flatMap { bundleID in
             let instances = apps.filter { $0.bundleID == bundleID }
             return instances.count == 1 ? instances[0] : nil
         }
         let remaining = apps.filter { $0.id != suggested?.id }
-        let selected = client.favoriteSharedApps
+        let selected = mirrorGallery ? [] : client.favoriteSharedApps
         let favorites = remaining.filter { app in app.bundleID.map(selected.contains) == true }
         let rest = remaining.filter { app in app.bundleID.map(selected.contains) != true }
         let hasPinned = suggested != nil || !favorites.isEmpty
@@ -4028,7 +4030,7 @@ struct ScopedWindowPicker: View {
                     }
                     .buttonStyle(.bordered)
                 } else {
-                    appPreviewStrip(apps, offer: offer)
+                    appPreviewStrip(apps)
                 }
             }
             if let suggested {
@@ -4060,7 +4062,7 @@ struct ScopedWindowPicker: View {
     }
 
     @ViewBuilder
-    private func appPreviewStrip(_ apps: [AppGroup], offer: String) -> some View {
+    private func appPreviewStrip(_ apps: [AppGroup]) -> some View {
         let offscreen = client.windowPicker?.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
             && client.windowPicker?.windowPreviews == WindowPickerState.windowPreviewsVersion
         let previews = apps.flatMap { app in
@@ -4073,7 +4075,7 @@ struct ScopedWindowPicker: View {
         }
         PickerRowsHeading("Window Previews")
         if previews.isEmpty {
-            Text("No window previews available. Choose a window from the list below.")
+            Text("No window images are available. Window names appear below.")
                 .font(.subheadline)
                 .foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4081,41 +4083,36 @@ struct ScopedWindowPicker: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
-                        Button {
-                            choose(preview.window, offer: offer)
-                        } label: {
-                            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                                Group {
-                                    if let image = preview.image {
-                                        Image(uiImage: image).resizable().scaledToFit()
-                                    } else {
-                                        VStack(spacing: AppShareDesign.Space.xs) {
-                                            Image(systemName: "macwindow")
-                                            Text("Preview unavailable").font(.caption)
-                                        }
-                                        .foregroundStyle(Palette.muted)
+                        VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                            Group {
+                                if let image = preview.image {
+                                    Image(uiImage: image).resizable().scaledToFit()
+                                } else {
+                                    VStack(spacing: AppShareDesign.Space.xs) {
+                                        Image(systemName: "macwindow")
+                                        Text("Preview unavailable").font(.caption)
                                     }
-                                }
-                                .frame(width: 144, height: 88)
-                                .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
-                                .accessibilityHidden(true)
-                                Text(windowTitle(preview.window))
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(2)
-                                Text(preview.name)
-                                    .font(.caption)
                                     .foregroundStyle(Palette.muted)
-                                    .lineLimit(1)
-                                if let detail = preview.window.detail {
-                                    Text(detail).font(.caption).foregroundStyle(Palette.muted)
                                 }
                             }
-                            .frame(width: 144, alignment: .leading)
-                            .padding(AppShareDesign.Space.sm)
-                            .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
-                            .contentShape(Rectangle())
+                            .frame(width: 144, height: 88)
+                            .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
+                            .accessibilityHidden(true)
+                            Text(windowTitle(preview.window))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(2)
+                            Text(preview.name)
+                                .font(.caption)
+                                .foregroundStyle(Palette.muted)
+                                .lineLimit(1)
+                            if let detail = preview.window.detail {
+                                Text(detail).font(.caption).foregroundStyle(Palette.muted)
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .frame(width: 144, alignment: .leading)
+                        .padding(AppShareDesign.Space.sm)
+                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Text([windowTitle(preview.window), preview.name, preview.window.detail]
                             .compactMap { $0 }.joined(separator: ", ")))
                         .accessibilityValue(preview.image == nil ? "Preview unavailable" : "")
@@ -4127,19 +4124,24 @@ struct ScopedWindowPicker: View {
 
     private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]],
                            favorites: Set<String>) -> some View {
-        HStack(spacing: AppShareDesign.Space.xs) {
-            Button {
-                if app.windows.count == 1, let window = app.windows.first {
-                    choose(window, offer: offer)
-                } else {
-                    path.append(app.id)
+        let detail = appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1)
+        let hasWindowsToBrowse = app.windows.count > 1
+        return HStack(spacing: AppShareDesign.Space.xs) {
+            if mirrorGallery && !hasWindowsToBrowse {
+                pickerRow(app.name, detail: detail, icon: app.iconPNG, accessory: false)
+            } else {
+                Button {
+                    if !hasWindowsToBrowse, let window = app.windows.first {
+                        choose(window, offer: offer)
+                    } else {
+                        path.append(app.id)
+                    }
+                } label: {
+                    pickerRow(app.name, detail: detail, icon: app.iconPNG, accessory: hasWindowsToBrowse)
                 }
-            } label: {
-                pickerRow(app.name, detail: appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1),
-                          icon: app.iconPNG, accessory: app.windows.count > 1)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            if client.canFavoriteSharedApps, let id = app.bundleID,
+            if !mirrorGallery, client.canFavoriteSharedApps, let id = app.bundleID,
                favorites.contains(id) || favorites.count < SavedMacs.favoriteAppLimit {
                 let selected = favorites.contains(id)
                 Button {
@@ -4158,15 +4160,16 @@ struct ScopedWindowPicker: View {
 
     private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {
         PickerRows(items: app.windows, id: \.id, columns: columns, heading: nil) { window in
-            Button {
-                choose(window, offer: offer)
-            } label: {
-                pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG, accessory: false)
+            let row = pickerRow(windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG, accessory: false)
+            if mirrorGallery {
+                row
+            } else {
+                Button { choose(window, offer: offer) } label: { row }
+                    .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         } pinned: {
             if mirrorGallery, !showsInstalledApps {
-                appPreviewStrip([app], offer: offer)
+                appPreviewStrip([app])
             }
         }
     }

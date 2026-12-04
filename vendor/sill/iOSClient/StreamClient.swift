@@ -1226,9 +1226,6 @@ final class StreamClient: ObservableObject {
             viewerModePending = nil
             viewerModeBasis = nil
             viewerModeNotice = SafeText.label(note, limit: WindowPickerState.maxNote)
-        } else if viewerModePending == nil, viewerModePicked == .mirror, next.active == .windows {
-            // Choosing an exact window in the mirror gallery can complete through the picker.
-            viewerModePicked = .windows
         }
         if viewerModeNeedsTerminal && next.active == .terminal && macTerminalOffered {
             openMacTerminal()
@@ -1632,7 +1629,8 @@ final class StreamClient: ObservableObject {
 
     @discardableResult
     func chooseWindow(offer: String, id: String) -> Bool {
-        guard !switchingWindow, pickerSearchRequest == nil, let connection, let picker = windowPicker, picker.state == .ready,
+        guard (!hasNegotiatedViewerModes || (viewerModePicked == .windows && viewerModeState?.active == .windows)),
+              !switchingWindow, pickerSearchRequest == nil, let connection, let picker = windowPicker, picker.state == .ready,
               picker.offer == offer, picker.choices?.contains(where: { $0.id == id }) == true else { return false }
         let macID = session?.macID
         let pin = macID.flatMap { savedMac($0)?.fingerprintData }
@@ -7886,15 +7884,13 @@ final class StreamClient: ObservableObject {
                 if self.lockView != view { self.lockView = view }
                 self.updateWindowPicker(list, locked: why != nil)
                 if let selection = self.windowSelection {
-                    if selection.source == .desktop, list.viewerModes?.active == .windows, switchScope != nil {
-                        self.windowSelection = nil
-                    } else if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
+                    if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
                                                           launchID: selection.launchID,
                                                           currentMacID: self.session?.macID, list: list) {
                         self.windowSelection = nil
                     } else if list.windowPicker == nil || list.windowPicker?.state == .denied {
                         self.failWindowSelection(note: list.windowPicker?.note)
-                    } else if why != nil || list.scopedWindow != true || (list.active == .desktop && mirrorScope == nil) {
+                    } else if why != nil || list.scopedWindow != true || list.active == .desktop {
                         self.windowSelection = nil
                     }
                 }
