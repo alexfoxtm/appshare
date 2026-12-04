@@ -107,7 +107,7 @@ class MacTerminalPaneTest {
         }
         val main = shadowOf(Looper.getMainLooper())
         var finishes = 0
-        pane = MacTerminalPane(activity, session, null, {}, { _, _ -> finishes += 1 })
+        pane = MacTerminalPane(activity, session, null, {}, onFinished = { _, _ -> finishes += 1 })
         try {
             stream.setMacTerminalPane(pane)
             layout(stream)

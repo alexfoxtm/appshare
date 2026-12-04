@@ -28,7 +28,13 @@ import java.nio.ByteBuffer
  */
 class VideoDecoder(private val main: Handler, private val onVideoSize: (width: Int, height: Int) -> Unit) {
     private class Frame(val data: ByteArray, val keyframe: Boolean)
-    private data class Picture(val source: Source, val launchID: String?, val locked: Boolean, val scope: String?)
+    private data class Picture(
+        val source: Source,
+        val launchID: String?,
+        val locked: Boolean,
+        val scope: String?,
+        val modeGeneration: String?,
+    )
 
     private val lock = Object()
     private var session: Session? = null
@@ -66,9 +72,17 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
 
     fun onWindowList(s: Session, list: WindowList) = synchronized(lock) {
         if (s !== session) return@synchronized
-        val next = Picture(list.active, list.launchID, list.locked == true, list.scopedWindowSwitch)
-        if (next == picture) return@synchronized
-        val changedSource = picture != null
+        val source = if (list.scopedWindow == true && list.active == Source.Desktop && !s.admitsViewerMirror(list)) {
+            Source.None
+        } else list.active
+        val next = Picture(source, list.launchID, list.locked == true, list.scopedWindowSwitch, list.viewerModes?.generation)
+        val usable = next.source != Source.None && !next.locked
+        if (next == picture) {
+            if (codec == null && usable) configure(expectKeyframe = true)
+            return@synchronized
+        }
+        val previous = picture
+        val changedSource = previous != null
         if (changedSource) {
             clearRecovery()
             lastKeyframe = null
@@ -76,7 +90,15 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
             needKeyframe = true
         }
         picture = next
-        if (changedSource && codec != null) loseSync(FIRST_FRAME_GRACE_MS) else scheduleRecovery()
+        if (previous != null && previous.modeGeneration != next.modeGeneration && codec != null) {
+            // Invalidate output already inside the codec as well as the feeder queue.
+            release()
+        }
+        when {
+            codec == null && usable -> configure(expectKeyframe = true)
+            changedSource && codec != null -> loseSync(FIRST_FRAME_GRACE_MS)
+            else -> scheduleRecovery()
+        }
     }
 
     fun setSurface(s: Surface?) = synchronized(lock) {

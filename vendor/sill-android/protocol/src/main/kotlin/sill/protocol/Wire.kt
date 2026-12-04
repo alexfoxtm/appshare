@@ -85,6 +85,8 @@ object Kind {
     const val SESSION_THUMBNAIL_PREFERENCE = 214
     /** Host to device. JPEG for one exact Running Apps picker choice. See [PickerPreviews]. */
     const val PICKER_PREVIEW = 215
+    /** Paired local device to host. Bound to its current [ViewerModes.State]. */
+    const val VIEWER_MODE = 216
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

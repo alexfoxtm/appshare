@@ -1,5 +1,8 @@
 package sill.android
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
@@ -14,6 +17,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
@@ -223,9 +227,13 @@ class StreamView(
     private val appTitle = TextView(context)
     private val windowTitle = TextView(context)
     private val menusButton = ImageButton(context)
+    private val mirrorGalleryButton = ImageButton(context)
+    private var viewerMirrorGeneration: String? = null
+    private var mirrorGalleryAvailable = false
     private val keyboardButton = ImageButton(context)
     private val trackpadButton = ImageButton(context)
     private val macTerminalButton = ImageButton(context)
+    private val viewerModeButton = ImageButton(context)
     private var macTerminalPane: MacTerminalPane? = null
     private val heldSharedKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val sessionButton = ImageButton(context)
@@ -273,6 +281,15 @@ class StreamView(
     private val unlockButton = Button(context)
     private val unlockDisclosure = TextView(context)
     private val signInSlot = FrameLayout(context)
+    private val viewerModeLanding = FrameLayout(context)
+    private var viewerModeChoices: ViewerModeChoices? = null
+    private data class ViewerModeSheet(val dialog: AlertDialog, val content: FrameLayout)
+    private var viewerModeSheet: ViewerModeSheet? = null
+    private var viewerModeFade: ValueAnimator? = null
+    internal val viewerModeLandingVisible: Boolean get() = viewerModeLanding.visibility == VISIBLE
+    private val canChangeViewerMode: Boolean get() = !viewerModeLandingVisible && !signInOpen &&
+        viewerModeChoices?.offered?.isNotEmpty() == true
+    internal var onChooseViewerMode: (ViewerMode) -> Unit = {}
     /** One non-modal transfer card. It never changes the picture slot. */
     private var transferBanner: View? = null
     private val status = TextView(context)
@@ -352,6 +369,7 @@ class StreamView(
     var onInlineEdit: (Long, InlineField.Edit, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
+    var onMirrorGallery: () -> Unit = {}
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
     /**
@@ -553,6 +571,14 @@ class StreamView(
         tapRingStroke.color = DesignTokens.withAlpha(DesignTokens.Neutral.TEXT, 0.9f)
         tapRingStroke.style = Paint.Style.STROKE
         tapRingStroke.strokeWidth = 1.5f * resources.displayMetrics.density
+        viewerModeLanding.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        viewerModeLanding.clipToPadding = true
+        viewerModeLanding.visibility = GONE
+        viewerModeLanding.isClickable = true
+        viewerModeLanding.isFocusableInTouchMode = true
+        viewerModeLanding.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        viewerModeLanding.setOnGenericMotionListener { _, _ -> true }
+        addView(viewerModeLanding, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         signInSlot.setBackgroundColor(DesignTokens.Neutral.CANVAS)
         signInSlot.visibility = GONE
         signInSlot.isClickable = true
@@ -656,6 +682,10 @@ class StreamView(
                     headerAction(trackpadButton, ViewerGlyph.POINTER, "Show trackpad and pointer", ::toggleTrackpad)
                 }
                 "sessionControls" -> {
+                    headerAction(viewerModeButton, ViewerGlyph.VIEWS, "", ::showViewerModeOptions)
+                    viewerModeButton.visibility = GONE
+                    headerAction(mirrorGalleryButton, ViewerGlyph.WINDOW, "") { onMirrorGallery() }
+                    mirrorGalleryButton.visibility = GONE
                     headerAction(macTerminalButton, ViewerGlyph.TERMINAL, "Terminal") { onMacTerminal() }
                     macTerminalButton.tooltipText = "Terminal"
                     macTerminalButton.visibility = GONE
@@ -748,7 +778,7 @@ class StreamView(
         if (headerDensity == newConfig.densityDpi) return
         headerDensity = newConfig.densityDpi
         val target = dp(DesignTokens.MinTarget.ANDROID)
-        for (button in listOf(menusButton, keyboardButton, trackpadButton, macTerminalButton, sessionButton)) {
+        for (button in listOf(viewerModeButton, menusButton, keyboardButton, trackpadButton, macTerminalButton, sessionButton)) {
             (button.layoutParams as LinearLayout.LayoutParams).apply {
                 width = target
                 height = target
@@ -772,6 +802,10 @@ class StreamView(
         chooseHeaderButton.minHeight = target
         (hostFlipButton.layoutParams as? LinearLayout.LayoutParams)?.width = minimumWindowTabWidth
         (chooseHeaderButton.layoutParams as? LinearLayout.LayoutParams)?.width = chooseHeaderWidth
+        viewerModeChoices?.let { choices ->
+            if (viewerModeLandingVisible) renderViewerModeLanding(choices)
+            viewerModeSheet?.let { renderViewerModeSheet(it, choices) }
+        }
         requestLayout()
     }
 
@@ -795,8 +829,12 @@ class StreamView(
             dismissScopedKeyboard(manual = true)
             dismissComposer()
             addView(pane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            pane.requestFocus()
-            pane.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+            if (viewerModeLandingVisible) viewerModeLanding.bringToFront()
+            else {
+                pane.requestFocus()
+                pane.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+            }
+            if (signInOpen) signInSlot.bringToFront()
         }
         updateAppBar()
         requestLayout()
@@ -805,7 +843,8 @@ class StreamView(
 
     private fun headerAction(button: ImageButton, icon: ViewerGlyph, label: String, action: () -> Unit) {
         initIconButton(button, icon, label) {
-            if (bar.visibility == VISIBLE && (button === sessionButton || button in offeredHeaderActions)) action()
+            if (!viewerModeLandingVisible && bar.visibility == VISIBLE &&
+                (button === sessionButton || button in offeredHeaderActions)) action()
         }
         val touchSize = dp(DesignTokens.MinTarget.ANDROID)
         val parent = if (button === sessionButton) bar else headerActions
@@ -1053,7 +1092,8 @@ class StreamView(
     }
 
     private fun resumeFieldKeyboards() {
-        if (macTerminalPane != null || !fieldForeground || !isAttachedToWindow || !hasWindowFocus() || windowVisibility != VISIBLE || waiting || signInOpen) return
+        if (macTerminalPane != null || !fieldForeground || !isAttachedToWindow || !hasWindowFocus() ||
+            windowVisibility != VISIBLE || waiting || signInOpen || viewerModeLandingVisible) return
         if (fieldTapOpenUntil != 0L && SystemClock.uptimeMillis() >= fieldTapOpenUntil) cancelFieldOpening()
         inlineResume?.let { (target, soft) ->
             if (inlineEditor.target != target || inlineEditor.failure != null && fieldTapOpenUntil == 0L) inlineResume = null
@@ -1163,6 +1203,9 @@ class StreamView(
             }
         }
         hostList = list
+        if (viewerModeLandingVisible && previous?.macName != list.macName) {
+            viewerModeChoices?.let(::renderViewerModeLanding)
+        }
         if (localPairedDesktop && list.scopedWindow != true && list.locked != true && list.active is Source.Window) {
             rememberedWindow = (list.active as Source.Window).id
         }
@@ -1523,7 +1566,8 @@ class StreamView(
         requestLayout()
     }
 
-    private fun canOpenScopedKeyboard(): Boolean = macTerminalPane == null && !waiting && !signInOpen && hasPicture() &&
+    private fun canOpenScopedKeyboard(): Boolean = macTerminalPane == null && !waiting && !signInOpen &&
+        !viewerModeLandingVisible && hasPicture() &&
         fieldForeground && hasWindowFocus() && isAttachedToWindow && windowVisibility == VISIBLE &&
         pendingScopedSwitch == null && controlsMenu == null && settingsDialog == null &&
         !composerOpen && inlineInput == null && fieldInput == null &&
@@ -1567,7 +1611,8 @@ class StreamView(
         return true
     }
 
-    private fun canOpenTerminalKeyboard() = macTerminalPane == null && !waiting && !signInOpen && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
+    private fun canOpenTerminalKeyboard() = macTerminalPane == null && !waiting && !signInOpen &&
+        !viewerModeLandingVisible && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
 
     private fun terminalImeShowing() = imeVisible || imeBottom > systemBottom
 
@@ -1786,6 +1831,7 @@ class StreamView(
         clearPendingScopedSwitch()
         updateInputNotice()
         menuReady = false
+        setViewerModePresentation(ViewerModeChoices(null, emptySet()), landing = false)
         controlsMenu?.dismiss()
         settingsDialog?.dismiss()
         dismissComposer()
@@ -1817,7 +1863,7 @@ class StreamView(
         refreshWaitCopy()
         refreshChooseWindow()
         refreshUnlock()
-        val pointer = scoped && !waiting && hasPicture()
+        val pointer = scoped && !viewerMirrorMode && !waiting && hasPicture()
         touch.contentDescription = if (pointer) "Pointer for this window" else null
         touch.updatePanActions()
         padHint.contentDescription = if (scoped) "Pointer for this window" else null
@@ -1857,6 +1903,7 @@ class StreamView(
             switching -> WindowPicker.SWITCHING
             opening -> WindowPicker.OPENING
             !pickerNotice.isNullOrBlank() -> pickerNotice
+            viewerMirrorMode -> context.getString(R.string.viewer_mirror_waiting)
             else -> HostScope.WAITING
         }
         val hideForList = inlineListShowing() && pickerNotice.isNullOrBlank()
@@ -1914,6 +1961,8 @@ class StreamView(
 
     fun showSignIn(view: View) {
         signInOpen = true
+        viewerModeSheet?.dialog?.dismiss()
+        viewerModeFade?.cancel()
         stopGestures()
         dismissTerminalKeyboard()
         dismissScopedKeyboard()
@@ -1930,8 +1979,109 @@ class StreamView(
         signInOpen = false
         signInSlot.removeAllViews()
         signInSlot.visibility = GONE
+        if (viewerModeLandingVisible) viewerModeLanding.requestFocus()
         touch.updatePanActions()
         refreshUnlock()
+    }
+
+    internal fun setViewerModePresentation(choices: ViewerModeChoices, landing: Boolean) {
+        val previous = viewerModeChoices
+        val wasLanding = viewerModeLandingVisible
+        val next = choices.takeIf { landing || it.active != null || it.offered.isNotEmpty() }
+        if (previous == next && wasLanding == landing) return
+        viewerModeChoices = next
+        if (next != null && previous == null) {
+            val changeView = context.getString(R.string.viewer_change_view)
+            viewerModeButton.contentDescription = changeView
+            viewerModeButton.tooltipText = changeView
+        }
+        viewerModeLanding.visibility = if (landing) VISIBLE else GONE
+        if (next == null || landing && !wasLanding) viewerModeFade?.cancel()
+
+        val activeChanged = previous?.active != choices.active
+        if (!canChangeViewerMode || activeChanged) viewerModeSheet?.dialog?.dismiss()
+        else viewerModeSheet?.let { renderViewerModeSheet(it, choices) }
+
+        if (landing) {
+            renderViewerModeLanding(choices)
+            if (!wasLanding) {
+                controlsMenu?.dismiss()
+                settingsDialog?.dismiss()
+                stopGestures()
+                cancelFieldOpening()
+                dismissInlineKeyboard()
+                dismissTerminalKeyboard()
+                dismissScopedKeyboard(manual = true)
+                dismissComposer()
+                positionTransferBanner()
+                viewerModeLanding.bringToFront()
+                if (signInOpen) signInSlot.bringToFront() else viewerModeLanding.requestFocus()
+                touch.updatePanActions()
+            }
+        } else if (wasLanding) {
+            viewerModeLanding.removeAllViews()
+            if (!signInOpen) macTerminalPane?.let { pane ->
+                pane.requestFocus()
+                pane.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+            }
+        }
+        updateAppBar()
+        if (previous != null && choices.active != null && (activeChanged || wasLanding != landing)) fadeViewerMode()
+        requestLayout()
+    }
+
+    private fun renderViewerModeLanding(choices: ViewerModeChoices) {
+        val host = SafeText.label(hostList?.macName.orEmpty()).takeIf { it.isNotBlank() }
+        val picker = viewerModePicker(context, choices, landing = true, host = host, onDisconnect = onDisconnect) { mode ->
+            if (viewerModeLandingVisible && !signInOpen && viewerModeChoices == choices) onChooseViewerMode(mode)
+        }
+        replaceViewerModePicker(viewerModeLanding, picker)
+    }
+
+    internal fun showViewerModeOptions() {
+        val choices = viewerModeChoices ?: return
+        if (!canChangeViewerMode || !isAttachedToWindow || viewerModeSheet?.dialog?.isShowing == true) return
+        controlsMenu?.dismiss()
+        val content = FrameLayout(context)
+        val dialog = AlertDialog.Builder(context).setView(content).create()
+        val sheet = ViewerModeSheet(dialog, content)
+        viewerModeSheet = sheet
+        renderViewerModeSheet(sheet, choices)
+        dialog.setOnDismissListener { if (viewerModeSheet === sheet) viewerModeSheet = null }
+        GalaxyChrome.show(dialog, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
+    }
+
+    private fun renderViewerModeSheet(sheet: ViewerModeSheet, choices: ViewerModeChoices) {
+        val picker = viewerModePicker(context, choices, landing = false) { mode ->
+            if (viewerModeSheet === sheet && sheet.dialog.isShowing && viewerModeChoices == choices) {
+                if (mode == choices.active) sheet.dialog.dismiss() else onChooseViewerMode(mode)
+            }
+        }
+        replaceViewerModePicker(sheet.content, picker)
+    }
+
+    private fun replaceViewerModePicker(parent: FrameLayout, picker: ScrollView) {
+        val scrollY = parent.getChildAt(0)?.scrollY ?: 0
+        parent.removeAllViews()
+        parent.addView(picker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        if (scrollY != 0) picker.doOnLayout { picker.scrollTo(0, scrollY) }
+    }
+
+    private fun fadeViewerMode() {
+        viewerModeFade?.cancel()
+        if (signInOpen || !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) return
+        val veil = ColorDrawable(DesignTokens.Neutral.CANVAS)
+        foreground = veil
+        viewerModeFade = ValueAnimator.ofInt(255, 0).apply {
+            duration = 160L
+            addUpdateListener { veil.alpha = it.animatedValue as Int }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    foreground = null
+                    viewerModeFade = null
+                }
+            })
+        }.also { it.start() }
     }
 
     private fun refreshUnlock() {
@@ -1969,7 +2119,28 @@ class StreamView(
         list.windows.singleOrNull { it.id == window.id }
     }
 
-    private fun hasPicture(): Boolean = activeWindow() != null || hostList?.let {
+    private val viewerMirrorMode: Boolean get() = viewerModeChoices?.active == ViewerMode.MIRROR
+
+    private fun hasMirrorPicture(): Boolean {
+        val list = hostList ?: return false
+        return viewerMirrorMode && viewerMirrorGeneration != null &&
+            list.viewerModes?.generation == viewerMirrorGeneration && list.viewerModes?.active == ViewerMode.MIRROR.id &&
+            list.scopedWindow == true && list.active == Source.Desktop && list.locked != true && list.offConsole != true
+    }
+
+    internal fun setViewerMirror(generation: String?, gallery: Boolean) {
+        if (viewerMirrorGeneration == generation && mirrorGalleryAvailable == gallery) return
+        viewerMirrorGeneration = generation
+        mirrorGalleryAvailable = gallery
+        if (gallery) {
+            val label = context.getString(R.string.viewer_window_gallery)
+            mirrorGalleryButton.contentDescription = label
+            mirrorGalleryButton.tooltipText = label
+        }
+        updateAppBar()
+    }
+
+    private fun hasPicture(): Boolean = hasMirrorPicture() || activeWindow() != null || hostList?.let {
         it.locked != true && it.scopedWindow != true && it.active == Source.Desktop
     } == true
 
@@ -1982,14 +2153,20 @@ class StreamView(
         val window = activeWindow()
         val fromDesktop = list?.scopedWindow != true && list?.active == Source.Desktop
         val host = SafeText.label(hostList?.macName.orEmpty()).ifBlank { "Mac" }
-        val target = SafeText.label(window?.appName.orEmpty()).ifBlank {
-            if (fromDesktop) "Desktop" else host
-        }
+        val target = if (viewerMirrorMode) context.getString(ViewerMode.MIRROR.title) else
+            SafeText.label(window?.appName.orEmpty()).ifBlank { if (fromDesktop) "Desktop" else host }
         val detail = SafeText.label(if (fromDesktop) list.macName else window?.title.orEmpty(), 96)
         if (appTitle.text.toString() != target) appTitle.text = target
-        val subtitle = if (inlineListShowing()) "Connected" else detail
+        val pending = viewerModeChoices?.pending?.let {
+            context.getString(R.string.viewer_mode_opening, context.getText(it.title))
+        }
+        val subtitle = pending ?: when {
+            viewerMirrorMode -> context.getString(R.string.viewer_mirror_view_only)
+            inlineListShowing() -> "Connected"
+            else -> detail
+        }
         if (windowTitle.text.toString() != subtitle) windowTitle.text = subtitle
-        windowTitle.visibility = if (inlineListShowing() || (detail.isNotEmpty() && detail != target)) VISIBLE else GONE
+        windowTitle.visibility = if (subtitle.isNotEmpty() && subtitle != target) VISIBLE else GONE
         if (iconBundle != window?.bundleID) {
             iconBundle = window?.bundleID
             refreshAppIcon(iconBundle)
@@ -2002,10 +2179,14 @@ class StreamView(
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
         offeredHeaderActions = buildList {
-            if (slots.any { it.id == "macMenus" }) add(menusButton)
-            if (macTerminalPane == null && slots.any { it.id == "compose" }) add(keyboardButton)
-            if (macTerminalAvailable) add(macTerminalButton)
-            if (macTerminalPane == null && hasPicture() && !waiting && !signInOpen) add(trackpadButton)
+            if (canChangeViewerMode) add(viewerModeButton)
+            if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
+            if (!viewerMirrorMode) {
+                if (slots.any { it.id == "macMenus" }) add(menusButton)
+                if (macTerminalPane == null && slots.any { it.id == "compose" }) add(keyboardButton)
+                if (macTerminalAvailable) add(macTerminalButton)
+                if (macTerminalPane == null && hasPicture() && !waiting && !signInOpen) add(trackpadButton)
+            }
         }
         keyboardButton.isEnabled = ScopedFieldFocus.scope(hostList) == null ||
             (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit) || field.acceptsCommit ||
@@ -2251,6 +2432,7 @@ class StreamView(
     }
 
     private fun showAppControls() {
+        if (viewerModeLandingVisible) return
         controlsMenu?.dismiss()
         val list = hostList
         val renderedStamp = fieldStamp
@@ -2322,6 +2504,14 @@ class StreamView(
             GalaxyChrome.show(picker, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
         }
         val overflow = panel.group()
+        if (canChangeViewerMode) {
+            row(panel.group(), context.getString(R.string.viewer_change_view), ViewerGlyph.VIEWS, nav = true,
+                action = ::showViewerModeOptions)
+        }
+        if (mirrorGalleryAvailable && hasMirrorPicture()) {
+            row(panel.group(), context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW, nav = true,
+                action = onMirrorGallery)
+        }
         val overflowRows = listOf(menusButton to ViewerGlyph.APP_MENU, keyboardButton to ViewerGlyph.KEYBOARD,
             macTerminalButton to ViewerGlyph.TERMINAL).map { (button, glyph) ->
             button to row(overflow, button.contentDescription.toString(), glyph) {
@@ -2373,6 +2563,7 @@ class StreamView(
             }
             var strip: LinearLayout? = null
             for (slot in slots) {
+                if (viewerMirrorMode && (slot.id == "showTrackpad" || slot.id == "hideTrackpad")) continue
                 val tile = slot.id in setOf("fitWindow", "zoomIn", "zoomOut", "closeWindow", "quitApp")
                 val parent = if (tile) strip ?: panel.commandStrip(group).also { strip = it } else group
                 when (slot.id) {
@@ -2402,7 +2593,8 @@ class StreamView(
                     }
                 }
             }
-            if (slots.any { it.id == "switchWindow" } && list != null && list.siblingWindowPreviews != null) {
+            if (viewerModeChoices == null && slots.any { it.id == "switchWindow" } && list != null &&
+                list.siblingWindowPreviews != null) {
                 val enabled = list.siblingWindowPreviews == true
                 row(group, if (enabled) "Hide Other Window Previews" else "Show More Window Previews", ViewerGlyph.WINDOW) {
                     if (current() && fieldStamp == renderedStamp) onSiblingWindowPreviews(list, !enabled)
@@ -2429,7 +2621,7 @@ class StreamView(
         if (settingsDialog != null) return
         val list = hostList?.takeUnless { it.locked == true }
         val picture = hasPicture()
-        val canControl = picture && (wholeHost || menuReady || allowsText || field.pin != null)
+        val canControl = !viewerMirrorMode && picture && (wholeHost || menuReady || allowsText || field.pin != null)
         val panel = SessionSheet(context)
         val mac = SafeText.label(hostList?.macName.orEmpty()).ifBlank { "Mac" }
         val dialog = AlertDialog.Builder(context).setView(panel).create()
@@ -2473,7 +2665,7 @@ class StreamView(
             }
         }
         section("Clipboard") {
-            if (picture && ClipboardWire.hostTakes(list?.clipboard)) {
+            if (!viewerMirrorMode && picture && ClipboardWire.hostTakes(list?.clipboard)) {
                 onClipboardOptions?.let { item("Clipboard Options", nav = true, action = it) }
                 item("Paste from Device", action = onPaste)
             }
@@ -2605,6 +2797,8 @@ class StreamView(
         dismissScopedKeyboard()
         controlsMenu?.dismiss()
         settingsDialog?.dismiss()
+        viewerModeSheet?.dialog?.dismiss()
+        viewerModeFade?.cancel()
         clearInlineField()
         dismissComposer()
         super.onDetachedFromWindow()
@@ -2754,7 +2948,7 @@ class StreamView(
             pane.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
             pane.layout(0, 0, width, height)
-            pane.bringToFront()
+            if (!viewerModeLandingVisible && !signInOpen) pane.bringToFront()
         }
         if (!keyboardCrop(slot)) resetKeyboardPan()
         clampPan(slot)
@@ -2784,14 +2978,24 @@ class StreamView(
         positionPadHint()
         positionTransferBanner()
         invalidate()
-        if (signInSlot.visibility == VISIBLE) {
+        if (viewerModeLandingVisible || signInSlot.visibility == VISIBLE) {
             val pane = modalWorkspace()
-            signInSlot.setPadding(pane.left, pane.top, width - pane.right, height - pane.bottom)
-            signInSlot.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-            signInSlot.layout(0, 0, width, height)
-            signInSlot.bringToFront()
+            if (viewerModeLandingVisible) {
+                val inset = (pane.width - dp(480)).coerceAtLeast(0) / 2
+                layoutModalCover(viewerModeLanding, pane.copy(left = pane.left + inset, right = pane.right - inset))
+            }
+            if (signInSlot.visibility == VISIBLE) {
+                layoutModalCover(signInSlot, pane)
+                signInSlot.bringToFront()
+            } else viewerModeLanding.bringToFront()
         }
+    }
+
+    private fun layoutModalCover(cover: FrameLayout, pane: PixelRect) {
+        cover.setPadding(pane.left, pane.top, width - pane.right, height - pane.bottom)
+        cover.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        cover.layout(0, 0, width, height)
     }
 
     private fun positionInlineUi(video: RectF, room: RectF) {
@@ -2912,7 +3116,7 @@ class StreamView(
     }
 
     private fun transferSuppressed() =
-        macTerminalPane != null || signInOpen || (waiting && hostList?.locked == true)
+        viewerModeLandingVisible || macTerminalPane != null || signInOpen || (waiting && hostList?.locked == true)
 
     private fun positionTransferBanner() {
         val banner = transferBanner ?: return
@@ -3083,7 +3287,7 @@ class StreamView(
     }
 
     private fun panShare(): PanShare? {
-        if (wholeHost || waiting || signInOpen) return null
+        if (wholeHost || waiting || signInOpen || viewerModeLandingVisible) return null
         val window = activeWindow() ?: return null
         return PanShare(fieldStamp, hostList?.launchID, window.id)
     }
@@ -3125,7 +3329,7 @@ class StreamView(
         return x >= band.left && x < band.right && y >= band.top && y < band.bottom
     }
 
-    private fun trackpadVisible() = macTerminalPane == null && trackpadMode && hasPicture() && !waiting
+    private fun trackpadVisible() = !viewerMirrorMode && macTerminalPane == null && trackpadMode && hasPicture() && !waiting
 
     private fun toggleTrackpad() {
         val before = if (width > 0) panelSizeDp() else null
@@ -3151,14 +3355,31 @@ class StreamView(
     }
 
     override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
-        val pane = macTerminalPane
-        if (pane == null) super.addChildrenForAccessibility(outChildren)
-        else outChildren.add(if (signInSlot.visibility == VISIBLE) signInSlot else pane)
+        when {
+            signInOpen && (viewerModeLandingVisible || macTerminalPane != null) -> outChildren.add(signInSlot)
+            viewerModeLandingVisible -> viewerModeLanding.addChildrenForAccessibility(outChildren)
+            macTerminalPane != null -> macTerminalPane?.let(outChildren::add)
+            else -> super.addChildrenForAccessibility(outChildren)
+        }
+    }
+
+    override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+        val modal = if (signInOpen) signInSlot else viewerModeLanding
+        if (viewerModeLandingVisible && child !== modal) return false
+        return super.onRequestSendAccessibilityEvent(child, event)
+    }
+
+    override fun addFocusables(views: ArrayList<View>, direction: Int, focusableMode: Int) {
+        if (viewerModeLandingVisible) {
+            val modal = if (signInOpen) signInSlot else viewerModeLanding
+            modal.addFocusables(views, direction, focusableMode)
+        } else super.addFocusables(views, direction, focusableMode)
     }
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (viewerModeLandingVisible && child !== viewerModeLanding && child !== signInSlot) return false
         val pane = macTerminalPane
-        if (pane != null && child !== pane && child !== signInSlot) return false
+        if (pane != null && child !== pane && child !== signInSlot && child !== viewerModeLanding) return false
         if (child !== surface) return super.drawChild(canvas, child, drawingTime)
         // The decoder's SurfaceView is below the opaque window. Clip the hole it punches,
         // including on Android versions where View.clipBounds does not crop the surface layer.
@@ -3172,7 +3393,7 @@ class StreamView(
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (waiting || macTerminalPane != null) return
+        if (waiting || viewerModeLandingVisible || macTerminalPane != null) return
         val v = videoRect()
         if (v.width() <= 0f) return
         val clip = displayedPicture.visible
@@ -3334,6 +3555,7 @@ class StreamView(
      * send Return. iTerm takes printable keys in its native input connection and shortcuts as HID.
      */
     fun hardwareKey(event: KeyEvent): Boolean {
+        if (viewerModeLandingVisible) return false
         scopedInput?.takeIf { it.hasFocus() }?.let { editor ->
             if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isFunctionPressed) return true
             val usage = HidKeys.usage(event.keyCode) ?: return false
@@ -3485,6 +3707,7 @@ class StreamView(
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (viewerModeLandingVisible) return true
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
                 gestureRelative = !waiting && useRelative(e.x, e.y)
                 gestureAccepted = !waiting && (gestureRelative || displayedPicture.contains(e.x, e.y))

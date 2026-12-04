@@ -570,9 +570,11 @@ object WindowPicker {
         cp in 0x200B..0x200C || cp == 0x200E || cp == 0x200F || cp == 0xFEFF ||
         cp in 0x202A..0x202E || cp in 0x2060..0x2064 || cp in 0x2066..0x2069
 
-    /** Kind 202 is only for a scoped, unlocked share that is not the Desktop. A waiting `.none` counts. */
-    fun canSend(list: WindowList?): Boolean = list != null && list.windowPicker != null && list.locked != true &&
-        list.scopedWindow == true && list.active !is Source.Desktop
+    /** A waiting scoped window counts. A scoped Desktop requires a session-authorized mirror gallery. */
+    fun canSend(list: WindowList?, mirrorGallery: Boolean = false): Boolean =
+        list != null && list.windowPicker != null && list.locked != true && list.scopedWindow == true &&
+            (list.active != Source.Desktop ||
+                (mirrorGallery && list.offConsole != true && list.viewerModes?.active == "mirror"))
 }
 
 /**
@@ -608,6 +610,7 @@ class WindowChoice {
     private var macID: String? = null
     private var launchID: String? = null
     private var activeWindow = false
+    private var mirrorGalleryScope: Pair<String?, String>? = null
     private var phaseAt = 0L
     private var deniedUntil = 0L
     private var runningFreshAt = Long.MIN_VALUE
@@ -732,12 +735,20 @@ class WindowChoice {
      * picker key disappearing, ends either one immediately. An active window on that same list
      * confirms it. `available` and `pending` on a waiting list do not.
      */
-    fun observe(list: WindowList?, now: Long, isPaired: Boolean, id: String?): Boolean {
+    fun observe(list: WindowList?, now: Long, isPaired: Boolean, id: String?, mirrorGallery: Boolean = false): Boolean {
+        val gallery = list?.takeIf {
+            mirrorGallery && isPaired && !id.isNullOrBlank() && it.active == Source.Desktop &&
+                WindowPicker.canSend(it, mirrorGallery = true)
+        }?.let { current -> current.viewerModes?.let { current.launchID to it.generation } }
+        val galleryChanged = gallery != mirrorGalleryScope
+        val closeGallery = galleryChanged && advertised != null
+        if (galleryChanged) cancel()
+        mirrorGalleryScope = gallery
         paired = isPaired && !id.isNullOrBlank()
         locked = list?.locked == true
         if (paired) macID = id
-        if (list == null) return advertised != null || sent != null
-        val eligible = pickerEligible(list)
+        if (list == null) return closeGallery || advertised != null || sent != null
+        val eligible = gallery != null || pickerEligible(list)
         val choice = sent
         if (choice != null && choice.waiting && !sameStream(list, choice.pin, id)) {
             endSelection(list, now)
@@ -768,7 +779,7 @@ class WindowChoice {
         launchID = list.launchID
         activeWindow = eligible && list.active is Source.Window
         if (!eligible) {
-            val close = advertised != null || locked
+            val close = closeGallery || advertised != null || locked
             clearOutstandingInput()
             advertised = null
             seenOffer = null
@@ -781,7 +792,7 @@ class WindowChoice {
             latched = Arrival.EXPIRED
             return true
         }
-        return applyIncoming(list.windowPicker, now)
+        return applyIncoming(list.windowPicker, now) || closeGallery
     }
 
     /**
@@ -914,9 +925,9 @@ class WindowChoice {
         requestedPage = null
     }
 
-    /** Consumes the offer. Null when [id] is not one of the current exact choices. */
+    /** Consumes a window picker offer for a current exact choice. Mirror galleries are view-only. */
     fun choose(id: String, now: Long): ByteArray? {
-        if (phase(now) != WindowPicker.Phase.READY || pendingQuery != null) return null
+        if (mirrorGalleryScope != null || phase(now) != WindowPicker.Phase.READY || pendingQuery != null) return null
         val offer = advertised?.offer ?: return null
         if (choices(now).none { it.id == id }) return null
         val mac = macID ?: return null
@@ -1084,6 +1095,7 @@ class WindowChoice {
         paired = false
         locked = false
         activeWindow = false
+        mirrorGalleryScope = null
         succeeded = false
         localNote = null
         deniedUntil = 0L

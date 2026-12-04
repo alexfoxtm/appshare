@@ -96,6 +96,7 @@ import sill.protocol.Shortcuts
 import sill.protocol.Source
 import sill.protocol.Target
 import sill.protocol.Tls
+import sill.protocol.ViewerModes
 import sill.protocol.WindowChoice
 import sill.protocol.WindowList
 import sill.protocol.WindowPicker
@@ -260,6 +261,12 @@ class MainActivity : Activity() {
     private var routeLookup: RouteLookup? = null
     private val pendingBridges = ConcurrentHashMap.newKeySet<String>()
     private var userEnded = false
+    private var activeViewerMode: ViewerMode? = null
+    private var sawViewerModes = false
+    private var viewerModeNote: String? = null
+    private var pendingViewerMode: PendingViewerMode? = null
+    private var viewerModeResume: Pair<PairedMac, ViewerMode>? = null
+    private var startModeTerminal = false
     private val windowChoice = WindowChoice()
     private var pickerPreviewRequest: PickerPreviewRequest? = null
     private var pickerPreviews: PickerPreviews.Catalog? = null
@@ -357,13 +364,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        session?.setViewerModeForeground(true)
+        session?.let { bound -> bound.windowList?.let { decoder.onWindowList(bound, it) } }
         decoder.setForeground(true)
         streamView?.setFieldForeground(true)
         signInForeground = true
-        macTerminalPane?.setInputForeground(true)
+        macTerminalPane?.setInputForeground(pendingViewerMode == null)
         syncSignIn()
         syncMacTerminal()
         inForeground = true
+        session?.takeIf { listedSession === it }?.let { windowList?.let(::syncViewerMode) }
         galaxyUpdate.onResume()
         fileTransfer.onResume()
         audioForeground = true
@@ -432,6 +442,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        session?.setViewerModeForeground(false)
         soundCheckDialog?.dismiss()
         quitForegroundEpoch++
         dismissQuitConfirm()
@@ -730,7 +741,7 @@ class MainActivity : Activity() {
             return
         }
         macTerminalPane?.let {
-            if (!it.hideKeyboard()) closeMacTerminal(hide = true)
+            if (!it.hideKeyboard()) streamView?.showViewerModeOptions()
             return
         }
         if (streamView?.dismissInlineKeyboard() == true || streamView?.dismissTerminalKeyboard() == true ||
@@ -740,6 +751,8 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (streamView?.viewerModeLandingVisible == true) return super.dispatchKeyEvent(event)
+        if (pendingViewerMode != null && event.keyCode != KeyEvent.KEYCODE_BACK && !event.isSystem) return true
         if (macTerminalPane != null && event.isSystem && event.keyCode != KeyEvent.KEYCODE_BACK) {
             return super.dispatchKeyEvent(event)
         }
@@ -2070,6 +2083,7 @@ class MainActivity : Activity() {
         if (!explicit && autoHold && windowChoice.handoffPin == null) return
         if (!EmbeddedIds.isStable(nodeId)) { setStatus("No path to ${mac.name}."); return }
         if (explicit) {
+            viewerModeResume = null
             autoHold = false
             store.selectedMacID = mac.macID
             autoTried = mac.macID + ":" + nodeId
@@ -2191,6 +2205,7 @@ class MainActivity : Activity() {
         if (!inForeground || stopped || busy) return
         if (retry && userEnded) return
         if (DiscoveryRetry.explicitSessionSupersedesPending(retry)) {
+            viewerModeResume = null
             clearPendingNetwork()
             reconnectAttempt = 0
             if (c.mac != null) autoHold = false
@@ -2304,6 +2319,11 @@ class MainActivity : Activity() {
         if (next != null && session === next) return
         if (next != null) clearPendingNetwork()
         stopPickerPreviews(notifyHost = false)
+        clearPendingViewerMode()
+        activeViewerMode = null
+        sawViewerModes = false
+        startModeTerminal = false
+        viewerModeNote = null
         queuedPickerRefresh = null
         if (session !== next) {
             closeMacTerminal()
@@ -2312,6 +2332,7 @@ class MainActivity : Activity() {
             disconnectDialog?.dismiss()
         }
         session = next
+        next?.setViewerModeForeground(inForeground && !stopped)
         if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(next)
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(next, revoked = false)
         decoder.bind(next)
@@ -2410,7 +2431,8 @@ class MainActivity : Activity() {
         val picture = streamView?.fitPicture() ?: return
         val list = if (listedSession === bound) windowList else null
         val paired = bound.target.pin != null && !bound.target.plain
-        val fit = ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
+        val fit = activeViewerMode == ViewerMode.WINDOWS && pendingViewerMode == null &&
+            ScopedFit.mayFit(list, paired, sessionMac, fitLaunch, callbackMac, list?.launchID)
         if (fit && fitLaunch == null) fitLaunch = list?.launchID
         val virtual = list?.virtualDesktop == 1
         val turn = if (virtual) virtualDesktopTurn() else null
@@ -2519,6 +2541,7 @@ class MainActivity : Activity() {
                 }
                 val pictureReplaced = previous != null && (
                     previous.launchID != list.launchID || previous.scopedWindowSwitch != list.scopedWindowSwitch ||
+                    previous.viewerModes?.generation != list.viewerModes?.generation ||
                     previous.locked != list.locked || (previous.scopedWindow == true) != (list.scopedWindow == true))
                 if (pictureReplaced) {
                     tileEpoch++
@@ -2625,7 +2648,8 @@ class MainActivity : Activity() {
         override fun onAppList(apps: List<AppInfo>) { this@MainActivity.apps = apps }
         override fun onClipboard(payload: ByteArray) {
             val copy = payload.copyOf()
-            main.post { writeIncomingClipboard(copy) }
+            val bound = self()
+            main.post { if (session === bound && canSendViewerInput()) writeIncomingClipboard(copy) }
         }
         override fun onMacMenu(payload: ByteArray) {
             val bound = self()
@@ -2679,8 +2703,11 @@ class MainActivity : Activity() {
         }
         override fun onPong(payload: ByteArray) {
             val copy = payload.copyOf()
+            val bound = self()
             main.post {
-                if (clipboard.onPong(copy, nowSeconds(), session?.worstRttMs ?: 0)) schedulePasteV()
+                if (session === bound && canSendViewerInput() && clipboard.onPong(copy, nowSeconds(), bound.worstRttMs)) {
+                    schedulePasteV()
+                }
             }
         }
         override fun onEnded(goodbye: Goodbye?, error: Throwable?) {
@@ -2712,6 +2739,9 @@ class MainActivity : Activity() {
         if (::galaxyUpdate.isInitialized) galaxyUpdate.onSessionChanged(null)
         if (::fileTransfer.isInitialized) fileTransfer.onSessionChanged(null, revoked = revoked)
         val c = current
+        viewerModeResume = if (!revoked && !userEnded) {
+            activeViewerMode?.let { mode -> c?.mac?.let { it to mode } }
+        } else null
         noteSession(null)
         bindFieldSession(null)
         if (userEnded) return
@@ -2915,7 +2945,10 @@ class MainActivity : Activity() {
 
     private fun endSession(byUser: Boolean, quiet: Boolean = false, notifyHost: Boolean = byUser) {
         cancelBackgroundHold()
-        if (byUser) resumeOnStart = false
+        if (byUser) {
+            resumeOnStart = false
+            viewerModeResume = null
+        }
         userEnded = true
         clearPendingNetwork()
         stopWindowSwitch()
@@ -2959,11 +2992,157 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- Screens
 
+    private fun offeredViewerModes(list: WindowList?) = offeredViewerModes(list, sessionPaired(session), sawViewerModes)
+
+    private fun renderViewerMode() {
+        val view = streamView ?: return
+        val list = windowList.takeIf { session != null && listedSession === session }
+        val locked = list?.locked == true || list?.offConsole == true
+        val offered = offeredViewerModes(list)
+        val note = viewerModeNote ?: list?.viewerModes?.note ?: when {
+            locked -> getString(R.string.viewer_mode_unlock)
+            list == null -> getString(R.string.viewer_mode_checking)
+            offered.isEmpty() -> getString(R.string.viewer_mode_no_views)
+            startModeTerminal -> getString(R.string.viewer_mode_opening, getText(ViewerMode.TERMINAL.title))
+            else -> null
+        }
+        view.setViewerModePresentation(
+            ViewerModeChoices(activeViewerMode, offered, pendingViewerMode?.mode, note),
+            landing = !locked && (activeViewerMode == null ||
+                (activeViewerMode == ViewerMode.TERMINAL && macTerminalPane == null)),
+        )
+        view.setViewerMirror(
+            list?.viewerModes?.generation?.takeIf { isViewerMirror(list) },
+            gallery = mirrorGalleryAllowed(list),
+        )
+    }
+
+    private fun clearPendingViewerMode() {
+        val pending = pendingViewerMode ?: return
+        main.removeCallbacks(pending.timeout)
+        pendingViewerMode = null
+        macTerminalPane?.setInputForeground(inForeground && signInForeground)
+    }
+
+    private fun activateViewerMode(mode: ViewerMode) {
+        val changed = activeViewerMode != mode
+        activeViewerMode = mode
+        viewerModeNote = null
+        if (changed) closeChooser()
+        if (mode == ViewerMode.TERMINAL) {
+            startModeTerminal = macTerminalPane == null
+            main.post { restoreMacTerminal() }
+        } else {
+            startModeTerminal = false
+            closeMacTerminal()
+        }
+        syncViewerClipboard()
+        syncTiles(windowList)
+        renderViewerMode()
+    }
+
+    private fun chooseViewerMode(mode: ViewerMode) {
+        val bound = session ?: return
+        val list = windowList ?: return
+        if (!inForeground || stopped || bound.windowList !== list || pendingViewerMode != null || windowChoice.handoffPin != null ||
+            mode !in offeredViewerModes(list)) return
+        viewerModeResume = null
+        val state = list.viewerModes
+        if (state == null || viewerModeAcknowledged(mode, list)) {
+            activateViewerMode(mode)
+            val now = SystemClock.uptimeMillis()
+            windowChoice.observe(list, now, current?.mac != null, current?.mac?.macID,
+                mirrorGallery = mirrorGalleryAllowed(list))
+            syncPickerChrome()
+            syncPickerSurface(now)
+            maybeRequestCatalog(now)
+            return
+        }
+        if (!bound.requestViewerMode(mode.id, state)) {
+            viewerModeNote = getString(R.string.viewer_mode_failed)
+            tell(viewerModeNote.orEmpty())
+            renderViewerMode()
+            return
+        }
+        val timeout = Runnable {
+            if (session !== bound || pendingViewerMode?.mode != mode) return@Runnable
+            clearPendingViewerMode()
+            windowList?.takeIf { listedSession === bound }?.let(::syncViewerMode)
+            viewerModeNote = getString(R.string.viewer_mode_timeout)
+            if (inForeground) tell(viewerModeNote.orEmpty())
+            renderViewerMode()
+        }
+        pendingViewerMode = PendingViewerMode(mode, state, timeout)
+        pasteV?.let { main.removeCallbacks(it) }
+        pasteV = null
+        clipboard.disconnect()
+        viewerModeNote = null
+        macTerminalPane?.setInputForeground(false)
+        streamView?.stopGestures()
+        windowChoice.clearOutstandingInput()
+        closeChooser()
+        main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
+        renderViewerMode()
+    }
+
+    private fun syncViewerMode(list: WindowList) {
+        val state = list.viewerModes
+        if (state != null) sawViewerModes = true
+        if (list.locked == true || list.offConsole == true) {
+            clearPendingViewerMode()
+            renderViewerMode()
+            return
+        }
+        val pending = pendingViewerMode
+        if (pending != null && viewerModeAcknowledged(pending.mode, list)) {
+            clearPendingViewerMode()
+            activateViewerMode(pending.mode)
+        } else if (pending != null && state != null &&
+            (pending.mode.id !in state.offered || (state != pending.offer && state.note != null))) {
+            clearPendingViewerMode()
+            viewerModeNote = state.note ?: getString(R.string.viewer_mode_failed)
+            if (inForeground) tell(viewerModeNote.orEmpty())
+        } else if (pending == null && sawViewerModes && activeViewerMode?.let { !viewerModeAcknowledged(it, list) } == true) {
+            activeViewerMode = null
+            startModeTerminal = false
+            closeChooser()
+            closeMacTerminal()
+        }
+        val resume = viewerModeResume
+        if (resume != null && activeViewerMode == null && inForeground && sessionPaired(session)) {
+            viewerModeResume = null
+            val expected = resume.first
+            val peer = current?.mac
+            if (peer?.macID == expected.macID && peer.fingerprint.contentEquals(expected.fingerprint) &&
+                resume.second in offeredViewerModes(list)) chooseViewerMode(resume.second)
+        }
+        renderViewerMode()
+    }
+
+    private fun canSendViewerInput(): Boolean {
+        val bound = session ?: return false
+        val list = windowList ?: return false
+        return inForeground && !stopped && sessionPaired(bound) && !bound.isEnded && bound.windowList === list &&
+            permitsAppWindowInput(activeViewerMode, list, pendingViewerMode != null, sawViewerModes)
+    }
+
+    private fun viewerModeAcknowledged(mode: ViewerMode, list: WindowList): Boolean =
+        list.scopedWindow == true && list.viewerModes?.active == mode.id &&
+            (mode != ViewerMode.MIRROR || session?.admitsViewerMirror(list) == true)
+
+    private fun isViewerMirror(list: WindowList?): Boolean =
+        activeViewerMode == ViewerMode.MIRROR && session?.admitsViewerMirror(list) == true
+
+    private fun mirrorGalleryAllowed(list: WindowList? = windowList): Boolean =
+        pendingViewerMode == null && isViewerMirror(list) && list?.windowPicker != null
+
     private fun showStream() {
         if (streamView != null) return
         val sv = StreamView(
             this,
-            send = { e -> session?.input(e, windowList?.scopedWindowSwitch) },
+            send = { e ->
+                if (canSendViewerInput()) session?.input(e, windowList?.scopedWindowSwitch)
+            },
             onWindows = { pickWindow() },
             onDisconnect = { confirmDisconnect() },
             onMenus = { openMenus() },
@@ -2980,7 +3159,8 @@ class MainActivity : Activity() {
         sv.onQuitApp = { list, stamp -> requestWindowAction(list, stamp, quit = true) }
         sv.onSwitchWindow = { expected, id ->
             val bound = session
-            inForeground && bound != null && listedSession === bound && bound.selectScopedWindow(expected, id)
+            canSendViewerInput() && inForeground && bound != null && listedSession === bound &&
+                bound.selectScopedWindow(expected, id)
         }
         sv.onSiblingWindowPreviews = { expected, enabled ->
             val bound = session
@@ -2992,7 +3172,8 @@ class MainActivity : Activity() {
         sv.setTileJpegs(currentTileJpegs(windowList))
         sv.onSelectSource = selectSource@{ source ->
             val list = windowList ?: return@selectSource
-            if (!localPairedDesktop() || !HostScope.wholeHost(list) || list.scopedWindow == true) return@selectSource
+            if (!canSendViewerInput() || !localPairedDesktop() || !HostScope.wholeHost(list) ||
+                list.scopedWindow == true) return@selectSource
             session?.select(source)
         }
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
@@ -3012,26 +3193,32 @@ class MainActivity : Activity() {
         sv.onFullFrameRate = { rendered, full -> sendFullFrameRate(rendered, full) }
         sv.onScopedFieldTap = { stamp, list, x, y, id ->
             val bound = fieldSession
-            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedFieldTap(list, x, y, id)
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendScopedFieldTap(list, x, y, id)
         }
         sv.onTerminalInput = { stamp, list, events, stillAllowed ->
             val bound = fieldSession
-            bound != null && stamp == fieldStamp && session === bound && bound.sendTerminalInput(list, events, stillAllowed)
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendTerminalInput(list, events, stillAllowed)
         }
         sv.onScopedFieldInput = { stamp, hint, manual, events, stillAllowed ->
             val bound = fieldSession
-            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedFieldInput(hint, manual, events, stillAllowed)
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendScopedFieldInput(hint, manual, events, stillAllowed)
         }
         sv.onFieldInsert = { stamp, payload, stillAllowed, onUnsent ->
             val bound = fieldSession
-            bound != null && stamp == fieldStamp && session === bound && bound.sendScopedField(payload, stillAllowed, onUnsent)
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendScopedField(payload, stillAllowed, onUnsent)
         }
         sv.onInlineEdit = { stamp, edit, stillAllowed, onUnsent ->
             val bound = fieldSession
-            bound != null && stamp == fieldStamp && session === bound && bound.sendInlineField(edit, stillAllowed, onUnsent)
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendInlineField(edit, stillAllowed, onUnsent)
         }
         sv.onChooseWindow = { onChooseWindow() }
-        sv.onMacTerminal = ::toggleMacTerminal
+        sv.onMirrorGallery = ::showMirrorGallery
+        sv.onChooseViewerMode = ::chooseViewerMode
         sv.onUnlockMac = {
             val bound = session
             val live = signInLive()
@@ -3086,6 +3273,7 @@ class MainActivity : Activity() {
         streamView = sv
         refreshTransferBanner()
         setContentView(sv)
+        renderViewerMode()
         syncMacTerminal()
         val bound = session
         if (bound != null && listedSession === bound) {
@@ -3107,19 +3295,10 @@ class MainActivity : Activity() {
 
     private fun syncMacTerminal() {
         val bound = session
-        val offered = bound != null && listedSession === bound &&
+        val offered = bound != null && listedSession === bound && windowList?.viewerModes?.active == ViewerMode.TERMINAL.id &&
             MacTerminal.offered(windowList) && bound.canOpenMacTerminal()
         val pane = macTerminalPane
         if (pane != null && (!offered || pane.session !== bound || !pane.isCurrent())) closeMacTerminal()
-        streamView?.setMacTerminalAvailable(signInForeground && offered)
-    }
-
-    private fun toggleMacTerminal() {
-        if (macTerminalPane != null) {
-            closeMacTerminal(hide = true)
-            return
-        }
-        openMacTerminal()
     }
 
     private fun terminalMac(bound: Session) = current?.mac?.let(::savedMac)?.takeIf {
@@ -3133,16 +3312,29 @@ class MainActivity : Activity() {
     }
 
     private fun restoreMacTerminal() {
-        if (!signInForeground || !hasWindowFocus() || chooserOpen || windowChoice.opening ||
+        val bound = session ?: return
+        val list = windowList ?: return
+        if (activeViewerMode != ViewerMode.TERMINAL || pendingViewerMode != null ||
+            bound.windowList !== list || list.viewerModes?.active != ViewerMode.TERMINAL.id ||
+            !signInForeground || !hasWindowFocus() || chooserOpen || windowChoice.opening ||
             windowChoice.handoffPin != null || signIn?.isOpen == true ||
             streamView?.changingSharedWindow() != false) return
+        if (startModeTerminal) {
+            if (!bound.canOpenMacTerminal()) return
+            startModeTerminal = false
+            openMacTerminal()
+            return
+        }
         openMacTerminal(restoring = true)
     }
 
     private fun openMacTerminal(restoring: Boolean = false) {
         val bound = session ?: return
         val view = streamView ?: return
-        if (!signInForeground || listedSession !== bound || !MacTerminal.offered(windowList) ||
+        val list = windowList ?: return
+        if (activeViewerMode != ViewerMode.TERMINAL || pendingViewerMode != null ||
+            bound.windowList !== list || list.viewerModes?.active != ViewerMode.TERMINAL.id ||
+            !signInForeground || listedSession !== bound || !MacTerminal.offered(list) ||
             !bound.canOpenMacTerminal() || macTerminalPane != null ||
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return
         val mac = terminalMac(bound) ?: return
@@ -3163,7 +3355,7 @@ class MainActivity : Activity() {
             if (macTerminalPane === pane && session === bound && attachment != null) {
                 store.clearTerminalSession(mac, attachment.session)
             }
-        }) { pane, reason ->
+        }, onChangeView = view::showViewerModeOptions) { pane, reason ->
             if (macTerminalPane !== pane || session !== bound) return@MacTerminalPane
             if (reason == MacTerminal.EndReason.MISSING && attachment?.reattach == true) {
                 store.clearTerminalSession(mac, attachment.session)
@@ -3182,11 +3374,13 @@ class MainActivity : Activity() {
                 MacTerminal.EndReason.MISSING -> "The saved Terminal session is no longer available."
             }
             if (message != null) tell(message)
+            if (reason == null || reason == MacTerminal.EndReason.EXITED) view.showViewerModeOptions()
         }.also {
             sharedKeysRetiredForTerminal.addAll(view.releaseSharedKeysForTerminal())
             macTerminalPane = it
             view.setMacTerminalPane(it)
             it.setInputForeground(true)
+            renderViewerMode()
         }
     }
 
@@ -3197,6 +3391,7 @@ class MainActivity : Activity() {
         keysDownInCurrentTerminal.clear()
         pane.retire()
         streamView?.setMacTerminalPane(null)
+        renderViewerMode()
     }
 
     private fun signInLive(): Boolean {
@@ -3346,7 +3541,8 @@ class MainActivity : Activity() {
     /** Whole-desktop is the Mac's own mode, and only on a paired session that is not a remote peer. */
     private fun localPairedDesktop(): Boolean {
         val route = current ?: return false
-        return sessionPaired(session) && route.nodeId == null && HostScope.wholeHost(windowList)
+        return activeViewerMode == ViewerMode.MIRROR && sessionPaired(session) &&
+            route.nodeId == null && HostScope.wholeHost(windowList)
     }
 
     private fun replaceTileStream() {
@@ -3357,6 +3553,7 @@ class MainActivity : Activity() {
     }
 
     private fun currentTileJpegs(list: WindowList?): Map<Long, ByteArray> {
+        if (activeViewerMode != ViewerMode.MIRROR) return emptyMap()
         if (localPairedDesktop() && tilesForeground() && list != null) {
             return list.windows.take(24).mapNotNull { row -> thumbnails[row.id]?.let { row.id to it } }.toMap()
         }
@@ -3516,7 +3713,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshPickerOffer() {
-        streamView?.windowPickerOffered = windowChoice.offered
+        streamView?.windowPickerOffered = activeViewerMode == ViewerMode.WINDOWS && windowChoice.offered
     }
 
     /** Opening, a phone-local refusal, or the Choose App button. Does not send. */
@@ -3530,6 +3727,7 @@ class MainActivity : Activity() {
     }
 
     private fun onChooseWindow() {
+        if (activeViewerMode != ViewerMode.WINDOWS || pendingViewerMode != null) return
         if (session == null || streamView == null || windowChoice.handoffPin != null) return
         val now = SystemClock.uptimeMillis()
         if (windowChoice.phase(now) == null) return
@@ -3546,6 +3744,16 @@ class MainActivity : Activity() {
         else refreshChooser(now)
     }
 
+    private fun showMirrorGallery() {
+        if (!inForeground || stopped || pickerPaused || !mirrorGalleryAllowed()) return
+        val now = SystemClock.uptimeMillis()
+        if (windowChoice.phase(now) == null) return
+        windowChoice.acknowledgeNotice()
+        chooserOpen = true
+        if (windowChoice.phase(now) == WindowPicker.Phase.AVAILABLE) onChoiceRequest(showPreviews = true)
+        else refreshChooser(now)
+    }
+
     /** Running on a new session. The All Apps tab stays for the rest of that session. */
     private fun rememberCatalogSession() {
         val live = session
@@ -3559,6 +3767,7 @@ class MainActivity : Activity() {
      * An active share, a lock, and an older host keep the dialog or the button.
      */
     private fun inlinePickerWanted(): Boolean {
+        if (activeViewerMode != ViewerMode.WINDOWS || pendingViewerMode != null) return false
         if (!inForeground || stopped || pickerPaused) return false
         if (session == null || streamView == null || listedSession !== session) return false
         if (!windowChoice.supportsAllApps || windowChoice.handoffPin != null || windowChoice.opening) return false
@@ -3566,7 +3775,8 @@ class MainActivity : Activity() {
         return list.scopedWindow == true && list.active == Source.None && list.locked != true
     }
 
-    private fun wantedInstalled(): Boolean = catalogInstalled && windowChoice.supportsAllApps
+    private fun wantedInstalled(): Boolean = activeViewerMode == ViewerMode.WINDOWS &&
+        catalogInstalled && windowChoice.supportsAllApps
 
     private fun syncPickerSurface(now: Long) {
         rememberCatalogSession()
@@ -3596,7 +3806,8 @@ class MainActivity : Activity() {
         val request = pickerPreviewRequest ?: return null
         val owner = request.owner
         if (owner !== session || owner.isEnded || !sessionPaired(owner) || !inForeground || stopped || pickerPaused ||
-            (!chooserOpen && !inlinePickerWanted()) || wantedInstalled() || !WindowPicker.canSend(windowList) ||
+            (!chooserOpen && !inlinePickerWanted()) || wantedInstalled() ||
+            !WindowPicker.canSend(windowList, mirrorGallery = mirrorGalleryAllowed()) ||
             windowList?.windowPicker?.supportsPreviews != true) {
             stopPickerPreviews()
             return null
@@ -3630,6 +3841,11 @@ class MainActivity : Activity() {
     }
 
     private fun renderChooser(now: Long, inline: Boolean) {
+        val gallery = mirrorGalleryAllowed()
+        if (!gallery && activeViewerMode != ViewerMode.WINDOWS) {
+            closeChooser()
+            return
+        }
         val previewCatalog = syncPickerPreviews(now)
         val phase = windowChoice.phase(now)
         if (phase == null || session == null || streamView == null) {
@@ -3655,12 +3871,13 @@ class MainActivity : Activity() {
         val statusNote = if (shown == WindowPicker.Phase.PENDING) {
             if (pickerPreviewRequest != null || queuedPickerRefresh?.showPreviews == true) "Loading apps and previews…" else null
         } else note
-        val canSuggest = !wanted && session?.target?.pin != null && session?.target?.plain == false &&
+        val canSuggest = !gallery && !wanted && session?.target?.pin != null && session?.target?.plain == false &&
             listedSession === session && RecentSharedApp.canSuggest(windowList)
         val recent = if (canSuggest) sessionMac?.let(store::lastSharedApp) else null
         val reopen = windowChoice.supportsReopenLast && canSuggest
         val favoriteSession = session
         val favoriteMac = sessionMac?.takeIf {
+            !gallery &&
             favoriteSession?.target?.pin != null && favoriteSession.target.plain == false &&
                 listedSession === favoriteSession && windowList?.scopedWindow == true && windowList?.locked != true
         }
@@ -3709,8 +3926,9 @@ class MainActivity : Activity() {
                 shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
                 windowChoice.requestedPage, previewOffer, statusNote,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
-                recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
+                recent, reopen, wanted, windowChoice.supportsAllApps && !gallery, onCatalog,
                 search, query, searching, searchFailure, onQuery, previewCards, previewAvailable, onPreview,
+                galleryOnly = gallery,
             )
         }
     }
@@ -3765,7 +3983,7 @@ class MainActivity : Activity() {
 
     /** Running-catalog previews on a host that advertised them. Installed apps never opt in. */
     private fun previewAskAllowed(bound: Session, installed: Boolean): Boolean =
-        !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
+        mirrorGalleryAllowed() && !installed && sessionPaired(bound) && windowChoice.supportsPreviews &&
             windowList?.windowPicker?.supportsPreviews == true
 
     private fun refreshOpenChooser(now: Long) {
@@ -3812,6 +4030,7 @@ class MainActivity : Activity() {
     }
 
     private fun onChoicePicked(id: String, offer: String) {
+        if (activeViewerMode != ViewerMode.WINDOWS) return
         val now = SystemClock.uptimeMillis()
         val bound = session ?: return
         if (windowChoice.handoffPin != null) return
@@ -3872,7 +4091,8 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         val macId = current?.mac?.macID
         val hadLocalFailure = windowChoice.localNote != null
-        windowChoice.observe(list, now, current?.mac != null, macId)
+        syncViewerMode(list)
+        windowChoice.observe(list, now, current?.mac != null, macId, mirrorGallery = mirrorGalleryAllowed(list))
         rememberCatalogSession()
         streamView?.setInlinePicker(inlinePickerWanted())
         val arrival = windowChoice.noteStream(list, macId, now)
@@ -3921,9 +4141,7 @@ class MainActivity : Activity() {
         }
         syncPickerSurface(now)
         maybeRequestCatalog(now)
-        clipboard.streaming = list.active != Source.None
-        val wire = clipboard.onList(list.clipboard, nowSeconds())
-        if (wire != null) session?.send(Kind.CLIPBOARD, wire)
+        syncViewerClipboard()
         menus.subscribe()?.let { session?.sendJson(Kind.FETCH_MENU, it) }
         mic?.onWindowList(list)
         renderMic()
@@ -4236,7 +4454,15 @@ class MainActivity : Activity() {
         cm.setPrimaryClip(clip)
     }
 
+    private fun syncViewerClipboard() {
+        clipboard.streaming = canSendViewerInput()
+        val level = windowList?.clipboard.takeIf { clipboard.streaming }
+        val wire = clipboard.onList(level, nowSeconds())
+        if (wire != null) session?.send(Kind.CLIPBOARD, wire)
+    }
+
     private fun pasteFromDevice() {
+        if (!canSendViewerInput()) return
         if (!clipboard.share) {
             showClipboardDialog(thenPaste = false)
             return
@@ -4265,6 +4491,7 @@ class MainActivity : Activity() {
     }
 
     private fun showClipboardDialog(thenPaste: Boolean) {
+        if (!canSendViewerInput()) return
         val scoped = windowList?.scopedWindow == true
         val takes = ClipboardWire.hostTakes(clipboard.hostLevel)
         val label = ClipboardWire.shareLabel(scoped, clipboard.hostLevel)
@@ -4287,6 +4514,7 @@ class MainActivity : Activity() {
             .setTitle(if (scoped) "Clipboard for this window" else "Clipboard")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save") { _, _ ->
+                if (!canSendViewerInput()) return@setPositiveButton
                 store.shareClipboard = share.isChecked
                 store.pasteRightAway = paste.isChecked
                 clipboard.pasteRightAway = paste.isChecked
@@ -4300,14 +4528,18 @@ class MainActivity : Activity() {
 
     private fun schedulePasteV() {
         pasteV?.let { main.removeCallbacks(it) }
+        val bound = session ?: return
+        val original = windowList ?: return
         val run = Runnable {
-            val s = session ?: return@Runnable
-            if (!clipboard.share || !clipboard.streaming) return@Runnable
+            val list = windowList ?: return@Runnable
+            if (session !== bound || !canSendViewerInput() || !clipboard.share || !clipboard.streaming ||
+                list.launchID != original.launchID || list.viewerModes?.generation != original.viewerModes?.generation ||
+                list.scopedWindowSwitch != original.scopedWindowSwitch || list.active != original.active) return@Runnable
             val mods = Modifiers.COMMAND
-            s.input(Input.key(Shortcuts.HID_COMMAND_LEFT, true, mods))
-            s.input(Input.key(Shortcuts.HID_V, true, mods))
-            s.input(Input.key(Shortcuts.HID_V, false, mods))
-            s.input(Input.key(Shortcuts.HID_COMMAND_LEFT, false, 0))
+            bound.input(Input.key(Shortcuts.HID_COMMAND_LEFT, true, mods), original.scopedWindowSwitch)
+            bound.input(Input.key(Shortcuts.HID_V, true, mods), original.scopedWindowSwitch)
+            bound.input(Input.key(Shortcuts.HID_V, false, mods), original.scopedWindowSwitch)
+            bound.input(Input.key(Shortcuts.HID_COMMAND_LEFT, false, 0), original.scopedWindowSwitch)
         }
         pasteV = run
         main.postDelayed(run, (ClipboardWire.PASTE_DELAY_S * 1000).toLong())
@@ -4727,6 +4959,8 @@ class MainActivity : Activity() {
 
     private data class PickerPreviewRequest(val owner: Session, val windowPreviews: Boolean, val offscreenPreviews: Boolean)
 
+    private data class PendingViewerMode(val mode: ViewerMode, val offer: ViewerModes.State, val timeout: Runnable)
+
     private data class QueuedPickerRefresh(
         val owner: Session,
         val launchID: String?,
@@ -4735,6 +4969,7 @@ class MainActivity : Activity() {
     )
 
     companion object {
+        private const val VIEWER_MODE_TIMEOUT_MS = 12_000L
         private const val TAG = "AppShare"
         private const val REQUEST_NETWORK_PAIR = 0x4E50
         private const val REQUEST_LAN_PAIR = 0x4C41

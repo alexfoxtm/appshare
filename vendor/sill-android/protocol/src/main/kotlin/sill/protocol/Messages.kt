@@ -111,6 +111,7 @@ data class WindowList(
     val scopedFrameRate: ScopedFrameRate? = null,
     /** 1 when this catalog is the verified Virtual Desktop. Older hosts omit it. */
     val virtualDesktop: Int? = null,
+    val viewerModes: ViewerModes.State? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -180,6 +181,8 @@ data class WindowList(
                     ScopedMicrophoneSetup.entries.find { it.wire == m.str("scopedMicSetup") } else null,
                 inlineField = InlineField.parseGrant(m.obj("inlineField")),
                 windowPicker = picker,
+                viewerModes = if (locked != true && m.bool("offConsole") != true)
+                    ViewerModes.parse(m.obj(ViewerModes.KEY)) else null,
                 scopedViewport = m.long("scopedViewport")?.toInt(),
                 scopedScroll = m.long("scopedScroll")?.toInt(),
                 scopedDivider = ScopedDivider.advertised(windows, active, scopedWindow, locked, m.obj("scopedDivider")),
@@ -344,11 +347,12 @@ object Payloads {
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
               compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
               virtualDesktop: Boolean = false, sessionCheck: Boolean = false,
-              sessionThumbnails: Boolean = false): Map<String, Any?> =
+              sessionThumbnails: Boolean = false, viewerModes: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (sessionCheck) put("sessionCheck", 1)
             if (sessionThumbnails) put(SessionThumbnails.KEY, SessionThumbnails.GENERATION)
+            if (viewerModes) put(ViewerModes.KEY, ViewerModes.VERSION)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
             if (compactQuality) {

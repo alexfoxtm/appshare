@@ -59,6 +59,7 @@ internal class MacTerminalPane(
     val session: Session,
     private val attachment: MacTerminal.Attachment?,
     private val onExited: (MacTerminalPane) -> Unit,
+    onChangeView: (() -> Unit)? = null,
     private val onFinished: (MacTerminalPane, MacTerminal.EndReason?) -> Unit,
 ) : LinearLayout(context) {
     private val requestId = UUID.randomUUID()
@@ -218,6 +219,9 @@ internal class MacTerminalPane(
         }
         keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
+        }
+        if (onChangeView != null) {
+            action(ViewerGlyph.VIEWS, context.getString(R.string.viewer_change_view)) { onChangeView() }
         }
         action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(it) }
         addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },

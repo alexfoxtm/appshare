@@ -58,6 +58,7 @@ internal class WindowChoiceDialog(
     private var dialog: AlertDialog? = null
     private var inlineHost: FrameLayout? = null
     private var inline = false
+    private var galleryOnly = false
     private var phase: WindowPicker.Phase? = null
     private var rows: List<WindowPicker.Choice> = emptyList()
     private var page = 0
@@ -155,11 +156,12 @@ internal class WindowChoiceDialog(
         previewCards: Map<String, PickerPreviews.Card>? = null,
         previewAvailable: Boolean = false,
         onPreview: () -> Unit = {},
+        galleryOnly: Boolean = false,
     ) {
         bind(inline = false, host = null, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel, recentBundleID, supportsReopenLast, installed,
             supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewCards,
-            previewAvailable, onPreview)
+            previewAvailable, onPreview, galleryOnly)
     }
 
     /** The same list, directly under the session header. No dialog and no Cancel. */
@@ -192,7 +194,7 @@ internal class WindowChoiceDialog(
         bind(inline = true, host = host, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel = {}, recentBundleID, supportsReopenLast, installed,
             supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewCards,
-            previewAvailable, onPreview)
+            previewAvailable, onPreview, galleryOnly = false)
     }
 
     /** The search field has focus, so a hardware key belongs to it rather than the shared Mac. */
@@ -218,6 +220,7 @@ internal class WindowChoiceDialog(
         inlineHost?.removeAllViews()
         clearPreviews()
         inline = false
+        galleryOnly = false
         inlineHost = null
         phase = null
         rows = emptyList()
@@ -283,6 +286,7 @@ internal class WindowChoiceDialog(
         previewCards: Map<String, PickerPreviews.Card>?,
         previewAvailable: Boolean,
         onPreview: () -> Unit,
+        galleryOnly: Boolean,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         choose = onChoose
@@ -305,7 +309,7 @@ internal class WindowChoiceDialog(
             drill = null
             queryField?.setText("")
         }
-        val same = !favoritesChanged && this.inline == inline && this.phase == phase && rows == next &&
+        val same = !favoritesChanged && this.inline == inline && this.galleryOnly == galleryOnly && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
             this.requestedPage == requestedPage && this.note == note &&
             this.recentBundleID == pinnedRecent && this.supportsReopenLast == reopen &&
@@ -317,6 +321,7 @@ internal class WindowChoiceDialog(
             (if (inline) inlineHost === host && host?.childCount ?: 0 > 0 else dialog?.isShowing == true)
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.inline = inline
+        this.galleryOnly = galleryOnly
         this.inlineHost = host
         this.phase = phase
         rows = next
@@ -350,8 +355,9 @@ internal class WindowChoiceDialog(
         refreshTabs()
         refreshSearch()
         publishList(phase)
-        val title = if (searching) "Choose App" else {
-            drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }?.name ?: "Choose App"
+        val rootTitle = if (galleryOnly) activity.getString(R.string.viewer_window_gallery) else "Choose App"
+        val title = if (searching) rootTitle else {
+            drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }?.name ?: rootTitle
         }
         val scroll = chooserScroll ?: return
         if (inline) {
@@ -759,7 +765,7 @@ internal class WindowChoiceDialog(
             clipToOutline = true
             isFocusable = true
             tag = choice.id
-            setOnClickListener { choose(choice.id, offer) }
+            if (!galleryOnly) setOnClickListener { choose(choice.id, offer) }
             val inset = dp(DesignTokens.Space.SM_DP)
             setPaddingRelative(inset, inset, inset, inset)
             addView(FrameLayout(activity).apply {
@@ -974,7 +980,8 @@ internal class WindowChoiceDialog(
     private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
         val only = group.windows.singleOrNull()?.id
         val key = group.key
-        val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)), accessory = only == null) {
+        val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)),
+            accessory = only == null, clickable = only == null || !galleryOnly) {
             if (only != null) {
                 val token = capturedOffer ?: return@row
                 choose(only, token)
@@ -1020,7 +1027,7 @@ internal class WindowChoiceDialog(
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
             val id = window.id
-            row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false) {
+            row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false, clickable = !galleryOnly) {
                 val token = capturedOffer ?: return@row
                 choose(id, token)
             }
@@ -1089,7 +1096,8 @@ internal class WindowChoiceDialog(
         return button
     }
 
-    private fun row(title: String, detail: String?, icon: View? = null, accessory: Boolean = true, action: () -> Unit): View {
+    private fun row(title: String, detail: String?, icon: View? = null, accessory: Boolean = true,
+                    clickable: Boolean = true, action: () -> Unit): View {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             minimumHeight = dp(if (detail.isNullOrEmpty()) DesignTokens.MinTarget.ANDROID else DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
@@ -1097,11 +1105,13 @@ internal class WindowChoiceDialog(
             val gutter = dp(DesignTokens.Layout.GUTTER_DP)
             val vertical = dp(DesignTokens.Space.SM_DP)
             setPadding(gutter, vertical, gutter, vertical)
-            isClickable = true
+            isClickable = clickable
             isFocusable = true
             contentDescription = if (detail.isNullOrEmpty()) title else "$title, $detail"
-            background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
-            setOnClickListener { action() }
+            if (clickable) {
+                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+                setOnClickListener { action() }
+            }
         }
         val slot = dp(DesignTokens.Layout.ICON_SLOT_DP)
         box.addView(icon ?: View(activity), LinearLayout.LayoutParams(slot, slot).apply {

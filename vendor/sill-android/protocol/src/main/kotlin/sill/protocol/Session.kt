@@ -11,6 +11,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Where a session goes and how it is trusted. */
@@ -93,6 +94,10 @@ class Session(
     private val paired = target.pin != null && !target.plain
     private val canListenForAudio = scopedAudio && paired
     private val supportsMacTerminal = macTerminalSupported && paired
+    @Volatile private var supportsViewerModes = false
+    @Volatile private var viewerModeForeground = true
+    private val viewerModeEpoch = AtomicLong()
+    @Volatile private var closingWithGoodbye = false
     @Volatile var windowList: WindowList? = null
         private set
     @Volatile private var scopedPictureScope: String? = null
@@ -173,6 +178,7 @@ class Session(
         connectedAt = System.nanoTime()
         socket = conn.socket
         out = conn.socket.getOutputStream()
+        supportsViewerModes = paired && prepared == null && conn.macFingerprint != null
         // The hello is the first message of every session connection.
         sendJson(Kind.HELLO, Payloads.hello(appVersion, build, deviceName, scopedAudio = canListenForAudio,
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
@@ -180,7 +186,7 @@ class Session(
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
-            sessionThumbnails = paired))
+            sessionThumbnails = paired, viewerModes = supportsViewerModes))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -201,8 +207,12 @@ class Session(
     // --- Sending ---
 
     fun send(kind: Int, payload: ByteArray = ByteArray(0), stillAllowed: () -> Boolean = { true }) {
+        enqueueSend(kind, payload, stillAllowed)
+    }
+
+    private fun enqueueSend(kind: Int, payload: ByteArray, stillAllowed: () -> Boolean): Boolean {
         val bytes = Wire.encode(kind, payload)
-        try {
+        return try {
             writer.execute {
                 if (!stillAllowed()) return@execute
                 try {
@@ -212,12 +222,53 @@ class Session(
                     end(null, e)
                 }
             }
+            true
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            // Ended.
+            false
         }
     }
 
     fun sendJson(kind: Int, value: Any?) = send(kind, Json.bytes(value))
+
+    /** Returns whether the request joined the writer queue. The Mac confirms it on its list. */
+    fun requestViewerMode(mode: String, state: ViewerModes.State): Boolean {
+        val epoch = viewerModeEpoch.get()
+        val launch = windowList?.launchID
+        val allowed = {
+            val list = windowList
+            val offer = list?.viewerModes
+            supportsViewerModes && !ended.get() && !closingWithGoodbye && goodbye == null &&
+                viewerModeForeground && !backgroundPaused && list?.locked != true && list?.offConsole != true &&
+                list?.launchID == launch && offer != null && offer == state && mode in offer.offered &&
+                viewerModeEpoch.get() == epoch
+        }
+        if (!allowed()) return false
+        val request = ViewerModes.request(state.generation, mode) ?: return false
+        return enqueueSend(Kind.VIEWER_MODE, request, allowed)
+    }
+
+    /** A scoped Desktop is view-only and belongs to the current negotiated mirror list. */
+    fun admitsViewerMirror(list: WindowList?): Boolean {
+        if (list == null || !paired || !supportsViewerModes || !viewerModeForeground ||
+            backgroundPaused || ended.get() || closingWithGoodbye || goodbye != null) return false
+        val offer = list.viewerModes ?: return false // WindowList.parse verifies the wire generation.
+        return list.scopedWindow == true && list.active == Source.Desktop &&
+            list.locked != true && list.offConsole != true && offer.active == "mirror" && list === windowList
+    }
+
+    private fun admitsPictureMedia(): Boolean {
+        if (ended.get() || closingWithGoodbye || goodbye != null) return false
+        val list = windowList ?: return true
+        if (list.scopedWindow != true) return true
+        return list.active is Source.Window || admitsViewerMirror(list)
+    }
+
+    /** The viewer can lose foreground focus before the activity's background hold begins. */
+    fun setViewerModeForeground(foreground: Boolean) {
+        if (viewerModeForeground == foreground) return
+        viewerModeForeground = foreground
+        if (!foreground) viewerModeEpoch.incrementAndGet()
+    }
 
     /** Ask for a fresh picture on the same live source, including a window that has gone still. */
     fun requestKeyframe(stillNeeded: () -> Boolean) {
@@ -406,32 +457,32 @@ class Session(
         }
     }
 
-    /**
-     * Kind 202. Refused unless this list is a scoped, unlocked, non-desktop share that still
-     * advertises [WindowList.windowPicker]. A waiting window (`none`) may. Does not select a source.
-     */
+    /** Kind 202. Scoped windows use the picker. A negotiated mirror only uses its read-only gallery. */
     fun sendWindowPicker(payload: ByteArray): Boolean {
+        val epoch = viewerModeEpoch.get()
         val list = windowList
-        if (!WindowPicker.canSend(list) || ended.get()) return false
+        val mirrorGallery = admitsViewerMirror(list)
+        if (!WindowPicker.canSend(list, mirrorGallery) || ended.get()) return false
         val picker = if (paired) list?.windowPicker else null
         val command = WindowPicker.readCommand(payload, supportsPreviews = picker?.supportsPreviews == true,
             supportsWindowPreviews = picker?.supportsWindowPreviews == true,
-            supportsOffscreenPreviews = picker?.supportsOffscreenPreviews == true)
-        if (command == null) return false
-        val bytes = Wire.encode(Kind.WINDOW_PICKER, payload)
-        return try {
-            writer.execute {
-                if (ended.get()) return@execute
-                try {
-                    out?.write(bytes)
-                    out?.flush()
-                } catch (e: IOException) {
-                    end(null, e)
-                }
+            supportsOffscreenPreviews = picker?.supportsOffscreenPreviews == true) ?: return false
+        if (!mirrorGallery) {
+            return enqueueSend(Kind.WINDOW_PICKER, payload) {
+                val live = windowList
+                !ended.get() && !(live?.scopedWindow == true && live.active == Source.Desktop)
             }
-            true
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            false
+        }
+        if (command == "choose" || picker == null) return false
+        val requestedOffer = Json.parseObject(payload)?.str("offer")
+        if (requestedOffer != null && requestedOffer != picker.offer) return false
+        val generation = list?.viewerModes?.generation
+        val launch = list?.launchID
+        return enqueueSend(Kind.WINDOW_PICKER, payload) {
+            val live = windowList ?: return@enqueueSend false
+            val currentPicker = live.windowPicker ?: return@enqueueSend false
+            admitsViewerMirror(live) && live.viewerModes?.generation == generation && live.launchID == launch &&
+                viewerModeEpoch.get() == epoch && currentPicker.offer == picker.offer
         }
     }
 
@@ -921,13 +972,17 @@ class Session(
     fun setBackgroundPaused(paused: Boolean) {
         synchronized(macTerminalLock) {
             backgroundPaused = paused
-            if (paused) revokeMacTerminal()
+            if (paused) {
+                viewerModeEpoch.incrementAndGet()
+                revokeMacTerminal()
+            }
         }
         if (!paused) lastReceived = System.nanoTime()
     }
 
     /** Best-effort explicit disconnect notice so the Mac ends any background hold immediately. */
     fun closeWithGoodbye(reason: String) {
+        closingWithGoodbye = true
         if (!ended.get()) {
             val bytes = Wire.encode(Kind.GOODBYE, Json.bytes(mapOf("reason" to reason)))
             try {
@@ -1061,7 +1116,8 @@ class Session(
     val pickerPreviewOffer: String?
         get() {
             val list = windowList
-            if (!paired || ended.get() || goodbye != null || backgroundPaused || !WindowPicker.canSend(list)) return null
+            if (!paired || ended.get() || goodbye != null || backgroundPaused ||
+                !WindowPicker.canSend(list, mirrorGallery = admitsViewerMirror(list))) return null
             val picker = list?.windowPicker ?: return null
             return picker.offer?.takeIf {
                 picker.supportsPreviews && !picker.installedCatalog && picker.phase == WindowPicker.Phase.READY
@@ -1080,6 +1136,7 @@ class Session(
         if (!admitByViewerCredit(m)) return
         when (m.kind) {
             Kind.FRAME -> {
+                if (!admitsPictureMedia()) return
                 synchronized(statsLock) {
                     framesThisSecond++
                     val age = ((Wire.now() - m.timestamp) * 1000).toInt()
@@ -1094,7 +1151,9 @@ class Session(
                     }
                 }
             }
-            Kind.PARAMETER_SETS -> ParameterSets.decode(m.payload)?.let { listener.onParameterSets(it) }
+            Kind.PARAMETER_SETS -> if (admitsPictureMedia()) {
+                ParameterSets.decode(m.payload)?.let(listener::onParameterSets)
+            }
             Kind.WINDOW_LIST -> {
                 val list = WindowList.parse(m.payload)
                 val inline = list?.inlineField
@@ -1167,8 +1226,14 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val list = if (!paired) received.copy(macTerminal = null, macTerminalResume = null, macTerminalPersistence = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
+        val scoped = if (!paired) received.copy(macTerminal = null, macTerminalResume = null, macTerminalPersistence = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
+        val list = if (!supportsViewerModes && scoped.viewerModes != null) scoped.copy(viewerModes = null) else scoped
         val previous = windowList
+        val desktopChanged = (previous?.active == Source.Desktop || list.active == Source.Desktop) &&
+            (previous?.active != list.active || previous?.scopedWindow != list.scopedWindow)
+        if (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID || desktopChanged) {
+            viewerModeEpoch.incrementAndGet()
+        }
         if (previous?.active != list.active || previous.launchID != list.launchID ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)) ++fieldTapEpoch
         if (previous?.active != list.active || previous.launchID != list.launchID ||

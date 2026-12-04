@@ -1,3 +1,23 @@
 <resources>
     <string name="app_name">AppShare</string>
+    <string name="viewer_choose_view">Choose a view</string>
+    <string name="viewer_change_view">Change view</string>
+    <string name="viewer_current_view">Current view</string>
+    <string name="viewer_mode_windows">App Windows</string>
+    <string name="viewer_mode_windows_summary">Find and share an individual Mac window.</string>
+    <string name="viewer_mode_mirror">Full Screen Mirror</string>
+    <string name="viewer_mode_mirror_summary">See the entire Mac display.</string>
+    <string name="viewer_mode_terminal">Terminal</string>
+    <string name="viewer_mode_terminal_summary">Open a shell on your Mac.</string>
+    <string name="viewer_mode_unavailable">Unavailable on this connection</string>
+    <string name="viewer_mode_unlock">Unlock the Mac to change views.</string>
+    <string name="viewer_mode_checking">Checking which views the Mac offers…</string>
+    <string name="viewer_mode_no_views">This connection offers no views. Check the Mac’s pairing and AppShare version.</string>
+    <string name="viewer_mode_opening">Opening %1$s…</string>
+    <string name="viewer_mode_timeout">The Mac hasn’t confirmed the view. Try again.</string>
+    <string name="viewer_mode_failed">The Mac couldn’t change views.</string>
+    <string name="viewer_mode_disconnect">Disconnect</string>
+    <string name="viewer_window_gallery">Window gallery</string>
+    <string name="viewer_mirror_view_only">View only</string>
+    <string name="viewer_mirror_waiting">Waiting for the Mac display…</string>
 </resources>
