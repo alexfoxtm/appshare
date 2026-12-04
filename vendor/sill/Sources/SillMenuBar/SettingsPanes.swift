@@ -150,7 +150,10 @@ private struct GeneralPane: View {
                 }
                 .buttonStyle(.link)
                 .tint(AppShareAppearance.ink)
-                Toggle("Direct wireless connection", isOn: $settings.config.directWireless)
+                Toggle("Direct wireless connection", isOn: Binding(
+                    get: { !model.localDesktopMode && settings.config.directWireless },
+                    set: { settings.config.directWireless = $0 }))
+                    .disabled(model.localDesktopMode)
             } header: {
                 Text("Network")
             } footer: {

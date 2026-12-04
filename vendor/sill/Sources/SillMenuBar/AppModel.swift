@@ -464,7 +464,7 @@ final class AppModel {
     /// effect only once saved: a save that fails leaves it on, with the keychain line in the pane.
     /// Turning it on always takes effect, for this run at least.
     func setRequirePairing(_ on: Bool) {
-        guard on != settings.config.requirePairing else { requirePairingProblem = nil; return }
+        guard !localDesktopMode, on != settings.config.requirePairing else { requirePairingProblem = nil; return }
         guard let remote else { return }
         if let problem = remote.saveRequirePairing(on) {
             requirePairingProblem = RequirePairingProblem(wanted: on, reason: problem)

@@ -2615,13 +2615,14 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func scopedHeader(fold: FoldInfo, width: CGFloat, compactMenu: Bool = false) -> ScopedWindowHeader {
+    private func scopedHeader(fold: FoldInfo, width: CGFloat, compactMenu: Bool = false, oneRow: Bool = false) -> ScopedWindowHeader {
         let pages = fold.bookHeaderWidths(in: width)
         return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
             leadingPageWidth: pages?.leading,
             trailingPageWidth: pages?.trailing,
             compactMenu: compactMenu,
+            oneRow: oneRow,
             inlineFieldKeyboard: inlineFieldKeyboard,
             scopedFieldKeyboard: scopedFieldKeyboard,
             showTrackpad: scopedTrackpadShown,
@@ -2744,7 +2745,7 @@ struct StreamScreen: View {
                                       glass: DuoPosture.KeyboardGlass?, posture: DuoPosture, compactMenu: Bool) -> some View {
         let page = laptop.controls
         VStack(spacing: 0) {
-            scopedHeader(fold: fold, width: page.width, compactMenu: compactMenu)
+            scopedHeader(fold: fold, width: page.width, compactMenu: compactMenu, oneRow: true)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedHeaderHeight = $0 }
                 .opacity(laptop.headerFits ? 1 : 0)
@@ -3189,6 +3190,7 @@ struct ScopedWindowHeader: View {
     let leadingPageWidth: CGFloat?
     let trailingPageWidth: CGFloat?
     let compactMenu: Bool
+    let oneRow: Bool
     let inlineFieldKeyboard: Bool
     let scopedFieldKeyboard: Bool
     let showTrackpad: Bool
@@ -3261,7 +3263,7 @@ struct ScopedWindowHeader: View {
                             Spacer(minLength: 0)
                             actions.fixedSize(horizontal: true, vertical: false)
                         }
-                        if !tabs.isEmpty { windowTabs(tabs) }
+                        if !oneRow && !tabs.isEmpty { windowTabs(tabs) }
                     }
                 }
             }
@@ -3314,7 +3316,7 @@ struct ScopedWindowHeader: View {
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
         VStack(alignment: .leading, spacing: 6) {
             appIdentity
-            if !showsTabs && !tabs.isEmpty { windowTabs(tabs) }
+            if !oneRow && !showsTabs && !tabs.isEmpty { windowTabs(tabs) }
         }
         .frame(width: leadingWidth, alignment: .leading)
         Spacer(minLength: 0)

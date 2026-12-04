@@ -760,7 +760,7 @@ class StreamView(
         bar.minimumHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
         for (i in 0 until windowTabsRow.childCount) {
             val tab = windowTabsRow.getChildAt(i) as? WindowTile ?: continue
-            tab.minHeight = target
+            tab.minimumHeight = target
             tab.minimumWidth = minimumWindowTabWidth
             tab.caption.maxWidth = dp(88)
             tab.image.layoutParams.width = dp(48)
@@ -4470,7 +4470,7 @@ class StreamView(
             val inset = (8 * density).toInt()
             setPaddingRelative(inset, 0, inset, 0)
             minimumWidth = (96 * density).toInt()
-            minHeight = (48 * density).toInt()
+            minimumHeight = (48 * density).toInt()
             image.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             image.scaleType = ImageView.ScaleType.FIT_CENTER
             addView(image, LinearLayout.LayoutParams((48 * density).toInt(), (32 * density).toInt()))

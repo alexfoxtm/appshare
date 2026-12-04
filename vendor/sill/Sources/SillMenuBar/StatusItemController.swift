@@ -249,6 +249,9 @@ enum MenuBuilder {
             }
         }
         if AppModel.isAppShare {
+            if model.localDesktopMode {
+                menu.removeAll { if case .setDirectWireless = $0.action { return true }; return false }
+            }
             if AppModel.bundled, model.coordinator != nil, !model.synthetic {
                 menu.append(MenuEntry(kind: .item, title: model.localDesktopMode ? "Return to Window Sharing" : "Start Full Desktop Mode…",
                                       action: .setDesktopMode(!model.localDesktopMode)))
@@ -567,7 +570,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             model.permissions.checkCaptureAccess()
             showPanelIfClosed()
         case .setVirtualDisplay(let on): model.settings.config.virtualDisplay = on
-        case .setDirectWireless(let on): model.settings.config.directWireless = on
+        case .setDirectWireless(let on):
+            if !model.localDesktopMode { model.settings.config.directWireless = on }
         case .setSendAudio(let on): model.settings.config.sendAudio = on
         case .setMaxFPS(let fps): model.settings.config.maxFPS = fps
         case .setBitrate(let bitrate): model.settings.config.bitrate = bitrate

@@ -15,7 +15,7 @@ struct LiveDevicesPane: View {
 
     var body: some View {
         DevicesPane(status: model.coordinator?.status.snapshot.remote ?? RemoteStatus(),
-                    requirePairing: Binding(get: { settings.config.requirePairing }, set: { model.setRequirePairing($0) }),
+                    requirePairing: Binding(get: { model.localDesktopMode || settings.config.requirePairing }, set: { model.setRequirePairing($0) }),
                     showPairingWindowToScreenSharing: $settings.showPairingWindowToScreenSharing,
                     offConsoleView: $settings.config.offConsoleView,
                     darkenScreen: $settings.darkenScreenOn,
@@ -28,6 +28,7 @@ struct LiveDevicesPane: View {
                     lockSleepsDisplay: $settings.config.lockSleepsDisplay,
                     lockOnlyAfterAway: $settings.config.lockOnlyAfterAway,
                     requirePairingProblem: model.requirePairingProblem,
+                    localDesktopMode: model.localDesktopMode,
                     privacyLock: model.coordinator?.status.snapshot.privacyLock ?? PrivacyLockStatus(),
                     actions: DevicesPane.Actions(pair: { model.pairDevice() },
                                                  remove: { model.removeDevice($0) },
@@ -77,6 +78,7 @@ struct DevicesPane: View {
     @Binding var lockOnlyAfterAway: Bool
     /// The last Require pairing change the identity store did not keep.
     var requirePairingProblem: AppModel.RequirePairingProblem?
+    var localDesktopMode = false
     /// The lock's state as the host runs it: its warning (no display to type the password at, or the last lock
     /// that failed).
     var privacyLock = PrivacyLockStatus()
@@ -101,7 +103,7 @@ struct DevicesPane: View {
         Form {
             Section {
                 Toggle("Require pairing", isOn: $requirePairing)
-                    .disabled(unavailable != nil)
+                    .disabled(unavailable != nil || localDesktopMode)
                 if let problem = unavailable {
                     Warning("Devices can’t connect: AppShare couldn’t use its key in your keychain (\(withoutFullStop(problem))). Quit AppShare and open it again, and choose Always Allow if the keychain asks.")
                 } else if let p = requirePairingProblem {
@@ -111,7 +113,9 @@ struct DevicesPane: View {
                             : "Pairing is still required: AppShare couldn’t update the keychain (\(reason)). Try again.")
                 }
             } footer: {
-                if requirePairing {
+                if localDesktopMode {
+                    Footnote("Pairing is required in Full Desktop Mode.")
+                } else if requirePairing {
                     Footnote("Each iPhone or iPad pairs once: over the USB cable by itself, or on Wi\u{2011}Fi with a code this Mac shows when the device asks. Everything devices send and receive is encrypted.")
                 } else {
                     Warning("Any device on your network (or nearby, with Direct Wireless Connection on) and any app on this Mac can see and control it without pairing. Connections are still encrypted.")

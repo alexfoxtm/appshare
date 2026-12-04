@@ -2962,10 +2962,9 @@ class MainActivity : Activity() {
         }
         sv.localPairedDesktop = localPairedDesktop()
         sv.setTileJpegs(tileReel.sync(windowList, sessionPaired(session), tilesForeground()))
-        sv.onSelectSource = { source ->
-            val list = windowList ?: return@onSelectSource
-            if (!localPairedDesktop() || !HostScope.wholeHost(list) || list.scopedWindow == true) return@onSelectSource
-            if (source == Source.Desktop && !HostScope.wholeHost(list)) return@onSelectSource
+        sv.onSelectSource = selectSource@{ source ->
+            val list = windowList ?: return@selectSource
+            if (!localPairedDesktop() || !HostScope.wholeHost(list) || list.scopedWindow == true) return@selectSource
             session?.select(source)
         }
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
