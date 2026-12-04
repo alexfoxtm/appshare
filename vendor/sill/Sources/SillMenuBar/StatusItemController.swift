@@ -590,7 +590,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 alert.informativeText = "AppShare will restart. Devices paired on your local network can see and control the whole Mac until you return to Window Sharing."
                 alert.addButton(withTitle: "Start Desktop Mode")
                 alert.addButton(withTitle: "Cancel")
-                guard alert.runModal() == .alertFirstButton else { return }
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
             model.relaunchDesktopMode(enabled)
         case .approveSiblingPreviews(let grant):
@@ -600,7 +600,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             alert.informativeText = "The paired device will see thumbnail images of switchable windows from the shared app until you stop sharing or choose another app."
             alert.addButton(withTitle: "Show Previews")
             alert.addButton(withTitle: "Cancel")
-            if alert.runModal() == .alertFirstButton, model.coordinator === coordinator {
+            if alert.runModal() == .alertFirstButtonReturn, model.coordinator === coordinator {
                 coordinator.approveSiblingPreviews(for: grant)
             }
         case .stopWindowShare:
