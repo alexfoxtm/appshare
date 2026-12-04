@@ -1172,7 +1172,7 @@ final class StreamClient: ObservableObject {
               !switchingWindow, let connection, viewerModePending == nil else { return }
         viewerModeNotice = nil
         guard let state = viewerModeState else {
-            if mode == .windows { viewerModePicked = .windows }
+            if mode == .windows && hostScopedWindow { viewerModePicked = .windows }
             else { viewerModeNotice = "Update AppShare on the Mac to use this mode." }
             return
         }
@@ -1221,10 +1221,9 @@ final class StreamClient: ObservableObject {
             viewerModePending = nil
             viewerModeBasis = nil
             viewerModeNotice = SafeText.label(note, limit: WindowPickerState.maxNote)
-        } else if viewerModePending == nil, let active = next.active, let previous = viewerModePicked, previous != active {
-            if previous == .terminal { closeMacTerminal() }
-            viewerModePicked = active
-            viewerModeNeedsTerminal = active == .terminal
+        } else if viewerModePending == nil, viewerModePicked == .mirror, next.active == .windows {
+            // Choosing an exact window in the mirror gallery can complete through the picker.
+            viewerModePicked = .windows
         }
         if viewerModeNeedsTerminal && next.active == .terminal && macTerminalOffered {
             openMacTerminal()
