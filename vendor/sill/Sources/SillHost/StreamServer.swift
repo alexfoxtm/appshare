@@ -2289,7 +2289,7 @@ final class StreamServer {
             guard let scopedPublication, let client = clients[id], !client.revoked,
                   client.connection.state == .ready, viewerForeground?() != false else { return }
             let currentLock = lockGate.snapshot
-            if message.kind == .windowList, listLock != currentLock { return }
+            if message.kind == .windowList || message.kind == .sessionThumbnail, listLock != currentLock { return }
             if let signInFence {
                 guard currentLock.reading == .screenLocked, signInFence.rawLocked,
                       ScreenSignInFence.shared.snapshot == signInFence,

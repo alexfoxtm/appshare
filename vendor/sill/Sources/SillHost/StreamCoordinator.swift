@@ -230,6 +230,7 @@ package final class StreamCoordinator {
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var sessionThumbnailHellos: [ObjectIdentifier: NWConnection] = [:]
     private var sessionCheckHellos: [ObjectIdentifier: NWConnection] = [:]
     private var terminalInputFeedbackHellos: [ObjectIdentifier: NWConnection] = [:]
     private var terminalKeyExtrasHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -1172,6 +1173,7 @@ package final class StreamCoordinator {
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
                 self.sessionCheckHellos[id] = nil
+                self.sessionThumbnailHellos[id] = nil
                 self.terminalKeyExtrasHellos[id] = nil
                 let supportsExplicitDisconnect = self.inlineSubmitHellos[id] === connection
                 self.inlineBackspaceHellos[id] = nil
@@ -1501,6 +1503,12 @@ package final class StreamCoordinator {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedFieldContinuationHellos[id] = connection
+                }
+            }
+            if hello.sessionThumbnails == 1 {
+                Task { @MainActor [weak self] in
+                    guard let self, self.connections[id] === connection, self.sessionPaired(id) else { return }
+                    self.sessionThumbnailHellos[id] = connection
                 }
             }
             if hello.sessionCheck == SessionCheck.version {
@@ -7472,6 +7480,10 @@ extension StreamCoordinator {
             return false
         }
         share.pointerRequested = pointer
+        if let previous, previous.connection === share.connection, previous.launched == share.launched,
+           previous.process.processIdentifier == share.process.processIdentifier {
+            share.siblingPreviewsApproved = previous.siblingPreviewsApproved
+        }
         let catalog = scopedSiblings(in: content, share: share)
         share.siblings = catalog.filter { $0.id != choice.id }.sorted { $0.id < $1.id }
         let startup = share.publication.generation
@@ -8515,6 +8527,7 @@ extension StreamCoordinator {
             }
             return
         }
+        share.previewTask?.cancel()
         // Revoke before any restore, so a create still waiting on the display cannot publish.
         publication.revoke(share.publication.generation)
         if virtualDesktopGrant == nil, virtualDesktopAttempt == nil { capture.revokeStarts() }
@@ -8702,6 +8715,55 @@ extension StreamCoordinator {
         }
     }
 
+    package var siblingPreviewOffer: UUID? {
+        guard let share = publishedScopedShare, !share.siblings.isEmpty, !share.siblingPreviewsApproved,
+              canSendSessionThumbnails(for: share) else { return nil }
+        return share.publication.generation
+    }
+
+    package func approveSiblingPreviews(for generation: UUID) {
+        guard siblingPreviewOffer == generation, let share = publishedScopedShare else { return }
+        share.siblingPreviewsApproved = true
+        share.previewStartedAt = nil
+    }
+
+    private func canSendSessionThumbnails(for share: ScopedWindowShare) -> Bool {
+        let id = share.publication.recipient
+        return publishedScopedShare === share && !share.backgroundPaused && !share.switchingSibling &&
+            !share.refitting && lockReading == .unlocked && captureAllowed() && !revoked.contains(id) &&
+            connections[id] === share.connection && share.connection.state == .ready && sessionPaired(id) &&
+            sessionThumbnailHellos[id] === share.connection && scopedSwitchMode(share) == .live &&
+            NSRunningApplication(processIdentifier: share.process.processIdentifier).map(share.launched.matches) == true
+    }
+
+    private func scheduleSessionThumbnails(_ content: SCShareableContent, for share: ScopedWindowShare) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !share.siblings.isEmpty, canSendSessionThumbnails(for: share), share.previewTask == nil,
+              share.previewStartedAt.map({ now - $0 >= 4 }) ?? true else { return }
+        share.previewStartedAt = now
+        let ids = [share.window.windowID] + (share.siblingPreviewsApproved ? Array(share.siblings.prefix(5).map(\.id)) : [])
+        let pid = share.process.processIdentifier
+        let lock = lockGate.snapshot
+        share.previewTask = Task { @MainActor [weak self, weak share] in
+            guard let self, let share else { return }
+            defer { share.previewTask = nil }
+            for id in ids {
+                guard !Task.isCancelled, self.lockGate.snapshot == lock, self.canSendSessionThumbnails(for: share) else { return }
+                guard let window = content.windows.first(where: {
+                    $0.windowID == id && $0.owningApplication?.processID == pid && $0.isOnScreen
+                }) else { continue }
+                guard let jpeg = await WindowCatalog.thumbnailJPEG(for: window), !Task.isCancelled,
+                      self.lockGate.snapshot == lock, self.canSendSessionThumbnails(for: share),
+                      id == share.window.windowID || (share.siblingPreviewsApproved && share.siblings.contains(where: { $0.id == id })),
+                      let payload = ImageBlob.encodeSessionThumbnail(scope: share.publication.generation, windowID: id, jpeg: jpeg)
+                else { continue }
+                self.server.sendScoped(StreamMessage(kind: .sessionThumbnail, timestamp: Date().timeIntervalSince1970,
+                                                    isKeyframe: false, payload: payload), to: share.connection,
+                                       generation: share.publication.generation, listLock: lock)
+            }
+        }
+    }
+
     private func refreshScopedWindows(_ share: ScopedWindowShare, closing: Bool = false) async {
         let lock = lockGate.snapshot
         let current = {
@@ -8733,6 +8795,7 @@ extension StreamCoordinator {
             return
         }
         if changed && !closing { sendScopedCatalog() }
+        if !closing { scheduleSessionThumbnails(content, for: share) }
         if mode == .live, let appeared, let sibling = siblings.first(where: { $0.id == appeared }),
            canFollowScopedWindow(share),
            startScopedSiblingSwitch(sibling, from: share, validate: { [weak self, weak share] in

@@ -453,6 +453,22 @@ public enum ImageBlob {
         return (d.readBigEndian(UInt32.self, at: 0), d.subdata(in: (d.startIndex + 4)..<d.endIndex))
     }
 
+    /// Scoped previews carry the exact live UUID before the existing thumbnail payload.
+    public static let sessionThumbnailMaxBytes = 65_536
+
+    public static func encodeSessionThumbnail(scope: UUID, windowID: UInt32, jpeg: Data) -> Data? {
+        guard !jpeg.isEmpty, jpeg.count <= sessionThumbnailMaxBytes - 40 else { return nil }
+        return Data(scope.uuidString.lowercased().utf8) + encodeThumbnail(windowID: windowID, jpeg: jpeg)
+    }
+
+    public static func decodeSessionThumbnail(_ d: Data) -> (scope: String, windowID: UInt32, jpeg: Data)? {
+        guard d.count > 40, d.count <= sessionThumbnailMaxBytes,
+              let scope = String(data: d.prefix(36), encoding: .ascii),
+              UUID(uuidString: scope)?.uuidString.lowercased() == scope,
+              let thumbnail = decodeThumbnail(Data(d.dropFirst(36))) else { return nil }
+        return (scope, thumbnail.windowID, thumbnail.jpeg)
+    }
+
     /// bundleIDLength(2, BE) + bundleID UTF-8 + PNG
     public static func encodeIcon(bundleID: String, png: Data) -> Data {
         let id = Data(bundleID.utf8)

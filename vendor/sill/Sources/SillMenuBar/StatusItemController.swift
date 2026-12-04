@@ -21,6 +21,8 @@ struct MenuEntry: Equatable {
         case toggleLaunchAtLogin
         case showLog, showSettings, quit
         case shareOneWindow, stopWindowShare
+        case approveSiblingPreviews(UUID)
+        case setDesktopMode(Bool)
         case sendFile, cancelFileTransfer, stopMacTerminals
         /// Settings on one tab (Remote Access…); the plain `showSettings` stays for ⌘,. (Swift
         /// allows no second case named `showSettings`.)
@@ -224,6 +226,10 @@ enum MenuBuilder {
                 }
                 menu.insert(contentsOf: primary, at: 1)
                 let next = 1 + primary.count
+                if let grant = coordinator.siblingPreviewOffer {
+                    menu.insert(MenuEntry(kind: .item, title: "Show More Window Previews…",
+                                          action: .approveSiblingPreviews(grant)), at: next)
+                }
                 if coordinator.fileTransferStatus.isActive {
                     menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: next)
                 } else if !coordinator.fileTransferRecipients.isEmpty {
@@ -243,6 +249,10 @@ enum MenuBuilder {
             }
         }
         if AppModel.isAppShare {
+            if AppModel.bundled, model.coordinator != nil, !model.synthetic {
+                menu.append(MenuEntry(kind: .item, title: model.localDesktopMode ? "Return to Window Sharing" : "Start Full Desktop Mode…",
+                                      action: .setDesktopMode(!model.localDesktopMode)))
+            }
             menu.removeAll { $0.action == .showSettingsTab(.remoteAccess) }
             if let index = menu.firstIndex(where: { $0.action == .showPairing }) {
                 menu[index].title = "Pair on Local Network…"
@@ -287,7 +297,7 @@ enum MenuBuilder {
             guard entry.kind == .item else { return false }
             if entry.attention { return true }
             switch entry.action {
-            case .shareOneWindow, .stopWindowShare, .sendFile, .cancelFileTransfer, .stopMacTerminals,
+            case .shareOneWindow, .stopWindowShare, .approveSiblingPreviews, .setDesktopMode, .sendFile, .cancelFileTransfer, .stopMacTerminals,
                  .showPairing, .showPairingRequest, .checkCaptureAccess, .showSettingsTab(.permissions):
                 return true
             default:
@@ -573,6 +583,26 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             let chooser = ScopedShareWindow(coordinator: coordinator)
             shareWindow = chooser
             chooser.show()
+        case .setDesktopMode(let enabled):
+            if enabled {
+                let alert = NSAlert()
+                alert.messageText = "Start Full Desktop Mode?"
+                alert.informativeText = "AppShare will restart. Devices paired on your local network can see and control the whole Mac until you return to Window Sharing."
+                alert.addButton(withTitle: "Start Desktop Mode")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButton else { return }
+            }
+            model.relaunchDesktopMode(enabled)
+        case .approveSiblingPreviews(let grant):
+            guard let coordinator = model.coordinator, coordinator.siblingPreviewOffer == grant else { return }
+            let alert = NSAlert()
+            alert.messageText = "Show more window previews?"
+            alert.informativeText = "The paired device will see thumbnail images of switchable windows from the shared app until you stop sharing or choose another app."
+            alert.addButton(withTitle: "Show Previews")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButton, model.coordinator === coordinator {
+                coordinator.approveSiblingPreviews(for: grant)
+            }
         case .stopWindowShare:
             shareWindow?.close()
             model.coordinator?.stopScopedShareAtMac()

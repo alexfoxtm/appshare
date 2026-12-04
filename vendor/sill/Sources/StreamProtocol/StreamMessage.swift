@@ -139,6 +139,7 @@ public enum StreamMessageKind: UInt8 {
     case fileTransfer = 209 // both ways: explicit Mac → device one-file transfer, negotiated by Hello.fileReceive
     case sessionCheck = 212 // paired recipient: scoped input notice or on-demand mic receipt
     case pipPictureOwner = 211 // host → paired Apple viewer, before video from a different producer
+    case sessionThumbnail = 213 // host → paired viewer: scoped window preview
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

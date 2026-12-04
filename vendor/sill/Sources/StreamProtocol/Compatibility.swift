@@ -136,6 +136,7 @@ public struct Hello: Codable, Sendable, Equatable {
     /// 1 requests same-connection switching among the granted app’s windows.
     public var scopedWindowSwitch: Int?
     public var sessionCheck: Int?
+    public var sessionThumbnails: Int?
     public var scopedFieldFocus: Int?
     /// 1 opts in to the Compact rung for an away, single-window stream.
     public var compactQuality: Int?

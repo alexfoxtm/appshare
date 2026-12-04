@@ -30,6 +30,12 @@ Open that link from another app or a Shortcuts **Open URLs** action to connect o
 Links can use the copied Mac ID or a saved LAN address, for example
 `appshare://connect?address=studio.local`. If another Mac is connected, AppShare asks before switching.
 
+## Switch windows and return to the desktop
+
+Use the thumbnails on the viewer to switch windows. From the Mac menu, choose **Show More Window Previews…** to show previews of switchable windows from the currently shared app to the paired device.
+
+For the full Mac desktop, choose **Start Full Desktop Mode…** from the Mac menu. AppShare restarts and allows already-paired devices on the local network to switch between the desktop and windows. Choose **Return to Window Sharing** on the Mac to switch back to individual window grants.
+
 ## Close a shared window or quit its app
 
 During a controlled app share on Galaxy, iPhone Duo, or iPad, open **Session controls**.

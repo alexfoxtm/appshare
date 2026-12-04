@@ -76,6 +76,9 @@ final class ScopedWindowShare {
     var nextInputNotice: TimeInterval = 0
     var nextSoundCheck: TimeInterval = 0
     var lastKeyframe: TimeInterval = 0
+    var siblingPreviewsApproved = false
+    var previewTask: Task<Void, Never>?
+    var previewStartedAt: TimeInterval?
 
     init?(window: SCWindow, choice: ScopedWindowChoice, connection: NWConnection, clipboard: Bool, microphone: Bool, control: Bool,
           appAudio: Bool = false, audioDisplay: SCDisplay? = nil) {

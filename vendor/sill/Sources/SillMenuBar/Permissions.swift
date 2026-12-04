@@ -204,12 +204,19 @@ final class PermissionsModel {
     /// the shell, is the responsible process for its permissions. From a button or menu action
     /// only: terminate can run a modal loop (see AppDelegate).
     func relaunch() {
+        relaunch(arguments: [])
+    }
+
+    func relaunch(arguments: [String]) {
         if canRelaunch {
             let shell = Process()
             shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-            shell.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$0\"",
-                               Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)]
-            do { try shell.run() } catch { print("Relaunch failed: \(error.localizedDescription)") }
+            let command = #"while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.2; done; shift; if [ "$#" -eq 0 ]; then exec /usr/bin/open "$0"; fi; exec /usr/bin/open "$0" --args "$@""#
+            shell.arguments = ["-c", command, Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)] + arguments
+            do { try shell.run() } catch {
+                print("Relaunch failed: \(error.localizedDescription)")
+                return
+            }
         }
         NSApp.terminate(nil)
     }

@@ -119,6 +119,17 @@ check(publication.allows(.sessionCheck, to: connection, generation: nextID),
 check(!publication.allows(.sessionCheck, to: connection, generation: grantID)
       && !publication.allows(.sessionCheck, to: stranger, generation: nextID),
       "a session check cannot leave under an earlier generation or reach another peer")
+let previewJPEG = Data([0xff, 0xd8, 0xff, 0xd9])
+let previewPayload = ImageBlob.encodeSessionThumbnail(scope: nextID, windowID: 42, jpeg: previewJPEG)!
+let preview = ImageBlob.decodeSessionThumbnail(previewPayload)
+check(preview?.scope == nextID.uuidString.lowercased() && preview?.windowID == 42 && preview?.jpeg == previewJPEG
+      && publication.allows(.sessionThumbnail, to: connection, generation: nextID),
+      "a paired preview carries its authorized grant, window and bounded image")
+check(!publication.allows(.sessionThumbnail, to: stranger, generation: nextID)
+      && !publication.allows(.sessionThumbnail, to: connection, generation: grantID)
+      && ImageBlob.decodeSessionThumbnail(previewPayload.prefix(40)) == nil
+      && ImageBlob.encodeSessionThumbnail(scope: nextID, windowID: 42, jpeg: Data(count: 65_536)) == nil,
+      "preview rejects another recipient, stale generation, an empty image and an oversized payload")
 let click = InputEvent.pointer(.leftUp, x: 0.25, y: 0.75)
 let stampedClick = ScopedWindowSwitch.encode(Wire.encode(click), scope: scope)
 check(Wire.decode(InputEvent.self, from: stampedClick) == click && ScopedWindowSwitch.matches(stampedClick, scope: scope),

@@ -357,6 +357,7 @@ final class StreamClient: ObservableObject {
         }
     }
     @Published var thumbnails: [UInt32: UIImage] = [:] // by window ID
+    @Published private(set) var scopedThumbnails: [UInt32: UIImage] = [:]
     @Published var icons: [String: UIImage] = [:]      // by bundle ID
     @Published var apps: [AppInfo] = []                // installed apps, for "All apps"
 
@@ -1168,6 +1169,7 @@ final class StreamClient: ObservableObject {
             if scopedWindowSwitch != oldValue {
                 invalidateQuitSharedApp()
                 sessionInputNotice = nil
+                scopedThumbnails.removeAll()
                 soundCheckRequest = nil
                 soundCheckAppAudio = nil
                 soundCheckMicrophone = nil
@@ -3819,6 +3821,7 @@ final class StreamClient: ObservableObject {
             hello.scopedSiblingFollow = 1
             hello.scopedWindowSwitch = ScopedWindowSwitch.generation
             hello.sessionCheck = SessionCheck.version
+            hello.sessionThumbnails = 1
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.compactQuality = 1
             hello.viewerCredit = 1
@@ -5572,6 +5575,7 @@ final class StreamClient: ObservableObject {
     /// Tells the Mac to pause capture immediately (avoiding the 4 s frame-drain drop), and
     /// disconnects cleanly after 5 minutes if the user does not return.
     func enterScopedBackgroundHold() {
+        scopedThumbnails.removeAll()
         closeMacTerminal(preserveVisibility: true)
         fileReceiver.interrupt(reason: FileTransfer.CancelReason.background, preservingExport: true)
         fileSender.clear()
@@ -7841,6 +7845,8 @@ final class StreamClient: ObservableObject {
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
+                let previews = self.scopedThumbnails.filter { live.contains($0.key) && why == nil }
+                if self.scopedThumbnails.count != previews.count { self.scopedThumbnails = previews }
                 self.sourceListOwner = from
                 self.sourceListReceipt = listReceipt
                 self.sourceListRevision &+= 1
@@ -7886,6 +7892,16 @@ final class StreamClient: ObservableObject {
                         break
                     }
                 }
+            }
+        case .sessionThumbnail:
+            guard pairedConnection, let preview = ImageBlob.decodeSessionThumbnail(data),
+                  let image = UIImage(data: preview.jpeg) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn, self.hostScopedWindow, self.sceneInFront,
+                      !self.appInBackground, self.goodbye == nil, self.lockWhy == nil,
+                      self.scopedWindowSwitch == preview.scope,
+                      self.windows.contains(where: { $0.id == preview.windowID }) else { return }
+                self.scopedThumbnails[preview.windowID] = image
             }
         case .thumbnail:
             guard let (windowID, jpeg) = ImageBlob.decodeThumbnail(data),

@@ -503,18 +503,23 @@ final class WindowCatalog {
             if let stamp = thumbStamps[w.windowID], stamp.info == info, w.windowID != activeWindowID,
                now - stamp.at < Self.staticThumbnailInterval { continue }
             thumbStamps[w.windowID] = (info, now)
-            let sf = min(box.width / w.frame.width, box.height / w.frame.height)
-            let config = SCStreamConfiguration()
-            config.width = max(2, Int(w.frame.width * sf))
-            config.height = max(2, Int(w.frame.height * sf))
-            config.showsCursor = false
-            let filter = SCContentFilter(desktopIndependentWindow: w)
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                  let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
+            guard let jpeg = await Self.thumbnailJPEG(for: w, fitting: box) else { continue }
             // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
             if withholding { return }
             onThumbnail?(w.windowID, jpeg)
         }
+    }
+
+    nonisolated static func thumbnailJPEG(for window: SCWindow, fitting box: CGSize = CGSize(width: 208, height: 132)) async -> Data? {
+        guard !Self.screenless, window.frame.width > 0, window.frame.height > 0 else { return nil }
+        let scale = min(box.width / window.frame.width, box.height / window.frame.height)
+        let config = SCStreamConfiguration()
+        config.width = max(2, Int(window.frame.width * scale))
+        config.height = max(2, Int(window.frame.height * scale))
+        config.showsCursor = false
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
+        return Self.jpeg(image, quality: 0.6)
     }
 
     // MARK: Icons

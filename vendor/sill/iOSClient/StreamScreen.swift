@@ -3205,7 +3205,11 @@ struct ScopedWindowHeader: View {
     let disconnect: () -> Void
 
     @State private var menuOpen = false
-    private static let minimumTabWidth: CGFloat = 96
+    private static let minimumTabWidth: CGFloat = 124
+    private var directAppPicker: Bool {
+        client.windowPicker != nil && !client.showsInlineAppPicker
+            && (leadingPageWidth.map { $0 >= 188 } ?? (barWidth >= 360))
+    }
 
     private var hostName: String { client.macName.isEmpty ? "Mac" : client.macName }
 
@@ -3246,15 +3250,18 @@ struct ScopedWindowHeader: View {
                 ViewThatFits(in: .horizontal) {
                     if !tabs.isEmpty {
                         HStack(spacing: 6) {
-                            identity.frame(maxWidth: identityLimit, alignment: .leading).layoutPriority(1)
+                            appIdentity.frame(maxWidth: identityLimit, alignment: .leading).layoutPriority(1)
                             windowTabs(tabs)
                             actions.fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    HStack(spacing: 6) {
-                        identity.layoutPriority(1)
-                        Spacer(minLength: 0)
-                        actions.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            appIdentity.layoutPriority(1)
+                            Spacer(minLength: 0)
+                            actions.fixedSize(horizontal: true, vertical: false)
+                        }
+                        if !tabs.isEmpty { windowTabs(tabs) }
                     }
                 }
             }
@@ -3264,6 +3271,17 @@ struct ScopedWindowHeader: View {
         .padding(.vertical, 6)
         .background(Palette.bar)
         .tint(Palette.accent)
+    }
+
+    private var appIdentity: some View {
+        HStack(spacing: 6) {
+            if directAppPicker {
+                Button(action: chooseWindow) { icon("magnifyingglass") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Choose App")
+            }
+            identity
+        }
     }
 
     private var pickerIdentity: some View {
@@ -3294,7 +3312,11 @@ struct ScopedWindowHeader: View {
             + (client.macTerminalOffered ? 1 : 0)
         let target = CGFloat(AppShareDesign.MinTarget.ios)
         let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
-        identity.frame(width: leadingWidth, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+            appIdentity
+            if !showsTabs && !tabs.isEmpty { windowTabs(tabs) }
+        }
+        .frame(width: leadingWidth, alignment: .leading)
         Spacer(minLength: 0)
         HStack(spacing: 6) {
             if showsTabs { windowTabs(tabs) }
@@ -3314,15 +3336,28 @@ struct ScopedWindowHeader: View {
                         Button {
                             client.selectScopedWindow(tab.id)
                         } label: {
-                            Text(tab.title)
-                                .font(.subheadline.weight(tab.selected ? .semibold : .regular))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, CGFloat(AppShareDesign.Space.sm))
-                                .frame(minWidth: Self.minimumTabWidth, maxWidth: 160, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
-                                .foregroundStyle(Palette.text)
-                                .background(tab.selected ? Palette.controlOpen : Palette.control,
-                                            in: RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius)))
+                            let shape = RoundedRectangle(cornerRadius: CGFloat(AppShareDesign.Layout.controlRadius))
+                            HStack(spacing: 6) {
+                                Group {
+                                    if let image = client.scopedThumbnails[tab.id] {
+                                        Image(uiImage: image).resizable().scaledToFit()
+                                    } else {
+                                        Image(systemName: "macwindow").foregroundStyle(Palette.text.opacity(0.7))
+                                    }
+                                }
+                                .frame(width: 48, height: 32)
+                                .background(Palette.bar, in: RoundedRectangle(cornerRadius: 5))
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                .accessibilityHidden(true)
+                                Text(tab.title)
+                                    .font(.caption.weight(tab.selected ? .semibold : .regular))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: Self.minimumTabWidth, maxWidth: Self.minimumTabWidth, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
+                            .foregroundStyle(Palette.text)
+                            .background(tab.selected ? Palette.controlOpen : Palette.control, in: shape)
+                            .overlay { if tab.selected { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(tab.title)
@@ -3393,6 +3428,7 @@ struct ScopedWindowHeader: View {
 
     private func sessionControls(label: String) -> some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
+            .filter { !directAppPicker || $0.id != "chooseWindow" }
         let firstAction = DuoLayout.phoneArrangement ? slots.first { $0.id == "disconnect" } : nil
         let groups = Dictionary(grouping: slots.filter { $0.id != firstAction?.id }, by: \.group)
         let sizesOffered = client.virtualDesktopConnection === client.connection

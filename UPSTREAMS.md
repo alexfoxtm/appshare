@@ -25,6 +25,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-12-03 — Adapted the window thumbnail and desktop workflow from [Sill main at 16a7d442](https://github.com/Saffsanity/sill/tree/16a7d44230e5c13eaa79fd170a83b90825669885). The scoped viewer uses separate thumbnails for the live grant and requires Mac approval to preview sibling windows. Full Desktop Mode is started explicitly on the Mac and requires local pairing.
+
 - 2026-12-03 — Adapted the sleep notice from [Saffsanity/sill#294](https://github.com/Saffsanity/sill/pull/294). The Mac first revokes the scoped publication, then sends the existing goodbye to that paired recipient. AppShare retains its existing shutdown, restart, logout and reconnect behavior.
 
 - 2026-12-03 — Adapted modifier locking and pointer-follow zoom for the Apple viewer from [draft Saffsanity/sill#458](https://github.com/Saffsanity/sill/pull/458) at `deb4ef1a`. Modifier locks apply per chord and clear at the AppShare input fences. Zoom follows the viewer trackpad only, with a per-device setting.

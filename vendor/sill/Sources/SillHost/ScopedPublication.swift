@@ -119,7 +119,7 @@ final class ScopedPublication: @unchecked Sendable {
             switch kind {
             case .frame, .parameterSets, .windowList, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
                 return grant.generation == generation
-            case .sessionCheck:
+            case .sessionCheck, .sessionThumbnail:
                 return grant.generation == generation
             case .clipboard:
                 return grant.clipboard && grant.generation == generation

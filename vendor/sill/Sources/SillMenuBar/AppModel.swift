@@ -65,8 +65,27 @@ final class AppModel {
     nonisolated static let bundled = AppIdentity.isSillApp(launchIdentity)
     nonisolated static let isAppShare = AppIdentity.isAppShare(launchIdentity)
     nonisolated static let displayName = "AppShare"
+    private static let desktopAccessFlag = "--full-desktop-access"
     private static let usesScopedWindows = !CommandLine.arguments.contains("--synthetic")
-        && !CommandLine.arguments.contains("--full-desktop-access")
+        && !CommandLine.arguments.contains(desktopAccessFlag)
+    var localDesktopMode: Bool { Self.isAppShare && CommandLine.arguments.contains(Self.desktopAccessFlag) }
+
+    /// This applies only to the current explicitly launched desktop mode. Saved window-mode settings
+    /// are retained, and the desktop listener never opens an unpaired or remote route.
+    private func exposureForCurrentMode(_ config: HostConfig) -> HostConfig {
+        guard localDesktopMode else { return config }
+        var local = config
+        local.requirePairing = true
+        local.remoteAccess = false
+        local.internetAccess = false
+        local.directWireless = false
+        return local
+    }
+
+    func relaunchDesktopMode(_ enabled: Bool) {
+        guard Self.bundled, enabled != localDesktopMode else { return }
+        permissions.relaunch(arguments: enabled ? [Self.desktopAccessFlag] : [])
+    }
     var showsTailscale: Bool { Self.isAppShare && Self.usesScopedWindows }
 
     /// Wired by the app delegate: the status item's glyph and tooltip, and the windows.
@@ -238,6 +257,7 @@ final class AppModel {
         // binds without advertising or accepting sessions while keychain access is unavailable.
         var config = settings.config
         config.requirePairing = launchRequirePairing(remote)
+        config = exposureForCurrentMode(config)
         let c = try StreamCoordinator(config: config, synthetic: synthetic, appKitLoop: true, remote: remote,
                                       homePairing: true, testHooks: !Self.bundled,
                                       hostVersion: SillVersion(Self.version) != nil ? Self.version : nil,
@@ -248,8 +268,10 @@ final class AppModel {
         guard !quitting else { c.shutdownForExit(); throw CancellationError() }
 
         // Settings may have changed while waiting for the old socket to close.
-        settings.config.requirePairing = config.requirePairing
-        if old != nil, settings.config != config { c.setTarget(settings.config) }
+        if !localDesktopMode { settings.config.requirePairing = config.requirePairing }
+        if old != nil, exposureForCurrentMode(settings.config) != config {
+            c.setTarget(exposureForCurrentMode(settings.config))
+        }
         coordinator = c
         permissions.coordinator = c
         if c.scopedWindowMode {
@@ -287,10 +309,13 @@ final class AppModel {
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             }
         }
-        settings.onChange = { [settings, weak c] in c?.setTarget(settings.config) }
-        c.onDeviceSettingsChange = { [settings] change, away in
+        settings.onChange = { [settings, weak self, weak c] in
+            guard let self else { return }
+            c?.setTarget(self.exposureForCurrentMode(settings.config))
+        }
+        c.onDeviceSettingsChange = { [settings, weak self] change, away in
             settings.config = away ? settings.config.applyingAway(change) : settings.config.applying(change)
-            return settings.config
+            return self?.exposureForCurrentMode(settings.config) ?? settings.config
         }
         remote.setAddressName(settings.remoteAddressName)
         settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
