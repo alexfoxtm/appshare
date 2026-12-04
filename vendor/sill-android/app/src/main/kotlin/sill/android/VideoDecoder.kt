@@ -107,8 +107,9 @@ class VideoDecoder(
         val previousLease = mirrorLease
         if (previousLease != lease) {
             mirrorLease = lease
-            if (lease != null && previousLease?.sameInputPicture(lease) == true) {
-                // An unrelated offer change leaves the same picture and the same Control grant.
+            if (lease != null && previousLease?.canCarryPresentation(lease) == true) {
+                // Keep the receipt during a pause so Close Mission Control remains available.
+                // Resuming normal input requires a frame after the new list.
                 if (presentedMirror == previousLease) presentedMirror = lease
             } else {
                 earliestMirrorPresentationUs = lastPresentationUs + 1

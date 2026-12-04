@@ -11,6 +11,7 @@ internal data class MirrorCapture(
     val controlScope: String?,
     val space: String? = null,
     val pictureScope: String? = null,
+    val inputPaused: Boolean = false,
 ) {
     val picture: MirrorPicture
         get() = MirrorPicture(pictureScope ?: generation, launchID, display, space,
@@ -19,8 +20,8 @@ internal data class MirrorCapture(
     fun sameControlGrant(other: MirrorCapture): Boolean =
         controlScope != null && controlScope == other.controlScope && picture.copy(space = other.space) == other.picture
 
-    fun sameInputPicture(other: MirrorCapture): Boolean =
-        controlScope == other.controlScope && picture == other.picture
+    fun canCarryPresentation(to: MirrorCapture): Boolean =
+        controlScope == to.controlScope && picture == to.picture && (!inputPaused || to.inputPaused)
 
     /** Match the requested outcome. Starting control always needs a new host acknowledgement. */
     fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean): Boolean =
@@ -34,7 +35,7 @@ internal data class MirrorCapture(
             val state = list.viewerModes?.takeIf { it.active == "mirror" } ?: return null
             val mirror = state.mirror ?: return null
             return MirrorCapture(state.generation, list.launchID, mirror.display, mirror.controlScope,
-                mirror.spaces?.current, mirror.pictureScope)
+                mirror.spaces?.current, mirror.pictureScope, mirror.inputPaused)
         }
     }
 }
