@@ -643,9 +643,8 @@ class AppShareNet(private val transport: (String) -> String) {
 
     private fun parseStatus(map: Map<String, Any?>): NetStatus {
         val peers = map.list("peers").orEmpty().mapNotNull { item ->
-            val row = item as? Map<*, *> ?: return@mapNotNull null
             @Suppress("UNCHECKED_CAST")
-            val peer = row as? Map<String, Any?> ?: return@mapNotNull null
+            val peer = item as? Map<String, Any?> ?: return@mapNotNull null
             val id = peer.str("id") ?: return@mapNotNull null
             if (!EmbeddedIds.isStable(id)) return@mapNotNull null
             val label = peer.str("displayName")?.let { SafeText.label(it) }?.takeIf { it.isNotBlank() }
