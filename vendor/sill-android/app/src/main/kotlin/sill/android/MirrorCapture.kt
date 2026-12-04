@@ -44,6 +44,23 @@ internal data class MirrorCapture(
     }
 }
 
+/** A sent thumbnail focus may briefly retire Mirror before its destination is published. */
+internal class MirrorFocusWait(val before: MirrorCapture) {
+    var waiting = false
+        private set
+
+    fun retain(list: WindowList): Boolean {
+        val modes = list.viewerModes ?: return false
+        if (list.launchID != before.launchID || list.scopedWindow != true || list.locked == true ||
+            list.offConsole == true || modes.note != null || "mirror" !in modes.offered) return false
+        if (modes.active == null && (list.active == Source.None || list.active == Source.Desktop)) {
+            waiting = true
+            return true
+        }
+        return !waiting && MirrorCapture.from(list)?.picture == before.picture
+    }
+}
+
 /** Older hosts bind their picture to the complete offer and input lease. */
 internal data class MirrorPicture(
     val scope: String, val launchID: String?, val display: String, val space: String?, val legacyControlScope: String?,

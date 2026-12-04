@@ -239,7 +239,8 @@ class StreamView(
     private var mirrorGalleryAvailable = false
     private var mirrorPicturePresented = false
     private val mirrorPreviewRail = PickerPreviewRail(context, compact = true,
-        onChoose = { id, offer -> onMirrorWindow(id, offer) })
+        onChoose = { id, offer -> onMirrorWindow(id, offer) },
+        canChoose = { it.mirrorFocusable == true })
     private var mirrorPreviewRailBounds: PixelRect? = null
     private var mirrorPreviewPictureShift = 0
     internal val canHostMirrorPreviewRail get() = mirrorPreviewRailBounds != null && mirrorPreviewRailEligible()

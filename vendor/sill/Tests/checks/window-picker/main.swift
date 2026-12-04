@@ -90,7 +90,7 @@ precondition(previews.map(\.source.windowID) == [one.windowID, two.windowID])
 precondition(broker.previewSources(for: b, key: keyB, offerID: previewOffer, now: 0).isEmpty)
 precondition(broker.previewSources(for: a, key: keyB, offerID: previewOffer, now: 0).isEmpty)
 precondition(broker.previewSources(for: a, key: keyA, offerID: previewOffer, now: 120).isEmpty)
-// A Mirror focus preserves the ready offer and resolves only its exact on-screen window.
+// A Mirror focus preserves the ready offer and resolves its exact disclosed window.
 let focusChoice = first.choices![0].id
 precondition(broker.mirrorFocusSource(offer: first.offer!, choice: focusChoice, for: a, key: keyA, now: 0) == one)
 precondition(broker.state(for: a, key: keyA).offer == first.offer)
@@ -167,7 +167,7 @@ do {
     for target in extended {
         let focus = fixture.mirrorFocusSource(offer: listed.offer!, choice: target.id.uuidString.lowercased(),
                                               for: a, key: keyA, now: 2)
-        precondition(focus == (target.source.kind == .window ? target.source : nil))
+        precondition(focus == target.source)
         var choiceFixture = fixture
         let picked = grant(choiceFixture.choose(offer: listed.offer!, id: target.id.uuidString.lowercased(),
                                                  from: a, key: keyA, now: 2))?.0

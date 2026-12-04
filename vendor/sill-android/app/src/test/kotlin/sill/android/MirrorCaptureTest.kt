@@ -33,6 +33,45 @@ class MirrorCaptureTest {
         assertFalse(granted.copy(launchID = "replacement").acknowledges(viewing, physical, control = true))
     }
 
+    @Test fun thumbnailFocusKeepsMirrorAcrossItsIntermediateWaitingList() {
+        val mirror = ViewerModes.Mirror(listOf(ViewerModes.Display(physical, "Main"),
+            ViewerModes.Display(virtual, "Virtual")), physical, true, scope)
+        val state = ViewerModes.State(generation, setOf("mirror", "windows"), "mirror", null, mirror)
+        val shown = requireNotNull(WindowList.parse("""{"macName":"Fixture Mac","windows":[],
+            "active":{"desktop":{}},"scopedWindow":true}""".toByteArray())).copy(
+                viewerModes = state, launchID = viewing.launchID)
+        val before = requireNotNull(MirrorCapture.from(shown))
+        val wait = MirrorFocusWait(before)
+        assertTrue(wait.retain(shown)) // The host clears a prior note before it retargets.
+        assertFalse(wait.waiting)
+        val paused = shown.copy(active = Source.None, viewerModes = state.copy(active = null, mirror = null))
+        assertTrue(wait.retain(paused))
+        assertTrue(wait.waiting)
+        assertNull(MirrorCapture.from(paused))
+        val destination = shown.copy(viewerModes = state.copy(mirror = mirror.copy(display = virtual)))
+        assertFalse(wait.retain(destination))
+        val after = requireNotNull(MirrorCapture.from(destination))
+        assertFalse(acceptsMirrorPresentation(before.picture, after, 10, 10, codecCurrent = true, foreground = true))
+        assertTrue(acceptsMirrorPresentation(after.picture, after, 10, 10, codecCurrent = true, foreground = true))
+    }
+
+    @Test fun thumbnailWaitEndsOnFailureLockPeerReplacementOrAnotherMode() {
+        val state = ViewerModes.State(generation, setOf("mirror", "windows", "terminal"), null, null)
+        val pending = requireNotNull(WindowList.parse("""{"macName":"Fixture Mac","windows":[],
+            "active":{"none":{}},"scopedWindow":true}""".toByteArray())).copy(
+                viewerModes = state, launchID = viewing.launchID)
+        for (replacement in listOf(pending.copy(locked = true), pending.copy(offConsole = true),
+            pending.copy(launchID = "replacement"), pending.copy(scopedWindow = false),
+            pending.copy(viewerModes = state.copy(note = "Window unavailable")),
+            pending.copy(viewerModes = state.copy(active = "windows")),
+            pending.copy(viewerModes = state.copy(active = "terminal")),
+            pending.copy(viewerModes = state.copy(offered = setOf("windows"))))) {
+            val wait = MirrorFocusWait(viewing)
+            assertTrue(wait.retain(pending))
+            assertFalse(wait.retain(replacement))
+        }
+    }
+
     @Test fun presentationCannotSurviveDisplayGrantCodecOrForegroundChanges() {
         val mirror = ViewerModes.Mirror(listOf(ViewerModes.Display(physical, "Main"),
             ViewerModes.Display(virtual, "Virtual")), physical, true, scope)

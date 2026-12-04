@@ -3681,6 +3681,48 @@ private struct ScopedPickerPresentation: ViewModifier {
     }
 }
 
+struct MirrorWindowPreviewArt: View {
+    let image: UIImage?
+    let iconPNG: String?
+    let app: String
+    var placeholderTitle: String? = nil
+    let width: CGFloat
+    let height: CGFloat
+    @State private var icon: UIImage?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius)
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let placeholderTitle {
+                Palette.thumbBody.overlay(alignment: .topLeading) {
+                    Text(placeholderTitle).font(.caption2).lineLimit(1)
+                        .foregroundStyle(Palette.text)
+                        .padding(AppShareDesign.Space.xs)
+                }
+            } else {
+                Palette.thumbBody.overlay {
+                    Image(systemName: "macwindow").foregroundStyle(Palette.text.opacity(0.65))
+                }
+            }
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Palette.text.opacity(0.18)) }
+        .overlay(alignment: .bottomLeading) {
+            AppIcon(image: icon, name: app, size: 18, radius: 5, fontSize: 8)
+                .padding(2)
+                .background(Palette.bar, in: RoundedRectangle(cornerRadius: 7))
+                .padding(AppShareDesign.Space.xs)
+        }
+        .accessibilityHidden(true)
+        .task(id: iconPNG) {
+            icon = iconPNG.flatMap(WindowPickerIcon.png).flatMap { UIImage(data: $0) }
+        }
+    }
+}
+
 struct ScopedWindowPicker: View {
     @ObservedObject var client: StreamClient
     var inline = false
@@ -4045,6 +4087,7 @@ struct ScopedWindowPicker: View {
         let window: WindowPickerState.Choice
         let name: String
         let image: UIImage?
+        let iconPNG: String?
         var id: String { window.id }
     }
 
@@ -4057,7 +4100,7 @@ struct ScopedWindowPicker: View {
                 guard choice.permitsPreview(offscreen: offscreen) else { return nil }
                 let image = client.pickerPreviews[choice.id]
                 guard image != nil || offscreen else { return nil }
-                return AppPreview(window: choice, name: app.name, image: image)
+                return AppPreview(window: choice, name: app.name, image: image, iconPNG: app.iconPNG)
             }
         }
         if !path.isEmpty { PickerRowsHeading("Window Previews") }
@@ -4071,32 +4114,17 @@ struct ScopedWindowPicker: View {
                 LazyHStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
                     ForEach(previews) { preview in
                         let card = VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
-                            Group {
-                                if let image = preview.image {
-                                    Image(uiImage: image).resizable().scaledToFit()
-                                } else {
-                                    VStack(spacing: AppShareDesign.Space.xs) {
-                                        Image(systemName: "macwindow")
-                                        Text("Preview unavailable").font(.caption)
-                                    }
-                                    .foregroundStyle(Palette.muted)
-                                }
-                            }
-                            .frame(width: 144, height: 88)
-                            .background(Palette.panel, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
-                            .accessibilityHidden(true)
+                            MirrorWindowPreviewArt(image: preview.image, iconPNG: preview.iconPNG,
+                                                   app: preview.name, width: 154, height: 88)
                             Text(windowTitle(preview.window))
                                 .font(.subheadline.weight(.semibold))
-                                .lineLimit(2, reservesSpace: true)
-                            Text(preview.name)
+                                .lineLimit(1)
+                            Text([preview.name, preview.window.detail].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption)
                                 .foregroundStyle(Palette.muted)
                                 .lineLimit(1)
-                            Text(preview.window.detail ?? " ")
-                                .font(.caption).foregroundStyle(Palette.muted)
-                                .lineLimit(1, reservesSpace: true)
                         }
-                        .frame(width: 144, alignment: .leading)
+                        .frame(width: 154, alignment: .leading)
                         .padding(AppShareDesign.Space.sm)
                         .fixedSize(horizontal: false, vertical: true)
                         .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))

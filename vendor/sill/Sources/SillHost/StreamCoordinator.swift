@@ -95,6 +95,7 @@ package final class StreamCoordinator {
     private var mirrorWatch: Task<Void, Never>?
     private var mirrorSpaces: (snapshot: MirrorSpaces.Snapshot, offer: ViewerMirrorState.Spaces)?
     private var mirrorSpaceSwitch: Task<Void, Never>?
+    private var mirrorWindowFocus: (id: UUID, task: Task<Void, Never>)?
     private var mirrorInputHeldForSpaces = false
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
@@ -11046,6 +11047,8 @@ extension StreamCoordinator {
         mirrorWatch = nil
         mirrorSpaceSwitch?.cancel()
         mirrorSpaceSwitch = nil
+        mirrorWindowFocus?.task.cancel()
+        mirrorWindowFocus = nil
         mirrorInputHeldForSpaces = false
         mirrorSpaces = nil
         mirrorActivation = nil
@@ -11299,6 +11302,8 @@ extension StreamCoordinator {
         guard let offer = mirrorSpaces, gesture.spaceRevision == offer.offer.revision,
               let space = gesture.space, offer.offer.ids.contains(space), space != offer.offer.current,
               mirrorSpaceSwitch == nil, !mirrorInputHeldForSpaces, authorized() else { return }
+        mirrorWindowFocus?.task.cancel()
+        mirrorWindowFocus = nil
         mirrorInputHeldForSpaces = true
         injector.stopRepeating()
         injector.releaseKeys(of: mirror.recipient, revoked: true)
@@ -11362,7 +11367,8 @@ extension StreamCoordinator {
             recent.append(now)
             gestureArrivals[id] = recent
             if gesture.gesture == TrackpadGesture.focusMirrorWindow {
-                focusMirrorWindow(gesture, capture: mirror, authorized: authorized)
+                focusMirrorWindow(gesture, capture: mirror, connection: connection, lock: lock,
+                                  foreground: foreground, authorized: authorized)
                 return
             }
             if gesture.gesture == TrackpadGesture.selectSpace {
@@ -11403,35 +11409,107 @@ extension StreamCoordinator {
     }
 
     private func focusMirrorWindow(_ gesture: TrackpadGesture, capture mirror: MirrorCapture,
+                                   connection: NWConnection, lock: LockGate.Snapshot,
+                                   foreground: @escaping @Sendable () -> Bool,
                                    authorized: @escaping () -> Bool) {
         guard authorized(), captureAllowed(), let offer = gesture.pickerOffer, let choice = gesture.pickerChoice,
-              let offerID = UUID(uuidString: offer),
-              let key = routes[mirror.recipient]?.fingerprint,
+              let offerID = UUID(uuidString: offer), let session = viewerModes[mirror.recipient],
+              let selection = session.selected, let key = routes[mirror.recipient]?.fingerprint,
               let source = pickerBroker.mirrorFocusSource(offer: offer, choice: choice, for: mirror.recipient,
                                                           key: key, now: pickerNow),
               mirror.admitsInput(to: source.pid) else { return }
-        let liveBounds = { () -> CGRect? in
-            guard authorized(), self.captureAllowed(),
+        mirrorWindowFocus?.task.cancel()
+        let attempt = UUID(), deadline = pickerNow + 5
+        let current = { [weak self] in
+            guard let self else { return false }
+            guard !Task.isCancelled, self.mirrorWindowFocus?.id == attempt, self.pickerNow < deadline,
+                  !self.mirrorInputHeldForSpaces, authorized(), self.captureAllowed(),
                   self.pickerBroker.canPreview(offerID, for: mirror.recipient, key: key, now: self.pickerNow),
-                  let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
-            return Self.mirrorFocusBounds(source, capture: mirror, windows: rows)
+                  let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                          kCGNullWindowID) as? [[String: Any]] else { return false }
+            return Self.mirrorFocusBounds(source, capture: mirror, windows: windows) != nil
         }
-        guard let bounds = liveBounds(),
-              let element = WindowSizer.scopedElement(windowID: source.windowID, pid: source.pid,
-                                                      title: source.title, bounds: bounds),
-              liveBounds() == bounds else { return }
-        injector.stopRepeating()
-        injector.releaseKeys(of: mirror.recipient, revoked: true)
-        WindowSizer.makeKey(element, allowsAction: { liveBounds() == bounds })
-        guard liveBounds() == bounds, activate(pid: source.pid), liveBounds() == bounds else { return }
-        if WindowSizer.raise(element) { Stats.shared.bump("win.raised") }
-        WindowSizer.makeKey(element, allowsAction: { liveBounds() == bounds })
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.mirrorWindowFocus?.id == attempt { self.mirrorWindowFocus = nil } }
+            @MainActor func report(_ note: String?) {
+                guard !Task.isCancelled, authorized(), session.mirrorFocusNote(note, under: selection) else { return }
+                self.publishPicker(mirror.recipient)
+            }
+            guard current() else {
+                report("That window is no longer available on a shared display.")
+                return
+            }
+            report(nil)
+            // Ordinary on-screen windows use CG and AX directly. Restoring a retained exact window
+            // reuses the picker's owner and original-window-ID checks.
+            if source.kind != .window {
+                let (restored, failure) = await self.resolvePick(source, budget: nil, agentApp: false,
+                                                                wanted: current, exactViewerPick: true)
+                guard current() else {
+                    report("That window could not be brought to the desktop in time.")
+                    return
+                }
+                guard restored != nil else {
+                    report(failure?.note ?? "That window could not be brought to the desktop.")
+                    return
+                }
+            }
+            let liveBounds = { () -> CGRect? in
+                guard current(),
+                      let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                           kCGNullWindowID) as? [[String: Any]] else { return nil }
+                return Self.mirrorFocusBounds(source, capture: mirror, windows: rows)
+            }
+            guard let bounds = liveBounds(),
+                  let target = Self.mirrorFocusDisplay(for: bounds, capture: mirror),
+                  let element = WindowSizer.scopedElement(windowID: source.windowID, pid: source.pid,
+                                                          title: source.title, bounds: bounds),
+                  liveBounds() == bounds else {
+                if current() { report("That window is no longer available on a shared display.") }
+                return
+            }
+            self.injector.stopRepeating()
+            self.injector.releaseKeys(of: mirror.recipient, revoked: true)
+            WindowSizer.makeKey(element, allowsAction: { liveBounds() == bounds })
+            guard liveBounds() == bounds, self.activate(pid: source.pid), liveBounds() == bounds else {
+                if current() { report("That window could not be brought to the desktop.") }
+                return
+            }
+            guard WindowSizer.raise(element) || WindowSizer.isFocused(element, pid: source.pid), liveBounds() == bounds else {
+                if current() { report("That window could not be brought to the desktop.") }
+                return
+            }
+            WindowSizer.makeKey(element, allowsAction: { liveBounds() == bounds })
+            let focusedUntil = min(deadline, self.pickerNow + 0.75)
+            while current(), liveBounds() == bounds, !WindowSizer.isFocused(element, pid: source.pid),
+                  self.pickerNow < focusedUntil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard current() else { return }
+            guard WindowSizer.isFocused(element, pid: source.pid), liveBounds() == bounds else {
+                if current() { report("That window could not be brought to the desktop.") }
+                return
+            }
+            report(nil)
+            if target.uuid != mirror.displayUUID,
+               let state = self.scopedList(share: nil, for: mirror.recipient, at: lock).viewerModes,
+               current() {
+                // The normal Mirror request retires the previous scope and requires a new picture.
+                self.requestViewerMode(.init(generation: state.generation, mode: .mirror,
+                                             display: target.uuid, control: true),
+                                       session: session, connection: connection, lock: lock, foreground: foreground)
+            } else if let encoder = self.encoder {
+                self.capture.recoverKeyframe(using: encoder)
+            }
+        }
+        mirrorWindowFocus = (attempt, task)
     }
 
     private static func mirrorFocusBounds(_ source: WindowPickerBroker.Source, capture mirror: MirrorCapture,
-                                          windows: [[String: Any]]) -> CGRect? {
-        guard source.kind == .window, mirror.admitsInput(to: source.pid),
+                                          windows: [[String: Any]],
+                                          displays: [(id: UInt32, uuid: String, bounds: CGRect)]? = nil) -> CGRect? {
+        guard source.isExactWindow, mirror.admitsInput(to: source.pid),
               let owner = application(matching: source), !owner.isHidden, !owner.isTerminated,
               let row = windows.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == source.windowID }),
               (row[kCGWindowOwnerPID as String] as? pid_t) == source.pid,
@@ -11439,8 +11517,36 @@ extension StreamCoordinator {
               (row[kCGWindowName as String] as? String ?? "") == source.title,
               let raw = row[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: raw as CFDictionary),
-              !frame.isEmpty, mirror.bounds.contains(frame) else { return nil }
+              !frame.isEmpty, mirrorFocusDisplay(for: frame, capture: mirror, displays: displays) != nil else { return nil }
         return frame
+    }
+
+    private static func mirrorFocusDisplays(_ mirror: MirrorCapture) -> [(id: UInt32, uuid: String, bounds: CGRect)] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0, count <= 64 else { return [] }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
+        return displays.prefix(Int(count)).compactMap { id in
+            guard let uuid = WindowCatalog.displayUUID(id)?.lowercased(),
+                  mirror.displays.contains(where: { $0.id == uuid }) else { return nil }
+            return (id, uuid, CGDisplayBounds(id))
+        }
+    }
+
+    private static func mirrorFocusDisplay(for frame: CGRect, capture mirror: MirrorCapture,
+                                           displays: [(id: UInt32, uuid: String, bounds: CGRect)]? = nil) -> (id: UInt32, uuid: String)? {
+        let candidates = (displays ?? mirrorFocusDisplays(mirror)).compactMap { display -> (UInt32, String, CGFloat)? in
+            let overlap = frame.intersection(display.bounds)
+            guard !overlap.isNull, !overlap.isEmpty else { return nil }
+            return (display.id, display.uuid, overlap.width * overlap.height)
+        }
+        let target = candidates.max { first, second in
+            if first.2 != second.2 { return first.2 < second.2 }
+            if first.0 == mirror.display { return false }
+            if second.0 == mirror.display { return true }
+            return first.0 > second.0
+        }
+        return target.map { ($0.0, $0.1) }
     }
 
     /// This session's picker as its list says it: omitted without Sill.app's policy, while locked, for a
@@ -11474,13 +11580,26 @@ extension StreamCoordinator {
         if gallery {
             state.mirrorFocus = WindowPickerState.mirrorFocusVersion
             if let mirror = mirrorCapture, let offer = state.offer, let choices = state.choices {
-                let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
                                                       kCGNullWindowID) as? [[String: Any]] ?? []
+                let displays = Self.mirrorFocusDisplays(mirror)
                 state.choices = choices.map { choice in
                     var choice = choice
-                    let source = pickerBroker.mirrorFocusSource(offer: offer, choice: choice.id,
-                                                                for: id, key: key, now: pickerNow)
-                    choice.mirrorFocusable = source.flatMap { Self.mirrorFocusBounds($0, capture: mirror, windows: rows) } != nil
+                    choice.mirrorFocusable = false
+                    guard let source = pickerBroker.mirrorFocusSource(offer: offer, choice: choice.id,
+                                                                      for: id, key: key, now: pickerNow),
+                          Self.mirrorFocusBounds(source, capture: mirror, windows: rows, displays: displays) != nil else { return choice }
+                    switch source.kind {
+                    case .window:
+                        choice.mirrorFocusable = rows.first(where: {
+                            ($0[kCGWindowNumber as String] as? UInt32) == source.windowID
+                        })?[kCGWindowIsOnscreen as String] as? Bool == true
+                    case .minimized, .offscreen:
+                        // The offer already proved this exact retained window. AX is checked again
+                        // on the explicit tap, rather than blocking every catalog publication.
+                        choice.mirrorFocusable = true
+                    case .app, .closedApp, .installedApp: break
+                    }
                     return choice
                 }
             }
@@ -12632,11 +12751,12 @@ extension StreamCoordinator {
                 if window.isOnScreen { return await pickedChoice(source, wanted: current) }
                 guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == true, current() else { return (nil, staleWindow) }
             }
-            if !ScopedReveal.unminimize(pid: source.pid, title: source.title) {
+            if !ScopedReveal.unminimize(pid: source.pid, title: source.title, allowsAction: current) {
                 let (choice, failure) = await pickedChoice(source, wanted: current)
                 guard current() else { return (nil, sameInstance() ? nil : gone) }
                 return (choice, choice == nil ? failure ?? unavailable : nil)
             }
+            guard current() else { return (nil, sameInstance() ? nil : gone) }
             app.activate()
             return await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
         case .app:

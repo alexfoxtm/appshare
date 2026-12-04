@@ -465,6 +465,10 @@ struct ContentView: View {
                         .frame(width: page.width, height: page.height)
                         .position(x: page.midX, y: page.midY)
                 }
+            } else if client.viewerModeState?.active == nil, client.viewerModeState?.note == nil,
+                      client.viewerModeState?.offered.contains(.mirror) == true {
+                ProgressView("Opening display…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("Mirroring has stopped.")
                     .foregroundStyle(Palette.muted)
@@ -494,38 +498,34 @@ struct ContentView: View {
                 $0.kind == WindowPickerState.Choice.windowKind && $0.permitsPreview(offscreen: offscreen)
             }
             if picker.state == .ready, (picker.query ?? "").isEmpty, !choices.isEmpty {
+                let appIcons = Dictionary((picker.choices ?? []).compactMap { choice in
+                    choice.iconPNG.map { (choice.appID ?? choice.app, $0) }
+                }, uniquingKeysWith: { first, _ in first })
+                let tileHeight = height - 2 * CGFloat(AppShareDesign.Space.xs)
+                let tileWidth = max(78, min(118, tileHeight * 1.75))
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: AppShareDesign.Space.xs) {
+                    LazyHStack(spacing: AppShareDesign.Space.sm) {
                         ForEach(choices, id: \.id) { choice in
                             let name = choice.title.isEmpty ? choice.app : choice.title
+                            let opensWindow = choice.mirrorFocusable == true && picker.mirrorFocus == WindowPickerState.mirrorFocusVersion
                             Button {
-                                if !client.focusMirrorWindow(choice) { showingMirrorPreviews = true }
+                                client.focusMirrorWindow(choice)
                             } label: {
-                                VStack(spacing: 2) {
-                                    Group {
-                                        if let image = client.pickerPreviews[choice.id] {
-                                            Image(uiImage: image).resizable().scaledToFit()
-                                        } else {
-                                            Image(systemName: "macwindow").foregroundStyle(Palette.muted)
-                                        }
-                                    }
-                                    .frame(height: max(22, height - 22))
-                                    .accessibilityHidden(true)
-                                    Text(name).font(.caption2).lineLimit(1)
-                                }
-                                .frame(width: max(64, (height - 22) * 1.6), height: height)
-                                .padding(.horizontal, AppShareDesign.Space.xs)
-                                .foregroundStyle(Palette.text)
-                                .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius))
-                                .contentShape(Rectangle())
+                                MirrorWindowPreviewArt(image: client.pickerPreviews[choice.id],
+                                                       iconPNG: appIcons[choice.appID ?? choice.app], app: choice.app,
+                                                       placeholderTitle: name,
+                                                       width: tileWidth, height: tileHeight)
+                                    .frame(height: height)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(name)
-                            .accessibilityValue(client.pickerPreviews[choice.id] == nil ? "Preview unavailable" : "")
-                            .accessibilityHint(client.canFocusMirrorWindow(choice) ? "Brings this Mac window forward" : "Opens Window Previews")
+                            .disabled(!opensWindow)
+                            .accessibilityLabel(name == choice.app ? name : "\(choice.app), \(name)")
+                            .accessibilityValue(choice.detail ?? "")
+                            .accessibilityHint(opensWindow ? "Opens this window on the mirrored desktop" : "Window unavailable in Mirror")
                         }
                     }
-                    .padding(.horizontal, AppShareDesign.Space.xs)
+                    .padding(.horizontal, AppShareDesign.Space.md)
                 }
                 .scrollIndicators(.hidden)
                 .accessibilityLabel("Window Previews")

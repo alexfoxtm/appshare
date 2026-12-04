@@ -1119,7 +1119,7 @@ internal class WindowChoiceDialog(
     }
 }
 
-/** One renderer for the gallery and its compact, view-only presentation above the mirror. */
+/** One renderer for the gallery and the compact image-led rail above the mirror. */
 internal class PickerPreviewRail(
     context: Context,
     private val compact: Boolean,
@@ -1128,19 +1128,15 @@ internal class PickerPreviewRail(
 ) : HorizontalScrollView(context) {
     private val track = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private var offer: String? = null
-    private val cardWidth get() = dp(if (compact) 120 else 160)
+    private val cardWidth get() = dp(if (compact) 128 else 160)
     private val gap get() = dp(DesignTokens.Space.SM_DP)
-    private val imageHeight get() = dp(if (compact) 52 else 88)
-    private val inset get() = dp(if (compact) DesignTokens.Space.XS_DP else DesignTokens.Space.SM_DP)
+    private val imageHeight get() = dp(if (compact) 64 else 88)
+    private val inset get() = if (compact) 0 else dp(DesignTokens.Space.SM_DP)
     private val titleGap get() = dp(DesignTokens.Space.XS_DP)
 
     val hasCards get() = track.childCount > 0
     val compactMinimumWidth get() = 2 * cardWidth + gap
-    val compactMinimumHeight: Int
-        get() {
-            val titleSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
-            return imageHeight + 2 * inset + titleGap + kotlin.math.ceil(titleSize * 1.5).toInt()
-        }
+    val compactMinimumHeight get() = imageHeight
 
     init {
         isFocusable = false
@@ -1166,7 +1162,8 @@ internal class PickerPreviewRail(
             for (choice in group.windows) {
                 val card = cards[choice.id] ?: continue
                 val existing = track.findViewWithTag<PreviewCard>(choice.id)
-                val view = existing ?: PreviewCard(group.name, choice, offer)
+                val view = existing ?: PreviewCard(group.name, choice)
+                view.updateAction(choice, offer)
                 if (!view.show(card)) {
                     if (existing != null) track.removeView(existing)
                     continue
@@ -1181,11 +1178,11 @@ internal class PickerPreviewRail(
         }
     }
 
-    private inner class PreviewCard(appName: String, choice: WindowPicker.Choice, offer: String) : LinearLayout(context) {
+    private inner class PreviewCard(appName: String, choice: WindowPicker.Choice) : LinearLayout(context) {
         private val title = choice.rowTitle()
         private val name = "$title, $appName"
         private val picture = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = if (compact) ImageView.ScaleType.FIT_START else ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         private val fallback = caption("", DesignTokens.Neutral.SUPPORTING, 12f).apply {
@@ -1207,9 +1204,8 @@ internal class PickerPreviewRail(
             }
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
-            isFocusable = onChoose != null && canChoose(choice)
             tag = choice.id
-            onChoose?.takeIf { canChoose(choice) }?.let { choose -> setOnClickListener { choose(choice.id, offer) } }
+            tooltipText = name
             setPaddingRelative(inset, inset, inset, inset)
             addView(FrameLayout(context).apply {
                 setBackgroundColor(DesignTokens.Neutral.CANVAS)
@@ -1217,16 +1213,27 @@ internal class PickerPreviewRail(
                 addView(fallback, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 ))
+                if (compact) {
+                    addView(caption(appName, DesignTokens.Neutral.TEXT, 11f).apply {
+                        isSingleLine = true
+                        ellipsize = TextUtils.TruncateAt.END
+                        maxWidth = cardWidth - dp(8)
+                        setPaddingRelative(dp(4), dp(1), dp(4), dp(1))
+                        background = GalaxyChrome.surface(context, radiusDp = DesignTokens.Space.XS_DP)
+                    }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                        setMargins(dp(4), 0, dp(4), dp(4))
+                    })
+                }
             })
-            addView(caption(if (compact) choice.row() else title, DesignTokens.Neutral.TEXT,
-                if (compact) 13f else 14f).apply {
-                maxLines = if (compact) 1 else 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = titleGap })
             if (!compact) {
+                addView(caption(title, DesignTokens.Neutral.TEXT, 14f).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = titleGap })
                 addView(caption(appName, DesignTokens.Neutral.SUPPORTING, 12f).apply {
                     isSingleLine = true
                     ellipsize = TextUtils.TruncateAt.END
@@ -1234,7 +1241,13 @@ internal class PickerPreviewRail(
             }
         }
 
-        /** Only the picture changes. Focus and any click target stay on the original choice. */
+        fun updateAction(choice: WindowPicker.Choice, offer: String) {
+            val choose = onChoose?.takeIf { canChoose(choice) }
+            setOnClickListener(if (choose != null) View.OnClickListener { choose(choice.id, offer) } else null)
+            isFocusable = choose != null
+            isClickable = choose != null
+        }
+
         fun show(card: PickerPreviews.Card): Boolean {
             if (displayed == card) return true
             val bitmap = card.jpeg?.let(::previewBitmap)
@@ -1244,7 +1257,7 @@ internal class PickerPreviewRail(
             picture.setImageBitmap(bitmap)
             picture.visibility = if (bitmap != null) View.VISIBLE else View.GONE
             fallback.visibility = if (bitmap == null) View.VISIBLE else View.GONE
-            fallback.text = if (compact) detail else detail?.let { "$it\nPreview unavailable" }
+            fallback.text = if (compact) title else detail?.let { "$it\nPreview unavailable" }
             contentDescription = when {
                 bitmap == null -> "$name, $detail, Preview unavailable"
                 detail != null -> "$name, $detail"

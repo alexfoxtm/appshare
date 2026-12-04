@@ -51,12 +51,12 @@ enum ScopedReveal {
 
     /// Unminimizes and raises the one window of the app titled `title`, if it is the only one so titled and is
     /// minimized now.
-    static func unminimize(pid: pid_t, title: String) -> Bool {
+    static func unminimize(pid: pid_t, title: String, allowsAction: () -> Bool = { true }) -> Bool {
         let matches = windows(pid: pid).filter { $0.title == title }
-        guard matches.count == 1, let window = matches.first, window.minimized else { return false }
+        guard matches.count == 1, let window = matches.first, window.minimized, allowsAction() else { return false }
         guard AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
         else { return false }
-        AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
+        if allowsAction() { AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) }
         return true
     }
 

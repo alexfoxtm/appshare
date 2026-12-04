@@ -31,6 +31,7 @@
     <string name="viewer_mirror_direct_touch">Direct touch</string>
     <string name="viewer_mirror_trackpad">Trackpad</string>
     <string name="viewer_mirror_gesture_help">Tap to click. Two-finger tap to right-click.</string>
+    <string name="viewer_mirror_window_unavailable">This window can’t be opened in Mirror right now.</string>
     <string name="viewer_mirror_focus_needs_control">Wait for Control to focus a window.</string>
     <string name="viewer_mirror_previous_space">Previous Space</string>
     <string name="viewer_mirror_next_space">Next Space</string>

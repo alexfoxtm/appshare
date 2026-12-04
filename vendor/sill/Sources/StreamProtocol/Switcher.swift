@@ -686,7 +686,7 @@ public struct WindowPickerState: Codable, Equatable, Sendable {
         /// 1 when this choice opens on the Mac's approved Virtual Desktop. Omitted otherwise, so an
         /// older device keeps the choice it already understood.
         public var virtualDesktop: Int?
-        /// With `mirrorFocus`, this exact window can be focused on the current mirrored display.
+        /// With `mirrorFocus`, this exact window can be restored and its desktop shown in Mirror.
         public var mirrorFocusable: Bool?
         public init(id: String, app: String, title: String, kind: String? = nil, appID: String? = nil,
                     detail: String? = nil, iconPNG: String? = nil, bundleID: String? = nil, virtualDesktop: Int? = nil,

@@ -268,6 +268,7 @@ class MainActivity : Activity() {
     private var viewerModeNote: String? = null
     private var pendingViewerMode: PendingViewerMode? = null
     private var pendingMirrorChange: PendingMirrorChange? = null
+    private var pendingMirrorFocus: PendingMirrorFocus? = null
     private var pendingMirrorSpace: PendingMirrorSpace? = null
     private var closingMirrorOverview: Runnable? = null
     @Volatile private var mirrorGrant: MirrorGrant? = null
@@ -2582,7 +2583,13 @@ class MainActivity : Activity() {
                 if (list.scopedWindowSwitchFailed) dismissQuitConfirm() else retireQuitIfStale()
                 directWindowAction?.let { if (!windowActionIsCurrent(it)) cancelWindowAction() }
                 reconnectAttempt = 0
+                val mirrorNote = list.viewerModes?.note?.takeIf {
+                    activeViewerMode == ViewerMode.MIRROR && list.viewerModes?.active == ViewerMode.MIRROR.id &&
+                        pendingViewerMode == null && pendingMirrorChange == null && pendingMirrorSpace == null &&
+                        (previous?.viewerModes?.note != it || previous?.viewerModes?.generation != list.viewerModes?.generation)
+                }
                 onList(list)
+                if (inForeground && activeViewerMode == ViewerMode.MIRROR && mirrorNote != null) tell(mirrorNote)
                 restoreMacTerminal()
                 if (list.scopedWindowSwitchFailed && inForeground) tell("Couldn’t switch to that window.")
                 renderAudio()
@@ -3156,6 +3163,18 @@ class MainActivity : Activity() {
         }
         if (session?.windowList !== list) return
         val pending = pendingViewerMode
+        pendingMirrorFocus?.let { focus ->
+            if (focus.bound !== session || activeViewerMode != ViewerMode.MIRROR || !focus.wait.retain(list)) {
+                val replacement = MirrorCapture.from(list)
+                if (focus.bound === session && activeViewerMode == ViewerMode.MIRROR && state?.note == null &&
+                    replacement != null && replacement.launchID == focus.wait.before.launchID &&
+                    focus.bound.admitsViewerMirrorControl(list)) {
+                    mirrorGrant = MirrorGrant(focus.bound, replacement)
+                }
+                clearPendingMirrorFocus()
+            }
+        }
+        val focusingDisplay = pendingMirrorFocus?.wait?.waiting == true
         val switchingDisplay = pendingMirrorChange?.awaitingDisplay(list) == true
         if (pending != null && viewerModeAcknowledged(pending.mode, list)) {
             clearPendingViewerMode()
@@ -3165,7 +3184,7 @@ class MainActivity : Activity() {
             clearPendingViewerMode()
             viewerModeNote = state.note ?: getString(R.string.viewer_mode_failed)
             if (inForeground) tell(viewerModeNote.orEmpty())
-        } else if (pending == null && !switchingDisplay && sawViewerModes &&
+        } else if (pending == null && !switchingDisplay && !focusingDisplay && sawViewerModes &&
             activeViewerMode?.let { !viewerModeAcknowledged(it, list, requireForeground = false) } == true) {
             clearMirrorControl()
             activeViewerMode = null
@@ -3173,7 +3192,7 @@ class MainActivity : Activity() {
             closeChooser()
             closeMacTerminal()
         }
-        if (!switchingDisplay) syncMirrorControl(list)
+        if (!switchingDisplay && !focusingDisplay) syncMirrorControl(list)
         val resume = viewerModeResume
         if (resume != null && activeViewerMode == null && inForeground && sessionPaired(session)) {
             viewerModeResume = null
@@ -3190,7 +3209,13 @@ class MainActivity : Activity() {
         pendingMirrorChange = null
     }
 
+    private fun clearPendingMirrorFocus() {
+        pendingMirrorFocus?.let { main.removeCallbacks(it.timeout) }
+        pendingMirrorFocus = null
+    }
+
     private fun clearMirrorControl(resetAutomatic: Boolean = true, keepDisplayChange: Boolean = false) {
+        clearPendingMirrorFocus()
         mirrorGrant = null
         if (!keepDisplayChange) clearPendingMirrorChange()
         clearPendingMirrorSpace()
@@ -3292,6 +3317,7 @@ class MainActivity : Activity() {
             (requestedControl == true && !mirror.canControl) || (display != null && display == mirror.display)) return
 
         // A switch or Stop disarms local input immediately, even if the host cannot confirm it.
+        clearPendingMirrorFocus()
         mirrorGrant = null
         if (display != null && mirror.automaticControl) {
             automaticMirrorRearm = null
@@ -3322,7 +3348,7 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         val choice = windowChoice.choices(now).firstOrNull { it.id == id && it.mirrorFocusable == true }
         if (windowList?.windowPicker?.supportsMirrorFocus != true || choice == null) {
-            showMirrorGallery()
+            tell(getString(R.string.viewer_mirror_window_unavailable))
             return
         }
         val grant = currentMirrorInputGrant() ?: run {
@@ -3336,6 +3362,19 @@ class MainActivity : Activity() {
                 presentsMirrorGrant(grant) && windowChoice.offer(current) == offer &&
                     windowChoice.choices(current).any { it == choice }
             }) {
+            clearPendingMirrorFocus()
+            val wait = MirrorFocusWait(grant.capture)
+            val timeout = Runnable {
+                val focus = pendingMirrorFocus?.takeIf { it.bound === grant.bound && it.wait === wait }
+                    ?: return@Runnable
+                clearPendingMirrorFocus()
+                windowList?.takeIf { listedSession === grant.bound && session === grant.bound }?.let(::syncViewerMode)
+                if (focus.wait.waiting && inForeground && activeViewerMode != ViewerMode.MIRROR) {
+                    tell(getString(R.string.viewer_mirror_request_timeout))
+                }
+            }
+            pendingMirrorFocus = PendingMirrorFocus(grant.bound, wait, timeout)
+            main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
             dismissPickerInput()
         }
     }
@@ -5281,6 +5320,7 @@ class MainActivity : Activity() {
 
     private data class PendingViewerMode(val mode: ViewerMode, val offer: ViewerModes.State, val timeout: Runnable)
     private data class MirrorGrant(val bound: Session, val capture: MirrorCapture)
+    private data class PendingMirrorFocus(val bound: Session, val wait: MirrorFocusWait, val timeout: Runnable)
     private data class PendingMirrorSpace(val offer: ViewerModes.Spaces, val id: String, val note: String?, val timeout: Runnable)
     private data class PendingMirrorChange(
         val bound: Session, val offer: ViewerModes.State, val before: MirrorCapture,

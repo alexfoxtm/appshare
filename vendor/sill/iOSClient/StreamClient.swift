@@ -1248,12 +1248,25 @@ final class StreamClient: ObservableObject {
 
     @discardableResult
     func focusMirrorWindow(_ choice: WindowPickerState.Choice) -> Bool {
+        guard viewerMirror != nil else { return false }
+        guard mirrorInputScope != nil else {
+            viewerModeNotice = viewerMirror?.controlScope != nil ? "Control is still connecting." : "Start Control to open a window."
+            return false
+        }
         guard canFocusMirrorWindow(choice), let offer = windowPicker?.offer,
-              let scope = mirrorInputScope else { return false }
+              let scope = mirrorInputScope else {
+            viewerModeNotice = "That window is no longer available."
+            return false
+        }
         onCaretMayMove?()
         let gesture = TrackpadGesture(gesture: TrackpadGesture.focusMirrorWindow,
                                       pickerOffer: offer, pickerChoice: choice.id)
-        return sendViewerMirrorGesture(gesture, scope: scope)
+        guard sendViewerMirrorGesture(gesture, scope: scope) else {
+            viewerModeNotice = "The window couldn’t be opened on this connection."
+            return false
+        }
+        if viewerModeState?.note == nil { viewerModeNotice = nil }
+        return true
     }
 
     private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String,
@@ -1342,6 +1355,7 @@ final class StreamClient: ObservableObject {
 
     private func applyViewerMode(_ offered: ViewerModeState?, paired: Bool, locked: Bool) {
         let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
+        let previousNote = viewerModeState?.note
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
             presentedMirrorInputPicture = nil
@@ -1372,6 +1386,8 @@ final class StreamClient: ObservableObject {
                 viewerModeRequest = nil
                 viewerModeNotice = SafeText.label(note, limit: WindowPickerState.maxNote)
             }
+        } else if viewerModeRequest == nil, viewerModePicked == .mirror, next.note != previousNote {
+            viewerModeNotice = next.note.map { SafeText.label($0, limit: WindowPickerState.maxNote) }
         }
         if viewerModeNeedsTerminal && next.active == .terminal && macTerminalOffered {
             openMacTerminal()
