@@ -7,9 +7,23 @@ object ViewerModes {
     internal const val KEY = "viewerModes"
     internal const val VERSION = 1
     private const val MAX_REQUEST_BYTES = 256
+    internal const val MAX_MIRROR_INPUT_EVENTS = 32
+    private const val ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+    private const val KEY_MODIFIERS = Modifiers.SHIFT or Modifiers.CONTROL or Modifiers.OPTION or Modifiers.COMMAND
     private val modes = setOf("mirror", "windows", "terminal")
 
-    data class State(val generation: String, val offered: Set<String>, val active: String?, val note: String?)
+    data class Display(val id: String, val name: String)
+
+    /** [canControl] permits requesting Control. Only [controlScope] permits sending input. */
+    data class Mirror(val displays: List<Display>, val display: String, val canControl: Boolean, val controlScope: String?)
+
+    data class State(
+        val generation: String,
+        val offered: Set<String>,
+        val active: String?,
+        val note: String?,
+        val mirror: Mirror? = null,
+    )
 
     internal fun parse(value: Map<String, Any?>?): State? {
         val offer = value ?: return null
@@ -23,11 +37,76 @@ object ViewerModes {
         val note = offer["note"]
         if (note != null && note !is String) return null
         return State(generation, Collections.unmodifiableSet(recognized), active,
-            note?.let { SafeText.label(it, 160) }?.takeIf { it.isNotEmpty() })
+            note?.let { SafeText.label(it, 160) }?.takeIf { it.isNotEmpty() },
+            if (active == "mirror" && "mirror" in recognized) parseMirror(offer.obj("mirror"), generation) else null)
     }
 
-    internal fun request(generation: String, mode: String): ByteArray? {
+    private fun validMirrorID(id: String): Boolean = id != ZERO_UUID && ScopedField.validToken(id)
+
+    private fun parseMirror(value: Map<String, Any?>?, generation: String): Mirror? {
+        val mirror = value ?: return null
+        val selected = mirror.str("display")?.takeIf(::validMirrorID) ?: return null
+        val canControl = mirror.bool("canControl") ?: return null
+        val controlScope = if ("controlScope" in mirror) {
+            if (!canControl) return null
+            mirror.str("controlScope")?.takeIf(::validMirrorID) ?: return null
+        } else null
+        val displays = mirror.list("displays") ?: return null
+        val parsed = linkedMapOf<String, Display>()
+        for (entry in displays) {
+            val display = entry as? Map<*, *> ?: return null
+            val id = (display["id"] as? String)?.takeIf(::validMirrorID) ?: return null
+            val name = (display["name"] as? String)?.let { SafeText.label(it) }?.takeIf { it.isNotEmpty() } ?: return null
+            if (parsed.put(id, Display(id, name)) != null) return null
+        }
+        if (selected !in parsed || controlScope == generation || controlScope in parsed) return null
+        return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope)
+    }
+
+    internal fun request(generation: String, mode: String, display: String? = null, control: Boolean? = null): ByteArray? {
         if (!ScopedField.validToken(generation) || mode !in modes) return null
-        return Json.bytes(mapOf("generation" to generation, "mode" to mode)).takeIf { it.size <= MAX_REQUEST_BYTES }
+        if ((display != null || control != null) && mode != "mirror") return null
+        if (display != null && !validMirrorID(display)) return null
+        val body = buildMap<String, Any?> {
+            put("generation", generation)
+            put("mode", mode)
+            if (display != null) put("display", display)
+            if (control != null) put("control", control)
+        }
+        return Json.bytes(body).takeIf { it.size <= MAX_REQUEST_BYTES }
+    }
+
+    internal fun mirrorInput(event: Map<String, Any?>, controlScope: String): ByteArray? {
+        val kind = event.keys.singleOrNull() ?: return null
+        val body = event[kind] as? Map<*, *> ?: return null
+        val valid = when (kind) {
+            "pointer" -> body.keys == setOf("_0", "x", "y") &&
+                PointerAction.entries.any { it.wire == body["_0"] } &&
+                normalized(body["x"]) && normalized(body["y"])
+            "scroll" -> body.keys == setOf("x", "y", "dx", "dy") && PictureScroll.allowed(event)
+            "scrollGesture" -> body.keys == setOf("_0", "x", "y") && PictureScroll.allowed(event)
+            "key" -> body.keys == setOf("hidUsage", "down", "modifiers") && body["down"] is Boolean &&
+                integer(body["hidUsage"])?.let { it in 1L..0xffffL } == true && integer(body["modifiers"])?.let {
+                    it and KEY_MODIFIERS == it
+                } == true
+            "text" -> body.keys == setOf("_0") && (body["_0"] as? String)?.let(ScopedField::validText) == true
+            else -> false
+        }
+        return if (valid) Json.bytes(WindowPicker.scopedPayload(event, controlScope)) else null
+    }
+
+    private fun normalized(value: Any?): Boolean {
+        val coordinate = when (value) {
+            is Double -> value
+            is Float -> value.toDouble()
+            else -> integer(value)?.toDouble() ?: return false
+        }
+        return coordinate >= 0.0 && coordinate < 1.0
+    }
+
+    private fun integer(value: Any?): Long? = when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
     }
 }

@@ -97,6 +97,7 @@ import java.util.UUID
 import sill.protocol.SafeText
 import sill.protocol.ScrollPhase
 import sill.protocol.TrackpadMath
+import sill.protocol.ViewerModes
 import sill.protocol.ViewportSize
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -149,7 +150,7 @@ private enum class Mode { NONE, PENDING, SCROLL, HELD, DRAG, TWO }
 
 private enum class Rel { NONE, PENDING, MOVE, HELD, DRAG, SCROLL }
 
-private data class PanShare(val session: Long, val launchID: String?, val windowID: Long)
+private data class PanShare(val session: Long, val launchID: String?, val source: Source, val display: String? = null)
 
 private data class AccessiblePan(
     val share: PanShare,
@@ -160,7 +161,7 @@ private data class AccessiblePan(
 @SuppressLint("ViewConstructor")
 class StreamView(
     context: Context,
-    private val send: (Map<String, Any?>) -> Unit,
+    send: (Map<String, Any?>) -> Unit,
     private val onWindows: () -> Unit,
     private val onDisconnect: () -> Unit,
     private val onMenus: () -> Unit,
@@ -172,6 +173,8 @@ class StreamView(
     private val onVoiceChat: (String, Boolean) -> Unit = { _, _ -> },
     private val iconForApp: (String) -> Bitmap? = { null },
 ) : FrameLayout(context) {
+
+    private val writeInput = send
 
     var onVirtualDesktopCustom: ((Double?, Double?) -> Unit)? = null
     var virtualDesktopCustomWidth: Double? = null
@@ -228,8 +231,24 @@ class StreamView(
     private val windowTitle = TextView(context)
     private val menusButton = ImageButton(context)
     private val mirrorGalleryButton = ImageButton(context)
+    private val mirrorDisplayButton = ImageButton(context)
+    private val mirrorControlButton = ImageButton(context)
+    private val mirrorKeyboardButton = ImageButton(context)
     private var viewerMirrorGeneration: String? = null
     private var mirrorGalleryAvailable = false
+    private var mirrorControls: ViewerModes.Mirror? = null
+    private var mirrorPending = false
+    private var mirrorHostControlActive = false
+    private var mirrorInputEnabled = false
+    private var mirrorRequestedControl: Boolean? = null
+    private var mirrorRequestedDisplay: String? = null
+    private var mirrorInput: TerminalInput? = null
+    private var mirrorKeyboardOnFocus = false
+    private var mirrorDisplayPicker: AlertDialog? = null
+    private val mirrorKeys = HorizontalScrollView(context)
+    private val mirrorModifiers = mutableMapOf<Long, Button>()
+    private var mirrorModifierFlags = 0L
+    private val heldMirrorKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val keyboardButton = ImageButton(context)
     private val trackpadButton = ImageButton(context)
     private val macTerminalButton = ImageButton(context)
@@ -370,6 +389,9 @@ class StreamView(
     /** The session menu and the waiting screen call this. The label comes from the Choose App slot. */
     var onChooseWindow: () -> Unit = {}
     var onMirrorGallery: () -> Unit = {}
+    var onMirrorDisplay: (String) -> Unit = {}
+    var onMirrorControl: (Boolean) -> Unit = {}
+    var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
     /**
@@ -562,6 +584,8 @@ class StreamView(
 
         buildChrome()
         buildTerminalKeys()
+        mirrorKeys.visibility = GONE
+        addView(mirrorKeys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         cursorFill.color = DesignTokens.Neutral.TEXT
         cursorStroke.color = DesignTokens.Neutral.CANVAS
         cursorStroke.style = Paint.Style.STROKE
@@ -592,6 +616,7 @@ class StreamView(
             val visible = insets.isVisible(WindowInsets.Type.ime())
             if (imeVisible && !visible) {
                 retireTerminalInput()
+                if (mirrorInput != null) dismissMirrorKeyboard(hide = false)
                 if (scopedInput != null && fieldImeTarget !== scopedInput) dismissScopedKeyboard(hide = false, manual = true)
             }
             imeVisible = visible
@@ -686,6 +711,9 @@ class StreamView(
                     viewerModeButton.visibility = GONE
                     headerAction(mirrorGalleryButton, ViewerGlyph.WINDOW, "") { onMirrorGallery() }
                     mirrorGalleryButton.visibility = GONE
+                    headerAction(mirrorDisplayButton, ViewerGlyph.MIRROR, "", ::showMirrorDisplays)
+                    headerAction(mirrorControlButton, ViewerGlyph.POINTER, "", ::requestMirrorControl)
+                    headerAction(mirrorKeyboardButton, ViewerGlyph.KEYBOARD, "") { toggleMirrorKeyboard() }
                     headerAction(macTerminalButton, ViewerGlyph.TERMINAL, "Terminal") { onMacTerminal() }
                     macTerminalButton.tooltipText = "Terminal"
                     macTerminalButton.visibility = GONE
@@ -817,6 +845,7 @@ class StreamView(
 
     internal fun setMacTerminalPane(pane: MacTerminalPane?) {
         if (macTerminalPane === pane) return
+        if (pane != null && viewerMirrorMode) cancelMirrorInput(notify = true)
         macTerminalPane?.let(::removeView)
         macTerminalPane = pane
         macTerminalButton.isSelected = pane != null
@@ -1034,6 +1063,55 @@ class StreamView(
         terminalControl?.let { styleKey(it, armed, flat = true) }
     }
 
+    private fun buildMirrorKeys() {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val x = dp(DesignTokens.Space.SM_DP)
+            val y = dp(DesignTokens.Space.XS_DP)
+            setPadding(x, y, x, y)
+        }
+        fun modifier(label: String, description: Int, flag: Long) {
+            mirrorModifiers[flag] = keyButton(label, context.getString(description), row,
+                gap = DesignTokens.Space.XS_DP, flat = true) {
+                val input = mirrorInput ?: return@keyButton
+                if (canSendMirrorInput() && (mirrorModifierFlags and flag != 0L || input.prepareControl())) {
+                    setMirrorModifiers(mirrorModifierFlags xor flag)
+                }
+            }
+        }
+        fun key(label: String, description: Int, code: Int) {
+            val usage = HidKeys.usage(code) ?: return
+            keyButton(label, context.getString(description), row, gap = DesignTokens.Space.XS_DP, flat = true) {
+                mirrorInput?.sendKey(usage, mirrorModifierFlags)
+            }
+        }
+        modifier("⌘", R.string.viewer_mirror_command, Modifiers.COMMAND)
+        modifier("⌥", R.string.viewer_mirror_option, Modifiers.OPTION)
+        modifier("⌃", R.string.viewer_mirror_control_key, Modifiers.CONTROL)
+        modifier("⇧", R.string.viewer_mirror_shift, Modifiers.SHIFT)
+        key("Esc", R.string.viewer_mirror_escape, KeyEvent.KEYCODE_ESCAPE)
+        key("Tab", R.string.viewer_mirror_tab, KeyEvent.KEYCODE_TAB)
+        key("←", R.string.viewer_mirror_left, KeyEvent.KEYCODE_DPAD_LEFT)
+        key("↑", R.string.viewer_mirror_up, KeyEvent.KEYCODE_DPAD_UP)
+        key("↓", R.string.viewer_mirror_down, KeyEvent.KEYCODE_DPAD_DOWN)
+        key("→", R.string.viewer_mirror_right, KeyEvent.KEYCODE_DPAD_RIGHT)
+        key("Delete", R.string.viewer_mirror_forward_delete, KeyEvent.KEYCODE_FORWARD_DEL)
+        mirrorKeys.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        mirrorKeys.setBackgroundColor(DesignTokens.Neutral.SURFACE)
+        mirrorKeys.isFocusable = false
+        mirrorKeys.addView(row)
+    }
+
+    private fun setMirrorModifiers(flags: Long) {
+        if (mirrorModifierFlags == flags) return
+        mirrorModifierFlags = flags
+        for ((flag, button) in mirrorModifiers) {
+            val armed = flags and flag != 0L
+            button.isSelected = armed
+            styleKey(button, armed, flat = true)
+        }
+    }
+
     private fun hasTerminalKeyExtras() = canOpenTerminalKeyboard() && TerminalShortcut.offered(hostList)
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -1043,6 +1121,7 @@ class StreamView(
             post { resumeFieldKeyboards(); syncScopedKeyboard() }
         } else {
             touch.cancelGesture()
+            if (viewerMirrorMode) cancelMirrorInput(notify = true)
             terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
@@ -1052,6 +1131,7 @@ class StreamView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!hasWindowFocus && gesturesLive) {
+            if (viewerMirrorMode) cancelMirrorInput(notify = true)
             terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
@@ -1060,6 +1140,10 @@ class StreamView(
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus) post {
             if (!hasWindowFocus()) return@post
+            if (mirrorKeyboardOnFocus) {
+                mirrorKeyboardOnFocus = false
+                openMirrorKeyboard()
+            }
             resumeFieldKeyboards()
             syncScopedKeyboard()
             val current = terminalKeyboardOnFocus
@@ -1072,10 +1156,12 @@ class StreamView(
     }
 
     fun setFieldForeground(foreground: Boolean) {
+        if (!foreground && viewerMirrorMode) cancelMirrorInput(notify = true)
         fieldForeground = foreground
         if (!foreground) terminalKeyboardOnFocus = null
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
         syncScopedKeyboard()
+        if (viewerMirrorMode) updateAppBar()
     }
 
     private fun suspendFieldKeyboards(keepTap: Boolean = false) {
@@ -1141,6 +1227,7 @@ class StreamView(
         main.removeCallbacks(clearTapFlash)
         tapFlashPoint = null
         tapFlashUntil = 0L
+        if (viewerMirrorMode) setMirrorControls(null, pending = false, inputEnabled = false)
         dismissTerminalKeyboard()
         focusedKeyboard.observe(null)
         dismissScopedKeyboard()
@@ -1167,6 +1254,10 @@ class StreamView(
             previous.launchID != list.launchID || sessionStamp != fieldStamp
         val gestureScopeChanged = previous?.scopedWindowSwitch != list.scopedWindowSwitch ||
             ScopedFieldTap.scope(previous) != ScopedFieldTap.scope(list)
+        if (viewerMirrorMode && (sourceChanged || list.scopedWindow != previous?.scopedWindow ||
+                previous?.viewerModes?.generation != list.viewerModes?.generation || list.locked == true || list.offConsole == true)) {
+            cancelMirrorInput(notify = false)
+        }
         if (sourceChanged || gestureScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
         if (sourceChanged || ScopedFieldFocus.scope(list) != focusedKeyboard.hint?.scope) {
@@ -1279,7 +1370,7 @@ class StreamView(
     }
 
     private fun openFieldKeyboard(soft: Boolean): Boolean {
-        if (macTerminalPane != null) return false
+        if (viewerMirrorMode || macTerminalPane != null) return false
         if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         if (!fieldForeground || !hasWindowFocus() || PhoneText.route(hostList) != PhoneText.Route.FIELD || !field.acceptsCommit) return false
         dismissScopedKeyboard(hide = !soft)
@@ -1487,7 +1578,7 @@ class StreamView(
     }
 
     private fun openInlineKeyboard(soft: Boolean): Boolean {
-        if (macTerminalPane != null) return false
+        if (viewerMirrorMode || macTerminalPane != null) return false
         if (focusedKeyboard.hint?.state == ScopedFieldFocus.State.SECURE) return false
         val existing = inlineInput
         if (!fieldForeground || !hasWindowFocus() || !inlineEditor.reopen(reusingInput = existing != null)) return false
@@ -1556,6 +1647,7 @@ class StreamView(
     }
 
     fun onScopedFieldFocus(hint: ScopedFieldFocus) {
+        if (viewerMirrorMode) return
         if (!hint.follows(focusedKeyboard.hint, ScopedFieldFocus.scope(hostList))) return
         focusedKeyboard.observe(hint)
         if (hint.state == ScopedFieldFocus.State.SECURE) clearInlineField()
@@ -1566,7 +1658,7 @@ class StreamView(
         requestLayout()
     }
 
-    private fun canOpenScopedKeyboard(): Boolean = macTerminalPane == null && !waiting && !signInOpen &&
+    private fun canOpenScopedKeyboard(): Boolean = !viewerMirrorMode && macTerminalPane == null && !waiting && !signInOpen &&
         !viewerModeLandingVisible && hasPicture() &&
         fieldForeground && hasWindowFocus() && isAttachedToWindow && windowVisibility == VISIBLE &&
         pendingScopedSwitch == null && controlsMenu == null && settingsDialog == null &&
@@ -1611,7 +1703,7 @@ class StreamView(
         return true
     }
 
-    private fun canOpenTerminalKeyboard() = macTerminalPane == null && !waiting && !signInOpen &&
+    private fun canOpenTerminalKeyboard() = !viewerMirrorMode && macTerminalPane == null && !waiting && !signInOpen &&
         !viewerModeLandingVisible && hasPicture() && PhoneText.openTerminalComposerOnTap(hostList)
 
     private fun terminalImeShowing() = imeVisible || imeBottom > systemBottom
@@ -1660,6 +1752,78 @@ class StreamView(
         retireTerminalInput()
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
         return true
+    }
+
+    private fun toggleMirrorKeyboard(fromSheet: Boolean = false) {
+        if (!canSendMirrorInput() || dismissMirrorKeyboard()) return
+        // A Session controls row dismisses its dialog before the stream regains window focus.
+        if (fromSheet && !hasWindowFocus()) mirrorKeyboardOnFocus = true else openMirrorKeyboard()
+    }
+
+    private fun openMirrorKeyboard() {
+        if (!canSendMirrorInput() || !hasWindowFocus() || !isAttachedToWindow || windowVisibility != VISIBLE) return
+        if (mirrorKeys.childCount == 0) buildMirrorKeys()
+        val input = TerminalInput(context,
+            current = { it === mirrorInput && canSendMirrorInput() },
+            send = ::sendMirrorKeyboardInput,
+            controlArmed = { false }, takeControl = { false }, controlUsage = { null },
+        )
+        mirrorInput = input
+        addView(input, indexOfChild(touch), LayoutParams(1, 1))
+        if (!input.requestFocus()) {
+            dismissMirrorKeyboard(hide = false)
+            return
+        }
+        updateAppBar()
+        input.post {
+            if (input === mirrorInput && input.hasFocus() && hasWindowFocus() && canSendMirrorInput()) {
+                showNativeKeyboard(input)
+            }
+        }
+    }
+
+    private fun sendMirrorKeyboardInput(origin: TerminalInput, events: List<Map<String, Any?>>): Boolean {
+        if (origin !== mirrorInput || !canSendMirrorInput()) return false
+        val flags = mirrorModifierFlags
+        if (flags == 0L) return onMirrorInput(events)
+        val batch = events.flatMap { event ->
+            val key = event["key"] as? Map<*, *>
+            val usage = (key?.get("hidUsage") as? Number)?.toInt()
+            val down = key?.get("down") as? Boolean
+            if (usage != null && down != null) return@flatMap listOf(Input.key(usage, down, flags))
+            val text = (event["text"] as? Map<*, *>)?.get("_0") as? String
+            val letter = text?.singleOrNull()?.lowercaseChar()?.takeIf { it in 'a'..'z' }
+            val letterUsage = letter?.let { HidKeys.usage(KeyEvent.KEYCODE_A + (it - 'a')) }
+            if (letterUsage == null) listOf(event) else listOf(Input.key(letterUsage, true, flags), Input.key(letterUsage, false, flags))
+        }
+        val sent = onMirrorInput(batch)
+        if (sent) setMirrorModifiers(0)
+        return sent
+    }
+
+    fun dismissMirrorKeyboard(hide: Boolean = true): Boolean {
+        val pending = mirrorKeyboardOnFocus
+        mirrorKeyboardOnFocus = false
+        val input = mirrorInput ?: return pending
+        mirrorInput = null
+        val token = input.windowToken
+        input.retire()
+        removeView(input)
+        setMirrorModifiers(0)
+        if (hide && token != null) {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+        }
+        updateAppBar()
+        requestLayout()
+        return true
+    }
+
+    private fun cancelMirrorInput(notify: Boolean) {
+        val release = notify && canSendMirrorInput()
+        touch.cancelGesture(notify = release)
+        if (release) heldMirrorKeys.values.forEach { send(Input.key(it, down = false, modifiers = 0L)) }
+        heldMirrorKeys.clear()
+        dismissMirrorKeyboard()
     }
 
     private fun newInlineInput(): InlineInput {
@@ -1817,6 +1981,8 @@ class StreamView(
     /** The session object changed or ended. The draft is not carried onto the next one. */
     fun onFieldSession(sessionStamp: Long) {
         if (sessionStamp == fieldStamp) return
+        setViewerMirror(null, gallery = false)
+        setMirrorControls(null, pending = false, inputEnabled = false)
         dismissTerminalKeyboard()
         focusedKeyboard.observe(null)
         dismissScopedKeyboard()
@@ -1864,7 +2030,11 @@ class StreamView(
         refreshChooseWindow()
         refreshUnlock()
         val pointer = scoped && !viewerMirrorMode && !waiting && hasPicture()
-        touch.contentDescription = if (pointer) "Pointer for this window" else null
+        touch.contentDescription = when {
+            viewerMirrorMode && hasMirrorPicture() -> context.getString(R.string.viewer_mirror_picture)
+            pointer -> "Pointer for this window"
+            else -> null
+        }
         touch.updatePanActions()
         padHint.contentDescription = if (scoped) "Pointer for this window" else null
         if (lostTerminal) {
@@ -1913,7 +2083,7 @@ class StreamView(
     }
 
     private fun chooseWindowSlot(): Surfaces.Slot? {
-        if (!windowPickerOffered || switching || opening || hostList?.locked == true) return null
+        if (viewerMirrorMode || !windowPickerOffered || switching || opening || hostList?.locked == true) return null
         return Surfaces.visible(Surfaces.SESSION_MORE, setOf("windowPicker")).firstOrNull { it.id == "chooseWindow" }
     }
 
@@ -1960,6 +2130,7 @@ class StreamView(
     }
 
     fun showSignIn(view: View) {
+        if (viewerMirrorMode) cancelMirrorInput(notify = true)
         signInOpen = true
         viewerModeSheet?.dialog?.dismiss()
         viewerModeFade?.cancel()
@@ -1989,6 +2160,21 @@ class StreamView(
         val wasLanding = viewerModeLandingVisible
         val next = choices.takeIf { landing || it.active != null || it.offered.isNotEmpty() }
         if (previous == next && wasLanding == landing) return
+        if (viewerMirrorMode && (next?.active != ViewerMode.MIRROR || landing || next.pending != null)) {
+            cancelMirrorInput(notify = true)
+            mirrorDisplayPicker?.dismiss()
+            controlsMenu?.dismiss()
+        } else if (next?.active == ViewerMode.MIRROR && !viewerMirrorMode) {
+            touch.cancelGesture(notify = false)
+            clearLatches()
+            dismissComposer()
+            dismissTerminalKeyboard()
+            dismissScopedKeyboard()
+            clearInlineField()
+            removeFieldInput(hideKeyboard = true)
+            controlsMenu?.dismiss()
+            settingsDialog?.dismiss()
+        }
         viewerModeChoices = next
         if (next != null && previous == null) {
             val changeView = context.getString(R.string.viewer_change_view)
@@ -2130,6 +2316,7 @@ class StreamView(
 
     internal fun setViewerMirror(generation: String?, gallery: Boolean) {
         if (viewerMirrorGeneration == generation && mirrorGalleryAvailable == gallery) return
+        if (viewerMirrorGeneration != generation) setMirrorControls(null, pending = false, inputEnabled = false)
         viewerMirrorGeneration = generation
         mirrorGalleryAvailable = gallery
         if (gallery) {
@@ -2140,12 +2327,110 @@ class StreamView(
         updateAppBar()
     }
 
+    internal fun setMirrorControls(
+        mirror: ViewerModes.Mirror?, pending: Boolean, inputEnabled: Boolean,
+        hostControlActive: Boolean = mirror?.controlScope != null,
+    ) {
+        val previous = mirrorControls
+        if (previous == mirror && mirrorPending == pending && mirrorInputEnabled == inputEnabled &&
+            mirrorHostControlActive == hostControlActive &&
+            (pending || !mirrorChanging())) return
+        val displayChanged = previous?.display != mirror?.display
+        if (displayChanged || previous?.controlScope != mirror?.controlScope ||
+            mirrorInputEnabled != inputEnabled || mirrorPending != pending || previous?.canControl != mirror?.canControl) {
+            // The writer may already have moved to another grant. Never close an old stroke on it.
+            cancelMirrorInput(notify = false)
+        }
+        if (displayChanged || previous?.displays != mirror?.displays || pending) mirrorDisplayPicker?.dismiss()
+        mirrorControls = mirror
+        mirrorPending = pending
+        mirrorInputEnabled = inputEnabled
+        mirrorHostControlActive = hostControlActive
+        if (!pending) {
+            mirrorRequestedDisplay = null
+            mirrorRequestedControl = null
+        }
+        if (displayChanged) {
+            cursorModel.reset()
+            resetZoom()
+        }
+        if (viewerMirrorMode) refreshFold()
+        updateAppBar()
+        touch.updatePanActions()
+    }
+
+    private fun mirrorActionsAvailable() = hasMirrorPicture() && !waiting && !signInOpen &&
+        !viewerModeLandingVisible && viewerModeChoices?.pending == null && macTerminalPane == null
+
+    private fun mirrorChanging() = mirrorPending || mirrorRequestedDisplay != null || mirrorRequestedControl != null
+
+    private fun canSendMirrorInput() = mirrorActionsAvailable() && fieldForeground &&
+        mirrorInputEnabled && !mirrorChanging() && mirrorControls?.canControl == true && mirrorControls?.controlScope != null
+
+    private fun mirrorStatus(): String {
+        val state = when {
+            mirrorRequestedDisplay != null -> R.string.viewer_mirror_display_pending
+            mirrorRequestedControl == true -> R.string.viewer_mirror_control_pending
+            mirrorChanging() -> R.string.viewer_mirror_updating
+            canSendMirrorInput() -> R.string.viewer_mirror_controlling
+            mirrorControls?.controlScope != null -> R.string.viewer_mirror_control_pending
+            else -> R.string.viewer_mirror_view_only
+        }
+        val status = context.getString(state)
+        return mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_display_status, it, status) } ?: status
+    }
+
+    private fun mirrorDisplayName() = mirrorControls?.let { mirror ->
+        mirror.displays.firstOrNull { it.id == mirror.display }?.name
+    }
+
+    private fun canStopMirrorControl() = mirrorHostControlActive || mirrorRequestedControl == true
+
+    private fun requestMirrorControl() {
+        val mirror = mirrorControls ?: return
+        if (!mirrorActionsAvailable() || !mirror.canControl || mirrorChanging()) return
+        val start = !canStopMirrorControl()
+        cancelMirrorInput(notify = true)
+        mirrorRequestedControl = start
+        onMirrorControl(start)
+        if (!mirrorPending) mirrorRequestedControl = null
+        updateAppBar()
+    }
+
+    private fun showMirrorDisplays() {
+        val mirror = mirrorControls ?: return
+        if (!mirrorActionsAvailable() || mirrorChanging() || mirror.displays.size < 2) return
+        mirrorDisplayPicker?.dismiss()
+        val labels = mirror.displays.map { it.name }.toTypedArray()
+        val selected = mirror.displays.indexOfFirst { it.id == mirror.display }
+        val picker = AlertDialog.Builder(context)
+            .setTitle(R.string.viewer_mirror_display)
+            .setSingleChoiceItems(labels, selected) { dialog, index ->
+                val display = mirror.displays[index].id
+                dialog.dismiss()
+                if (mirrorActionsAvailable() && !mirrorChanging() && mirrorControls == mirror && display != mirror.display) {
+                    cancelMirrorInput(notify = true)
+                    mirrorRequestedDisplay = display
+                    onMirrorDisplay(display)
+                    if (!mirrorPending) mirrorRequestedDisplay = null
+                    updateAppBar()
+                }
+            }.create()
+        mirrorDisplayPicker = picker
+        picker.setOnDismissListener { if (mirrorDisplayPicker === picker) mirrorDisplayPicker = null }
+        GalaxyChrome.show(picker, anchor = this, workspace = ::sessionSheetWorkspace)
+    }
+
+    private fun send(body: Map<String, Any?>) {
+        if (!viewerMirrorMode || canSendMirrorInput()) writeInput(body)
+    }
+
     private fun hasPicture(): Boolean = hasMirrorPicture() || activeWindow() != null || hostList?.let {
         it.locked != true && it.scopedWindow != true && it.active == Source.Desktop
     } == true
 
     private fun canCompose(): Boolean {
-        return hasPicture() && wholeHost && PhoneText.route(hostList) == PhoneText.Route.TERMINAL && allowsText
+        return !viewerMirrorMode && hasPicture() && wholeHost && PhoneText.route(hostList) == PhoneText.Route.TERMINAL && allowsText
     }
 
     private fun updateAppBar() {
@@ -2161,7 +2446,7 @@ class StreamView(
             context.getString(R.string.viewer_mode_opening, context.getText(it.title))
         }
         val subtitle = pending ?: when {
-            viewerMirrorMode -> context.getString(R.string.viewer_mirror_view_only)
+            viewerMirrorMode -> mirrorStatus()
             inlineListShowing() -> "Connected"
             else -> detail
         }
@@ -2178,9 +2463,41 @@ class StreamView(
                 (PhoneText.route(hostList) == PhoneText.Route.INLINE && inlineEditor.canEdit)) add("composer")
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
+        // Only the rendered-frame lease makes the Control button look active.
+        val controlling = canSendMirrorInput()
+        if (viewerMirrorMode) {
+            val displayLabel = mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_selected_display, it) }
+                ?: context.getString(R.string.viewer_mirror_display)
+            mirrorDisplayButton.contentDescription = displayLabel
+            mirrorDisplayButton.tooltipText = displayLabel
+            mirrorDisplayButton.isEnabled = !mirrorChanging()
+            val controlLabel = context.getString(if (canStopMirrorControl()) R.string.viewer_mirror_stop_control
+                else R.string.viewer_mirror_start_control)
+            mirrorControlButton.contentDescription = controlLabel
+            mirrorControlButton.tooltipText = controlLabel
+            mirrorControlButton.isEnabled = !mirrorChanging()
+            if (mirrorControlButton.isSelected != controlling) {
+                mirrorControlButton.isSelected = controlling
+                mirrorControlButton.background = RippleDrawable(
+                    ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+                    if (controlling) pill(DesignTokens.Neutral.DIVIDER) else null,
+                    pill(DesignTokens.Neutral.TEXT),
+                )
+            }
+            val keyboardLabel = context.getString(if (mirrorInput != null) R.string.viewer_mirror_hide_keyboard
+                else R.string.viewer_mirror_show_keyboard)
+            mirrorKeyboardButton.contentDescription = keyboardLabel
+            mirrorKeyboardButton.tooltipText = keyboardLabel
+            touch.contentDescription = context.getString(R.string.viewer_mirror_picture)
+        }
         offeredHeaderActions = buildList {
-            if (canChangeViewerMode) add(viewerModeButton)
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
+            if (mirrorActionsAvailable()) {
+                if (mirrorControls?.canControl == true) add(mirrorControlButton)
+                if ((mirrorControls?.displays?.size ?: 0) > 1) add(mirrorDisplayButton)
+                if (controlling) add(mirrorKeyboardButton)
+            }
+            if (canChangeViewerMode) add(viewerModeButton)
             if (!viewerMirrorMode) {
                 if (slots.any { it.id == "macMenus" }) add(menusButton)
                 if (macTerminalPane == null && slots.any { it.id == "compose" }) add(keyboardButton)
@@ -2225,7 +2542,7 @@ class StreamView(
 
     private fun updateWindowTabs() {
         val list = hostList
-        val tabs = if (localPairedDesktop && list != null && HostScope.wholeHost(list) &&
+        val tabs = if (viewerMirrorMode) emptyList() else if (localPairedDesktop && list != null && HostScope.wholeHost(list) &&
             (list.active == Source.Desktop || list.active is Source.Window) && list.windows.isNotEmpty()) {
             listOf(WindowPicker.Tab(0L, "Desktop", list.active == Source.Desktop)) +
                 list.windows.take(24).map { window ->
@@ -2352,6 +2669,7 @@ class StreamView(
     }
 
     private fun selectWholeHost() {
+        if (viewerMirrorMode) return
         val list = hostList ?: return
         if (!localPairedDesktop || !HostScope.wholeHost(list) || list.scopedWindow == true) return
         val flip = SessionThumbnails.hostFlip(list, rememberedWindow, localPaired = true) ?: return
@@ -2442,15 +2760,15 @@ class StreamView(
         val caps = buildSet {
             if (hasPicture()) add("window")
             if (trackpadVisible()) add("trackpadShown")
-            if (windowPickerOffered && !switching && !inlineListShowing()) add("windowPicker")
-            if (canSwitch) add("windowSwitch")
-            if (!switching && !opening && pendingScopedSwitch == null && list != null &&
+            if (!viewerMirrorMode && windowPickerOffered && !switching && !inlineListShowing()) add("windowPicker")
+            if (!viewerMirrorMode && canSwitch) add("windowSwitch")
+            if (!viewerMirrorMode && !switching && !opening && pendingScopedSwitch == null && list != null &&
                 list.scopedWindow == true && list.active is Source.Window &&
                 list.locked != true && list.offConsole != true && list.scopedWindowSwitch != null) {
                 add("windowActions")
             }
             if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
-            if (frameOffer != null) add("fullFrameRate")
+            if (!viewerMirrorMode && frameOffer != null) add("fullFrameRate")
         }
         val panel = SessionSheet(context)
         val sheet = AlertDialog.Builder(context).setView(panel).create()
@@ -2508,10 +2826,25 @@ class StreamView(
             row(panel.group(), context.getString(R.string.viewer_change_view), ViewerGlyph.VIEWS, nav = true,
                 action = ::showViewerModeOptions)
         }
-        if (mirrorGalleryAvailable && hasMirrorPicture()) {
-            row(panel.group(), context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW, nav = true,
-                action = onMirrorGallery)
+        val mirrorGroup = if (viewerMirrorMode) panel.group() else null
+        val mirrorCaption = mirrorGroup?.let { group ->
+            panel.caption(mirrorStatus()).apply {
+                accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
+                group.addView(this)
+            }
         }
+        val galleryRow = mirrorGroup?.let {
+            row(it, context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW, nav = true,
+                action = { if (mirrorGalleryAvailable && hasMirrorPicture()) onMirrorGallery() })
+        }
+        val displayRow = mirrorGroup?.let { row(it, "", ViewerGlyph.MIRROR, nav = true, action = ::showMirrorDisplays) }
+        val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
+        val keyboardRow = mirrorGroup?.let { row(it, "", ViewerGlyph.KEYBOARD) { toggleMirrorKeyboard(fromSheet = true) } }
+        val trackpadRow = mirrorGroup?.let { row(it, "", ViewerGlyph.TRACKPAD) {
+            if (canSendMirrorInput()) toggleTrackpad()
+        } }
         val overflowRows = listOf(menusButton to ViewerGlyph.APP_MENU, keyboardButton to ViewerGlyph.KEYBOARD,
             macTerminalButton to ViewerGlyph.TERMINAL).map { (button, glyph) ->
             button to row(overflow, button.contentDescription.toString(), glyph) {
@@ -2523,6 +2856,19 @@ class StreamView(
             }
         }
         val refreshRows = {
+            mirrorCaption?.text = mirrorStatus()
+            galleryRow?.visibility = if (mirrorGalleryAvailable && hasMirrorPicture()) VISIBLE else GONE
+            fun mirrorRow(item: Button?, button: ImageButton) {
+                item ?: return
+                item.visibility = if (button in offeredHeaderActions) VISIBLE else GONE
+                item.isEnabled = button.isEnabled
+                item.text = button.contentDescription
+            }
+            mirrorRow(displayRow, mirrorDisplayButton)
+            mirrorRow(controlRow, mirrorControlButton)
+            mirrorRow(keyboardRow, mirrorKeyboardButton)
+            trackpadRow?.visibility = if (canSendMirrorInput()) VISIBLE else GONE
+            trackpadRow?.setText(if (trackpadVisible()) R.string.viewer_mirror_hide_trackpad else R.string.viewer_mirror_show_trackpad)
             for ((button, item) in overflowRows) {
                 item.visibility = if (button in offeredHeaderActions && button.visibility == GONE) VISIBLE else GONE
                 item.isEnabled = button.isEnabled
@@ -2535,7 +2881,7 @@ class StreamView(
         }
         val groups = Surfaces.visible(Surfaces.SESSION_MORE, caps).groupBy { it.group }
         for (slots in groups.values) {
-            if (slots.any { it.id == "disconnect" } && list?.virtualDesktop == 1) {
+            if (!viewerMirrorMode && slots.any { it.id == "disconnect" } && list?.virtualDesktop == 1) {
                 val sizes = panel.group("Virtual display size")
                 fun sizeRow(label: String, width: Double?, height: Double?) {
                     row(sizes, label, ViewerGlyph.WINDOW) {
@@ -2612,7 +2958,7 @@ class StreamView(
     }
 
     fun chooseAppFromSettings() {
-        if (!windowPickerOffered || switching || inlineListShowing()) return
+        if (viewerMirrorMode || !windowPickerOffered || switching || inlineListShowing()) return
         settingsDialog?.dismiss()
         onChooseWindow()
     }
@@ -2671,13 +3017,13 @@ class StreamView(
             }
         }
         section("Input") {
-            if (wholeHost && list != null) item("Switch Window", nav = true, action = onWindows)
+            if (!viewerMirrorMode && wholeHost && list != null) item("Switch Window", nav = true, action = onWindows)
             if (canControl) {
                 setting("Draw mode", drawMode) { drawMode = it; onDrawModeChange(it) }
                 item("Scroll Up") { scrollStep(0.2) }
                 item("Scroll Down") { scrollStep(-0.2) }
             }
-            if (picture && allowsText && field.pin == null) setting("Ctrl sends Command", macShortcuts) {
+            if (!viewerMirrorMode && picture && allowsText && field.pin == null) setting("Ctrl sends Command", macShortcuts) {
                 macShortcuts = it
                 onMacShortcutsChange(it)
             }
@@ -2717,7 +3063,8 @@ class StreamView(
         val terminalLayout = FoldPosture.layout(width, streamWindowHeight, hinge)
         // A flat continuous crease can still behave like one direct-touch surface.
         // A half-open hinge separates the live picture and controls even with Trackpad off.
-        val layout = if (!wholeHost && !trackpadMode && hinge?.halfOpen != true) {
+        val trackpad = if (viewerMirrorMode) trackpadVisible() else trackpadMode
+        val layout = if (!wholeHost && !trackpad && hinge?.halfOpen != true) {
             FoldPosture.layout(width, streamWindowHeight, hinge, directTouch = true)
         } else terminalLayout
         val terminalChanged = terminalFoldLayout != terminalLayout
@@ -2787,7 +3134,9 @@ class StreamView(
         return true
     }
 
-    fun stopGestures() = touch.cancelGesture()
+    fun stopGestures() {
+        if (viewerMirrorMode) cancelMirrorInput(notify = true) else touch.cancelGesture()
+    }
 
     override fun onDetachedFromWindow() {
         clearPendingScopedSwitch()
@@ -2796,6 +3145,7 @@ class StreamView(
         dismissTerminalKeyboard()
         dismissScopedKeyboard()
         controlsMenu?.dismiss()
+        mirrorDisplayPicker?.dismiss()
         settingsDialog?.dismiss()
         viewerModeSheet?.dialog?.dismiss()
         viewerModeFade?.cancel()
@@ -3022,11 +3372,15 @@ class StreamView(
         val controls = foldLayout.controls
         val safeBottom = liveBottom()
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, safeBottom)
-        val showTerminalKeys = canOpenTerminalKeyboard() && terminalImeShowing() && terminalInput?.hasFocus() == true
+        val keyStrip = if (terminalImeShowing()) when {
+            mirrorInput?.hasFocus() == true && canSendMirrorInput() -> mirrorKeys
+            terminalInput?.hasFocus() == true && canOpenTerminalKeyboard() -> terminalKeys
+            else -> null
+        } else null
         val target = dp(DesignTokens.MinTarget.ANDROID)
         val keysHeight = target + 2 * dp(DesignTokens.Space.XS_DP)
         val verticalGap = dp(DesignTokens.Space.SM_DP)
-        val controlsKeys = if (showTerminalKeys && controls != null) {
+        val controlsKeys = if (keyStrip != null && controls != null) {
             StreamPicture.terminalKeyStrip(controls, safe, null, keysHeight, target, verticalGap)
         } else null
         val minimum = dp(if (composerOpen) 196 else 72) + (controlsKeys?.height ?: 0)
@@ -3053,10 +3407,12 @@ class StreamView(
             barRule.layout(0, 0, 0, 0)
             null
         }
-        val keys = if (showTerminalKeys) {
+        val keys = if (keyStrip != null) {
             dockPanes().firstNotNullOfOrNull { StreamPicture.terminalKeyStrip(it, safe, barRect, keysHeight, target, verticalGap) }
         } else null
-        positionTerminalKeys(keys)
+        terminalKeysBounds = keys
+        positionKeyboardStrip(terminalKeys, keys.takeIf { keyStrip === terminalKeys })
+        positionKeyboardStrip(mirrorKeys, keys.takeIf { keyStrip === mirrorKeys })
         if (composerOpen && barRect != null) {
             val editor = terminalFoldLayout.largestPane(PixelRect(paneLeft, top, paneRight, bottom))
             val editorTop = if (barRect.overlaps(editor)) max(editor.top, barRect.bottom) else editor.top
@@ -3068,13 +3424,12 @@ class StreamView(
         }
     }
 
-    private fun positionTerminalKeys(bounds: PixelRect?) {
-        terminalKeysBounds = bounds
-        terminalKeys.visibility = if (bounds == null) GONE else VISIBLE
+    private fun positionKeyboardStrip(strip: View, bounds: PixelRect?) {
+        strip.visibility = if (bounds == null) GONE else VISIBLE
         if (bounds == null) return
-        terminalKeys.measure(MeasureSpec.makeMeasureSpec(bounds.width, MeasureSpec.EXACTLY),
+        strip.measure(MeasureSpec.makeMeasureSpec(bounds.width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(bounds.height, MeasureSpec.EXACTLY))
-        terminalKeys.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        strip.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
     }
 
     private fun measureChrome(view: View, width: Int, height: Int) {
@@ -3288,8 +3643,9 @@ class StreamView(
 
     private fun panShare(): PanShare? {
         if (wholeHost || waiting || signInOpen || viewerModeLandingVisible) return null
+        if (hasMirrorPicture()) return PanShare(fieldStamp, hostList?.launchID, Source.Desktop, mirrorControls?.display)
         val window = activeWindow() ?: return null
-        return PanShare(fieldStamp, hostList?.launchID, window.id)
+        return PanShare(fieldStamp, hostList?.launchID, Source.Window(window.id))
     }
 
     private fun resetZoom() {
@@ -3329,7 +3685,8 @@ class StreamView(
         return x >= band.left && x < band.right && y >= band.top && y < band.bottom
     }
 
-    private fun trackpadVisible() = !viewerMirrorMode && macTerminalPane == null && trackpadMode && hasPicture() && !waiting
+    private fun trackpadVisible() = macTerminalPane == null && trackpadMode && hasPicture() && !waiting &&
+        (!viewerMirrorMode || canSendMirrorInput())
 
     private fun toggleTrackpad() {
         val before = if (width > 0) panelSizeDp() else null
@@ -3342,7 +3699,8 @@ class StreamView(
     }
 
     /** The trackpad dot, or the dot under a mouse or stylus. A finger tap draws nothing. */
-    private fun showCursor() = !waiting && hasPicture() && (trackpadVisible() || precisePointer)
+    private fun showCursor() = !waiting && hasPicture() && (!viewerMirrorMode || canSendMirrorInput()) &&
+        (trackpadVisible() || precisePointer)
 
     private fun preciseTool(e: MotionEvent): Boolean {
         val index = e.actionIndex.coerceIn(0, (e.pointerCount - 1).coerceAtLeast(0))
@@ -3556,6 +3914,7 @@ class StreamView(
      */
     fun hardwareKey(event: KeyEvent): Boolean {
         if (viewerModeLandingVisible) return false
+        if (viewerMirrorMode) return mirrorHardwareKey(event)
         scopedInput?.takeIf { it.hasFocus() }?.let { editor ->
             if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isFunctionPressed) return true
             val usage = HidKeys.usage(event.keyCode) ?: return false
@@ -3611,6 +3970,33 @@ class StreamView(
         return true
     }
 
+    private fun mirrorHardwareKey(event: KeyEvent): Boolean {
+        if (!canSendMirrorInput() || !hasWindowFocus() || event.isSystem) return false
+        val usage = HidKeys.usage(event.keyCode) ?: return false
+        val key = event.deviceId to event.keyCode
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val owned = when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount > 0 || event.isCanceled) return true
+                HidKeys.swapped(usage, macShortcuts).also { heldMirrorKeys[key] = it }
+            }
+            // A new grant never receives an up or repeated down from an earlier press.
+            KeyEvent.ACTION_UP -> heldMirrorKeys.remove(key) ?: return true
+            else -> return false
+        }
+        val flags = heldMirrorKeys.values.fold(0L) { current, held ->
+            current or when (held) {
+                0xe0, 0xe4 -> Modifiers.CONTROL
+                0xe1, 0xe5 -> Modifiers.SHIFT
+                0xe2, 0xe6 -> Modifiers.OPTION
+                0xe3, 0xe7 -> Modifiers.COMMAND
+                else -> 0L
+            }
+        }
+        send(Input.key(owned, down, flags))
+        return true
+    }
+
     /** Release the shared app's keys before keyboard ownership moves to the new shell. */
     fun releaseSharedKeysForTerminal(): Set<Pair<Int, Int>> {
         val keys = heldSharedKeys.keys.toSet()
@@ -3644,6 +4030,8 @@ class StreamView(
         private var secondFinger = false
         private var localNavigation = false
         private var localRightTap = false
+        private var mirrorPointerRelease: PointerAction? = null
+        private var mirrorPointerPoint: Pair<Double, Double>? = null
         private var accessiblePan: AccessiblePan? = null
         private var panActions = emptyMap<Int, PicturePanDirection>()
 
@@ -3708,8 +4096,10 @@ class StreamView(
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (viewerModeLandingVisible) return true
+            val mirror = viewerMirrorMode
+            if (mirror && !hasMirrorPicture()) return true
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-                gestureRelative = !waiting && useRelative(e.x, e.y)
+                gestureRelative = !waiting && (!mirror || canSendMirrorInput() && !preciseTool(e)) && useRelative(e.x, e.y)
                 gestureAccepted = !waiting && (gestureRelative || displayedPicture.contains(e.x, e.y))
             }
             if (!gestureAccepted || waiting) return true
@@ -3732,7 +4122,13 @@ class StreamView(
                     this@StreamView.invalidate()
                 }
             }
-            if (hostList?.scopedWindow == true) {
+            if (mirror) {
+                val enabled = canSendMirrorInput()
+                if (enabled && preciseTool(e)) return mirrorPointerTouch(e)
+                if (enabled && gestureRelative) return relativeTouch(e)
+                if (navigatePicture(e, viewOnly = !enabled)) return true
+                if (!enabled) return panMirrorPicture(e)
+            } else if (hostList?.scopedWindow == true) {
                 if (gestureRelative) return scopedRelative(e)
                 if (navigatePicture(e)) return true
                 return scopedDirect(e)
@@ -3741,7 +4137,7 @@ class StreamView(
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     momentum.stop()
-                    if (drawMode) {
+                    if (drawMode && !mirror) {
                         mode = Mode.NONE
                         lastX = e.x; lastY = e.y
                         normalized(e.x, e.y, false)?.let { p ->
@@ -3806,16 +4202,106 @@ class StreamView(
         private var relDx = 0.0
         private var relDy = 0.0
 
+        private fun panMirrorPicture(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { lastX = e.x; lastY = e.y }
+                MotionEvent.ACTION_MOVE -> if (e.pointerCount == 1) {
+                    panPicture(e.x - lastX, e.y - lastY)
+                    lastX = e.x; lastY = e.y
+                }
+            }
+            return true
+        }
+
+        private fun isSecondaryButton(button: Int): Boolean = button and
+            (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0
+
+        private fun moveMirrorPointer(p: Pair<Double, Double>) {
+            precisePointer = true
+            park(p)
+            pointer(PointerAction.MOVE, p)
+            if (mirrorPointerRelease != null) mirrorPointerPoint = p
+        }
+
+        private fun pressMirrorPointer(p: Pair<Double, Double>, secondary: Boolean) {
+            if (mirrorPointerRelease != null) return
+            moveMirrorPointer(p)
+            mirrorPointerPoint = p
+            mirrorPointerRelease = if (secondary) PointerAction.RIGHT_UP else PointerAction.LEFT_UP
+            pointer(if (secondary) PointerAction.RIGHT_DOWN else PointerAction.LEFT_DOWN, p)
+        }
+
+        private fun releaseMirrorPointer(notify: Boolean) {
+            val action = mirrorPointerRelease
+            val point = mirrorPointerPoint
+            mirrorPointerRelease = null
+            mirrorPointerPoint = null
+            if (notify && action != null && point != null) pointer(action, point)
+        }
+
+        private fun mirrorPointerTouch(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> normalized(e.x, e.y, false)?.let {
+                    stopInFlight(notify = true)
+                    pressMirrorPointer(it, isSecondaryButton(e.buttonState))
+                }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (mirrorPointerRelease != null) {
+                    normalized(e.x, e.y, true)?.let(::moveMirrorPointer)
+                    if (e.actionMasked == MotionEvent.ACTION_UP) releaseMirrorPointer(notify = true)
+                }
+                MotionEvent.ACTION_CANCEL -> cancelGesture()
+            }
+            return true
+        }
+
+        override fun onHoverEvent(event: MotionEvent): Boolean {
+            if (!viewerMirrorMode || !preciseTool(event) || !canSendMirrorInput()) return super.onHoverEvent(event)
+            val point = normalized(event.x, event.y, false)
+            if (point == null || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+                precisePointer = false
+                this@StreamView.invalidate()
+                return false
+            }
+            moveMirrorPointer(point)
+            return true
+        }
+
+        override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            if (!viewerMirrorMode || !preciseTool(event) || !canSendMirrorInput()) return super.onGenericMotionEvent(event)
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_BUTTON_RELEASE) {
+                val release = if (isSecondaryButton(event.actionButton)) PointerAction.RIGHT_UP else PointerAction.LEFT_UP
+                if (release == mirrorPointerRelease) releaseMirrorPointer(notify = true)
+                return true
+            }
+            val point = normalized(event.x, event.y, false) ?: return false
+            when (action) {
+                MotionEvent.ACTION_BUTTON_PRESS -> if (isSecondaryButton(event.actionButton) || event.actionButton == MotionEvent.BUTTON_PRIMARY) {
+                    pressMirrorPointer(point, isSecondaryButton(event.actionButton))
+                }
+                MotionEvent.ACTION_SCROLL -> {
+                    momentum.stop()
+                    val rect = videoRect()
+                    val step = dp(DesignTokens.MinTarget.ANDROID).toDouble()
+                    val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * step / rect.width().coerceAtLeast(1f)
+                    val dy = event.getAxisValue(MotionEvent.AXIS_VSCROLL) * step / rect.height().coerceAtLeast(1f)
+                    if (dx != 0.0 || dy != 0.0) send(Input.scroll(point.first, point.second, dx, dy))
+                }
+                else -> return super.onGenericMotionEvent(event)
+            }
+            return true
+        }
+
         /** Once claimed, the picture keeps the stroke even as the fingers lift one by one. */
-        private fun navigatePicture(e: MotionEvent): Boolean {
+        private fun navigatePicture(e: MotionEvent, viewOnly: Boolean = false): Boolean {
             val action = e.actionMasked
             if (!localNavigation) {
                 if (action != MotionEvent.ACTION_POINTER_DOWN || swallowDivider || divider.suppressClick ||
-                    !displayedPicture.canPan(displayedSlot)) return false
+                    (!viewOnly && !displayedPicture.canPan(displayedSlot))) return false
                 val couldTap = mode == Mode.PENDING || mode == Mode.HELD
                 stopInFlight(true)
                 localNavigation = true
-                localRightTap = e.pointerCount == 2 && couldTap
+                localRightTap = !viewOnly && e.pointerCount == 2 && couldTap
                 if (e.pointerCount == 2) startTwo(e)
             }
             when (action) {
@@ -3840,7 +4326,8 @@ class StreamView(
                     trackPictureFingers(e)
                     if (localRightTap && stroke.classify(slop.toDouble(), panTogether = true) == PictureStroke.Owner.OPEN &&
                         SystemClock.uptimeMillis() - twoDownTime < 300) {
-                        scopedRightAt(twoLastCx, twoLastCy)
+                        if (viewerMirrorMode) normalized(twoLastCx, twoLastCy, false)?.let(::rightClick)
+                        else scopedRightAt(twoLastCx, twoLastCy)
                     }
                     localRightTap = false
                     stroke.up(e.getPointerId(e.actionIndex))
@@ -4121,6 +4608,7 @@ class StreamView(
         }
 
         fun cancelGesture(notify: Boolean = true) {
+            releaseMirrorPointer(notify)
             stopInFlight(notify)
             gestureAccepted = false
             precisePointer = false
@@ -4158,6 +4646,13 @@ class StreamView(
             }
             if (relScrolling) {
                 if (notify) endRelScroll() else relScrolling = false
+            }
+            if (viewerMirrorMode && (mode == Mode.DRAG || rel == Rel.DRAG)) {
+                if (notify) {
+                    val point = if (rel == Rel.DRAG) cursorModel.position else normalized(lastX, lastY, true)
+                    point?.let { pointer(PointerAction.LEFT_UP, it) }
+                    upLatched()
+                } else dragMods = emptyList()
             }
             momentum.stop(notify)
             mode = Mode.NONE
@@ -4499,7 +4994,7 @@ class StreamView(
         private fun span(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
 
         private fun click(p: Pair<Double, Double>) = withLatched {
-            expectInlineField(p, hostList)
+            if (!viewerMirrorMode) expectInlineField(p, hostList)
             pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_DOWN, p); pointer(PointerAction.LEFT_UP, p)
         }
 

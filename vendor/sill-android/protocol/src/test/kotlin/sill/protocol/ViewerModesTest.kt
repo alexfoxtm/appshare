@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -14,6 +15,9 @@ import kotlin.test.assertTrue
 class ViewerModesTest {
     private val generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private val nextGeneration = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    private val display = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    private val otherDisplay = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    private val scope = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
     private val available = parseList(
         ""","viewerModes":{"generation":"$generation","offered":["mirror","windows"],"active":"windows","note":"Ready"}""",
     )
@@ -168,6 +172,147 @@ class ViewerModesTest {
         }
     }
 
+    @Test fun requestsMirrorOptionsAndSendsOnlyAcknowledgedScopedInput() = withFixture { fixture ->
+        val session = fixture.session
+        val ready = mirrorList()
+        fixture.publish(ready)
+        val offer = assertNotNull(ready.viewerModes)
+        assertEquals(ViewerModes.Mirror(listOf(ViewerModes.Display(display, "Main"),
+            ViewerModes.Display(otherDisplay, "Virtual")), display, true, null), offer.mirror)
+        val events = listOf(
+            Input.pointer(PointerAction.LEFT_DOWN, 0.25, 0.5),
+            Input.pointer(PointerAction.LEFT_UP, 0.25, 0.5),
+            Input.scrollGesture(ScrollPhase.BEGAN, 0.25, 0.5),
+            Input.scroll(0.25, 0.5, 0.0, -0.75),
+            Input.scrollGesture(ScrollPhase.ENDED, 0.25, 0.5),
+            Input.key(4, true, Modifiers.SHIFT), Input.key(4, false, Modifiers.SHIFT),
+            Input.text("hello"),
+        )
+        assertFalse(session.sendViewerMirrorInput(offer, events) { true })
+        assertTrue(session.requestViewerMode("mirror", offer, display = otherDisplay, control = true))
+        val request = fixture.messages().single()
+        assertEquals(Kind.VIEWER_MODE, request.kind)
+        assertTrue(request.payload.size <= 256)
+        assertEquals(mapOf("generation" to generation, "mode" to "mirror", "display" to otherDisplay, "control" to true),
+            Json.parseObject(request.payload))
+
+        val granted = mirrorList(scope, selected = otherDisplay, token = nextGeneration)
+        fixture.publish(granted)
+        val grant = assertNotNull(granted.viewerModes)
+        events.forEach { session.input(it) }
+        assertTrue(session.sendViewerMirrorInput(grant, events) { true })
+        val sent = fixture.messages().drop(1)
+        assertEquals(List(events.size) { Kind.INPUT }, sent.map { it.kind })
+        assertEquals(events.map { Json.parseObject(Json.bytes(it + ("scopedWindowSwitch" to scope))) },
+            sent.map { Json.parseObject(it.payload) })
+        assertTrue(session.requestViewerMode("mirror", grant, control = false))
+        val stop = fixture.messages().last()
+        assertEquals(Kind.VIEWER_MODE, stop.kind)
+        assertEquals(mapOf("generation" to nextGeneration, "mode" to "mirror", "control" to false),
+            Json.parseObject(stop.payload))
+    }
+
+    @Test fun rejectsMalformedAndRetiredMirrorControlAtSendAndWrite() = withFixture { fixture ->
+        val session = fixture.session
+        val granted = mirrorList(scope)
+        val expected = assertNotNull(granted.viewerModes)
+        val click = Input.pointer(PointerAction.LEFT_UP, 0.25, 0.5)
+        val events = listOf(click)
+        fixture.publish(granted)
+        assertFalse(session.requestViewerMode("windows", expected, control = true))
+        assertFalse(session.requestViewerMode("mirror", expected, display = nextGeneration))
+        assertFalse(session.sendViewerMirrorInput(expected, listOf(click + ("scopedWindowSwitch" to scope))) { true })
+        assertFalse(session.sendViewerMirrorInput(expected, listOf(Input.pointer(PointerAction.MOVE, Double.NaN, 0.5))) { true })
+        assertFalse(session.sendViewerMirrorInput(expected, listOf(mapOf("space" to mapOf("_0" to "left")))) { true })
+        assertFalse(session.sendViewerMirrorInput(expected, events) { false })
+
+        val invalid = listOf(
+            mirrorList(scope.uppercase()),
+            mirrorList(scope, canControl = false),
+            mirrorList(scope, selected = "00000000-0000-0000-0000-000000000000"),
+            mirrorList(generation),
+            mirrorList(otherDisplay),
+            granted.copy(viewerModes = expected.copy(mirror = null)),
+        )
+        for (list in invalid) {
+            fixture.publish(list)
+            val offer = assertNotNull(session.windowList?.viewerModes)
+            assertNull(offer.mirror)
+            assertTrue(session.admitsViewerMirror(session.windowList))
+            assertFalse(session.requestViewerMode("mirror", offer, control = true))
+            assertFalse(session.sendViewerMirrorInput(offer, events) { true })
+        }
+
+        val retired = listOf(
+            mirrorList(),
+            mirrorList(nextGeneration),
+            mirrorList(scope, selected = otherDisplay),
+            mirrorList(scope, token = nextGeneration),
+            granted.copy(locked = true),
+            granted.copy(offConsole = true),
+        )
+        fixture.publish(granted)
+        fixture.withWriterBlocked {
+            for (replacement in retired) {
+                assertTrue(session.sendViewerMirrorInput(expected, events) { true })
+                fixture.publish(replacement)
+                assertFalse(session.sendViewerMirrorInput(expected, events) { true })
+                fixture.publish(granted)
+            }
+            assertTrue(session.sendViewerMirrorInput(expected, events) { true })
+            session.setViewerModeForeground(false)
+            assertFalse(session.sendViewerMirrorInput(expected, events) { true })
+            session.setViewerModeForeground(true)
+            val rendered = AtomicBoolean(true)
+            assertTrue(session.sendViewerMirrorInput(expected, events, rendered::get))
+            rendered.set(false)
+        }
+        val release = fixture.messages().single()
+        assertEquals(Kind.VIEWER_MODE, release.kind)
+        assertEquals(mapOf("generation" to generation, "mode" to "mirror", "display" to display, "control" to false),
+            Json.parseObject(release.payload))
+        fixture.output.reset()
+
+        fixture.withWriterBlocked {
+            assertTrue(session.sendViewerMirrorInput(expected, events) { true })
+            session.close()
+            assertFalse(session.sendViewerMirrorInput(expected, events) { true })
+        }
+        assertTrue(fixture.writer.awaitTermination(5, TimeUnit.SECONDS))
+        assertEquals(0, fixture.output.size())
+    }
+
+    @Test fun pauseWithoutStopRetiresLateGrantsAndDiscardsReleasesForSupersededOffers() = withFixture { fixture ->
+        val session = fixture.session
+        fixture.publish(mirrorList())
+        session.setViewerModeForeground(false)
+        assertTrue(fixture.messages().isEmpty())
+        fixture.withWriterBlocked {
+            fixture.publish(mirrorList(scope))
+            fixture.publish(mirrorList())
+            fixture.publish(mirrorList(scope, selected = otherDisplay, token = nextGeneration))
+        }
+        val release = fixture.messages().single()
+        assertEquals(Kind.VIEWER_MODE, release.kind)
+        assertEquals(mapOf("generation" to nextGeneration, "mode" to "mirror", "display" to otherDisplay, "control" to false),
+            Json.parseObject(release.payload))
+    }
+
+    private fun mirrorList(
+        grant: String? = null,
+        selected: String = display,
+        token: String = generation,
+        canControl: Boolean = true,
+    ): WindowList {
+        val scopeField = grant?.let { ",\"controlScope\":\"$it\"" }.orEmpty()
+        return requireNotNull(WindowList.parse("""
+            {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
+            "viewerModes":{"generation":"$token","offered":["mirror","windows"],"active":"mirror","mirror":{
+            "displays":[{"id":"$display","name":"Main"},{"id":"$otherDisplay","name":"Virtual"}],
+            "display":"$selected","canControl":$canControl$scopeField}}}
+        """.trimIndent().toByteArray()))
+    }
+
     private fun parseList(extra: String): WindowList = requireNotNull(
         WindowList.parse("""{"windows":[],"active":{"none":{}},"launchID":"fixture"$extra}""".toByteArray()),
     )
@@ -207,6 +352,16 @@ class ViewerModesTest {
 
         fun receive(kind: Int, payload: ByteArray) {
             handle.invoke(session, Message(kind, Wire.now(), false, payload))
+        }
+
+        fun withWriterBlocked(test: () -> Unit) {
+            val release = CountDownLatch(1)
+            writer.execute { release.await(5, TimeUnit.SECONDS) }
+            try {
+                test()
+            } finally {
+                release.countDown()
+            }
         }
 
         fun messages(): List<Message> {

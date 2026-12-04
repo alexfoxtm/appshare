@@ -231,29 +231,81 @@ class Session(
     fun sendJson(kind: Int, value: Any?) = send(kind, Json.bytes(value))
 
     /** Returns whether the request joined the writer queue. The Mac confirms it on its list. */
-    fun requestViewerMode(mode: String, state: ViewerModes.State): Boolean {
+    fun requestViewerMode(
+        mode: String,
+        state: ViewerModes.State,
+        display: String? = null,
+        control: Boolean? = null,
+    ): Boolean {
         val epoch = viewerModeEpoch.get()
         val launch = windowList?.launchID
+        val hasMirrorOptions = display != null || control != null
         val allowed = {
             val list = windowList
             val offer = list?.viewerModes
-            supportsViewerModes && !ended.get() && !closingWithGoodbye && goodbye == null &&
-                viewerModeForeground && !backgroundPaused && list?.locked != true && list?.offConsole != true &&
+            viewerModesCurrent(list) &&
                 list?.launchID == launch && offer != null && offer == state && mode in offer.offered &&
+                (!hasMirrorOptions || (admitsViewerMirror(list) && offer.mirror?.let { mirror ->
+                    (control != true || mirror.canControl) && (display == null || mirror.displays.any { it.id == display })
+                } == true)) &&
                 viewerModeEpoch.get() == epoch
         }
         if (!allowed()) return false
-        val request = ViewerModes.request(state.generation, mode) ?: return false
+        val request = ViewerModes.request(state.generation, mode, display, control) ?: return false
         return enqueueSend(Kind.VIEWER_MODE, request, allowed)
     }
 
-    /** A scoped Desktop is view-only and belongs to the current negotiated mirror list. */
+    private fun viewerModesCurrent(list: WindowList?, requireForeground: Boolean = true): Boolean =
+        list != null && list === windowList && paired && supportsViewerModes && (!requireForeground || viewerModeForeground) &&
+            !backgroundPaused && !ended.get() && !closingWithGoodbye && goodbye == null &&
+            list.locked != true && list.offConsole != true
+
+    /** A scoped Desktop picture belongs to the current negotiated Mirror list. */
     fun admitsViewerMirror(list: WindowList?): Boolean {
-        if (list == null || !paired || !supportsViewerModes || !viewerModeForeground ||
-            backgroundPaused || ended.get() || closingWithGoodbye || goodbye != null) return false
-        val offer = list.viewerModes ?: return false // WindowList.parse verifies the wire generation.
-        return list.scopedWindow == true && list.active == Source.Desktop &&
-            list.locked != true && list.offConsole != true && offer.active == "mirror" && list === windowList
+        return list != null && viewerModesCurrent(list) && list.scopedWindow == true &&
+            list.active == Source.Desktop && list.viewerModes?.active == "mirror"
+    }
+
+    /** Queues kind 8 events for the current Mirror grant while the caller owns its rendered picture. */
+    fun sendViewerMirrorInput(
+        expected: ViewerModes.State,
+        events: List<Map<String, Any?>>,
+        stillCurrent: () -> Boolean,
+    ): Boolean {
+        val mirror = expected.mirror?.takeIf { it.canControl } ?: return false
+        val scope = mirror.controlScope ?: return false
+        val epoch = viewerModeEpoch.get()
+        val launch = windowList?.launchID
+        fun current(): Boolean {
+            if (viewerModeEpoch.get() != epoch || !stillCurrent()) return false
+            val list = windowList
+            return admitsViewerMirror(list) && list?.launchID == launch && list?.viewerModes == expected &&
+                viewerModeEpoch.get() == epoch
+        }
+        if (events.size !in 1..ViewerModes.MAX_MIRROR_INPUT_EVENTS || !current()) return false
+        val frames = events.map { event ->
+            Wire.encode(Kind.INPUT, ViewerModes.mirrorInput(event, scope) ?: return false)
+        }
+        if (!current()) return false
+        return try {
+            writer.execute {
+                try {
+                    val sink = out ?: return@execute
+                    var wrote = false
+                    for (frame in frames) {
+                        if (!current()) break
+                        sink.write(frame)
+                        wrote = true
+                    }
+                    if (wrote) sink.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
     }
 
     private fun admitsPictureMedia(): Boolean {
@@ -267,7 +319,28 @@ class Session(
     fun setViewerModeForeground(foreground: Boolean) {
         if (viewerModeForeground == foreground) return
         viewerModeForeground = foreground
-        if (!foreground) viewerModeEpoch.incrementAndGet()
+        if (!foreground) {
+            viewerModeEpoch.incrementAndGet()
+            stopBackgroundMirrorControl(windowList)
+        }
+    }
+
+    /** A paused viewer can only retire the named grant, including an acknowledgement racing pause. */
+    private fun stopBackgroundMirrorControl(list: WindowList?) {
+        val state = list?.viewerModes ?: return
+        val mirror = state.mirror ?: return
+        val scope = mirror.controlScope ?: return
+        val allowed = {
+            val current = windowList
+            val currentMode = current?.viewerModes
+            viewerModesCurrent(current, requireForeground = false) && current?.launchID == list.launchID &&
+                current?.scopedWindow == true && current.active == Source.Desktop && currentMode?.active == "mirror" &&
+                currentMode.generation == state.generation && currentMode.mirror?.display == mirror.display &&
+                currentMode.mirror.controlScope == scope
+        }
+        if (!allowed()) return
+        val request = ViewerModes.request(state.generation, "mirror", display = mirror.display, control = false) ?: return
+        enqueueSend(Kind.VIEWER_MODE, request, allowed)
     }
 
     /** Ask for a fresh picture on the same live source, including a window that has gone still. */
@@ -1231,7 +1304,9 @@ class Session(
         val previous = windowList
         val desktopChanged = (previous?.active == Source.Desktop || list.active == Source.Desktop) &&
             (previous?.active != list.active || previous?.scopedWindow != list.scopedWindow)
-        if (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID || desktopChanged) {
+        if (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID || desktopChanged ||
+            (previous?.locked == true) != (list.locked == true) ||
+            (previous?.offConsole == true) != (list.offConsole == true)) {
             viewerModeEpoch.incrementAndGet()
         }
         if (previous?.active != list.active || previous.launchID != list.launchID ||
@@ -1249,6 +1324,8 @@ class Session(
             windowList = list
             if (!MacTerminal.offered(list) || previous?.launchID != list.launchID) revokeMacTerminal()
         }
+        if (!viewerModeForeground && (previous?.viewerModes != list.viewerModes || previous?.launchID != list.launchID ||
+                previous?.active != list.active)) stopBackgroundMirrorControl(list)
         val scope = list.scopedWindowSwitch
         if (scopeChanged && scope != null) {
             requestKeyframe { windowList?.scopedWindowSwitch == scope && scopedPictureScope != scope }

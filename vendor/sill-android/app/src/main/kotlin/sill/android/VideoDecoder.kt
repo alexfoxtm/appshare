@@ -26,7 +26,11 @@ import java.nio.ByteBuffer
  * decoder asks for the next keyframe. A still window may send no more frames on its own.
  * A new decoder can reuse a buffered keyframe only while it is still the latest picture.
  */
-class VideoDecoder(private val main: Handler, private val onVideoSize: (width: Int, height: Int) -> Unit) {
+class VideoDecoder(
+    private val main: Handler,
+    private val onMirrorPresentationChanged: () -> Unit = {},
+    private val onVideoSize: (width: Int, height: Int) -> Unit,
+) {
     private class Frame(val data: ByteArray, val keyframe: Boolean)
     private data class Picture(
         val source: Source,
@@ -34,11 +38,14 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         val locked: Boolean,
         val scope: String?,
         val modeGeneration: String?,
+        val mirror: MirrorCapture?,
     )
 
     private val lock = Object()
     private var session: Session? = null
     private var picture: Picture? = null
+    private var presentedMirror: MirrorCapture? = null
+    private var submittingSize: Pair<Int, Int>? = null
     private var foreground = false
     private var surface: Surface? = null
     private var sets: ParameterSets? = null
@@ -66,8 +73,25 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
     }
 
     fun setForeground(on: Boolean) = synchronized(lock) {
+        if (foreground == on) return@synchronized
         foreground = on
-        if (on) scheduleRecovery() else cancelRecoveryCheck()
+        val controlledMirror = picture?.mirror?.controlScope != null
+        if (!on) {
+            if (controlledMirror) {
+                lastKeyframe = null
+                release()
+            } else {
+                cancelRecoveryCheck()
+            }
+        } else if (controlledMirror && codec == null) {
+            configure(expectKeyframe = true)
+        } else {
+            scheduleRecovery()
+        }
+    }
+
+    internal fun hasPresentedMirrorFrame(s: Session, expected: MirrorCapture): Boolean = synchronized(lock) {
+        session === s && foreground && codec != null && presentedMirror == expected && picture?.mirror == expected
     }
 
     fun onWindowList(s: Session, list: WindowList) = synchronized(lock) {
@@ -75,7 +99,9 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
         val source = if (list.scopedWindow == true && list.active == Source.Desktop && !s.admitsViewerMirror(list)) {
             Source.None
         } else list.active
-        val next = Picture(source, list.launchID, list.locked == true, list.scopedWindowSwitch, list.viewerModes?.generation)
+        val mirror = if (source == Source.Desktop) MirrorCapture.from(list) else null
+        val next = Picture(source, list.launchID, list.locked == true, list.scopedWindowSwitch,
+            list.viewerModes?.generation, mirror)
         val usable = next.source != Source.None && !next.locked
         if (next == picture) {
             if (codec == null && usable) configure(expectKeyframe = true)
@@ -90,7 +116,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
             needKeyframe = true
         }
         picture = next
-        if (previous != null && previous.modeGeneration != next.modeGeneration && codec != null) {
+        if (previous != null && (previous.modeGeneration != next.modeGeneration || previous.mirror != next.mirror)) {
             // Invalidate output already inside the codec as well as the feeder queue.
             release()
         }
@@ -119,10 +145,13 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
 
     /** From the reader thread; never blocks on the codec. */
     fun onFrame(s: Session, payload: ByteArray, keyframe: Boolean) {
-        val params = synchronized(lock) { sets.takeIf { s === session } } ?: return
+        val (params, expectedPicture) = synchronized(lock) {
+            val current = sets?.takeIf { s === session } ?: return
+            current to picture
+        }
         val data = Hevc.toAnnexB(payload, params.nalLength)
         synchronized(lock) {
-            if (s !== session || params !== sets) return
+            if (s !== session || params !== sets || expectedPicture != picture) return
             if (!keyframe || data == null) lastKeyframe = null
             if (data == null) {
                 if (codec != null) loseSync()
@@ -163,6 +192,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
     }
 
     private fun configure(expectKeyframe: Boolean = false) {
+        if (!foreground && picture?.mirror?.controlScope != null) return
         val s = surface ?: return
         val p = sets ?: return
         val w = size?.codedWidth ?: 1920
@@ -196,6 +226,7 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
                     if (latest != null) queue.addLast(latest)
                     else loseSync(if (expectKeyframe) FIRST_FRAME_GRACE_MS else 0L)
                     generation++
+                    observeMirrorPresentation(c, generation)
                     startThreads(c, generation, size)
                     Log.i(TAG, "decoder $name for ${w}x$h")
                     return
@@ -220,6 +251,25 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
 
     private fun alive(gen: Int, c: MediaCodec) =
         synchronized(lock) { ownsDecoderOutput(generation, gen, codec, c) }
+
+    private fun observeMirrorPresentation(c: MediaCodec, gen: Int) {
+        val expected = picture?.mirror?.takeIf { it.controlScope != null } ?: return
+        // Returning an output buffer is too early. Wait for this codec's surface-rendered callback.
+        runCatching {
+            c.setOnFrameRenderedListener({ rendered, _, _ ->
+                val changed = synchronized(lock) {
+                    val visibleSize = submittingSize
+                    if (visibleSize != null && presentedMirror != expected && acceptsMirrorPresentation(expected, picture?.mirror,
+                            ownsDecoderOutput(generation, gen, codec, rendered), foreground)) {
+                        onVideoSize(visibleSize.first, visibleSize.second)
+                        presentedMirror = expected
+                        true
+                    } else false
+                }
+                if (changed) onMirrorPresentationChanged()
+            }, main)
+        }
+    }
 
     /** Loss is one interruption, even if more deltas arrive before the replacement keyframe. */
     private fun loseSync(graceMs: Long = 0) {
@@ -318,8 +368,12 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
                     }
                     when {
                         i >= 0 -> {
-                            c.releaseOutputBuffer(i, true)
                             val renderedSize = outputSize
+                            synchronized(lock) {
+                                if (!ownsDecoderOutput(generation, gen, codec, c)) return@Thread
+                                submittingSize = renderedSize
+                                c.releaseOutputBuffer(i, true)
+                            }
                             if (renderedSize != null && renderedSize != reportedSize) {
                                 reportedSize = renderedSize
                                 // Keep the existing picture fitted until this codec submits a replacement frame.
@@ -357,6 +411,11 @@ class VideoDecoder(private val main: Handler, private val onVideoSize: (width: I
     /** Called with [lock] held. The threads see the generation change and stop before release. */
     private fun release() {
         clearRecovery()
+        submittingSize = null
+        if (presentedMirror != null) {
+            presentedMirror = null
+            main.post(onMirrorPresentationChanged)
+        }
         val c = codec ?: return
         codec = null
         decoderName = null
