@@ -226,6 +226,12 @@ extension FileUploadTransportTests {
                 let list = StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Data([1]))
                 server.sendScoped(list, to: host, generation: selection.id, listLock: lock)
                 XCTAssertEqual(try message(viewer).0, .windowList)
+                let focusHint = ScopedFieldFocus(scope: scope, seq: 1, state: .text)
+                server.sendScoped(.init(kind: .scopedFieldFocus, timestamp: 0, isKeyframe: false,
+                                        payload: Wire.encode(focusHint)), to: host, generation: selection.id)
+                let focused = try message(viewer)
+                XCTAssertEqual(focused.0, .scopedFieldFocus)
+                XCTAssertEqual(ScopedFieldFocus.decode(focused.1), focusHint)
                 send(.input, input, on: other)
                 try pong(other)
                 send(.input, ScopedWindowSwitch.encode(raw, scope: offer.generation), on: viewer)
@@ -244,6 +250,15 @@ extension FileUploadTransportTests {
                 XCTAssertTrue(publication.setMirrorInput(true, generation: selection.id, epoch: epoch))
                 let nextScope = try XCTUnwrap(publication.mirrorInputScope(for: owner, generation: selection.id))
                 XCTAssertNotEqual(nextScope, scope)
+                let nextHint = ScopedFieldFocus(scope: nextScope, seq: 2, state: .text)
+                server.sendScoped(.init(kind: .scopedFieldFocus, timestamp: 0, isKeyframe: false,
+                                        payload: Wire.encode(focusHint)), to: host, generation: selection.id)
+                server.sendScoped(.init(kind: .scopedFieldFocus, timestamp: 0, isKeyframe: false,
+                                        payload: Wire.encode(nextHint)), to: host, generation: selection.id)
+                let refreshed = try message(viewer)
+                XCTAssertEqual(refreshed.0, .scopedFieldFocus)
+                XCTAssertEqual(ScopedFieldFocus.decode(refreshed.1), nextHint,
+                               "A queued hint from the retired Control scope must be dropped")
                 XCTAssertEqual(modes.selected, selection)
                 XCTAssertEqual(publication.grant, grant)
                 XCTAssertTrue(publication.allowsMirror(display: CGMainDisplayID(), generation: selection.id, epoch: epoch, to: owner))

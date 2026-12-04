@@ -23,6 +23,39 @@ class ViewerModesTest {
     )
     private val state = requireNotNull(available.viewerModes)
 
+    @Test fun mirrorPreviewCatalogKeepsItsOfferWhenOnlyControlChanges() {
+        val picture = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        val picker = WindowPicker.Advertised(WindowPicker.Phase.READY, generation,
+            listOf(WindowPicker.Choice(scope, "Notes", "Draft", kind = "window")), supportsPreviews = true)
+        val mirror = ViewerModes.Mirror(listOf(ViewerModes.Display(display, "Main")), display, true,
+            controlScope = scope, pictureScope = picture)
+        val shown = available.copy(active = Source.Desktop, scopedWindow = true, windowPicker = picker,
+            viewerModes = ViewerModes.State(generation, setOf("mirror"), "mirror", null, mirror))
+        val chooser = WindowChoice()
+        chooser.observe(shown, 1, true, "mac", mirrorGallery = true)
+        val replacement = shown.copy(viewerModes = shown.viewerModes?.copy(generation = nextGeneration,
+            mirror = mirror.copy(controlScope = null)))
+        assertFalse(chooser.observe(replacement, 2, true, "mac", mirrorGallery = true))
+        assertEquals(generation, chooser.offer(3))
+        assertEquals(listOf(scope), chooser.choices(3).map { it.id })
+    }
+
+    @Test fun mirrorPreviewCatalogRetiresWhenItsPictureChangesOrLegacyOfferChanges() {
+        val picker = WindowPicker.Advertised(WindowPicker.Phase.READY, generation,
+            listOf(WindowPicker.Choice(scope, "Notes", "Draft", kind = "window")), supportsPreviews = true)
+        for (picture in listOf(null, "ffffffff-ffff-4fff-8fff-ffffffffffff")) {
+            val mirror = ViewerModes.Mirror(listOf(ViewerModes.Display(display, "Main")), display, true,
+                controlScope = scope, pictureScope = picture)
+            val shown = available.copy(active = Source.Desktop, scopedWindow = true, windowPicker = picker,
+                viewerModes = ViewerModes.State(generation, setOf("mirror"), "mirror", null, mirror))
+            val chooser = WindowChoice()
+            chooser.observe(shown, 1, true, "mac", mirrorGallery = true)
+            val replacement = shown.copy(viewerModes = shown.viewerModes?.copy(generation = nextGeneration,
+                mirror = mirror.copy(pictureScope = picture?.let { nextGeneration })))
+            assertTrue(chooser.observe(replacement, 2, true, "mac", mirrorGallery = true))
+        }
+    }
+
     @Test fun negotiatesAndSendsTheExactCurrentOffer() = withFixture { fixture ->
         assertEquals(1, Payloads.hello("1", "1", "Fixture", viewerModes = true)["viewerModes"])
         assertFalse("viewerModes" in Payloads.hello("1", "1", "Fixture"))

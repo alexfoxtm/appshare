@@ -115,6 +115,7 @@ final class HostViewerModeSession: @unchecked Sendable {
         lock.withLock {
             guard selection == candidate, active == .mirror else { return false }
             let bounded = message.map { String($0.prefix(WindowPickerState.maxNote)) }
+            guard note != bounded else { return false }
             note = bounded
             return true
         }

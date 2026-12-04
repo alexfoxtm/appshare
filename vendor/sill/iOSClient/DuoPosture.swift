@@ -114,21 +114,14 @@ struct DuoPosture: Equatable {
         }
     }
 
-    struct MirrorPreviewShelf: Equatable {
-        let frame: CGRect
-        let pictureOffset: CGFloat
-    }
-
-    /// Borrow the lower letterbox as needed while keeping the fitted desktop's size.
-    func mirrorPreviewShelf(in pane: CGRect, fittedVideo: CGRect) -> MirrorPreviewShelf? {
-        let picture = pane.intersection(fittedVideo)
-        guard onInnerDisplay, !picture.isEmpty else { return nil }
-        let above = picture.minY - pane.minY
-        let below = pane.maxY - picture.maxY
-        let height = min(72, above + below)
+    /// Keep a stable rail outside the desktop so a pinch or display switch doesn't move its controls.
+    func mirrorPreviewShelf(in pane: CGRect) -> CGRect? {
+        guard onInnerDisplay else { return nil }
+        let height = min(56, pane.height - 44)
+        guard height >= 44 else { return nil }
         let frame = clearOfOcclusions(CGRect(x: pane.minX, y: pane.minY, width: pane.width, height: height))
         guard frame.height >= 44, frame.width >= 120 else { return nil }
-        return MirrorPreviewShelf(frame: frame, pictureOffset: max(0, frame.maxY - picture.minY))
+        return frame
     }
 
     static let unknown = DuoPosture()

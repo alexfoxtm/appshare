@@ -141,6 +141,8 @@ public struct Hello: Codable, Sendable, Equatable {
     public var mirrorAutomaticControl: Int?
     public var sessionThumbnails: Int?
     public var scopedFieldFocus: Int?
+    /// 1 accepts tap-triggered field-focus metadata scoped to a Full Screen Mirror Control grant.
+    public var mirrorFieldFocus: Int?
     /// 1 opts in to the Compact rung for an away, single-window stream.
     public var compactQuality: Int?
     /// 1 opts a paired Apple viewer into kind 211 before pictures from a new encoder.

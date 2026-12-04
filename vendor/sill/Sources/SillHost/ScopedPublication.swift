@@ -152,6 +152,7 @@ final class ScopedPublication: @unchecked Sendable {
             guard live, let grant = value, grant.recipient == recipient else { return false }
             if grant.mirrorDisplay != nil {
                 if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
+                if kind == .scopedFieldFocus { return grant.generation == generation && mirrorInput != nil }
                 return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
             switch kind {

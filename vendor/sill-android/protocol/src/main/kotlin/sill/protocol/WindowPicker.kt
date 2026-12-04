@@ -746,7 +746,7 @@ class WindowChoice {
         val gallery = list?.takeIf {
             mirrorGallery && isPaired && !id.isNullOrBlank() && it.active == Source.Desktop &&
                 WindowPicker.canSend(it, mirrorGallery = true)
-        }?.let { current -> current.viewerModes?.let { current.launchID to it.generation } }
+        }?.let { current -> current.viewerModes?.mirrorPictureScope?.let { current.launchID to it } }
         val galleryChanged = gallery != mirrorGalleryScope
         val closeGallery = galleryChanged && advertised != null
         if (galleryChanged) cancel()

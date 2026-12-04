@@ -13,12 +13,14 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -1128,6 +1130,7 @@ internal class PickerPreviewRail(
 ) : HorizontalScrollView(context) {
     private val track = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private var offer: String? = null
+    private var actionsEnabled = true
     private val cardWidth get() = dp(if (compact) 128 else 160)
     private val gap get() = dp(DesignTokens.Space.SM_DP)
     private val imageHeight get() = dp(if (compact) 64 else 88)
@@ -1148,39 +1151,65 @@ internal class PickerPreviewRail(
     }
 
     fun show(offer: String?, choices: List<WindowPicker.Choice>, cards: Map<String, PickerPreviews.Card>) {
-        if (this.offer != offer) {
-            this.offer = offer
+        actionsEnabled = true
+        val replacement = this.offer != offer
+        this.offer = offer
+        if (replacement) {
+            val now = SystemClock.uptimeMillis()
+            val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+            dispatchTouchEvent(cancel)
+            cancel.recycle()
+            for (index in 0 until track.childCount) track.getChildAt(index).cancelPendingInputEvents()
+        }
+        if (offer == null || cards.isEmpty()) {
+            track.removeAllViews()
+            scrollTo(0, 0)
+            return
+        }
+        if (replacement && !compact) {
             track.removeAllViews()
             scrollTo(0, 0)
         }
-        for (index in track.childCount - 1 downTo 0) {
-            if (track.getChildAt(index).tag !in cards) track.removeViewAt(index)
-        }
-        if (offer == null || cards.isEmpty()) return
         var position = 0
         for (group in WindowPicker.groups(choices)) {
             for (choice in group.windows) {
                 val card = cards[choice.id] ?: continue
                 val existing = track.findViewWithTag<PreviewCard>(choice.id)
-                val view = existing ?: PreviewCard(group.name, choice)
+                val reused = if (replacement && compact) track.getChildAt(position) as? PreviewCard else null
+                val view = existing ?: reused ?: PreviewCard(group.name, choice)
+                view.bindIdentity(group.name, choice)
                 view.updateAction(choice, offer)
                 if (!view.show(card)) {
-                    if (existing != null) track.removeView(existing)
+                    if (view.parent === track) track.removeView(view)
                     continue
                 }
-                if (existing == null) {
+                if (view.parent !== track) {
                     track.addView(view, position, LinearLayout.LayoutParams(cardWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = gap
                     })
+                } else if (track.indexOfChild(view) != position) {
+                    track.removeView(view)
+                    track.addView(view, position)
                 }
                 position++
             }
         }
+        while (track.childCount > position) track.removeViewAt(track.childCount - 1)
+    }
+
+    /** Keep the last preview pixels while their replacement is loading, with no stale actions. */
+    fun suspendActions() {
+        actionsEnabled = false
+        for (index in 0 until track.childCount) {
+            val child = track.getChildAt(index)
+            child.isEnabled = false
+        }
     }
 
     private inner class PreviewCard(appName: String, choice: WindowPicker.Choice) : LinearLayout(context) {
-        private val title = choice.rowTitle()
-        private val name = "$title, $appName"
+        private var title = choice.rowTitle()
+        private var name = "$title, $appName"
+        private var appBadge: TextView? = null
         private val picture = ImageView(context).apply {
             scaleType = if (compact) ImageView.ScaleType.FIT_START else ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -1215,6 +1244,7 @@ internal class PickerPreviewRail(
                 ))
                 if (compact) {
                     addView(caption(appName, DesignTokens.Neutral.TEXT, 11f).apply {
+                        appBadge = this
                         isSingleLine = true
                         ellipsize = TextUtils.TruncateAt.END
                         maxWidth = cardWidth - dp(8)
@@ -1241,9 +1271,22 @@ internal class PickerPreviewRail(
             }
         }
 
+        fun bindIdentity(appName: String, choice: WindowPicker.Choice) {
+            if (tag == choice.id) return
+            tag = choice.id
+            title = choice.rowTitle()
+            name = "$title, $appName"
+            tooltipText = name
+            appBadge?.text = appName
+            displayed = null
+        }
+
         fun updateAction(choice: WindowPicker.Choice, offer: String) {
             val choose = onChoose?.takeIf { canChoose(choice) }
-            setOnClickListener(if (choose != null) View.OnClickListener { choose(choice.id, offer) } else null)
+            isEnabled = actionsEnabled
+            setOnClickListener(if (choose != null) View.OnClickListener {
+                if (actionsEnabled) choose(choice.id, offer)
+            } else null)
             isFocusable = choose != null
             isClickable = choose != null
         }
@@ -1252,13 +1295,14 @@ internal class PickerPreviewRail(
             if (displayed == card) return true
             val bitmap = card.jpeg?.let(::previewBitmap)
             val detail = card.offscreenDetail
-            if (bitmap == null && detail == null) return false
+            if (bitmap == null && detail == null && !card.loading) return false
             displayed = card
             picture.setImageBitmap(bitmap)
             picture.visibility = if (bitmap != null) View.VISIBLE else View.GONE
             fallback.visibility = if (bitmap == null) View.VISIBLE else View.GONE
             fallback.text = if (compact) title else detail?.let { "$it\nPreview unavailable" }
             contentDescription = when {
+                card.loading -> "$name, Loading preview"
                 bitmap == null -> "$name, $detail, Preview unavailable"
                 detail != null -> "$name, $detail"
                 else -> name

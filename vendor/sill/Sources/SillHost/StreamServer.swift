@@ -2318,6 +2318,13 @@ final class StreamServer {
             } else if let generation {
                 guard !currentLock.reading.locked,
                       scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
+                if message.kind == .scopedFieldFocus, scopedPublication.grant?.mirrorDisplay != nil {
+                    guard let hint = ScopedFieldFocus.decode(message.payload),
+                          scopedPublication.mirrorInputScope(for: id, generation: generation) == hint.scope,
+                          client.scopedPictureGeneration == generation,
+                          client.viewerModes?.admitsMirror(generation: generation, at: currentLock.revision) == true,
+                          client.pickerForeground() != nil else { return }
+                }
             } else {
                 guard message.kind == .windowList,
                       VirtualDesktopMode.waitingListAdmitted(recipientIsGrant: scopedPublication.grant?.recipient == id) else { return }

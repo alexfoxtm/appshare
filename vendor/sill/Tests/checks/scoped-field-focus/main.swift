@@ -18,8 +18,11 @@ let older = ScopedFieldFocus(scope: scope, seq: 1, state: .text)
 let protected = ScopedFieldFocus(scope: scope, seq: 3, state: .secure)
 var hello = Hello(appVersion: "1", build: "1", protocol: 1)
 check(hello.scopedFieldFocus == nil, "legacy hello has no focus capability")
+check(hello.mirrorFieldFocus == nil, "legacy field-focus support does not opt in to Mirror keyboard hints")
 hello.scopedFieldFocus = ScopedFieldFocus.generation
+hello.mirrorFieldFocus = 1
 check(Wire.decode(Hello.self, from: Wire.encode(hello))?.scopedFieldFocus == 2, "hello opts in")
+check(Wire.decode(Hello.self, from: Wire.encode(hello))?.mirrorFieldFocus == 1, "Mirror keyboard hints have a separate opt-in")
 var list = WindowList(macName: "Mac", windows: [], active: .window(1))
 list.scopedWindow = true
 list.scopedWindowSwitch = scope

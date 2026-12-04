@@ -279,6 +279,9 @@ class MainActivity : Activity() {
     private val windowChoice = WindowChoice()
     private var pickerPreviewRequest: PickerPreviewRequest? = null
     private var pickerPreviews: PickerPreviews.Catalog? = null
+    private var mirrorPreviewRailOwner: Session? = null
+    private var mirrorPreviewRailLaunchID: String? = null
+    private var mirrorPreviewReloadUntil = 0L
     private val choiceDialog by lazy { WindowChoiceDialog(this, ::pickerDialogWorkspace) }
     private var chooserOpen = false
     /** Denial cooldown retry. [QueuedPickerRefresh.showPreviews] is the ask that was waiting. */
@@ -2675,7 +2678,9 @@ class MainActivity : Activity() {
                         val choices = windowChoice.choices(now)
                         val cards = previews.cardsFor(choices)
                         choiceDialog.updatePreviewCards(previews.offer, cards)
-                        if (mirrorPreviewRailWanted()) streamView?.setMirrorPreviewCards(previews.offer, choices, cards)
+                        if (mirrorPreviewRailWanted()) {
+                            showMirrorPreviewCards(bound, previews.offer, choices, previews.cardsFor(choices, includeLoading = true))
+                        }
                     }
                 } finally {
                     pickerPreviewSlots.release()
@@ -3057,6 +3062,7 @@ class MainActivity : Activity() {
             list?.viewerModes?.mirrorPictureScope?.takeIf { isViewerMirror(list) },
             gallery = gallery,
             presented = presented,
+            preservePreviews = retainMirrorPreviewRail() && (!gallery || !presented),
         )
         val mirror = list?.viewerModes?.mirror?.takeIf { isViewerMirror(list) }
         val grant = mirrorGrant?.takeIf { it.bound === session && it.capture == MirrorCapture.from(list) }
@@ -3340,6 +3346,7 @@ class MainActivity : Activity() {
             if (inForeground) tell(getString(R.string.viewer_mirror_request_timeout))
         }
         pendingMirrorChange = PendingMirrorChange(bound, state, capture, target, requestedControl, timeout)
+        if (display != null) mirrorPreviewReloadUntil = SystemClock.uptimeMillis() + VIEWER_MODE_TIMEOUT_MS
         main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
         renderViewerMode()
     }
@@ -3374,6 +3381,7 @@ class MainActivity : Activity() {
                 }
             }
             pendingMirrorFocus = PendingMirrorFocus(grant.bound, wait, timeout)
+            mirrorPreviewReloadUntil = now + VIEWER_MODE_TIMEOUT_MS
             main.postDelayed(timeout, VIEWER_MODE_TIMEOUT_MS)
             dismissPickerInput()
         }
@@ -4107,6 +4115,44 @@ class MainActivity : Activity() {
             previewAskAllowed(owner, installed = false)
     }
 
+    /** A display handoff may keep its old rail visible, while every old action stays disabled. */
+    private fun retainMirrorPreviewRail(): Boolean {
+        val owner = mirrorPreviewRailOwner ?: return false
+        val list = windowList ?: return false
+        if (owner !== session || owner.isEnded || !sessionPaired(owner) || !inForeground || stopped || pickerPaused ||
+            listedSession !== owner || activeViewerMode != ViewerMode.MIRROR || pendingViewerMode != null ||
+            list.launchID != mirrorPreviewRailLaunchID || list.locked == true || list.offConsole == true ||
+            list.scopedWindow != true) return false
+        val picker = list.windowPicker
+        if (picker != null && (!picker.supportsPreviews || picker.phase == WindowPicker.Phase.DENIED ||
+                (picker.phase == WindowPicker.Phase.READY && picker.choices.isEmpty()))) return false
+        if (pendingMirrorFocus?.let { it.bound === owner && it.wait.waiting } == true ||
+            pendingMirrorChange?.let { it.bound === owner && it.awaitingDisplay(list) } == true) return true
+        if (!isViewerMirror(list)) return false
+        if (picker == null) return false
+        val now = SystemClock.uptimeMillis()
+        return now < mirrorPreviewReloadUntil
+    }
+
+    private fun showMirrorPreviewCards(owner: Session, offer: String, choices: List<WindowPicker.Choice>,
+                                       cards: Map<String, PickerPreviews.Card>) {
+        if (cards.isNotEmpty()) {
+            mirrorPreviewRailOwner = owner
+            mirrorPreviewRailLaunchID = windowList?.launchID
+        }
+        streamView?.setMirrorPreviewCards(offer, choices, cards)
+    }
+
+    private fun clearMirrorPreviewCards() {
+        if (retainMirrorPreviewRail()) streamView?.suspendMirrorPreviewCards()
+        else {
+            mirrorPreviewRailOwner = null
+            mirrorPreviewRailLaunchID = null
+            mirrorPreviewReloadUntil = 0L
+            streamView?.setMirrorPreviewCards()
+        }
+    }
+
     private fun wantedInstalled(): Boolean = activeViewerMode == ViewerMode.WINDOWS &&
         catalogInstalled && windowChoice.supportsAllApps
 
@@ -4116,10 +4162,11 @@ class MainActivity : Activity() {
         val mirrorRail = mirrorPreviewRailWanted()
         if (!inline && !chooserOpen && !mirrorRail) stopPickerPreviews()
         val previews = if (mirrorRail) syncPickerPreviews(now) else null
-        if (previews == null) streamView?.setMirrorPreviewCards()
+        if (previews == null) clearMirrorPreviewCards()
         else {
             val choices = windowChoice.choices(now)
-            streamView?.setMirrorPreviewCards(previews.offer, choices, previews.cardsFor(choices))
+            showMirrorPreviewCards(requireNotNull(session), previews.offer, choices,
+                previews.cardsFor(choices, includeLoading = true))
         }
         streamView?.setInlinePicker(inline)
         if (inline && chooserOpen) {
@@ -4173,7 +4220,7 @@ class MainActivity : Activity() {
         val owner = pickerPreviewRequest?.owner ?: return
         pickerPreviewRequest = null
         pickerPreviews = null
-        streamView?.setMirrorPreviewCards()
+        clearMirrorPreviewCards()
         choiceDialog.clearPreviews()
         if (notifyHost && owner === session && sessionPaired(owner)) {
             owner.sendWindowPicker(WindowPicker.cancelPreviewsBody())
@@ -4307,6 +4354,7 @@ class MainActivity : Activity() {
             return
         }
         queuedPickerRefresh = null
+        if (previews && mirrorPreviewRailOwner === bound) mirrorPreviewReloadUntil = now + WindowPicker.PENDING_MS
         stopPickerPreviews()
         if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
         else if (previews) {
@@ -4420,7 +4468,7 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         val railOwnsCatalog = mirrorPreviewRailWanted() && pickerPreviewRequest != null &&
             windowChoice.requestedPage == null && !windowChoice.searchOutstanding() &&
-            windowChoice.page(now) == 0 && windowChoice.echoedQuery(now).isEmpty()
+            windowChoice.echoedQuery(now).isEmpty()
         if (!railOwnsCatalog) {
             stopPickerPreviews()
             windowChoice.clearOutstandingInput()

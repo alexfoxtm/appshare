@@ -96,6 +96,17 @@ package final class StreamCoordinator {
     private var mirrorSpaces: (snapshot: MirrorSpaces.Snapshot, offer: ViewerMirrorState.Spaces)?
     private var mirrorSpaceSwitch: Task<Void, Never>?
     private var mirrorWindowFocus: (id: UUID, task: Task<Void, Never>)?
+    private var mirrorFocusedKeyboard: ScopedFocusedKeyboard?
+    private struct MirrorKeyboardWindow: Equatable {
+        let epoch: UUID
+        let scope: String
+        let window: CGWindowID
+        let pid: pid_t
+        let launched: WindowOwnerLaunch
+    }
+    private var mirrorKeyboardWindow: MirrorKeyboardWindow?
+    private var mirrorFieldFocusAttempt: UUID?
+    private var mirrorFieldFocusSequence: Int64 = 0
     private var mirrorInputHeldForSpaces = false
     /// Reconnect consent and viewport for one paired viewer. The departing share restores its window.
     private struct ScopedBackgroundHold {
@@ -260,6 +271,7 @@ package final class StreamCoordinator {
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
     private var scopedWindowSwitchHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedFieldFocusHellos: Set<ObjectIdentifier> = []
+    private var mirrorFieldFocusHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -1215,6 +1227,7 @@ package final class StreamCoordinator {
                 self.scopedSiblingFollowHellos.remove(id)
                 self.scopedWindowSwitchHellos[id] = nil
                 self.scopedFieldFocusHellos.remove(id)
+                self.mirrorFieldFocusHellos[id] = nil
                 self.scopedScrollHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
@@ -1634,6 +1647,9 @@ package final class StreamCoordinator {
                     guard self.scopedWindowSwitchHellos[id] !== connection else { return }
                     self.scopedWindowSwitchHellos[id] = connection
                     if hello.scopedFieldFocus == ScopedFieldFocus.generation { self.scopedFieldFocusHellos.insert(id) }
+                    if hello.scopedFieldFocus == ScopedFieldFocus.generation, hello.mirrorFieldFocus == 1 {
+                        self.mirrorFieldFocusHellos[id] = connection
+                    }
                     if let share = self.publishedScopedShare, share.connection === connection {
                         if share.pointerRequested, !self.synthetic, share.fitElement == nil,
                            ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false,
@@ -11049,6 +11065,9 @@ extension StreamCoordinator {
         mirrorSpaceSwitch = nil
         mirrorWindowFocus?.task.cancel()
         mirrorWindowFocus = nil
+        mirrorFocusedKeyboard = nil
+        mirrorKeyboardWindow = nil
+        mirrorFieldFocusAttempt = nil
         mirrorInputHeldForSpaces = false
         mirrorSpaces = nil
         mirrorActivation = nil
@@ -11089,6 +11108,9 @@ extension StreamCoordinator {
             }
             injector.stopRepeating()
             injector.releaseKeys(of: id, revoked: true)
+            mirrorFocusedKeyboard = nil
+            mirrorKeyboardWindow = nil
+            mirrorFieldFocusAttempt = nil
             print("Mirror Control \(control ? "enabled" : "stopped") on the running capture.")
             publishPicker(id)
             // Older viewers rebind to the revised offer and need a fresh frame even on an idle display.
@@ -11292,6 +11314,7 @@ extension StreamCoordinator {
             return
         }
         guard mirrorSpaces?.snapshot != snapshot else { return }
+        retireMirrorFieldFocus()
         let offer = ViewerMirrorState.Spaces(revision: UUID().uuidString.lowercased(), current: snapshot.selected.current,
                                              ids: snapshot.selected.ids)
         mirrorSpaces = offer.valid ? (snapshot, offer) : nil
@@ -11304,6 +11327,7 @@ extension StreamCoordinator {
               mirrorSpaceSwitch == nil, !mirrorInputHeldForSpaces, authorized() else { return }
         mirrorWindowFocus?.task.cancel()
         mirrorWindowFocus = nil
+        retireMirrorFieldFocus()
         mirrorInputHeldForSpaces = true
         injector.stopRepeating()
         injector.releaseKeys(of: mirror.recipient, revoked: true)
@@ -11384,6 +11408,11 @@ extension StreamCoordinator {
         guard !mirrorInputHeldForSpaces, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
         if injector.releasesWhatItHolds(event, from: id) {
             injector.apply(event, in: .null, from: id)
+            if case .pointer(.leftUp, let x, let y) = event,
+               let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds) {
+                refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
+                                        authorized: authorized)
+            }
             return
         }
         let pointerAllowed: (CGPoint) -> Bool = { point in
@@ -11408,6 +11437,97 @@ extension StreamCoordinator {
         injector.apply(event, in: mirror.bounds, from: id, repeatAuthorization: keyboardAllowed, scrollAuthorization: pointerAllowed)
     }
 
+    private func refreshMirrorFieldFocus(at point: CGPoint, capture mirror: MirrorCapture,
+                                         connection: NWConnection, scope: String,
+                                         authorized: @escaping () -> Bool) {
+        let id = mirror.recipient
+        guard mirrorFieldFocusHellos[id] === connection, scopedFieldFocusHellos.contains(id),
+              authorized(), captureAllowed(), !mirrorInputHeldForSpaces else { return }
+        guard let clicked = Self.frontWindow(at: point),
+              mirror.admitsInput(to: clicked.pid),
+              let app = NSRunningApplication(processIdentifier: clicked.pid),
+              let launched = WindowOwnerLaunch(app: app) else {
+            mirrorFocusedKeyboard = nil
+            mirrorKeyboardWindow = nil
+            mirrorFieldFocusAttempt = nil
+            sendMirrorFieldFocus(.none, frame: nil, capture: mirror, connection: connection,
+                                 scope: scope, current: authorized)
+            return
+        }
+        let watchedWindow = MirrorKeyboardWindow(epoch: mirror.epoch, scope: scope, window: clicked.id,
+                                                 pid: clicked.pid, launched: launched)
+        if mirrorKeyboardWindow == watchedWindow, let observer = mirrorFocusedKeyboard {
+            observer.refresh(afterTapAt: point)
+            return
+        }
+        mirrorFocusedKeyboard = nil
+        mirrorKeyboardWindow = watchedWindow
+        let attempt = UUID()
+        mirrorFieldFocusAttempt = attempt
+        let captureCurrent = { [weak self, weak connection] in
+            guard let self, let connection else { return false }
+            return authorized() && self.captureAllowed() && !self.mirrorInputHeldForSpaces
+                && self.mirrorFieldFocusAttempt == attempt
+                && self.connections[id] === connection && self.mirrorCapture?.epoch == mirror.epoch
+                && self.publication.mirrorInputScope(for: id, generation: mirror.generation) == scope
+        }
+        let current = { captureCurrent() && launched.matches(app) && !app.isHidden && !app.isTerminated }
+        let target = { () -> (AXUIElement, CGRect)? in
+            let access = ScopedAXAccess()
+            guard current(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == clicked.pid,
+                  let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]],
+                  let row = rows.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == clicked.id }),
+                  (row[kCGWindowOwnerPID as String] as? pid_t) == clicked.pid,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
+                  bounds.intersects(mirror.bounds),
+                  let title = row[kCGWindowName as String] as? String,
+                  let element = access.element(AXUIElementCreateApplication(clicked.pid), kAXFocusedWindowAttribute),
+                  access.frame(of: element) == bounds, access.read(element, kAXTitleAttribute) as? String == title,
+                  rows.filter({ candidate in
+                      guard (candidate[kCGWindowOwnerPID as String] as? pid_t) == clicked.pid,
+                            (candidate[kCGWindowName as String] as? String) == title,
+                            let raw = candidate[kCGWindowBounds as String] as? NSDictionary else { return false }
+                      return CGRect(dictionaryRepresentation: raw as CFDictionary) == bounds
+                  }).count == 1, current() else { return nil }
+            return (element, mirror.bounds)
+        }
+        mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
+                                                       requiresTapForFocus: true) { [weak self] hint in
+            guard let self, hint.state == .none ? captureCurrent() : current() else { return }
+            self.sendMirrorFieldFocus(hint.state, frame: hint.frame, capture: mirror, connection: connection,
+                                      scope: scope, current: captureCurrent)
+        }
+        mirrorFocusedKeyboard?.refresh(afterTapAt: point)
+    }
+
+    private func retireMirrorFieldFocus() {
+        guard mirrorFocusedKeyboard != nil else { return }
+        mirrorFocusedKeyboard = nil
+        mirrorKeyboardWindow = nil
+        mirrorFieldFocusAttempt = nil
+        guard let mirror = mirrorCapture, let connection = connections[mirror.recipient],
+              let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) else { return }
+        sendMirrorFieldFocus(.none, frame: nil, capture: mirror, connection: connection, scope: scope) {
+            self.mirrorCapture?.epoch == mirror.epoch && self.connections[mirror.recipient] === connection
+        }
+    }
+
+    private func sendMirrorFieldFocus(_ state: ScopedFieldFocus.State, frame: ScopedFieldFocus.Frame?,
+                                      capture mirror: MirrorCapture, connection: NWConnection, scope: String,
+                                      current: () -> Bool) {
+        guard current(), !mirrorInputHeldForSpaces,
+              mirrorFieldFocusHellos[mirror.recipient] === connection,
+              publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
+        mirrorFieldFocusSequence += 1
+        let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame)
+        let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(hint))
+        server.sendScoped(message, to: connection, generation: mirror.generation)
+    }
+
     private func focusMirrorWindow(_ gesture: TrackpadGesture, capture mirror: MirrorCapture,
                                    connection: NWConnection, lock: LockGate.Snapshot,
                                    foreground: @escaping @Sendable () -> Bool,
@@ -11419,6 +11539,7 @@ extension StreamCoordinator {
                                                           key: key, now: pickerNow),
               mirror.admitsInput(to: source.pid) else { return }
         mirrorWindowFocus?.task.cancel()
+        retireMirrorFieldFocus()
         let attempt = UUID(), deadline = pickerNow + 5
         let current = { [weak self] in
             guard let self else { return false }

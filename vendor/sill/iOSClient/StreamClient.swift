@@ -1168,6 +1168,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var viewerModePending: ViewerMode?
     @Published private(set) var viewerModeNotice: String?
     @Published private var presentedMirrorInputPicture: ViewerModeState.MirrorInputPicture?
+    @Published private(set) var mirrorFieldFocus: ScopedFieldFocus?
     private var viewerModeRequest: ViewerModeRequest?
     private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
@@ -1265,8 +1266,15 @@ final class StreamClient: ObservableObject {
             viewerModeNotice = "The window couldn’t be opened on this connection."
             return false
         }
+        retireVisibleMirrorFieldFocus()
         if viewerModeState?.note == nil { viewerModeNotice = nil }
         return true
+    }
+
+    private func retireVisibleMirrorFieldFocus() {
+        guard let hint = mirrorFieldFocus, hint.state != .none else { return }
+        // Keep the receiver's sequence watermark while dismissing the old editor hint.
+        mirrorFieldFocus = ScopedFieldFocus(scope: hint.scope, seq: hint.seq, state: .none)
     }
 
     private func sendViewerMirrorMessage(_ kind: StreamMessageKind, payload: Data, scope: String,
@@ -1359,6 +1367,11 @@ final class StreamClient: ObservableObject {
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
             presentedMirrorInputPicture = nil
+            if let hint = mirrorFieldFocus, hint.scope == next?.mirror?.controlScope {
+                retireVisibleMirrorFieldFocus()
+            } else {
+                mirrorFieldFocus = nil
+            }
         }
         if viewerModeState != next { viewerModeState = next }
         if next?.active != .mirror || next?.mirror?.canControl != true || next?.mirror?.controlScope != nil {
@@ -1690,11 +1703,16 @@ final class StreamClient: ObservableObject {
     @MainActor
     func requestMirrorWindowPreviews() async -> Bool {
         guard viewerModePicked == .mirror, viewerModeState?.active == .mirror, sceneInFront,
-              lockWhy == nil, lockShade == nil, let picker = windowPicker else { return false }
-        if pickerOpen, !pickerWantsInstalledApps, pickerQuery.isEmpty,
-           pickerPreviewRequested || picker.previews != WindowPickerState.previewsVersion,
-           picker.state == .pending || picker.state == .ready { return true }
+              lockWhy == nil, lockShade == nil, windowPicker != nil else { return false }
+        if hasReusableMirrorPreviews { return true }
         return await requestWindowChoices(showPreviews: true)
+    }
+
+    var hasReusableMirrorPreviews: Bool {
+        guard viewerModePicked == .mirror, viewerModeState?.active == .mirror,
+              let picker = windowPicker, pickerOpen, !pickerWantsInstalledApps, pickerQuery.isEmpty,
+              pickerPreviewRequested || picker.previews != WindowPickerState.previewsVersion else { return false }
+        return picker.state == .pending || picker.state == .ready
     }
 
     @MainActor
@@ -1835,6 +1853,7 @@ final class StreamClient: ObservableObject {
         guard list.scopedWindow == true, list.active != .desktop || ViewerModeState.mirrorPictureScope(in: list, paired: pairedMacIsCurrent) != nil,
               !locked,
               let picker = list.windowPicker, picker.version == WindowPickerState.version else {
+            if viewerModePicked == .mirror { clearWindowPickerPages() }
             if windowPicker != nil { windowPicker = nil }
             return
         }
@@ -4162,6 +4181,7 @@ final class StreamClient: ObservableObject {
             hello.viewerModes = ViewerModeState.version
             hello.mirrorAutomaticControl = 1
             hello.scopedFieldFocus = ScopedFieldFocus.generation
+            hello.mirrorFieldFocus = 1
             hello.compactQuality = 1
             hello.viewerCredit = 1
             hello.pipPictureOwner = 1
@@ -5074,6 +5094,7 @@ final class StreamClient: ObservableObject {
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
+        mirrorFieldFocus = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -6301,6 +6322,7 @@ final class StreamClient: ObservableObject {
         pendingScopedSwitch = nil
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
+        mirrorFieldFocus = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -8377,7 +8399,13 @@ final class StreamClient: ObservableObject {
         case .scopedFieldFocus:
             guard pairedConnection, let hint = ScopedFieldFocus.decode(data) else { return }
             DispatchQueue.main.async {
-                guard self.connection === receivedOn, self.scopedFieldFocusOffered, self.lockWhy == nil,
+                guard self.connection === receivedOn else { return }
+                if self.viewerModePicked == .mirror {
+                    guard hint.follows(self.mirrorFieldFocus, scope: self.mirrorInputScope) else { return }
+                    self.mirrorFieldFocus = hint
+                    return
+                }
+                guard self.scopedFieldFocusOffered, self.lockWhy == nil,
                       hint.follows(self.scopedFieldFocus, scope: self.scopedWindowSwitch) else { return }
                 self.scopedFieldFocus = hint
             }

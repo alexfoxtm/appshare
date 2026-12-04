@@ -8,7 +8,7 @@ object PickerPreviews {
     private const val CACHE_BYTES = 96 * MAX_BYTES
 
     data class Shot(val offer: String, val choice: String, val jpeg: ByteArray)
-    data class Card(val jpeg: ByteArray?, val offscreenDetail: String? = null)
+    data class Card(val jpeg: ByteArray?, val offscreenDetail: String? = null, val loading: Boolean = false)
 
     fun parse(payload: ByteArray): Shot? {
         if (payload.size !in (JPEG_OFFSET + 2)..MAX_BYTES) return null
@@ -76,7 +76,7 @@ object PickerPreviews {
             return allowed == true
         }
 
-        fun cardsFor(choices: List<WindowPicker.Choice>): Map<String, Card> {
+        fun cardsFor(choices: List<WindowPicker.Choice>, includeLoading: Boolean = false): Map<String, Card> {
             val groups = WindowPicker.groups(choices)
             val targets = if (windowPreviews) groups.flatMap { it.windows } else groups.mapNotNull(::cardTarget)
             return buildMap {
@@ -84,7 +84,9 @@ object PickerPreviews {
                     if (eligibility[choice.id] != true) continue
                     val detail = offscreenDetail(choice)
                     val jpeg = images[choice.id]
-                    if (detail != null || (eligible(choice) && jpeg != null)) put(choice.id, Card(jpeg, detail))
+                    if (detail != null || (eligible(choice) && (jpeg != null || includeLoading))) {
+                        put(choice.id, Card(jpeg, detail, loading = jpeg == null && detail == null))
+                    }
                 }
             }
         }

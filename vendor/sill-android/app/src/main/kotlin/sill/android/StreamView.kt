@@ -238,6 +238,7 @@ class StreamView(
     private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
     private var mirrorPicturePresented = false
+    private var preservingMirrorPreviews = false
     private val mirrorPreviewRail = PickerPreviewRail(context, compact = true,
         onChoose = { id, offer -> onMirrorWindow(id, offer) },
         canChoose = { it.mirrorFocusable == true })
@@ -2335,16 +2336,22 @@ class StreamView(
             list.scopedWindow == true && list.active == Source.Desktop && list.locked != true && list.offConsole != true
     }
 
-    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean, presented: Boolean = false) {
+    internal fun setViewerMirror(pictureScope: String?, gallery: Boolean, presented: Boolean = false,
+                                 preservePreviews: Boolean = false) {
         val scopeChanged = viewerMirrorPictureScope != pictureScope
-        if (!scopeChanged && mirrorGalleryAvailable == gallery && mirrorPicturePresented == presented) return
+        if (!scopeChanged && mirrorGalleryAvailable == gallery && mirrorPicturePresented == presented &&
+            preservingMirrorPreviews == preservePreviews) return
         if (scopeChanged) setMirrorControls(null, pending = false, inputEnabled = false)
         viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
         mirrorPicturePresented = presented
+        preservingMirrorPreviews = preservePreviews
         if (scopeChanged || !gallery || !presented) {
-            mirrorPreviewRailBounds = null
-            setMirrorPreviewCards()
+            if (preservePreviews) mirrorPreviewRail.suspendActions()
+            else {
+                mirrorPreviewRailBounds = null
+                setMirrorPreviewCards()
+            }
         }
         requestLayout()
         if (gallery) {
@@ -2362,8 +2369,13 @@ class StreamView(
     ) {
         val hadCards = mirrorPreviewRail.hasCards
         mirrorPreviewRail.show(offer, choices, cards)
+        if (!mirrorPicturePresented || !hasMirrorPicture()) mirrorPreviewRail.suspendActions()
         if (!mirrorPreviewRail.hasCards) mirrorPreviewRail.visibility = GONE
         if (hadCards != mirrorPreviewRail.hasCards) requestLayout()
+    }
+
+    internal fun suspendMirrorPreviewCards() {
+        mirrorPreviewRail.suspendActions()
     }
 
     internal fun setMirrorControls(
@@ -3551,8 +3563,8 @@ class StreamView(
     }
 
     private fun mirrorPreviewRailEligible(): Boolean =
-        mirrorGalleryAvailable && mirrorPicturePresented && hasMirrorPicture() && fieldForeground &&
-            !waiting && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null
+        (preservingMirrorPreviews || (mirrorGalleryAvailable && mirrorPicturePresented && hasMirrorPicture() && !waiting)) &&
+            fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null
 
     private fun mirrorPreviewPlacement(picture: StreamPicture, slot: PixelRect): Pair<PixelRect, Int>? {
         if (!mirrorPreviewRailEligible()) return null

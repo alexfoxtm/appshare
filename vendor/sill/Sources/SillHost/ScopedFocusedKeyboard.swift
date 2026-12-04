@@ -25,15 +25,18 @@ final class ScopedFocusedKeyboard {
     private let target: () -> (AXUIElement, CGRect)?
     private let secureInputOwner: () -> pid_t?
     private let publish: (ScopedFieldFocus) -> Void
+    private let requiresTapForFocus: Bool
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
     private var tapPoint: CGPoint?
+    private var tapDeadline: TimeInterval?
     private var focus = Focus()
     private var hint: ScopedFieldFocus?
 
     init(pid: pid_t, scope: String, target: @escaping () -> (AXUIElement, CGRect)?,
          secureInputOwner: @escaping () -> pid_t? = ScopedKeyboardDelivery.consoleSecureInputOwner,
+         requiresTapForFocus: Bool = false,
          publish: @escaping (ScopedFieldFocus) -> Void) {
         self.pid = pid
         self.app = AXUIElementCreateApplication(pid)
@@ -41,6 +44,7 @@ final class ScopedFocusedKeyboard {
         self.target = target
         self.secureInputOwner = secureInputOwner
         self.publish = publish
+        self.requiresTapForFocus = requiresTapForFocus
         var observer: AXObserver?
         if AXObserverCreate(pid, { _, _, _, context in
             guard let context else { return }
@@ -70,7 +74,10 @@ final class ScopedFocusedKeyboard {
     }
 
     func refresh(afterTapAt point: CGPoint? = nil) {
-        if let point { tapPoint = point }
+        if let point {
+            tapPoint = point
+            if requiresTapForFocus { tapDeadline = ProcessInfo.processInfo.systemUptime + 0.75 }
+        }
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
@@ -79,14 +86,42 @@ final class ScopedFocusedKeyboard {
     }
 
     private func publishCurrent() {
-        let point = tapPoint
-        tapPoint = nil
+        let awaitingTap = requiresTapForFocus && tapDeadline.map { ProcessInfo.processInfo.systemUptime < $0 } == true
+        let point = !requiresTapForFocus || awaitingTap ? tapPoint : nil
+        if !awaitingTap {
+            tapPoint = nil
+            tapDeadline = nil
+        }
+        defer {
+            if requiresTapForFocus, tapPoint != nil,
+               tapDeadline.map({ ProcessInfo.processInfo.systemUptime < $0 }) == true {
+                refresh()
+            }
+        }
         let access = ScopedAXAccess()
         let window = target()
         let current = readContext(window: window?.0, access: access).map { readFocus($0, access: access) } ?? Focus()
+        let tappedEditor = point.flatMap { point in
+            current.editor.flatMap { access.frame(of: $0)?.contains(point) }
+        } == true
+        if requiresTapForFocus {
+            if current.state == .text {
+                // The focused editor may survive a toolbar click or change through Tab/Return.
+                // Keep observing it without reopening a keyboard the person dismissed.
+                guard tappedEditor else {
+                    focus = current
+                    return
+                }
+                tapPoint = nil
+                tapDeadline = nil
+            } else if current.state == .secure {
+                tapPoint = nil
+                tapDeadline = nil
+            }
+        }
         if hint != nil, current == focus {
             // A re-tap can reopen the keyboard without an AX focus-change notification.
-            guard let point, let editor = current.editor, access.frame(of: editor)?.contains(point) == true else { return }
+            guard tappedEditor else { return }
         }
         focus = current
         var frame: ScopedFieldFocus.Frame?
