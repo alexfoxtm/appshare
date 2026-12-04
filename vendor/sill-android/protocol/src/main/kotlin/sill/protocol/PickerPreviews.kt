@@ -8,6 +8,7 @@ object PickerPreviews {
     private const val CACHE_BYTES = 96 * MAX_BYTES
 
     data class Shot(val offer: String, val choice: String, val jpeg: ByteArray)
+    data class Card(val jpeg: ByteArray?, val offscreenDetail: String? = null)
 
     fun parse(payload: ByteArray): Shot? {
         if (payload.size !in (JPEG_OFFSET + 2)..MAX_BYTES) return null
@@ -32,7 +33,11 @@ object PickerPreviews {
         choice.kind == WindowPicker.WINDOW_KIND && choice.detail == null
 
     /** Compressed, in-memory images for one announced offer. Only page-proven choices can be read. */
-    class Catalog(val offer: String, private val windowPreviews: Boolean = false) {
+    class Catalog(
+        val offer: String,
+        private val windowPreviews: Boolean = false,
+        private val offscreenPreviews: Boolean = false,
+    ) {
         private val eligibility = mutableMapOf<String, Boolean>()
         private val seenPages = mutableSetOf<Int>()
         private val images = LinkedHashMap<String, ByteArray>()
@@ -41,7 +46,7 @@ object PickerPreviews {
 
         fun observePage(page: Int, pageCount: Int, query: String, choices: List<WindowPicker.Choice>) {
             choices.forEach { choice ->
-                val allowed = eligible(choice)
+                val allowed = eligible(choice) || offscreenDetail(choice) != null
                 eligibility[choice.id] = allowed
                 if (!allowed) remove(choice.id)
             }
@@ -71,12 +76,26 @@ object PickerPreviews {
             return allowed == true
         }
 
-        fun imagesFor(choices: List<WindowPicker.Choice>): Map<String, ByteArray> {
+        fun cardsFor(choices: List<WindowPicker.Choice>): Map<String, Card> {
             val groups = WindowPicker.groups(choices)
             val targets = if (windowPreviews) groups.flatMap { it.windows } else groups.mapNotNull(::cardTarget)
-            return targets.mapNotNull { choice ->
-                if (eligibility[choice.id] == true && eligible(choice)) images[choice.id]?.let { choice.id to it } else null
-            }.toMap()
+            return buildMap {
+                for (choice in targets) {
+                    if (eligibility[choice.id] != true) continue
+                    val detail = offscreenDetail(choice)
+                    val jpeg = images[choice.id]
+                    if (detail != null || (eligible(choice) && jpeg != null)) put(choice.id, Card(jpeg, detail))
+                }
+            }
+        }
+
+        private fun offscreenDetail(choice: WindowPicker.Choice): String? {
+            if (!windowPreviews || !offscreenPreviews || choice.kind != WindowPicker.WINDOW_KIND ||
+                !choice.detailMatchesWire) return null
+            return when (choice.detail) {
+                "Minimized", "Off-screen" -> choice.detail
+                else -> null
+            }
         }
 
         private fun remove(choice: String) {

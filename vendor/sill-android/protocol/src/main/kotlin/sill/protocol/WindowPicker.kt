@@ -10,7 +10,8 @@ import java.util.Base64
  * `allApps:true` only when the host advertised `allApps:1` and the body has no offer. Page 0 may be
  * present; any other page or an offer makes that flag illegal. Running omits it and sends
  * `previews:true` on a fresh request to a host that advertised `previews:1`, plus
- * `windowPreviews:true` if the host also advertised `windowPreviews:1`. A later page is
+ * `windowPreviews:true` if the host also advertised `windowPreviews:1`, and
+ * `offscreenPreviews:true` if the host advertised that capability too. A later page is
  * `{"action":"request","page":N,"offer":"<current token>"}`, and only while that token is still the
  * list on screen. A filter of that same offer adds `"query"` (an empty string clears it). Omitting
  * `query` leaves the host's current filter. A choose is `{"action":"choose","offer":…,"id":…}` and
@@ -132,6 +133,8 @@ object WindowPicker {
         val bundleID: String? = null,
         /** 1 when this row opens on the host's Virtual Desktop. It does not replace detail. */
         val virtualDesktop: Int? = null,
+        /** Exact preview markers must not be created by cleaning a display label. */
+        val detailMatchesWire: Boolean = true,
     ) {
         /** The native row. The id stays off the screen; it is not a window id. */
         fun row(): String = when {
@@ -218,6 +221,7 @@ object WindowPicker {
         val query: String? = null,
         val supportsPreviews: Boolean = false,
         val supportsWindowPreviews: Boolean = false,
+        val supportsOffscreenPreviews: Boolean = false,
     )
 
     /** A version-1 advertisement, or null when the key is absent or not this version. */
@@ -237,6 +241,7 @@ object WindowPicker {
         val supportsSearch = raw["search"] == SEARCH_VERSION
         val supportsPreviews = raw["previews"] == 1L
         val supportsWindowPreviews = supportsPreviews && raw["windowPreviews"] == 1L
+        val supportsOffscreenPreviews = supportsWindowPreviews && raw["offscreenPreviews"] == 1L
         val catalog = raw.str("catalog")
         val installedCatalog = catalog == INSTALLED_CATALOG
         val catalogLegal = catalog == null || (
@@ -246,7 +251,8 @@ object WindowPicker {
             return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
                 supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, ignored = true)
+                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews,
+                ignored = true)
         }
         if (phase != Phase.READY) {
             val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
@@ -254,14 +260,14 @@ object WindowPicker {
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
                 installedCatalog = installedCatalog && phase == Phase.PENDING,
                 supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews)
+                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
         }
         return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch,
-            supportsPreviews, supportsWindowPreviews)
+            supportsPreviews, supportsWindowPreviews, supportsOffscreenPreviews)
             ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
                 supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
                 supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews)
+                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
     }
 
     fun requestBody(
@@ -270,6 +276,7 @@ object WindowPicker {
         allApps: Boolean = false,
         previews: Boolean = false,
         windowPreviews: Boolean = false,
+        offscreenPreviews: Boolean = false,
     ): ByteArray {
         val body = linkedMapOf<String, Any?>("action" to "request")
         if (icons) body["icons"] = true
@@ -277,7 +284,10 @@ object WindowPicker {
         if (allApps) body["allApps"] = true
         if (previews && !allApps) {
             body["previews"] = true
-            if (windowPreviews) body["windowPreviews"] = true
+            if (windowPreviews) {
+                body["windowPreviews"] = true
+                if (offscreenPreviews) body["offscreenPreviews"] = true
+            }
         }
         return Json.bytes(body)
     }
@@ -330,12 +340,13 @@ object WindowPicker {
 
     /** The command this phone is about to send, or null when the bytes are not a kind 202 body. */
     fun readCommand(payload: ByteArray): String? =
-        readCommand(payload, supportsPreviews = true, supportsWindowPreviews = true)
+        readCommand(payload, supportsPreviews = true, supportsWindowPreviews = true, supportsOffscreenPreviews = true)
 
     internal fun readCommand(
         payload: ByteArray,
         supportsPreviews: Boolean,
         supportsWindowPreviews: Boolean = false,
+        supportsOffscreenPreviews: Boolean = false,
     ): String? {
         if (payload.size > MAX_PAYLOAD) return null
         val m = Json.parseObject(payload) ?: return null
@@ -348,6 +359,8 @@ object WindowPicker {
                     "query" in m || m.bool("allApps") == true || ("page" in m && intField(m, "page") != 0)) -> null
                 "windowPreviews" in m && (!supportsWindowPreviews || m.bool("windowPreviews") != true ||
                     m.bool("previews") != true) -> null
+                "offscreenPreviews" in m && (!supportsOffscreenPreviews || m.bool("offscreenPreviews") != true ||
+                    m.bool("windowPreviews") != true) -> null
                 "query" in m && !queryLegal(m) -> null
                 "query" in m && m.str("offer") == null -> null
                 "page" !in m && "offer" !in m -> "request"
@@ -368,7 +381,8 @@ object WindowPicker {
                 else -> null
             }
             "choose" -> {
-                if ("reopenLast" in m || "allApps" in m || "query" in m || "previews" in m || "windowPreviews" in m) return null
+                if ("reopenLast" in m || "allApps" in m || "query" in m || "previews" in m ||
+                    "windowPreviews" in m || "offscreenPreviews" in m) return null
                 val offer = m.str("offer") ?: return null
                 val id = m.str("id") ?: return null
                 if (!ScopedField.validToken(offer) || !ScopedField.validToken(id)) null else "choose"
@@ -387,6 +401,7 @@ object WindowPicker {
         supportsSearch: Boolean,
         supportsPreviews: Boolean,
         supportsWindowPreviews: Boolean,
+        supportsOffscreenPreviews: Boolean,
     ): Advertised? {
         val offer = raw.str("offer") ?: return null
         if (!ScopedField.validToken(offer)) return null
@@ -416,22 +431,26 @@ object WindowPicker {
                 if (installedCatalog || !supportsReopenLast || page != 0 || reopenCount > 1) return null
             }
             if (kind == INSTALLED_KIND && (!installedCatalog || !supportsAllApps)) return null
+            val rawDetail = row.str("detail")
+            val detail = rawDetail?.let { cleanLabel(it, MAX_DETAIL) }?.takeIf { it.isNotEmpty() }
             choices.add(Choice(
                 id, cleanApp, cleanTitle,
                 marker(row.str("appID"), 256),
                 kind,
-                detail = row.str("detail")?.let { cleanLabel(it, MAX_DETAIL) }?.takeIf { it.isNotEmpty() },
+                detail = detail,
                 iconPNG = row.str("iconPNG")?.takeIf {
                     supportsIcons && it.length <= MAX_ENCODED_ICON_BYTES
                 },
                 bundleID = row.str("bundleID")?.takeIf(RecentSharedApp::validBundleID),
                 virtualDesktop = exactOne(row["virtualDesktop"]),
+                detailMatchesWire = rawDetail == detail,
             ))
         }
         return Advertised(Phase.READY, offer, choices, page, pageCount, supportsIcons = supportsIcons,
             supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
             installedCatalog = installedCatalog, supportsSearch = supportsSearch, query = query,
-            supportsPreviews = supportsPreviews, supportsWindowPreviews = supportsWindowPreviews)
+            supportsPreviews = supportsPreviews, supportsWindowPreviews = supportsWindowPreviews,
+            supportsOffscreenPreviews = supportsOffscreenPreviews)
     }
 
     private fun queryLegal(raw: Map<String, Any?>): Boolean {
@@ -619,6 +638,9 @@ class WindowChoice {
     val supportsWindowPreviews: Boolean
         get() = supportsPreviews && advertised?.supportsWindowPreviews == true
 
+    val supportsOffscreenPreviews: Boolean
+        get() = supportsWindowPreviews && advertised?.supportsOffscreenPreviews == true
+
     /** The host offered search on a list this phone is still allowed to show. */
     val supportsSearch: Boolean
         get() = offered && advertised?.supportsSearch == true
@@ -799,6 +821,7 @@ class WindowChoice {
         val supportsSearch = advertised?.supportsSearch == true
         val supportsPreviews = advertised?.supportsPreviews == true
         val supportsWindowPreviews = supportsPreviews && advertised?.supportsWindowPreviews == true
+        val supportsOffscreenPreviews = supportsWindowPreviews && advertised?.supportsOffscreenPreviews == true
         pendingFresh = installed
         pendingQuery = null
         searchedOffer = null
@@ -808,7 +831,7 @@ class WindowChoice {
             supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast,
             supportsAllApps = supportsAllApps, installedCatalog = installed,
             supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-            supportsWindowPreviews = supportsWindowPreviews)
+            supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
         seenOffer = null
         phaseAt = now
         requestedPage = null
@@ -818,6 +841,7 @@ class WindowChoice {
             allApps = installed,
             previews = previews && supportsPreviews,
             windowPreviews = supportsWindowPreviews,
+            offscreenPreviews = supportsOffscreenPreviews,
         )
     }
 
@@ -1085,6 +1109,7 @@ class WindowChoice {
         supportsSearch = advertised?.supportsSearch == true,
         supportsPreviews = advertised?.supportsPreviews == true,
         supportsWindowPreviews = advertised?.supportsWindowPreviews == true,
+        supportsOffscreenPreviews = advertised?.supportsOffscreenPreviews == true,
     )
 
     /** A missing launch id matches. Two different ids do not. */
@@ -1125,7 +1150,8 @@ class WindowChoice {
                 advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
                     supportsIcons = incoming.supportsIcons, supportsReopenLast = incoming.supportsReopenLast,
                     supportsAllApps = incoming.supportsAllApps, supportsSearch = incoming.supportsSearch,
-                    supportsPreviews = incoming.supportsPreviews, supportsWindowPreviews = incoming.supportsWindowPreviews)
+                    supportsPreviews = incoming.supportsPreviews, supportsWindowPreviews = incoming.supportsWindowPreviews,
+                    supportsOffscreenPreviews = incoming.supportsOffscreenPreviews)
             } else {
                 advertised = advertised?.copy(
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
@@ -1134,6 +1160,7 @@ class WindowChoice {
                     supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
                     supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                     supportsWindowPreviews = advertised?.supportsWindowPreviews == true || incoming.supportsWindowPreviews,
+                    supportsOffscreenPreviews = advertised?.supportsOffscreenPreviews == true || incoming.supportsOffscreenPreviews,
                 )
             }
             return false
@@ -1155,6 +1182,7 @@ class WindowChoice {
                     supportsSearch = advertised?.supportsSearch == true || incoming.supportsSearch,
                     supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                     supportsWindowPreviews = advertised?.supportsWindowPreviews == true || incoming.supportsWindowPreviews,
+                    supportsOffscreenPreviews = advertised?.supportsOffscreenPreviews == true || incoming.supportsOffscreenPreviews,
                 )
                 seenOffer = null
                 pendingFresh = null

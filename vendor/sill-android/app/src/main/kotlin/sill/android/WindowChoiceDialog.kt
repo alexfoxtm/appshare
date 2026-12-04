@@ -36,6 +36,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
+import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.Surfaces
 import sill.protocol.WindowPicker
@@ -103,15 +104,15 @@ internal class WindowChoiceDialog(
     private var listHost: FrameLayout? = null
     private val cards = mutableListOf<PickerCard>()
     private var viewportFitsTwoColumns = false
-    private var previewImages: Map<String, ByteArray>? = null
+    private var previewCards: Map<String, PickerPreviews.Card>? = null
     private var previewAvailable = false
     private var previewBlock: LinearLayout? = null
     private var previewRail: HorizontalScrollView? = null
 
-    fun updatePreviewImages(offer: String, images: Map<String, ByteArray>) {
-        if (this.offer != offer || previewImages == null) return
-        if (previewImages == images) return
-        previewImages = images
+    fun updatePreviewCards(offer: String, cards: Map<String, PickerPreviews.Card>) {
+        if (this.offer != offer || previewCards == null) return
+        if (previewCards == cards) return
+        previewCards = cards
         val block = previewBlock ?: return
         fillPreviewBlock(block, offer)
     }
@@ -120,7 +121,7 @@ internal class WindowChoiceDialog(
         previewBlock?.let { (it.parent as? ViewGroup)?.removeView(it) }
         previewBlock = null
         previewRail = null
-        previewImages = null
+        previewCards = null
     }
 
     private val bodyTextScale: Float
@@ -151,13 +152,13 @@ internal class WindowChoiceDialog(
         searching: Boolean = false,
         searchFailure: String? = null,
         onQuery: (String) -> Unit = {},
-        previewImages: Map<String, ByteArray>? = null,
+        previewCards: Map<String, PickerPreviews.Card>? = null,
         previewAvailable: Boolean = false,
         onPreview: () -> Unit = {},
     ) {
         bind(inline = false, host = null, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewImages,
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewCards,
             previewAvailable, onPreview)
     }
 
@@ -184,13 +185,13 @@ internal class WindowChoiceDialog(
         searching: Boolean = false,
         searchFailure: String? = null,
         onQuery: (String) -> Unit = {},
-        previewImages: Map<String, ByteArray>? = null,
+        previewCards: Map<String, PickerPreviews.Card>? = null,
         previewAvailable: Boolean = false,
         onPreview: () -> Unit = {},
     ) {
         bind(inline = true, host = host, phase, choices, page, pageCount, requestedPage, offer, note,
             onChoose, onRequest, onPage, onCancel = {}, recentBundleID, supportsReopenLast, installed,
-            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewImages,
+            supportsAllApps, onCatalog, supportsSearch, query, searching, searchFailure, onQuery, previewCards,
             previewAvailable, onPreview)
     }
 
@@ -279,7 +280,7 @@ internal class WindowChoiceDialog(
         searching: Boolean,
         searchFailure: String?,
         onQuery: (String) -> Unit,
-        previewImages: Map<String, ByteArray>?,
+        previewCards: Map<String, PickerPreviews.Card>?,
         previewAvailable: Boolean,
         onPreview: () -> Unit,
     ) {
@@ -312,7 +313,7 @@ internal class WindowChoiceDialog(
             this.supportsSearch == supportsSearch && this.echoedQuery == query &&
             this.searching == searching && this.searchFailure == searchFailure &&
             this.previewAvailable == previewAvailable &&
-            (this.previewImages == null) == (previewImages == null) &&
+            (this.previewCards == null) == (previewCards == null) &&
             (if (inline) inlineHost === host && host?.childCount ?: 0 > 0 else dialog?.isShowing == true)
         if (this.page != page || this.pageCount != pageCount) drill = null
         this.inline = inline
@@ -335,10 +336,10 @@ internal class WindowChoiceDialog(
         if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
         favoritesChanged = false
         if (same) {
-            if (offer != null && previewImages != null) updatePreviewImages(offer, previewImages)
+            if (offer != null && previewCards != null) updatePreviewCards(offer, previewCards)
             return
         }
-        this.previewImages = previewImages
+        this.previewCards = previewCards
         this.previewAvailable = previewAvailable
         present()
     }
@@ -540,7 +541,7 @@ internal class WindowChoiceDialog(
                         contentDescription = failure
                     })
                 }
-                val showArea = capturedOffer != null && !installed && previewImages != null
+                val showArea = capturedOffer != null && !installed && previewCards != null
                 val showAsk = !showArea && previewAvailable && !installed
                 if (capturedOffer != null && showArea) addPreviewArea(body, capturedOffer)
                 else if (showAsk) {
@@ -708,34 +709,48 @@ internal class WindowChoiceDialog(
     private fun fillPreviewBlock(block: LinearLayout, offer: String) {
         val rail = previewRail ?: return
         val track = rail.getChildAt(0) as LinearLayout
-        val images = previewImages.orEmpty()
-        val targets = WindowPicker.groups(rows).flatMap { group ->
-            group.windows.mapNotNull { choice ->
-                if (choice.id in images) group.name to choice else null
-            }
-        }
-        val ids = targets.mapTo(HashSet()) { (_, choice) -> choice.id }
+        val cards = previewCards.orEmpty()
         for (index in track.childCount - 1 downTo 0) {
-            if (track.getChildAt(index).tag !in ids) track.removeViewAt(index)
+            if (track.getChildAt(index).tag !in cards) track.removeViewAt(index)
         }
         var position = 0
-        for ((appName, choice) in targets) {
-            if (track.findViewWithTag<View>(choice.id) == null) {
-                val preview = previewBitmap(images.getValue(choice.id)) ?: continue
-                track.addView(previewCard(appName, choice, offer, preview), position,
-                    LinearLayout.LayoutParams(dp(160), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        for (group in WindowPicker.groups(rows)) {
+            for (choice in group.windows) {
+                val card = cards[choice.id] ?: continue
+                val existing = track.findViewWithTag<PreviewCard>(choice.id)
+                val view = existing ?: PreviewCard(group.name, choice, offer)
+                if (!view.show(card)) {
+                    if (existing != null) track.removeView(existing)
+                    continue
+                }
+                if (existing == null) {
+                    track.addView(view, position, LinearLayout.LayoutParams(dp(160), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(DesignTokens.Space.SM_DP)
                     })
+                }
+                position++
             }
-            position++
         }
         val hasPreviews = track.childCount > 0
         rail.visibility = if (hasPreviews) View.VISIBLE else View.GONE
         block.getChildAt(1).visibility = if (hasPreviews) View.GONE else View.VISIBLE
     }
 
-    private fun previewCard(appName: String, choice: WindowPicker.Choice, offer: String, preview: Bitmap) =
-        LinearLayout(activity).apply {
+    private inner class PreviewCard(appName: String, choice: WindowPicker.Choice, offer: String) : LinearLayout(activity) {
+        private val title = choice.rowTitle()
+        private val name = "$title, $appName"
+        private val picture = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val fallback = text("", DesignTokens.Neutral.SUPPORTING, 12f).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(88)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private var displayed: PickerPreviews.Card? = null
+
+        init {
             orientation = LinearLayout.VERTICAL
             background = GalaxyChrome.surface(activity)
             foreground = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
@@ -744,17 +759,16 @@ internal class WindowChoiceDialog(
             clipToOutline = true
             isFocusable = true
             tag = choice.id
-            val title = choice.rowTitle()
-            contentDescription = "$title, $appName"
             setOnClickListener { choose(choice.id, offer) }
             val inset = dp(DesignTokens.Space.SM_DP)
             setPaddingRelative(inset, inset, inset, inset)
-            addView(ImageView(activity).apply {
-                setImageBitmap(preview)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+            addView(FrameLayout(activity).apply {
                 setBackgroundColor(DesignTokens.Neutral.CANVAS)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(88)))
+                addView(picture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(88)))
+                addView(fallback, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                ))
+            })
             addView(text(title, DesignTokens.Neutral.TEXT, 14f).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -769,6 +783,26 @@ internal class WindowChoiceDialog(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
         }
+
+        /** Only the picture changes. Focus and the click target stay on the original choice. */
+        fun show(card: PickerPreviews.Card): Boolean {
+            if (displayed == card) return true
+            val bitmap = card.jpeg?.let(::previewBitmap)
+            val detail = card.offscreenDetail
+            if (bitmap == null && detail == null) return false
+            displayed = card
+            picture.setImageBitmap(bitmap)
+            picture.visibility = if (bitmap != null) View.VISIBLE else View.GONE
+            fallback.visibility = if (bitmap == null) View.VISIBLE else View.GONE
+            fallback.text = detail?.let { "$it\nPreview unavailable" }
+            contentDescription = when {
+                bitmap == null -> "$name, $detail, Preview unavailable"
+                detail != null -> "$name, $detail"
+                else -> name
+            }
+            return true
+        }
+    }
 
     private fun previewBitmap(bytes: ByteArray): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -415,7 +415,8 @@ class Session(
         if (!WindowPicker.canSend(list) || ended.get()) return false
         val picker = if (paired) list?.windowPicker else null
         val command = WindowPicker.readCommand(payload, supportsPreviews = picker?.supportsPreviews == true,
-            supportsWindowPreviews = picker?.supportsWindowPreviews == true)
+            supportsWindowPreviews = picker?.supportsWindowPreviews == true,
+            supportsOffscreenPreviews = picker?.supportsOffscreenPreviews == true)
         if (command == null) return false
         val bytes = Wire.encode(Kind.WINDOW_PICKER, payload)
         return try {

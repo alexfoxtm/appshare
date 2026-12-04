@@ -2614,7 +2614,7 @@ class MainActivity : Activity() {
                     val now = SystemClock.uptimeMillis()
                     val previews = syncPickerPreviews(now) ?: return@post
                     if (previews.receive(shot)) {
-                        choiceDialog.updatePreviewImages(previews.offer, previews.imagesFor(windowChoice.choices(now)))
+                        choiceDialog.updatePreviewCards(previews.offer, previews.cardsFor(windowChoice.choices(now)))
                     }
                 } finally {
                     pickerPreviewSlots.release()
@@ -3611,7 +3611,8 @@ class MainActivity : Activity() {
             stopPickerPreviews()
             return null
         }
-        val catalog = previous ?: PickerPreviews.Catalog(offer, request.windowPreviews).also { pickerPreviews = it }
+        val catalog = previous ?: PickerPreviews.Catalog(offer, request.windowPreviews, request.offscreenPreviews)
+            .also { pickerPreviews = it }
         catalog.observePage(
             windowChoice.page(now), windowChoice.pageCount(now), windowChoice.echoedQuery(now), windowChoice.choices(now),
         )
@@ -3647,7 +3648,7 @@ class MainActivity : Activity() {
             else -> phase
         }
         val choices = if (!mismatch && shown == WindowPicker.Phase.READY) windowChoice.choices(now) else emptyList()
-        val previewImages = previewCatalog?.imagesFor(choices)
+        val previewCards = previewCatalog?.cardsFor(choices)
         val previewOwner = session
         val previewOffer = windowChoice.offer(now)
         val previewAvailable = previewOwner != null && previewAskAllowed(previewOwner, wanted)
@@ -3701,7 +3702,7 @@ class MainActivity : Activity() {
                 host, shown, choices, windowChoice.page(now), windowChoice.pageCount(now),
                 windowChoice.requestedPage, previewOffer, statusNote,
                 onChoose, onRequest, onPage, recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery, previewImages, previewAvailable, onPreview,
+                search, query, searching, searchFailure, onQuery, previewCards, previewAvailable, onPreview,
             )
         } else {
             choiceDialog.show(
@@ -3709,7 +3710,7 @@ class MainActivity : Activity() {
                 windowChoice.requestedPage, previewOffer, statusNote,
                 onChoose, onRequest, onPage, { dismissPickerInput() },
                 recent, reopen, wanted, windowChoice.supportsAllApps, onCatalog,
-                search, query, searching, searchFailure, onQuery, previewImages, previewAvailable, onPreview,
+                search, query, searching, searchFailure, onQuery, previewCards, previewAvailable, onPreview,
             )
         }
     }
@@ -3748,7 +3749,10 @@ class MainActivity : Activity() {
         queuedPickerRefresh = null
         stopPickerPreviews()
         if (!bound.sendWindowPicker(body)) windowChoice.abandonRequest()
-        else if (previews) pickerPreviewRequest = PickerPreviewRequest(bound, windowChoice.supportsWindowPreviews)
+        else if (previews) {
+            pickerPreviewRequest = PickerPreviewRequest(bound, windowChoice.supportsWindowPreviews,
+                windowChoice.supportsOffscreenPreviews)
+        }
         refreshPickerOffer()
         if (inline) {
             chooserOpen = false
@@ -4721,7 +4725,7 @@ class MainActivity : Activity() {
             topMargin = dp(top); bottomMargin = dp(bottom)
         }
 
-    private data class PickerPreviewRequest(val owner: Session, val windowPreviews: Boolean)
+    private data class PickerPreviewRequest(val owner: Session, val windowPreviews: Boolean, val offscreenPreviews: Boolean)
 
     private data class QueuedPickerRefresh(
         val owner: Session,

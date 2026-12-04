@@ -33,9 +33,9 @@ class PickerPreviewsTest {
         assertTrue(previews.receive(firstShot))
         val early = assertNotNull(PickerPreviews.parse((offer + later).toByteArray() + jpeg))
         assertFalse(previews.receive(early))
-        assertEquals(setOf(first), previews.imagesFor(listOf(active, other)).keys)
+        assertEquals(setOf(first), previews.cardsFor(listOf(active, other)).keys)
         previews.observePage(1, 2, "", listOf(other))
-        assertContentEquals(jpeg, previews.imagesFor(listOf(other))[later])
+        assertContentEquals(jpeg, previews.cardsFor(listOf(other))[later]?.jpeg)
     }
 
     @Test fun unnegotiatedMalformedAndIneligiblePreviewsRemainPlaceholders() {
@@ -56,7 +56,7 @@ class PickerPreviewsTest {
         previews.observePage(0, 1, "", listOf(minimized, visible))
         assertFalse(previews.receive(PickerPreviews.Shot(offer, first, jpeg)))
         assertFalse(previews.receive(PickerPreviews.Shot(first, later, jpeg)))
-        assertTrue(previews.imagesFor(listOf(minimized, visible)).isEmpty())
+        assertTrue(previews.cardsFor(listOf(minimized, visible)).isEmpty())
         assertEquals(visible, PickerPreviews.representative(WindowPicker.groups(listOf(minimized, visible)).single()))
         assertEquals(minimized, PickerPreviews.representative(WindowPicker.groups(listOf(minimized)).single()))
     }
@@ -106,16 +106,16 @@ class PickerPreviewsTest {
             catalog.observePage(0, 1, "", choices)
             assertTrue(catalog.receive(PickerPreviews.Shot(offer, later, jpeg)))
         }
-        assertEquals(listOf(later), previews.imagesFor(choices).keys.toList())
-        assertTrue(legacy.imagesFor(choices).isEmpty())
+        assertEquals(listOf(later), previews.cardsFor(choices).keys.toList())
+        assertTrue(legacy.cardsFor(choices).isEmpty())
         for (catalog in listOf(previews, legacy)) {
             for (id in listOf(otherProcess, first, unrelated)) {
                 assertTrue(catalog.receive(PickerPreviews.Shot(offer, id, jpeg)))
             }
             assertFalse(catalog.receive(PickerPreviews.Shot(offer, minimized, jpeg)))
         }
-        assertEquals(listOf(unrelated, first, later, otherProcess), previews.imagesFor(choices).keys.toList())
-        assertEquals(listOf(unrelated, first, otherProcess), legacy.imagesFor(choices).keys.toList())
+        assertEquals(listOf(unrelated, first, later, otherProcess), previews.cardsFor(choices).keys.toList())
+        assertEquals(listOf(unrelated, first, otherProcess), legacy.cardsFor(choices).keys.toList())
         val picked = assertNotNull(choice.choose(later, 5))
         assertEquals(mapOf("action" to "choose", "offer" to offer, "id" to later), Json.parseObject(picked))
     }
@@ -145,6 +145,74 @@ class PickerPreviewsTest {
         )) {
             assertNull(WindowPicker.readCommand("{$fields}".toByteArray()))
         }
+    }
+
+    @Test fun offscreenPreviewsRequiresAnAdvertisedFreshRunningRequestWithBothPreviewFlags() {
+        fun request(advertisement: String, previews: Boolean = true, installed: Boolean = false): Map<String, Any?> {
+            val list = WindowList.parse("""{"macName":"Fixture","windows":[],"active":{"none":{}},
+                "scopedWindow":true,"windowPicker":{"version":1,"state":"available","previews":1,"allApps":1,
+                $advertisement}}""".toByteArray())
+            val picker = WindowChoice()
+            picker.observe(assertNotNull(list), now = 1, isPaired = true, id = "mac")
+            val body = assertNotNull(picker.request(2, installed = installed, previews = previews))
+            return assertNotNull(Json.parseObject(body))
+        }
+
+        val capabilities = """"windowPreviews":1,"offscreenPreviews":1"""
+        val extended = request(capabilities)
+        assertEquals(mapOf("action" to "request", "previews" to true, "windowPreviews" to true,
+            "offscreenPreviews" to true), extended)
+        assertEquals("request", WindowPicker.readCommand(Json.bytes(extended), supportsPreviews = true,
+            supportsWindowPreviews = true, supportsOffscreenPreviews = true))
+        assertNull(WindowPicker.readCommand(Json.bytes(extended), supportsPreviews = true, supportsWindowPreviews = true))
+        assertFalse("offscreenPreviews" in request(""""offscreenPreviews":1"""))
+        for (value in listOf("true", "1.0", "2")) {
+            assertFalse("offscreenPreviews" in request(""""windowPreviews":1,"offscreenPreviews":$value"""))
+        }
+        assertFalse("offscreenPreviews" in request(capabilities, previews = false))
+        assertFalse("offscreenPreviews" in request(capabilities, installed = true))
+        for (invalid in listOf(
+            extended - "previews", extended - "windowPreviews", extended + ("offscreenPreviews" to false),
+            extended + ("allApps" to true), extended + mapOf("offer" to offer, "page" to 1),
+            extended + mapOf("offer" to offer, "query" to "Draft"),
+            mapOf("action" to "choose", "offer" to offer, "id" to first, "offscreenPreviews" to true),
+        )) {
+            assertNull(WindowPicker.readCommand(Json.bytes(invalid)))
+        }
+    }
+
+    @Test fun optedInOffscreenCardsKeepTheirChoiceAcrossAnEarlyImageAndAnExactOfferUpdate() {
+        val badDetail = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val hidden = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        val app = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        val parsed = assertNotNull(WindowPicker.parse(Json.parseObject("""{"version":1,"state":"ready","offer":"$offer",
+            "choices":[
+                {"id":"$first","app":"Notes","title":"One","kind":"window","detail":"Minimized"},
+                {"id":"$later","app":"Notes","title":"Two","kind":"window","detail":"Off-screen"},
+                {"id":"$badDetail","app":"Notes","title":"Spaces","kind":"window","detail":"Minimized "},
+                {"id":"$hidden","app":"Notes","title":"Hidden","kind":"window","detail":"Hidden"},
+                {"id":"$app","app":"Notes","title":"App","kind":"app","detail":"Off-screen"}
+            ]}""".toByteArray())))
+        val choices = parsed.choices
+        val catalog = PickerPreviews.Catalog(offer, windowPreviews = true, offscreenPreviews = true)
+        val old = PickerPreviews.Catalog(offer, windowPreviews = true)
+        val page0 = choices.filterNot { it.id == later }
+        catalog.observePage(0, 2, "", page0)
+        old.observePage(0, 2, "", page0)
+        assertEquals(mapOf(first to PickerPreviews.Card(null, "Minimized")), catalog.cardsFor(choices))
+        assertTrue(old.cardsFor(choices).isEmpty())
+        assertFalse(old.receive(PickerPreviews.Shot(offer, first, jpeg)))
+        assertFalse(catalog.receive(PickerPreviews.Shot(first, first, jpeg)))
+        assertFalse(catalog.receive(PickerPreviews.Shot(offer, later, jpeg)))
+        assertNull(catalog.cardsFor(choices)[later])
+        catalog.observePage(1, 2, "", choices.filter { it.id == later })
+        assertEquals(PickerPreviews.Card(jpeg, "Off-screen"), catalog.cardsFor(choices)[later])
+        for (id in listOf(badDetail, hidden, app)) {
+            assertFalse(catalog.receive(PickerPreviews.Shot(offer, id, jpeg)))
+        }
+        assertTrue(catalog.receive(PickerPreviews.Shot(offer, first, jpeg)))
+        assertEquals(listOf(first, later), catalog.cardsFor(choices).keys.toList())
+        assertEquals(PickerPreviews.Card(jpeg, "Minimized"), catalog.cardsFor(choices)[first])
     }
 
     @Test fun explicitPreviewRequestRefreshesReadyRunningListAfterCatalogSpacing() {
