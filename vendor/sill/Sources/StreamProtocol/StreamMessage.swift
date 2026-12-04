@@ -142,6 +142,7 @@ public enum StreamMessageKind: UInt8 {
     case sessionThumbnail = 213 // host → paired viewer: scoped window preview
     case pickerPreview = 215 // host → foreground paired viewer: a preview for a live picker choice
     case sessionThumbnailPreference = 214 // paired viewer → host: scoped sibling preview preference
+    case viewerMode = 216 // paired viewer → host: a mode request bound to its offer generation
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

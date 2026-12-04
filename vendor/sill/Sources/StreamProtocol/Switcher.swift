@@ -293,6 +293,7 @@ public struct WindowList: Codable {
     /// at the Mac. Sent only to a paired session of a one-window Mac while unlocked; a device sends no kind 202
     /// without it.
     public var windowPicker: WindowPickerState?
+    public var viewerModes: ViewerModeState?
     /// AppShare: the Mac's consent to send the approved window's app sound (kind 43) to this session: the grant's
     /// token (a lowercase UUID), equal to `AudioFormat.grant` of the sound it may play. Sent only to the grant's
     /// recipient whose hello said `scopedAudio` 1, only while the grant includes the app's sound and the Mac is
