@@ -201,6 +201,10 @@ class Store(context: Context) {
         get() = prefs.getBoolean("trackpadMode", false)
         set(v) { prefs.edit().putBoolean("trackpadMode", v).apply() }
 
+    internal var viewerModeTiles: Boolean
+        get() = prefs.getBoolean("viewerModeTiles", true)
+        set(v) { prefs.edit().putBoolean("viewerModeTiles", v).apply() }
+
     /** An explicit or host-initiated disconnect survives process recreation. */
     var autoConnectHeld: Boolean
         get() = prefs.getBoolean("autoConnectHeld", false)

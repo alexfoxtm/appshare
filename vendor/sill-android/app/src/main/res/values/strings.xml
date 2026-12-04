@@ -3,6 +3,8 @@
     <string name="viewer_choose_view">Choose a view</string>
     <string name="viewer_change_view">Change view</string>
     <string name="viewer_current_view">Current view</string>
+    <string name="viewer_layout_tiles">Tiles</string>
+    <string name="viewer_layout_list">List</string>
     <string name="viewer_mode_windows">App Windows</string>
     <string name="viewer_mode_windows_summary">Find and share an individual Mac window.</string>
     <string name="viewer_mode_mirror">Full Screen Mirror</string>

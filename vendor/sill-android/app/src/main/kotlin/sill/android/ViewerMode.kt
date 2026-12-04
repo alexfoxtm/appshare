@@ -6,16 +6,22 @@ import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
 import sill.protocol.Source
 import sill.protocol.WindowList
+import kotlin.math.roundToInt
 
 internal enum class ViewerMode(val id: String, val title: Int, val summary: Int, val icon: ViewerGlyph) {
     WINDOWS("windows", R.string.viewer_mode_windows, R.string.viewer_mode_windows_summary, ViewerGlyph.WINDOW),
@@ -53,7 +59,12 @@ internal fun permitsAppWindowInput(
     return mode.active == ViewerMode.WINDOWS.id
 }
 
-/** The connected landing and the switch sheet use the same native mode rows. */
+internal fun viewerModeTileWidth(railWidth: Int, minimum: Int, gap: Int): Int {
+    val count = ViewerMode.entries.size
+    return maxOf(minimum, (railWidth - (count - 1) * gap) / count)
+}
+
+/** The connected landing and the switch sheet share the same choices and layout preference. */
 internal fun viewerModePicker(
     context: Context,
     choices: ViewerModeChoices,
@@ -84,7 +95,7 @@ internal fun viewerModePicker(
         })
         host?.let { addView(label(it, 14f, DesignTokens.Neutral.SUPPORTING)) }
     }
-    for (mode in ViewerMode.entries) {
+    fun modeCard(mode: ViewerMode, tiles: Boolean): LinearLayout {
         val current = mode == choices.active
         val available = mode in choices.offered
         val name = context.getText(mode.title)
@@ -93,8 +104,9 @@ internal fun viewerModePicker(
             !available -> R.string.viewer_mode_unavailable
             else -> mode.summary
         })
-        val row = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
+        return LinearLayout(context).apply {
+            orientation = if (tiles) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (tiles) Gravity.START else Gravity.CENTER_VERTICAL
             minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
             isEnabled = available && choices.pending == null
             isSelected = current
@@ -122,18 +134,92 @@ internal fun viewerModePicker(
                 addView(label(name, 16f, DesignTokens.Neutral.TEXT, bold = true))
                 addView(label(detail, 13f, DesignTokens.Neutral.SUPPORTING))
             }
-            addView(copy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = inset
-                marginEnd = inset
-            })
-            if (available && !current) addView(icon(ViewerGlyph.NEXT, 16), LinearLayout.LayoutParams(dp(20), dp(24)))
-            if (isEnabled) setOnClickListener { onChoose(mode) }
+            if (tiles) {
+                addView(copy, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(DesignTokens.Space.SM_DP) })
+            } else {
+                addView(copy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = inset
+                    marginEnd = inset
+                })
+                if (available && !current) addView(icon(ViewerGlyph.NEXT, 16), LinearLayout.LayoutParams(dp(20), dp(24)))
+            }
+            if (isEnabled) setOnClickListener { if (isAttachedToWindow && isEnabled) onChoose(mode) }
         }
-        column.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(if (mode == ViewerMode.entries.first()) DesignTokens.Space.LG_DP else DesignTokens.Space.SM_DP)
-        })
     }
+
+    val store = Store(context)
+    val modeHost = FrameLayout(context)
+    val gap = dp(DesignTokens.Space.SM_DP)
+    fun renderModes(tiles: Boolean) {
+        modeHost.removeAllViews()
+        val entries = ViewerMode.entries
+        val cards = LinearLayout(context).apply {
+            orientation = if (tiles) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            isBaselineAligned = false
+            entries.forEachIndexed { index, mode ->
+                val params = if (tiles) {
+                    LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT).apply {
+                        if (index != entries.lastIndex) marginEnd = gap
+                    }
+                } else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (index != 0) topMargin = gap
+                }
+                addView(modeCard(mode, tiles), params)
+            }
+        }
+        if (!tiles) {
+            modeHost.addView(cards, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            return
+        }
+        val minimum = (dp(132) * context.resources.configuration.fontScale.coerceAtLeast(1f)).roundToInt()
+        val rail = object : HorizontalScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = viewerModeTileWidth(MeasureSpec.getSize(widthMeasureSpec), minimum, gap)
+                for (index in 0 until cards.childCount) cards.getChildAt(index).layoutParams.width = width
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            isFocusable = false
+            addView(cards, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        modeHost.addView(rail, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    fun layoutOption(title: Int) = RadioButton(context).apply {
+        id = View.generateViewId()
+        setText(title)
+        buttonDrawable = null
+    }
+    val tiles = layoutOption(R.string.viewer_layout_tiles)
+    val list = layoutOption(R.string.viewer_layout_list)
+    fun highlightLayout(useTiles: Boolean) {
+        GalaxyChrome.action(tiles, if (useTiles) GalaxyChrome.Tone.TONAL else GalaxyChrome.Tone.TEXT)
+        GalaxyChrome.action(list, if (useTiles) GalaxyChrome.Tone.TEXT else GalaxyChrome.Tone.TONAL)
+    }
+    val layoutControl = RadioGroup(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = GalaxyChrome.surface(context, outlined = true)
+        val inset = dp(DesignTokens.Space.XS_DP)
+        setPaddingRelative(inset, inset, inset, inset)
+        addView(tiles)
+        addView(list)
+        check(if (store.viewerModeTiles) tiles.id else list.id)
+        setOnCheckedChangeListener { _, id ->
+            val useTiles = id == tiles.id
+            store.viewerModeTiles = useTiles
+            highlightLayout(useTiles)
+            renderModes(useTiles)
+        }
+    }
+    highlightLayout(store.viewerModeTiles)
+    renderModes(store.viewerModeTiles)
+    column.addView(layoutControl, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+        topMargin = dp(DesignTokens.Space.MD_DP)
+    })
+    column.addView(modeHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        topMargin = dp(DesignTokens.Space.MD_DP)
+    })
     val message = choices.pending?.let { context.getString(R.string.viewer_mode_opening, context.getText(it.title)) }
         ?: choices.note
     if (message != null) {
