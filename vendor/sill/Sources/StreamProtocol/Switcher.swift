@@ -238,6 +238,12 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
 
 public struct ViewerModeState: Codable, Equatable, Sendable {
     public static let version = 1
+    public struct MirrorInputPicture: Equatable, Sendable {
+        public let picture: String
+        public let control: String
+        public let display: String
+        public let space: String?
+    }
     public let generation: String
     public let offered: [ViewerMode]
     public let active: ViewerMode?
@@ -257,6 +263,13 @@ public struct ViewerModeState: Codable, Equatable, Sendable {
         guard active == .mirror, WindowPickerMessage.isLowercaseUUID(generation) else { return nil }
         if let scope = mirror?.pictureScope { return mirror?.valid == true ? scope : nil }
         return generation
+    }
+
+    public var mirrorInputPicture: MirrorInputPicture? {
+        guard let picture = mirrorPictureScope, let mirror, mirror.valid,
+              mirror.canControl, mirror.inputPaused != true, let control = mirror.controlScope else { return nil }
+        return MirrorInputPicture(picture: picture, control: control, display: mirror.display,
+                                  space: mirror.spaces?.current)
     }
 
     public static func mirrorPictureScope(in list: WindowList, paired: Bool) -> String? {

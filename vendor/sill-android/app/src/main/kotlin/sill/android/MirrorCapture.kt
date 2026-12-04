@@ -19,6 +19,9 @@ internal data class MirrorCapture(
     fun sameControlGrant(other: MirrorCapture): Boolean =
         controlScope != null && controlScope == other.controlScope && picture.copy(space = other.space) == other.picture
 
+    fun sameInputPicture(other: MirrorCapture): Boolean =
+        controlScope == other.controlScope && picture == other.picture
+
     /** Match the requested outcome. Starting control always needs a new host acknowledgement. */
     fun acknowledges(before: MirrorCapture, requestedDisplay: String, control: Boolean): Boolean =
         launchID == before.launchID && display == requestedDisplay &&

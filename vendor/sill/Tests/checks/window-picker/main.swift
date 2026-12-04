@@ -60,6 +60,18 @@ mirrorList.viewerModes = ViewerModeState(generation: UUID().uuidString.lowercase
     mirror: .init(displays: [display], display: exactDisplay, canControl: true, controlScope: controlScope, pictureScope: pictureScope))
 precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == pictureScope)
 precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: false) == nil)
+let firstInput = mirrorList.viewerModes?.mirrorInputPicture
+let newSpace = ViewerMirrorState.Spaces(revision: UUID().uuidString.lowercased(), current: "2", ids: ["1", "2"])
+mirrorList.viewerModes = ViewerModeState(generation: modeRequest.generation, offered: [.mirror], active: .mirror,
+    mirror: .init(displays: [display], display: exactDisplay, canControl: true, controlScope: controlScope,
+                  spaces: newSpace, pictureScope: pictureScope))
+precondition(firstInput?.control == controlScope && mirrorList.viewerModes?.mirrorInputPicture?.space == "2")
+precondition(firstInput != mirrorList.viewerModes?.mirrorInputPicture)
+precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == pictureScope)
+mirrorList.viewerModes = ViewerModeState(generation: modeRequest.generation, offered: [.mirror], active: .mirror,
+    mirror: .init(displays: [display], display: exactDisplay, canControl: true, controlScope: controlScope,
+                  spaces: newSpace, inputPaused: true, pictureScope: pictureScope))
+precondition(mirrorList.viewerModes?.mirrorInputPicture == nil)
 mirrorList.locked = true
 precondition(ViewerModeState.mirrorPictureScope(in: mirrorList, paired: true) == nil)
 let first = ready(a, keyA, at: 0)

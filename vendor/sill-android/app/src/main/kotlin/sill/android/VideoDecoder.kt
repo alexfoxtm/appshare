@@ -104,10 +104,16 @@ class VideoDecoder(
             Source.None
         } else list.active
         val lease = if (source == Source.Desktop) MirrorCapture.from(list) else null
-        if (mirrorLease != lease) {
+        val previousLease = mirrorLease
+        if (previousLease != lease) {
             mirrorLease = lease
-            earliestMirrorPresentationUs = lastPresentationUs + 1
-            presentedMirror = null
+            if (lease != null && previousLease?.sameInputPicture(lease) == true) {
+                // An unrelated offer change leaves the same picture and the same Control grant.
+                if (presentedMirror == previousLease) presentedMirror = lease
+            } else {
+                earliestMirrorPresentationUs = lastPresentationUs + 1
+                presentedMirror = null
+            }
         }
         val mirror = lease?.picture
         val next = Picture(source, list.launchID, list.locked == true, list.scopedWindowSwitch,

@@ -735,7 +735,7 @@ final class StreamClient: ObservableObject {
             queue.async { [weak self] in
                 guard let self, let callback else { return }
                 if let ps = self.lastParameterSets { callback(ps, false) }
-                if self.incomingPictureScope != nil || self.incomingMirrorControlScope != nil {
+                if self.incomingPictureScope != nil || self.incomingMirrorInputPicture != nil {
                     self.send(.keyframeRequest, Data())
                 }
             }
@@ -1167,7 +1167,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var viewerModePicked: ViewerMode?
     @Published private(set) var viewerModePending: ViewerMode?
     @Published private(set) var viewerModeNotice: String?
-    @Published private var presentedMirrorControlScope: String?
+    @Published private var presentedMirrorInputPicture: ViewerModeState.MirrorInputPicture?
     private var viewerModeRequest: ViewerModeRequest?
     private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
@@ -1188,8 +1188,9 @@ final class StreamClient: ObservableObject {
     }
 
     var mirrorInputScope: String? {
-        guard viewerMirror?.inputPaused != true else { return nil }
-        return mirrorControlScope
+        guard let scope = mirrorControlScope, let picture = viewerModeState?.mirrorInputPicture,
+              presentedMirrorInputPicture == picture else { return nil }
+        return scope
     }
 
     private var mirrorControlScope: String? {
@@ -1197,9 +1198,8 @@ final class StreamClient: ObservableObject {
               sceneInFront, !appInBackground, lockWhy == nil, lockShade == nil,
               retiringMirrorControlGeneration == nil,
               let picture = viewerModeState?.mirrorPictureScope, scopedPictureScope == picture,
-              displayView.acceptsNewPointer, let mirror = viewerMirror, let control = mirror.controlScope,
-              mirror.pictureScope == nil || presentedMirrorControlScope == control else { return nil }
-        return control
+              displayView.acceptsNewPointer else { return nil }
+        return viewerMirror?.controlScope
     }
 
     func changeViewerMirror(display: String, control: Bool) {
@@ -1279,6 +1279,9 @@ final class StreamClient: ObservableObject {
     private func applyViewerMode(_ offered: ViewerModeState?, paired: Bool, locked: Bool) {
         let next = paired ? offered.flatMap { WindowPickerMessage.isLowercaseUUID($0.generation) ? $0 : nil } : nil
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
+        if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
+            presentedMirrorInputPicture = nil
+        }
         if viewerModeState != next { viewerModeState = next }
         if next?.mirror?.controlScope == nil { retiringMirrorControlGeneration = nil }
         if hasNegotiatedViewerModes, !canOpenViewerTerminal, macTerminal != nil { closeMacTerminal() }
@@ -1435,8 +1438,8 @@ final class StreamClient: ObservableObject {
     }
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
-    private var incomingMirrorControlScope: String?
-    private var listedMirrorControlScope: String?
+    private var incomingMirrorInputPicture: ViewerModeState.MirrorInputPicture?
+    private var listedMirrorInputPicture: ViewerModeState.MirrorInputPicture?
     private var pendingRememberWindowID: UInt32?
 
     @Published private var pendingScopedSwitch: (request: UUID, target: UInt32)? {
@@ -4969,7 +4972,7 @@ final class StreamClient: ObservableObject {
         scopedFieldFocus = nil
         pendingScopedSwitch = nil
         scopedPictureScope = nil
-        presentedMirrorControlScope = nil
+        presentedMirrorInputPicture = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -6178,8 +6181,8 @@ final class StreamClient: ObservableObject {
             self.scopedFrameAdmission = nil
             self.incomingPictureScope = nil
             self.listedPictureScope = nil
-            self.incomingMirrorControlScope = nil
-            self.listedMirrorControlScope = nil
+            self.incomingMirrorInputPicture = nil
+            self.listedMirrorInputPicture = nil
             self.pendingRememberWindowID = nil
             self.pendingMove = nil; self.stopMeasuring()
         }
@@ -6196,7 +6199,7 @@ final class StreamClient: ObservableObject {
         scopedFieldFocus = nil
         pendingScopedSwitch = nil
         scopedPictureScope = nil
-        presentedMirrorControlScope = nil
+        presentedMirrorInputPicture = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -7771,11 +7774,12 @@ final class StreamClient: ObservableObject {
                     self.scopedPictureScope = scope
                 }
             }
-            if enqueued, header.isKeyframe, lastParameterSets != nil, let scope = incomingMirrorControlScope {
-                incomingMirrorControlScope = nil
+            if enqueued, header.isKeyframe, lastParameterSets != nil, let picture = incomingMirrorInputPicture {
+                incomingMirrorInputPicture = nil
                 DispatchQueue.main.async {
-                    guard self.connection === receivedOn, self.viewerMirror?.controlScope == scope else { return }
-                    self.presentedMirrorControlScope = scope
+                    guard self.connection === receivedOn,
+                          self.viewerModeState?.mirrorInputPicture == picture else { return }
+                    self.presentedMirrorInputPicture = picture
                 }
             }
             if header.isKeyframe, lastParameterSets != nil, scopedFrameAdmission == true,
@@ -7793,11 +7797,10 @@ final class StreamClient: ObservableObject {
             let switchScope = ScopedWindowSwitch.pictureScope(in: list, paired: pairedConnection)
             let mirrorScope = ViewerModeState.mirrorPictureScope(in: list, paired: pairedConnection)
             let pictureScope = switchScope ?? mirrorScope
-            let mirror = mirrorScope == nil ? nil : list.viewerModes?.mirror
-            let control = mirror?.pictureScope == nil ? nil : mirror?.controlScope
-            if control != listedMirrorControlScope {
-                listedMirrorControlScope = control
-                incomingMirrorControlScope = control
+            let inputPicture = mirrorScope == nil ? nil : list.viewerModes?.mirrorInputPicture
+            if inputPicture != listedMirrorInputPicture {
+                listedMirrorInputPicture = inputPicture
+                incomingMirrorInputPicture = inputPicture
             }
             if pictureScope != listedPictureScope {
                 if listedPictureScope != nil, pictureScope != nil { onScopedPictureChange?() }

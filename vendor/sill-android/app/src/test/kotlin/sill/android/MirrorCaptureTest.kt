@@ -55,6 +55,9 @@ class MirrorCaptureTest {
         assertTrue(acceptsMirrorPresentation(stableViewing.picture, stableControl, 10, 10, codecCurrent = true, foreground = true))
         assertFalse(stableControl.sameControlGrant(stableControl.copy(controlScope = generation)))
         assertTrue(stableControl.sameControlGrant(stableControl.copy(generation = generation)))
+        assertTrue(stableControl.sameInputPicture(stableControl.copy(generation = generation)))
+        assertFalse(stableControl.sameInputPicture(stableControl.copy(space = "2")))
+        assertFalse(stableControl.sameInputPicture(stableControl.copy(controlScope = generation)))
         assertNull(MirrorCapture.from(list.copy(locked = true)))
         assertNull(MirrorCapture.from(list.copy(offConsole = true)))
     }
