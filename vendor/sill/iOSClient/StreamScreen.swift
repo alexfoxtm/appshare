@@ -3464,32 +3464,47 @@ struct ScopedWindowHeader: View {
     private func sessionControls(label: String) -> some View {
         let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
             .filter { !directAppPicker || $0.id != "chooseWindow" }
-        let firstAction = DuoLayout.phoneArrangement ? slots.first { $0.id == "disconnect" } : nil
+        let phone = DuoLayout.phoneArrangement
+        let firstAction = phone ? slots.first { $0.id == "disconnect" } : nil
         let groups = Dictionary(grouping: slots.filter { $0.id != firstAction?.id }, by: \.group)
         let sizesOffered = client.virtualDesktopConnection === client.connection
-        return Menu {
-            if let firstAction { sessionAction(firstAction) }
-            if let enabled = client.siblingWindowPreviews, client.scopedWindowTabs.tabs.count > 1 {
-                Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
-                    client.setSiblingWindowPreviews(!enabled)
-                }
-            }
-            if compactMenu {
-                compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
-            } else {
-                if client.hostFileReceiveOffered { sendFileAction }
-                if sizesOffered { desktopSizeActions }
-                ForEach(groups.keys.sorted(), id: \.self) { group in
-                    Section {
-                        ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
+        let tabs = client.scopedWindowTabs.tabs
+        let siblingPreviews = tabs.count > 1 ? client.siblingWindowPreviews : nil
+        let sendFileOffered = client.hostFileReceiveOffered
+        let state = ScopedSessionMenuState(
+            label: label, slots: slots, compact: compactMenu, phone: phone,
+            tabs: slots.contains(where: { $0.id == "switchWindow" }) ? tabs : [],
+            siblingPreviews: siblingPreviews, frameRate: client.scopedFrameRateOffer,
+            sendFileOffered: sendFileOffered, sizesOffered: sizesOffered,
+            client: ObjectIdentifier(client), owner: client.connection.map(ObjectIdentifier.init),
+            scope: client.scopedWindowSwitch, windowID: window?.id
+        )
+        return ScopedSessionMenu(state: state) {
+            Menu {
+                if let firstAction { sessionAction(firstAction) }
+                if let enabled = siblingPreviews {
+                    Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
+                        client.setSiblingWindowPreviews(!enabled)
                     }
                 }
+                if compactMenu {
+                    compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
+                } else {
+                    if sendFileOffered { sendFileAction }
+                    if sizesOffered { desktopSizeActions }
+                    ForEach(groups.keys.sorted(), id: \.self) { group in
+                        Section {
+                            ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
+                        }
+                    }
+                }
+            } label: {
+                icon("ellipsis.circle")
             }
-        } label: {
-            icon("ellipsis.circle")
+            .menuOrder(.fixed)
+            .accessibilityLabel(label)
         }
-        .menuOrder(.fixed)
-        .accessibilityLabel(label)
+        .equatable()
         .tourTarget(.sessionControls)
     }
 
@@ -3622,6 +3637,32 @@ struct ScopedWindowHeader: View {
             .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
             .contentShape(Rectangle())
     }
+}
+
+// Live stream statistics and thumbnails republish the header. Rebuild its native menu only
+// when its own contents or the window and connection captured by its actions change.
+private struct ScopedSessionMenuState: Equatable {
+    let label: String
+    let slots: [AppShareSurfaces.Slot]
+    let compact: Bool
+    let phone: Bool
+    let tabs: [ScopedWindowTabs.Tab]
+    let siblingPreviews: Bool?
+    let frameRate: ScopedFrameRate?
+    let sendFileOffered: Bool
+    let sizesOffered: Bool
+    let client: ObjectIdentifier
+    let owner: ObjectIdentifier?
+    let scope: String?
+    let windowID: UInt32?
+}
+
+private struct ScopedSessionMenu<Content: View>: View, Equatable {
+    let state: ScopedSessionMenuState
+    @ViewBuilder let content: () -> Content
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
+    var body: some View { content() }
 }
 
 private struct ScopedPickerPresentation: ViewModifier {
