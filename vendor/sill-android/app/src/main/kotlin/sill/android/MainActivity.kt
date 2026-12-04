@@ -2519,9 +2519,6 @@ class MainActivity : Activity() {
                 } else {
                     thumbnails.keys.retainAll(list.windows.map { it.id }.toSet())
                 }
-                if (sessionPaired(self()) && tilesForeground()) {
-                    for ((id, jpeg) in thumbnails) tileReel.offerThumbnail(id, jpeg, list, paired = true, foreground = true)
-                }
                 syncTiles(list)
                 if (list.scopedWindowSwitchFailed) dismissQuitConfirm() else retireQuitIfStale()
                 directWindowAction?.let { if (!windowActionIsCurrent(it)) cancelWindowAction() }
