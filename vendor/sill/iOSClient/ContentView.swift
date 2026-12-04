@@ -471,9 +471,11 @@ struct ContentView: View {
                 }
                 if mirror.canControl {
                     let controlling = mirror.controlScope != nil
-                    Button(controlling ? "Stop Control" : "Control Mac", systemImage: "cursorarrow") {
+                    Button(controlling ? "Stop Control" : "Start Control", systemImage: "cursorarrow") {
                         client.changeViewerMirror(display: mirror.display, control: !controlling)
                     }
+                } else {
+                    Label("Start Control requires Accessibility on the Mac", systemImage: "cursorarrow")
                 }
                 if mirror.inputPaused == true, mirror.controlScope != nil {
                     Button("Close Mission Control", systemImage: "escape", action: client.dismissMirrorOverview)

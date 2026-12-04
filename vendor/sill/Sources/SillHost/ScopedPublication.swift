@@ -20,8 +20,7 @@ final class ScopedPublication: @unchecked Sendable {
         func permits(_ kind: StreamMessageKind, from client: ObjectIdentifier) -> Bool {
             guard recipient == client else { return false }
             if mirrorDisplay != nil {
-                return kind == .keyframeRequest || (control && (kind == .input || kind == .gesture))
-                    || (appAudio && kind == .scopedAudioListen)
+                return kind == .keyframeRequest || (appAudio && kind == .scopedAudioListen)
             }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag: return control
@@ -50,6 +49,8 @@ final class ScopedPublication: @unchecked Sendable {
     private var live = false
     private var captureEpoch: UUID?
     private var captureInterrupted = false
+    /// Mirror input rotates independently of the display capture and audio subscription.
+    private var mirrorInput: String?
     /// The grant whose recipient said `listen` true (kind 204), and that arm's subscription: every format and
     /// packet is stamped with both and goes only while they are current. Cleared with every new or revoked grant.
     private var listening: (generation: UUID, subscription: UUID)?
@@ -63,6 +64,7 @@ final class ScopedPublication: @unchecked Sendable {
             listening = nil
             captureEpoch = nil
             captureInterrupted = false
+            mirrorInput = nil
         }
     }
 
@@ -80,6 +82,7 @@ final class ScopedPublication: @unchecked Sendable {
     func bindCapture(_ epoch: UUID, generation: UUID) -> Bool {
         lock.withLock {
             guard value?.generation == generation else { return false }
+            if captureEpoch != epoch { mirrorInput = nil }
             captureEpoch = epoch
             captureInterrupted = false
             return true
@@ -94,6 +97,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureEpoch = nil
             captureInterrupted = true
             live = false
+            mirrorInput = nil
             if !recoverable { value = nil; listening = nil }
             return true
         }
@@ -107,6 +111,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureEpoch = nil
             captureInterrupted = true
             live = false
+            mirrorInput = nil
             return true
         }
     }
@@ -123,6 +128,22 @@ final class ScopedPublication: @unchecked Sendable {
         lock.withLock {
             live && epoch != nil && captureEpoch == epoch && value?.generation == generation &&
                 value?.recipient == recipient && value?.mirrorDisplay == display
+        }
+    }
+
+    func setMirrorInput(_ enabled: Bool, generation: UUID, epoch: UUID) -> Bool {
+        lock.withLock {
+            guard live, captureEpoch == epoch, value?.generation == generation,
+                  value?.mirrorDisplay != nil else { return false }
+            mirrorInput = enabled ? UUID().uuidString.lowercased() : nil
+            return true
+        }
+    }
+
+    func mirrorInputScope(for recipient: ObjectIdentifier, generation: UUID) -> String? {
+        lock.withLock {
+            guard live, value?.generation == generation, value?.recipient == recipient else { return nil }
+            return mirrorInput
         }
     }
 
@@ -159,6 +180,7 @@ final class ScopedPublication: @unchecked Sendable {
             listening = nil
             captureEpoch = nil
             captureInterrupted = true
+            mirrorInput = nil
         }
     }
 
@@ -231,6 +253,7 @@ final class ScopedPublication: @unchecked Sendable {
             listening = nil
             captureEpoch = nil
             captureInterrupted = true
+            mirrorInput = nil
             return true
         }
     }

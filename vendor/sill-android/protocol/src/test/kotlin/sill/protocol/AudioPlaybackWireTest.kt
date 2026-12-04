@@ -76,7 +76,7 @@ class AudioPlaybackWireTest {
             assertEquals(grant, scope.token)
             assertEquals(Source.Desktop, scope.source)
             assertEquals(list.launchID, scope.launchID)
-            assertEquals(modeGeneration, scope.generation)
+            assertEquals(modeGeneration.takeIf { selected == null }, scope.generation)
             assertEquals(selected, scope.display)
             val parsed = assertNotNull(AudioPlaybackWire.format(header, scope, subscription))
             assertContentEquals(bytes("f8e65000"), parsed.asc)
@@ -93,8 +93,15 @@ class AudioPlaybackWireTest {
             list.copy(viewerModes = null), list.copy(viewerModes = modes.copy(active = "windows")))) {
             assertNull(AudioPlaybackWire.scopedGrant(unavailable, admitsViewerMirror = true))
         }
-        for (replacement in listOf(list.copy(launchID = "new-launch"), mirrorList(otherDisplay), mirrorList(null),
-            list.copy(viewerModes = modes.copy(generation = otherDisplay)))) {
+        val newControl = modes.copy(generation = otherDisplay,
+            mirror = assertNotNull(modes.mirror).copy(canControl = true, controlScope = otherDisplay))
+        assertEquals(scope, AudioPlaybackWire.scopedGrant(list.copy(viewerModes = newControl), admitsViewerMirror = true))
+        val legacy = mirrorList(null)
+        val reofferedLegacy = legacy.copy(viewerModes = assertNotNull(legacy.viewerModes).copy(generation = otherDisplay))
+        assertNotEquals(AudioPlaybackWire.scopedGrant(legacy, admitsViewerMirror = true),
+            AudioPlaybackWire.scopedGrant(reofferedLegacy, admitsViewerMirror = true))
+        for (replacement in listOf(list.copy(launchID = "new-launch"), mirrorList(otherDisplay), legacy,
+            list.copy(scopedAudio = otherDisplay))) {
             val next = assertNotNull(AudioPlaybackWire.scopedGrant(replacement, admitsViewerMirror = true))
             assertNotEquals(scope, next)
         }

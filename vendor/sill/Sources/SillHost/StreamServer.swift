@@ -2644,7 +2644,12 @@ final class StreamServer {
                         }
                     } else if let grant = publication.grant, !arrived.locked,
                        client.viewerModes == nil || client.viewerModes?.activeMode == (grant.mirrorDisplay == nil ? .windows : .mirror),
-                       grant.permits(header.kind, from: id) {
+                       grant.permits(header.kind, from: id) ||
+                       (grant.mirrorDisplay != nil && (header.kind == .input || header.kind == .gesture)
+                        && payload.count <= 65_536
+                        && publication.mirrorInputScope(for: id, generation: grant.generation).map({
+                            ScopedWindowSwitch.matches(payload, scope: $0)
+                        }) == true) {
                         let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                     isKeyframe: header.isKeyframe, payload: payload)
                         if let display = grant.mirrorDisplay,
@@ -2652,7 +2657,6 @@ final class StreamServer {
                             if payload.count <= 65_536, client.scopedPictureGeneration == grant.generation,
                                CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0,
                                client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,
-                               header.kind == .scopedAudioListen || ScopedWindowSwitch.matches(payload, scope: grant.generation.uuidString.lowercased()),
                                let foreground = client.pickerForeground() {
                                 self.onMirrorMessage?(message, c, lockAtArrival, grant.generation, foreground)
                             }

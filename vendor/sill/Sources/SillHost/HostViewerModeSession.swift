@@ -84,6 +84,20 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    /// Consume the current offer without replacing the selection that owns the picture.
+    func regrantMirrorControl(_ request: ViewerModeRequest, at revision: UInt64) -> Bool {
+        lock.withLock {
+            guard request.mode == .mirror, let control = request.control, let mirror,
+                  let selected = selection, selected.lockRevision == revision,
+                  active == .mirror, self.revision == revision, offered.contains(.mirror),
+                  request.generation == generation.uuidString.lowercased(),
+                  request.display == mirror.display, !control || mirror.canControl else { return false }
+            generation = UUID()
+            note = nil
+            return true
+        }
+    }
+
     func permitsPicker(_ action: WindowPickerMessage.Action, under candidate: Selection) -> Bool {
         lock.withLock {
             selection == candidate && (active == .windows || (active == .mirror && action != .choose))

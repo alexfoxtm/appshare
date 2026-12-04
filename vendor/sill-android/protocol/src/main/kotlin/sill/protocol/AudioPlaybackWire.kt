@@ -43,8 +43,10 @@ object AudioPlaybackWire {
                 val modes = list.viewerModes?.takeIf {
                     it.active == "mirror" && "mirror" in it.offered && ScopedField.validToken(it.generation)
                 } ?: return null
-                // Older view-only peers have no display metadata; the launch and mode still pin the offer.
-                ScopedGrant(token, source, launch, modes.generation, modes.mirror?.display)
+                val display = modes.mirror?.display
+                // The audio token follows the display capture. Control can rotate the offer without replacing it.
+                // Older peers without display metadata still bind audio to the mode generation.
+                ScopedGrant(token, source, launch, generation = modes.generation.takeIf { display == null }, display = display)
             }
             Source.None -> null
         }

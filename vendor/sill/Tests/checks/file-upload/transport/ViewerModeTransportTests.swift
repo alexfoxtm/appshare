@@ -186,12 +186,15 @@ extension FileUploadTransportTests {
                 XCTAssertTrue(selection.control)
                 XCTAssertEqual(selection.display, screen)
                 let epoch = UUID()
-                publication.prepare(.init(generation: selection.id, recipient: ObjectIdentifier(host), clipboard: false,
-                                          microphone: false, control: true, mirrorDisplay: CGMainDisplayID()))
+                let owner = ObjectIdentifier(host)
+                let grant = ScopedPublication.Grant(generation: selection.id, recipient: owner, clipboard: false,
+                                                    microphone: false, mirrorDisplay: CGMainDisplayID())
+                publication.prepare(grant)
                 XCTAssertTrue(publication.bindCapture(epoch, generation: selection.id))
                 XCTAssertTrue(publication.activateCapture(epoch, generation: selection.id))
                 XCTAssertTrue(modes.activate(selection))
-                let scope = selection.id.uuidString.lowercased()
+                XCTAssertTrue(publication.setMirrorInput(true, generation: selection.id, epoch: epoch))
+                let scope = try XCTUnwrap(publication.mirrorInputScope(for: owner, generation: selection.id))
                 let published = modes.offer([.mirror], at: lock.revision,
                     mirror: .init(displays: availability.displays, display: screen, canControl: true, controlScope: scope))
                 let paused = modes.offer([.mirror], at: lock.revision,
@@ -213,10 +216,34 @@ extension FileUploadTransportTests {
                 send(.input, input, on: viewer)
                 try pong(viewer)
                 XCTAssertEqual(received, [selection.id])
-                send(.goodbye, Wire.encode(Goodbye(reason: "background")), on: viewer)
+
+                let stop = ViewerModeRequest(generation: paused.generation, mode: .mirror, display: screen, control: false)
+                XCTAssertTrue(modes.regrantMirrorControl(stop, at: lock.revision))
+                XCTAssertFalse(modes.regrantMirrorControl(stop, at: lock.revision))
+                XCTAssertTrue(publication.setMirrorInput(false, generation: selection.id, epoch: epoch))
+                let viewOnly = modes.offer([.mirror], at: lock.revision, mirror: availability)
+                let start = ViewerModeRequest(generation: viewOnly.generation, mode: .mirror, display: screen, control: true)
+                XCTAssertTrue(modes.regrantMirrorControl(start, at: lock.revision))
+                XCTAssertFalse(publication.setMirrorInput(true, generation: selection.id, epoch: UUID()))
+                XCTAssertTrue(publication.setMirrorInput(true, generation: selection.id, epoch: epoch))
+                let nextScope = try XCTUnwrap(publication.mirrorInputScope(for: owner, generation: selection.id))
+                XCTAssertNotEqual(nextScope, scope)
+                XCTAssertEqual(modes.selected, selection)
+                XCTAssertEqual(publication.grant, grant)
+                XCTAssertTrue(publication.allowsMirror(display: CGMainDisplayID(), generation: selection.id, epoch: epoch, to: owner))
+                let nextInput = ScopedWindowSwitch.encode(raw, scope: nextScope)
                 send(.input, input, on: viewer)
                 try pong(viewer)
                 XCTAssertEqual(received, [selection.id])
+                send(.input, nextInput, on: viewer)
+                try pong(viewer)
+                XCTAssertEqual(received, [selection.id, selection.id])
+
+                send(.goodbye, Wire.encode(Goodbye(reason: "background")), on: viewer)
+                send(.input, nextInput, on: viewer)
+                try pong(viewer)
+                XCTAssertEqual(received, [selection.id, selection.id])
+                XCTAssertNil(publication.mirrorInputScope(for: owner, generation: selection.id))
             }
         }
     }

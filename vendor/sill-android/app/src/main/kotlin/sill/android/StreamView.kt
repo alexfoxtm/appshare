@@ -2528,7 +2528,7 @@ class StreamView(
                 else R.string.viewer_mirror_start_control)
             mirrorControlButton.contentDescription = controlLabel
             mirrorControlButton.tooltipText = controlLabel
-            mirrorControlButton.isEnabled = !mirrorChanging()
+            mirrorControlButton.isEnabled = mirrorControls?.canControl == true && !mirrorChanging()
             if (mirrorControlButton.isSelected != controlling) {
                 mirrorControlButton.isSelected = controlling
                 mirrorControlButton.background = RippleDrawable(
@@ -2544,9 +2544,9 @@ class StreamView(
             touch.contentDescription = context.getString(R.string.viewer_mirror_picture)
         }
         offeredHeaderActions = buildList {
+            if (mirrorActionsAvailable() && mirrorControls?.canControl == true) add(mirrorControlButton)
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
             if (mirrorActionsAvailable()) {
-                if (mirrorControls?.canControl == true) add(mirrorControlButton)
                 if ((mirrorControls?.displays?.size ?: 0) > 1) add(mirrorDisplayButton)
                 if (controlling) add(mirrorKeyboardButton)
             }
@@ -2888,6 +2888,14 @@ class StreamView(
                 group.addView(this)
             }
         }
+        val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
+        val controlHelp = mirrorGroup?.let { group ->
+            panel.caption(context.getString(R.string.viewer_mirror_accessibility_required)).apply {
+                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
+                setPaddingRelative(gutter, 0, gutter, dp(DesignTokens.Space.SM_DP))
+                group.addView(this)
+            }
+        }
         val galleryRow = mirrorGroup?.let {
             row(it, context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW, nav = true,
                 action = { if (mirrorGalleryAvailable && hasMirrorPicture()) onMirrorGallery() })
@@ -2895,7 +2903,6 @@ class StreamView(
         val displayRow = mirrorGroup?.let { row(it, "", ViewerGlyph.MIRROR, nav = true, action = ::showMirrorDisplays) }
         val spaceRow = mirrorGroup?.let { row(it, "", ViewerGlyph.VIEWS, nav = true, action = ::showMirrorSpaces) }
         val mirrorAudioRow = mirrorGroup?.let { row(it, "", ViewerGlyph.SPEAKER, action = ::toggleMirrorAudio) }
-        val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
         val closeOverviewRow = mirrorGroup?.let { row(it, context.getString(R.string.viewer_mirror_close_overview), ViewerGlyph.CLOSE) {
             if (mirrorOverviewCloseAvailable) onCloseMirrorOverview()
         } }
@@ -2932,7 +2939,13 @@ class StreamView(
                         spaces.ids.indexOf(spaces.current) + 1, spaces.ids.size)
                 }
             }
-            mirrorRow(controlRow, mirrorControlButton)
+            val showsControl = mirrorActionsAvailable() && mirrorControls != null
+            controlRow?.apply {
+                visibility = if (showsControl) VISIBLE else GONE
+                isEnabled = mirrorControlButton.isEnabled
+                text = mirrorControlButton.contentDescription
+            }
+            controlHelp?.visibility = if (showsControl && mirrorControls?.canControl == false) VISIBLE else GONE
             closeOverviewRow?.visibility = if (mirrorActionsAvailable() && mirrorOverviewCloseAvailable) VISIBLE else GONE
             mirrorAudioRow?.apply {
                 visibility = if (mirrorAudioGrant() != null) VISIBLE else GONE

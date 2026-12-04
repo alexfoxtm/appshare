@@ -9165,7 +9165,7 @@ extension StreamCoordinator {
             let mirror: ViewerMirrorState? = mirrorCapture.flatMap { capture in
                 guard capture.recipient == id, session.activeMode == .mirror else { return nil }
                 let canControl = AXIsProcessTrusted()
-                let controlScope = canControl && publication.grant?.control == true ? capture.generation.uuidString.lowercased() : nil
+                let controlScope = canControl ? publication.mirrorInputScope(for: id, generation: capture.generation) : nil
                 return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
                                          inputPaused: mirrorInputHeldForSpaces ? true : nil)
@@ -10990,7 +10990,34 @@ extension StreamCoordinator {
                                    foreground: @escaping @Sendable () -> Bool) {
         let id = ObjectIdentifier(connection)
         guard viewerModes[id] === session, lockGate.snapshot == lock, foreground() else { return }
-        guard offeredViewerModes(to: connection).contains(request.mode),
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        let offered = offeredViewerModes(to: connection)
+        if request.mode == .mirror, let control = request.control, let mirror = mirrorCapture,
+           mirror.recipient == id, request.display == mirror.displayUUID, session.activeMode == .mirror {
+            let accessibility = AXIsProcessTrusted()
+            guard offered.contains(.mirror), !control || (accessibility && captureAllowed()),
+                  CGDisplayIsActive(mirror.display) > 0, CGDisplayIsOnline(mirror.display) > 0,
+                  WindowCatalog.displayUUID(mirror.display)?.lowercased() == mirror.displayUUID,
+                  CGDisplayBounds(mirror.display) == mirror.bounds,
+                  publication.allowsMirror(display: mirror.display, generation: mirror.generation,
+                                           epoch: mirror.epoch, to: id),
+                  session.regrantMirrorControl(request, at: lock.revision),
+                  publication.setMirrorInput(control, generation: mirror.generation, epoch: mirror.epoch) else {
+                print("Mirror Control request declined. Accessibility: \(accessibility).")
+                session.rejected(request)
+                publishPicker(id)
+                if let encoder { capture.recoverKeyframe(using: encoder) }
+                return
+            }
+            injector.stopRepeating()
+            injector.releaseKeys(of: id, revoked: true)
+            print("Mirror Control \(control ? "enabled" : "stopped") on the running capture.")
+            publishPicker(id)
+            // Older viewers rebind to the revised offer and need a fresh frame even on an idle display.
+            if let encoder { capture.recoverKeyframe(using: encoder) }
+            return
+        }
+        guard offered.contains(request.mode),
               let next = session.begin(request, at: lock.revision) else {
             session.rejected(request)
             publishPicker(id)
@@ -11020,7 +11047,7 @@ extension StreamCoordinator {
                 return
             }
             if next.mode == .mirror {
-                await startViewerMirror(next, session: session, connection: connection, current: current)
+                await startViewerMirror(next, session: session, connection: connection, requestedAt: requestedAt, current: current)
             } else if session.activate(next) {
                 republishPickers()
             }
@@ -11028,12 +11055,15 @@ extension StreamCoordinator {
     }
 
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
-                                   connection: NWConnection, current: @escaping () -> Bool) async {
+                                   connection: NWConnection, requestedAt: TimeInterval, current: @escaping () -> Bool) async {
         let id = ObjectIdentifier(connection)
+        func milliseconds(since start: TimeInterval) -> Int {
+            Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+        }
         func fail(_ stage: String, _ note: String, error: Error? = nil) {
             guard session.selected == selection else { return }
             let detail = error.map { " \(($0 as NSError).domain) code \(($0 as NSError).code)" } ?? ""
-            print("Mirror start failed (\(stage))\(detail).")
+            print("Mirror start failed (\(stage))\(detail) after \(milliseconds(since: requestedAt)) ms.")
             resetViewerMode(id, note: note)
             republishPickers()
         }
@@ -11057,7 +11087,8 @@ extension StreamCoordinator {
             let name = SafeText.label(display.name ?? "", limit: 64)
             return ViewerMirrorState.Display(id: display.uuid.lowercased(), name: name.isEmpty ? "Display \(index + 1)" : name)
         }
-        guard !selection.control || AXIsProcessTrusted() else {
+        let accessibility = AXIsProcessTrusted()
+        guard !selection.control || accessibility else {
             fail("accessibility", "Allow Accessibility for AppShare on the Mac, then try Control again.")
             return
         }
@@ -11086,7 +11117,7 @@ extension StreamCoordinator {
         let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
         let generation = selection.id, epoch = UUID(), displayID = display.displayID
         let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
-                                            control: selection.control, appAudio: scopedAudioHellos[id] === connection,
+                                            appAudio: scopedAudioHellos[id] === connection,
                                             mirrorDisplay: displayID)
         let displayUUID = target.uuid.lowercased()
         let bounds = CGDisplayBounds(displayID)
@@ -11099,20 +11130,25 @@ extension StreamCoordinator {
                 && CGDisplayBounds(displayID) == bounds
         }
         do {
+            let captureStartedAt = ProcessInfo.processInfo.systemUptime
+            print("Mirror filter ready in \(milliseconds(since: requestedAt)) ms. Control requested: \(selection.control). Accessibility: \(accessibility).")
             try await startPipeline(source: .desktop, filter: filter, sourceRect: nil, displayScale: scale,
                                     width: evenPixels(CGFloat(display.width) * pixels), height: evenPixels(CGFloat(display.height) * pixels),
                                     describe: "Full Screen Mirror", title: "Full Screen Mirror", kind: .desktop, picture: .mirror(display: displayID),
                                     scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay)
             guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
+                  !selection.control || (AXIsProcessTrusted() && publication.setMirrorInput(true, generation: generation, epoch: epoch)),
                   session.activate(selection) else {
                 fail("capture activation", "The Mac display changed before capture was ready. Choose again.")
                 return
             }
+            print("Mirror capture ready in \(milliseconds(since: captureStartedAt)) ms (total \(milliseconds(since: requestedAt)) ms).")
             refreshMirrorSpaces(on: displayID)
             republishPickers()
             if let encoder { capture.recoverKeyframe(using: encoder) }
             mirrorWatch = Task { @MainActor in
                 var nextSpaceLook = ContinuousClock.now + .seconds(2)
+                var lastAccessibility = AXIsProcessTrusted()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
@@ -11120,9 +11156,17 @@ extension StreamCoordinator {
                         fail("live capture", "The Mac display stopped sharing. Choose Full Screen Mirror again.")
                         return
                     }
-                    if grant.control, !AXIsProcessTrusted() {
-                        fail("accessibility revoked", "The Mac withdrew Accessibility access. Choose Full Screen Mirror to try again.")
-                        return
+                    let accessibility = AXIsProcessTrusted()
+                    let lostControl = !accessibility && publication.mirrorInputScope(for: id, generation: generation) != nil
+                    if lostControl {
+                        _ = publication.setMirrorInput(false, generation: generation, epoch: epoch)
+                        injector.stopRepeating()
+                        injector.releaseKeys(of: id, revoked: true)
+                    }
+                    if lastAccessibility != accessibility || lostControl {
+                        lastAccessibility = accessibility
+                        publishPicker(id)
+                        if let encoder { capture.recoverKeyframe(using: encoder) }
                     }
                     if ContinuousClock.now >= nextSpaceLook, mirrorSpaceSwitch == nil {
                         nextSpaceLook = .now + .seconds(2)
@@ -11180,7 +11224,6 @@ extension StreamCoordinator {
     private func handleMirrorMessage(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
                                      lock: LockGate.Snapshot, foreground: @escaping @Sendable () -> Bool) {
         let id = ObjectIdentifier(connection)
-        let scope = generation.uuidString.lowercased()
         guard let mirror = mirrorCapture, mirror.recipient == id, mirror.generation == generation else { return }
         let current = { [weak self, weak connection] in
             guard let self, let connection, self.connections[id] === connection, connection.state == .ready,
@@ -11196,15 +11239,18 @@ extension StreamCoordinator {
         }
         if message.kind == .scopedAudioListen {
             guard current(), message.payload.count <= ScopedAudioListen.maxPayloadBytes,
-                  let request = Wire.decode(ScopedAudioListen.self, from: message.payload), request.grant == scope,
+                  let request = Wire.decode(ScopedAudioListen.self, from: message.payload), request.grant == generation.uuidString.lowercased(),
                   WindowPickerMessage.isLowercaseUUID(request.subscription), let subscription = UUID(uuidString: request.subscription),
                   scopedAudioHellos[id] === connection,
                   publication.setListening(request.listen, generation: generation, subscription: subscription) else { return }
             audioFollow()
             return
         }
-        guard ScopedWindowSwitch.matches(message.payload, scope: scope) else { return }
-        let authorized = { [weak self] in current() && self?.publication.grant?.control == true && AXIsProcessTrusted() }
+        guard let scope = publication.mirrorInputScope(for: id, generation: generation),
+              ScopedWindowSwitch.matches(message.payload, scope: scope) else { return }
+        let authorized = { [weak self] in
+            current() && self?.publication.mirrorInputScope(for: id, generation: generation) == scope && AXIsProcessTrusted()
+        }
         guard authorized() else { return }
         if message.kind == .gesture, let gesture = Wire.decode(TrackpadGesture.self, from: message.payload) {
             if gesture.gesture == TrackpadGesture.closeSpaceOverview {
