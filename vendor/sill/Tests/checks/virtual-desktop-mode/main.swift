@@ -1030,11 +1030,25 @@ func resolveName(_ name: String, _ request: PickerRequest, _ bind: [String: Pick
     case "selected.lockRevision": return request.lockMatches ? .token("revision") : .token("other-revision")
     case "lockAtArrival.revision": return .token("revision")
     case "self.scopedPublication": return .token("publication")
+    case ".ping": return .token(".ping")
+    case ".clientStats": return .token(".clientStats")
+    case ".hello": return .token(".hello")
+    case ".pairingWanted": return .token(".pairingWanted")
+    case ".selectSource": return .token(".selectSource")
     default:
-        if name.hasPrefix(".") { return .token(name) }
         return nil
     }
 }
+
+let modeledRoutingNames: Set<String> = [
+    "nil", "true", "false",
+    "header.kind",
+    ".windowPicker", ".viewport", ".windows", ".mirror",
+    ".ping", ".clientStats", ".hello", ".pairingWanted", ".selectSource",
+    "client.route.fingerprint", "arrived.locked", "client.viewerModes",
+    "self.onScopedPicker", "self.scopedPublication",
+    "modes.selected", "modes.activeMode", "selected.lockRevision", "lockAtArrival.revision",
+]
 
 func evalCall(_ name: String, _ request: PickerRequest) -> PickerValue? {
     switch name {
@@ -1733,16 +1747,16 @@ func modeledCallName(_ name: String) -> Bool {
     }
 }
 
-func callsModeled(_ expr: Expr) -> Bool {
+func callsModeled(_ expr: Expr, _ bound: Set<String> = []) -> Bool {
     switch expr {
-    case .id:
-        return true
+    case .id(let name):
+        return bound.contains(name) || modeledRoutingNames.contains(name)
     case .call(let name, let args):
-        return modeledCallName(name) && args.isEmpty
+        return modeledCallName(name) && args.isEmpty && args.allSatisfy { callsModeled($0, bound) }
     case .unaryNot(let inner):
-        return callsModeled(inner)
+        return callsModeled(inner, bound)
     case .binary(_, let left, let right):
-        return callsModeled(left) && callsModeled(right)
+        return callsModeled(left, bound) && callsModeled(right, bound)
     case .ternary, .optionalCall, .map:
         return false
     }
@@ -1758,7 +1772,8 @@ func routingHoleGrammar(_ text: String) -> Bool {
             let rest = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
             guard let eq = rest.firstIndex(of: "=") else { return false }
             let name = rest[..<eq].trimmingCharacters(in: .whitespaces)
-            if name.isEmpty || name.contains(where: { $0.isWhitespace }) { return false }
+            if name.isEmpty || name.contains(where: { $0.isWhitespace }) || name.contains(".") { return false }
+            if modeledRoutingNames.contains(name) { return false }
             exprText = rest[rest.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
             exprText = trimmed
@@ -1809,34 +1824,167 @@ func matchStatements(_ live: TokWalk, _ shipped: TokWalk) -> Bool {
     }
 }
 
-func routingRegionMatches(_ condition: String, _ body: String) -> Bool {
-    guard routingConditionAllowed(condition, shippedPickerCondition) else { return false }
-    return matchStatements(TokWalk(body), TokWalk(shippedPickerBody))
+let receivePublicationAnchor = ["if", "let", "publication", "=", "self", ".", "scopedPublication"]
+let receivePickerAnchor = ["else", "if", "header", ".", "kind", "==", ".", "windowPicker"]
+let expectedPickerCalls = [
+    "receiveLoop onScopedPicker ( message , c , lockAtArrival , selected , foreground )",
+    "receiveLoop onScopedPicker ( message , c , lockAtArrival , nil , client . pickerForeground ( ) )",
+]
+
+func rejectRouting() {
+    pickerDriveError = "unrecognized control flow in receive routing; update the check"
 }
+
+func joinRouting(_ tokens: [String]) -> String {
+    var out = ""
+    var previous = ""
+    for text in tokens {
+        if !previous.isEmpty, text != "\n", previous != "\n",
+           previous != ".", text != ".", previous != "?.", text != "?." {
+            out.append(" ")
+        }
+        out.append(text)
+        previous = text
+    }
+    return out
+}
+
+func takeRouteCondition(_ tokens: [SwiftSourceToken], _ index: inout Int) -> [String]? {
+    let start = index
+    var depth = 0
+    while index < tokens.count {
+        let token = tokens[index].text
+        if depth == 0, token == "{" || token == "else" { break }
+        if token == "(" || token == "[" || token == "{" { depth += 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            depth -= 1
+            if depth < 0 { return nil }
+        }
+        index += 1
+    }
+    guard index > start, index < tokens.count else { return nil }
+    let end = tokens[index].text
+    guard end == "{" || end == "else" else { return nil }
+    return tokens[start..<index].map(\.text)
+}
+
+func matchRoute(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> Bool {
+    var i = 0
+    var j = 0
+    while i < live.count || j < shipped.count {
+        if i < live.count, j < shipped.count, live[i].text == shipped[j].text,
+           live[i].text == "if" || live[i].text == "guard" {
+            i += 1
+            j += 1
+            guard let liveCond = takeRouteCondition(live, &i), let shipCond = takeRouteCondition(shipped, &j) else { return false }
+            if liveCond != shipCond, !routingHoleGrammar(joinRouting(liveCond)) { return false }
+            continue
+        }
+        guard i < live.count, j < shipped.count, live[i].text == shipped[j].text else { return false }
+        i += 1
+        j += 1
+    }
+    return true
+}
+
+func matchReceive(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> Bool {
+    let liveHits = swiftFindAll(live, receivePublicationAnchor)
+    let shipHits = swiftFindAll(shipped, receivePublicationAnchor)
+    guard liveHits.count == 1, shipHits.count == 1 else { return false }
+    if live[..<liveHits[0]].map(\.text) != shipped[..<shipHits[0]].map(\.text) { return false }
+    return matchRoute(Array(live[liveHits[0]...]), Array(shipped[shipHits[0]...]))
+}
+
+func pickerCalls(_ tokens: [SwiftSourceToken]) -> [String] {
+    var out: [String] = []
+    var i = 0
+    while i + 1 < tokens.count {
+        if tokens[i].text == "onScopedPicker", tokens[i + 1].text == "(" {
+            let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
+            if let close = swiftMatchingClose(tokens, open: i + 1) {
+                out.append(member + " " + tokens[i...close].map(\.text).joined(separator: " "))
+                i = close
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+func blankSlice(_ source: String, _ blank: String, _ start: String.Index, _ end: String.Index) -> String {
+    let chars = Array(blank)
+    let a = source.distance(from: source.startIndex, to: start)
+    let b = source.distance(from: source.startIndex, to: end)
+    guard a >= 0, b <= chars.count, a <= b else { return "" }
+    return String(chars[a..<b])
+}
+
 func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
     pickerDriveError = ""
-    guard let routing = pickerRouting(source) else {
-        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+    let tokens = swiftSourceTokens(source)
+    guard let route = swiftFindUnique(tokens, receivePublicationAnchor),
+          let member = swiftMemberBody(tokens, containing: route), member.name == "receiveLoop",
+          let picker = swiftFindUnique(tokens, receivePickerAnchor),
+          picker > route, picker < member.close else {
+        rejectRouting()
         return nil
     }
-    if !routingRegionMatches(routing.condition, routing.body) {
-        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+    var brace = picker
+    while brace < tokens.count, tokens[brace].text != "{" { brace += 1 }
+    guard brace < member.close, let pickerClose = swiftMatchingClose(tokens, open: brace), pickerClose <= member.close,
+          let shippedText = try? String(contentsOfFile: "Tests/checks/virtual-desktop-mode/shipped-regions/receive-through-picker.swift", encoding: .utf8) else {
+        rejectRouting()
         return nil
     }
+    let span = Array(tokens[member.open...pickerClose])
+    if !matchReceive(span, swiftSourceTokens(shippedText)) || pickerCalls(tokens) != expectedPickerCalls {
+        rejectRouting()
+        return nil
+    }
+    var after = pickerClose + 1
+    while after <= member.close {
+        if after + 1 < tokens.count, tokens[after].text == "onScopedPicker", tokens[after + 1].text == "(" {
+            rejectRouting()
+            return nil
+        }
+        after += 1
+    }
+    guard let cond = conditionBounds(tokens, route), tokens[cond.brace].text == "{" else {
+        rejectRouting()
+        return nil
+    }
+    let blank = swiftBlankComments(source, tokens)
+    let condition = blankSlice(source, blank, tokens[cond.start].start, tokens[cond.end].end)
+    let body = blankSlice(source, blank, tokens[cond.brace + 1].start, tokens[pickerClose].end)
     var bind: [String: PickerValue] = [:]
-    guard let decision = evalClauses(routing.condition, request, &bind) else {
-        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+    guard let decision = evalClauses(condition, request, &bind) else {
+        rejectRouting()
         return nil
     }
     if !decision { return [] }
     var records: [PickerCallbackRecord] = []
-    guard execBlock(routing.body, request, bind, &records, PickerDrive()) else {
-        if pickerDriveError.isEmpty {
-            pickerDriveError = "unrecognized control flow in receive routing; update the check"
-        }
+    guard execBlock(body, request, bind, &records, PickerDrive()) else {
+        if pickerDriveError.isEmpty { rejectRouting() }
         return nil
     }
     return records
+}
+
+func conditionBounds(_ tokens: [SwiftSourceToken], _ ifAt: Int) -> (start: Int, end: Int, brace: Int)? {
+    var i = ifAt + 1
+    var depth = 0
+    let start = i
+    while i < tokens.count {
+        let token = tokens[i].text
+        if depth == 0, token == "{" { return i > start ? (start, i - 1, i) : nil }
+        if token == "(" || token == "[" || token == "{" { depth += 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            depth -= 1
+            if depth < 0 { return nil }
+        }
+        i += 1
+    }
+    return nil
 }
 
 let receive = sourceText("Sources/SillHost/StreamServer.swift")
