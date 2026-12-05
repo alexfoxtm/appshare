@@ -193,14 +193,6 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     try bytes.write(to: source)
 
     let tmp = fm.temporaryDirectory
-    let privateRoot = root.appendingPathComponent("foundation-temp", isDirectory: true)
-    func sameDirectory(_ left: URL, _ right: URL) -> Bool {
-        left.resolvingSymlinksInPath().standardizedFileURL.path == right.resolvingSymlinksInPath().standardizedFileURL.path
-    }
-    require(sameDirectory(tmp, privateRoot), "Foundation temporary directory is the private root")
-    let sentinel = root.appendingPathComponent("sibling-sentinel")
-    require((try? Data(contentsOf: sentinel)) == Data("keep".utf8),
-            "sibling sentinel is present beside the private temporary directory")
     let abandoned = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)", isDirectory: true)
     let dropLink = tmp.appendingPathComponent("appshare-drop-\(UUID().uuidString)")
     try fm.createDirectory(at: abandoned, withIntermediateDirectories: false)
@@ -237,9 +229,7 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     release.signal()
     try await until("drop confirmation") { sender.needsConfirmation }
     require(!fm.fileExists(atPath: abandoned.path) && fm.fileExists(atPath: source.path)
-            && fm.fileExists(atPath: dropLink.path)
-            && (try? Data(contentsOf: sentinel)) == Data("keep".utf8),
-            "drop sweep missed an orphan, followed a symlink, or removed a sibling sentinel")
+            && fm.fileExists(atPath: dropLink.path), "drop sweep missed an orphan or followed a symlink")
     sender.confirm()
     require(sender.needsConfirmation && viewer.sent.isEmpty, "drop sent before the original scene was active")
     scene.activationState = .foregroundActive

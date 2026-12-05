@@ -182,7 +182,11 @@ func checkDisconnectedHandoff(_ root: URL, socket: NWConnection) throws {
 
 @MainActor
 func run() async throws {
-    let root = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
+    // HostFileStore accepts a folder only when its path is the kernel path. URL
+    // resolution leaves /var in place; realpath matches that path.
+    guard let resolved = realpath(CommandLine.arguments[1], nil) else { fatalError("fixture root") }
+    defer { free(resolved) }
+    let root = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
     let dest = root.appendingPathComponent("chosen")
     let fm = FileManager.default
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)

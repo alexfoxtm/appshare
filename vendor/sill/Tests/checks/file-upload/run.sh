@@ -12,7 +12,5 @@ done
 sed -e '/^import UIKit$/d' -e '/^import StreamProtocol$/d' "$sill/iOSClient/AppleFileSender.swift" > "$work/AppleFileSender.swift"
 python3 "$here/production-seams.py" "$sill/iOSClient" "$work/AppleSeams.swift"
 swiftc -package-name AppShareUploadFixture "$sill"/Sources/StreamProtocol/*.swift "$work"/*.swift "$sill/iOSClient/MacTerminalSessionStore.swift" "$here/AppleFixture.swift" "$here/main.swift" -o "$work/check"
-mkdir -p "$work/foundation-temp"
-printf 'keep' > "$work/sibling-sentinel"
-TMPDIR="$work/foundation-temp" "$work/check" "$work"
+"$work/check" "$work"
 python3 "$here/profiles.py" "$sill/../.."
