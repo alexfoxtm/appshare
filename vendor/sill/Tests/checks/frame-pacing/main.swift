@@ -817,10 +817,18 @@ check(slower.fps >= 5 * 1.5 && slower.lastThird <= slower.firstThird + 0.1,
       "a 2.5 MB home keyframe that takes a second on 20 Mbit/s keeps its picture (the base: 1.5 frames a second)")
 let pauseStart = pauses.map(\.at).min() ?? 0
 let pauseEnd = pauses.map { $0.at + $0.for }.max() ?? 0
-let picturesSpanPauses = pauseViewer.arrivals.contains(where: \.key)
-    && pauseViewer.arrivals.contains { $0.at < pauseStart }
-    && pauseViewer.arrivals.contains { $0.at > pauseEnd }
-check(picturesSpanPauses && paused.keys > 0 && paused.gap > 0 && paused.gap < 1,
+let pauseArrivals = pauseViewer.arrivals
+let firstDeliveredKeyframe = pauseArrivals.first(where: \.key)
+let pictureAfterPause = firstDeliveredKeyframe.flatMap { key in
+    pauseArrivals.first { $0.at > key.at && $0.at > pauseEnd }
+}
+let pauseGap: Double = {
+    guard let key = firstDeliveredKeyframe, let after = pictureAfterPause else { return 0 }
+    let span = pauseArrivals.filter { $0.at >= key.at && $0.at <= after.at }.map(\.at)
+    return zip(span, span.dropFirst()).map { $1 - $0 }.max() ?? 0
+}()
+check(firstDeliveredKeyframe.map { $0.at < pauseStart } == true && pictureAfterPause != nil
+      && pauseGap > 0 && pauseGap < 1,
       "a pause at 120 frames a second costs under a second (the base: 2.26 s)")
 check(slowKey.fps >= 30 && slowKey.requests <= 0.5,
       "a 2.5 MB home keyframe that takes 1.7 s on 12 Mbit/s keeps its picture (the base: 1.5 frames a second)")
