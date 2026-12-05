@@ -128,7 +128,9 @@ def compile_check(policy_text, exe):
     return subprocess.run(
         ["swiftc", "-O", os.path.join(OUT, "HeadlessWindowPolicy.swift"),
          os.path.join(OUT, "DisplayTopology.swift"),
-         os.path.join(OUT, "DesktopDisplays.swift"), os.path.join(OUT, "main.swift"), "-o", exe],
+         os.path.join(OUT, "DesktopDisplays.swift"),
+         os.path.join(SP, "..", "swift-source-tokens.swift"),
+         os.path.join(OUT, "main.swift"), "-o", exe],
         capture_output=True, text=True)
 
 

@@ -71,6 +71,7 @@ def compile_check(mode_swift, exe):
          os.path.join(root, "Sources", "SillHost", "StreamRate.swift"),
          os.path.join(root, "Sources", "SillHost", "DisplayTopology.swift"),
          os.path.join(root, "Sources", "StreamProtocol", "DesktopDisplays.swift"),
+         os.path.join(here, "..", "swift-source-tokens.swift"),
          os.path.join(here, "main.swift"), "-o", exe],
         capture_output=True, text=True)
 
