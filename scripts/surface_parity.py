@@ -394,13 +394,15 @@ def longest_increasing(values):
     tails, prev, idx = [], [-1] * len(values), []
     import bisect
     for i, v in enumerate(values):
-        j = bisect.bisect_left([values[k] for k in idx], v)
+        j = bisect.bisect_left(tails, v)
         if j > 0:
             prev[i] = idx[j - 1]
         if j == len(idx):
             idx.append(i)
+            tails.append(v)
         else:
             idx[j] = i
+            tails[j] = v
     out, k = set(), idx[-1]
     while k != -1:
         out.add(k)

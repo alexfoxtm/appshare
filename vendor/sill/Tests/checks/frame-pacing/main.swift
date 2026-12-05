@@ -682,10 +682,10 @@ final class HomeModel {
         let end = Self.start + stream.seconds
         let seen = viewer.arrivals.filter { $0.at > first }
         func median(_ ages: [Double]) -> Double { ages.isEmpty ? 0 : ages.sorted()[ages.count / 2] }
-        let ages = seen.map(\.age)
+        let ages = seen.map(\.age).sorted()
         result.fps = Double(seen.count) / (end - first)
-        result.median = median(ages)
-        result.p95 = ages.isEmpty ? 0 : ages.sorted()[min(ages.count - 1, ages.count * 95 / 100)]
+        result.median = ages.isEmpty ? 0 : ages[ages.count / 2]
+        result.p95 = ages.isEmpty ? 0 : ages[min(ages.count - 1, ages.count * 95 / 100)]
         let third = (end - first) / 3
         result.firstThird = median(seen.filter { $0.at < first + third }.map(\.age))
         result.lastThird = median(seen.filter { $0.at >= end - third }.map(\.age))

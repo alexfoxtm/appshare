@@ -681,7 +681,7 @@ def self_test():
         dict(new, p50=base["p50"] + MEDIAN_SLACK_MS + 1), base, fixture_row))
     assert trial_counts(new) == (2, 1, 0)
     # The base trace scored as the candidate never starts a trial. Below 2× that passes.
-    no_trial = side_metrics(FIXTURE, "high-rtt-2m-1-base")
+    no_trial = base
     assert no_trial["trials"] == [] and trial_counts(no_trial) == (0, 0, 0)
     assert judge(no_trial, base, below_2x) == []
     assert "pass no-trial" in format_row(below_2x, base, no_trial, [])

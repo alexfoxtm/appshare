@@ -538,7 +538,7 @@ eq(known.knownRate(uptime: 16.5), 250_000, "a keyframe measure lasts 12 s")
 var overshoot = LongPath(link: 400_000)
 overshoot.pulseOffer = 3 * 388_888
 overshoot.run(until: 60)
-let overshootEnds = zip(overshoot.trialSpans, overshoot.trialStarts).compactMap { span, start in
+let overshootEnds = overshoot.trialStarts.compactMap { start in
     overshoot.steps.first { $0.t > start && $0.step.target?.bitrate == 250_000 }.map { $0.t - start }
 }
 check(!overshootEnds.isEmpty && overshootEnds.allSatisfy { $0 < 0.3 },
