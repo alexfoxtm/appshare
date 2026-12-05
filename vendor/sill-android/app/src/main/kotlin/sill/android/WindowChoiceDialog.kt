@@ -39,6 +39,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import sill.protocol.DesignTokens
+import sill.protocol.PickerArrangement
 import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.Surfaces
@@ -109,6 +110,8 @@ internal class WindowChoiceDialog(
     private var listHost: FrameLayout? = null
     private val cards = mutableListOf<PickerCard>()
     private var viewportFitsTwoColumns = false
+    /** Measured pane is wide and tall enough for the app list beside its windows. */
+    private var levelsBeside = false
     private var previewCards: Map<String, PickerPreviews.Card>? = null
     private var previewAvailable = false
     private var previewBlock: LinearLayout? = null
@@ -254,6 +257,7 @@ internal class WindowChoiceDialog(
         listHost = null
         cards.clear()
         viewportFitsTwoColumns = false
+        levelsBeside = false
         choose = { _, _ -> }
         request = {}
         requestPreviews = {}
@@ -360,7 +364,7 @@ internal class WindowChoiceDialog(
         refreshSearch()
         publishList(phase)
         val rootTitle = if (galleryOnly) activity.getString(R.string.viewer_window_gallery) else "Choose App"
-        val title = if (searching) rootTitle else {
+        val title = if (searching || levelsBeside) rootTitle else {
             drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }?.name ?: rootTitle
         }
         val scroll = chooserScroll ?: return
@@ -544,6 +548,8 @@ internal class WindowChoiceDialog(
         val failure = searchFailure
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
+            levelsBeside && phase == WindowPicker.Phase.READY && rows.isNotEmpty() ->
+                besidePanes(body, drilled, capturedOffer)
             drilled != null -> windowList(body, drilled, capturedOffer)
             phase == WindowPicker.Phase.READY && rows.isNotEmpty() -> {
                 if (!failure.isNullOrEmpty()) {
@@ -581,6 +587,50 @@ internal class WindowChoiceDialog(
         host.addView(body, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
+        ))
+    }
+
+    /** App list and its windows share the measured pane. Tabs and search stay above this row. */
+    private fun besidePanes(body: LinearLayout, drilled: WindowPicker.AppGroup?, capturedOffer: String?) {
+        val failure = searchFailure
+        if (!failure.isNullOrEmpty()) {
+            body.addView(text(failure, DesignTokens.Neutral.SUPPORTING, 16f).apply {
+                contentDescription = failure
+            })
+        }
+        val showArea = capturedOffer != null && !installed && previewCards != null
+        val showAsk = !showArea && previewAvailable && !installed
+        if (capturedOffer != null && showArea) addPreviewArea(body, capturedOffer)
+        else if (showAsk) {
+            body.addView(showPreviewsButton(), LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(DesignTokens.Space.MD_DP) })
+        }
+        val split = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val listPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val detailPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        appList(listPane, capturedOffer, nameRunning = showArea || showAsk)
+        if (drilled != null) {
+            windowList(detailPane, drilled, capturedOffer, back = false)
+        } else {
+            detailPane.addView(text("Choose an app", DesignTokens.Neutral.SUPPORTING, 16f).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                contentDescription = "Choose an app"
+                setPadding(0, dp(DesignTokens.Space.LG_DP), 0, dp(DesignTokens.Space.LG_DP))
+            })
+        }
+        val gap = dp(DesignTokens.Layout.GUTTER_DP)
+        split.addView(listPane, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
+        split.addView(detailPane, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f).apply {
+            marginStart = gap
+        })
+        body.addView(split, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
     }
 
@@ -766,6 +816,19 @@ internal class WindowChoiceDialog(
             column.layoutParams.width = width
             val tallEnough = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
                 MeasureSpec.getSize(heightMeasureSpec) >= dp(360) * bodyTextScale
+            val density = resources.displayMetrics.density
+            val widthDp = if (density > 0f) (width / density).toInt() else 0
+            val heightDp = if (density > 0f && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                (MeasureSpec.getSize(heightMeasureSpec) / density).toInt()
+            } else {
+                0
+            }
+            val beside = PickerArrangement.beside(widthDp, heightDp)
+            if (beside != levelsBeside) {
+                levelsBeside = beside
+                // present() rebuilds the list. Never call it from this measure pass.
+                post { present() }
+            }
             if (tallEnough != viewportFitsTwoColumns) {
                 viewportFitsTwoColumns = tallEnough
                 // A scroll child is measured with unbounded height. Invalidate that cached measure
@@ -883,9 +946,11 @@ internal class WindowChoiceDialog(
     private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
         val only = group.windows.singleOrNull()?.id
         val key = group.key
+        val selectedHere = levelsBeside && drill == key
         val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)),
             accessory = only == null, clickable = only == null || !galleryOnly ||
-                (onMirrorFocus != null && group.windows.singleOrNull()?.mirrorFocusable == true)) {
+                (onMirrorFocus != null && group.windows.singleOrNull()?.mirrorFocusable == true),
+            selected = selectedHere) {
             if (only != null) {
                 val token = capturedOffer ?: return@row
                 if (galleryOnly) onMirrorFocus?.invoke(only, token) else choose(only, token)
@@ -909,6 +974,7 @@ internal class WindowChoiceDialog(
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isSelected = selectedHere
             addView(action, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(button, LinearLayout.LayoutParams(target, target))
         }
@@ -923,11 +989,13 @@ internal class WindowChoiceDialog(
             setPadding(0, dp(topSpace), 0, dp(DesignTokens.Space.XS_DP))
         }
 
-    private fun windowList(body: LinearLayout, group: WindowPicker.AppGroup, capturedOffer: String?) {
-        body.addView(row("Back", "All apps", accessory = false) {
-            drill = null
-            present()
-        })
+    private fun windowList(body: LinearLayout, group: WindowPicker.AppGroup, capturedOffer: String?, back: Boolean = true) {
+        if (back) {
+            body.addView(row("Back", "All apps", accessory = false) {
+                drill = null
+                present()
+            })
+        }
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
             val id = window.id
@@ -1002,7 +1070,7 @@ internal class WindowChoiceDialog(
     }
 
     private fun row(title: String, detail: String?, icon: View? = null, accessory: Boolean = true,
-                    clickable: Boolean = true, action: () -> Unit): View {
+                    clickable: Boolean = true, selected: Boolean = false, action: () -> Unit): View {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             minimumHeight = dp(if (detail.isNullOrEmpty()) DesignTokens.MinTarget.ANDROID else DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
@@ -1012,10 +1080,19 @@ internal class WindowChoiceDialog(
             setPadding(gutter, vertical, gutter, vertical)
             isClickable = clickable
             isFocusable = true
+            isSelected = selected
             contentDescription = if (detail.isNullOrEmpty()) title else "$title, $detail"
+            val fill = if (selected) {
+                GalaxyChrome.surface(activity, color = DesignTokens.Neutral.CONTROL,
+                    radiusDp = DesignTokens.Layout.CONTROL_RADIUS_DP)
+            } else {
+                null
+            }
             if (clickable) {
-                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null, null)
+                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), fill, null)
                 setOnClickListener { action() }
+            } else if (fill != null) {
+                background = fill
             }
         }
         val slot = dp(DesignTokens.Layout.ICON_SLOT_DP)

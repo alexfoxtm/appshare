@@ -141,6 +141,10 @@ final class ShareViewController: UIViewController {
     private let detailLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let cancelButton = UIButton(type: .system)
+    private let card = UIView()
+    private var cardLeft: NSLayoutConstraint?
+    private var cardTop: NSLayoutConstraint?
+    private var cardWidth: NSLayoutConstraint?
 
     private let handoffQueue = DispatchQueue(label: "dev.appshare.share.handoff", qos: .userInitiated)
     private let cancelState = CancelController()
@@ -161,11 +165,37 @@ final class ShareViewController: UIViewController {
         beginShareFlow()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let cardLeft, let cardTop, let cardWidth else { return }
+        let measured = card.bounds.height
+        let height = measured > 1 ? measured : 160
+        let frame = DuoPosture.shareCard(
+            bounds: view.bounds,
+            top: view.safeAreaInsets.top,
+            left: view.safeAreaInsets.left,
+            bottom: view.safeAreaInsets.bottom,
+            right: view.safeAreaInsets.right,
+            division: shareDivision(),
+            card: CGSize(width: 340, height: height),
+            margin: CGFloat(AppShareDesign.Layout.gutter))
+        let x = frame.minX - view.bounds.minX
+        let y = frame.minY - view.bounds.minY
+        if abs(cardLeft.constant - x) > 0.5 { cardLeft.constant = x }
+        if abs(cardTop.constant - y) > 0.5 { cardTop.constant = y }
+        if abs(cardWidth.constant - frame.width) > 0.5 { cardWidth.constant = frame.width }
+    }
+
+    /// Active fold only. Flat and every OS before the reserved-region API keep a nil division.
+    private func shareDivision() -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return view.reservedRegions(kind: .division).first { $0.isActive }?.frame
+    }
+
     private func setupUI() {
         func neutral(_ rgb: UInt32) -> UIColor { UIColor(white: CGFloat(rgb & 255) / 255, alpha: 1) }
         view.backgroundColor = neutral(AppShareDesign.Neutral.canvas)
 
-        let card = UIView()
         card.backgroundColor = neutral(AppShareDesign.Neutral.surface)
         card.translatesAutoresizingMaskIntoConstraints = false
         card.layer.cornerRadius = AppShareDesign.Layout.cardRadius
@@ -207,15 +237,15 @@ final class ShareViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
 
-        let preferredWidth = card.widthAnchor.constraint(equalToConstant: 340)
-        preferredWidth.priority = .defaultHigh
+        let left = card.leftAnchor.constraint(equalTo: view.leftAnchor)
+        let top = card.topAnchor.constraint(equalTo: view.topAnchor)
+        let width = card.widthAnchor.constraint(equalToConstant: 340)
+        cardLeft = left
+        cardTop = top
+        cardWidth = width
         NSLayoutConstraint.activate([
-            preferredWidth,
+            left, top, width,
             cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(AppShareDesign.MinTarget.ios)),
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-
-            card.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -2 * AppShareDesign.Layout.gutter),
 
             stack.topAnchor.constraint(equalTo: card.topAnchor, constant: AppShareDesign.Layout.gutter),
             stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -AppShareDesign.Layout.gutter),

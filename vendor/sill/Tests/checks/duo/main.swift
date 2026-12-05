@@ -82,6 +82,70 @@ check(tabletopPicker.pickerPage(in: upright, headerHeight: 56, minimumHeight: 20
       tabletopPicker.pickerPage(in: size(669, 590), headerHeight: 56, minimumHeight: 200, minimumWidth: 76)
       == rect(0, 0, 669, 455.5),
       "the inline picker sits below its measured tabletop header and uses the upper page when the keyboard crowds it")
+
+func pickerLevels(_ posture: DuoPosture, _ room: CGSize, regular: Bool, header: CGFloat = 0,
+                  minimumHeight: CGFloat = 240) -> DuoPosture.PickerLevels {
+    posture.pickerLevels(in: room, regularWidth: regular, headerHeight: header, minimumHeight: minimumHeight,
+                         minimumWidth: 76, minimumPane: 280, gutter: 16)
+}
+func besidePages(_ levels: DuoPosture.PickerLevels) -> (CGRect, CGRect)? {
+    if case .beside(let list, let detail) = levels { return (list, detail) }
+    return nil
+}
+let bookLevels = pickerLevels(postures[0].0, book, regular: true)
+let bookBeside = besidePages(bookLevels)
+check(bookBeside?.0.maxX ?? 999 <= bookFold.minX && (bookBeside?.1.minX ?? 0) >= bookFold.maxX &&
+      bookBeside?.0.width ?? 0 >= 280 && bookBeside?.1.width ?? 0 >= 280,
+      "book pose puts the app list and its windows on opposite sides of the fold")
+let tabletopLevels = pickerLevels(tabletopPicker, upright, regular: true, header: 56, minimumHeight: 200)
+let tabletopBeside = besidePages(tabletopLevels)
+check(tabletopBeside?.0.minY ?? 0 >= laptopFold.maxY && tabletopBeside?.1.minY ?? 0 >= laptopFold.maxY &&
+      tabletopBeside?.0.maxX ?? 0 <= (tabletopBeside?.1.minX ?? 0) &&
+      (tabletopBeside?.0.width ?? 0) >= 280 && (tabletopBeside?.1.width ?? 0) >= 280,
+      "tabletop splits the picker inside the lower page, clear of the hinge")
+let crowdedLevels = pickerLevels(tabletopPicker, size(669, 590), regular: true, header: 56, minimumHeight: 200)
+let crowdedBeside = besidePages(crowdedLevels)
+check(crowdedBeside?.0.maxY ?? 999 <= laptopFold.minY && crowdedBeside?.1.maxY ?? 999 <= laptopFold.minY,
+      "a crowded tabletop keyboard keeps both picker panes on the upper page")
+if case .stack(let closedPage) = pickerLevels(DuoPosture(hinge: .closed), cover, regular: false) {
+    check(closedPage == rect(0, 0, cover.width, cover.height), "the closed cover keeps one picker column")
+} else { check(false, "the closed cover keeps one picker column") }
+if case .stack(let closedSidePage) = pickerLevels(DuoPosture(hinge: .closed), coverSide, regular: false) {
+    check(closedSidePage == rect(0, 0, coverSide.width, coverSide.height),
+          "the closed cover on its side stays one column even though it is wider than two panes")
+} else { check(false, "the closed cover on its side stays one column even though it is wider than two panes") }
+let flatPicker = DuoPosture(hinge: .fullyOpen, fold: bookFold)
+let flatBeside = besidePages(pickerLevels(flatPicker, book, regular: true))
+check(flatBeside?.0.minX == 0 && (flatBeside?.1.maxX ?? 0) == book.width &&
+      (flatBeside?.0.maxX ?? 0) + 16 <= (flatBeside?.1.minX ?? 0),
+      "the open inner display shows the app list beside its windows")
+check({ if case .stack = pickerLevels(flatPicker, size(475, 669), regular: true) { return true }; return false }(),
+      "a regular half-width split stays one column")
+check({ if case .stack = pickerLevels(.unknown, size(390, 844), regular: false) { return true }; return false }(),
+      "a small phone stays one column")
+let widePad = besidePages(pickerLevels(.unknown, size(1194, 834), regular: true))
+check(widePad != nil && (widePad?.0.width ?? 0) >= 280 && (widePad?.1.width ?? 0) >= 280,
+      "a regular-width iPad uses the same list and detail split")
+let shareCard = CGSize(width: 340, height: 180)
+let coverCard = DuoPosture.shareCard(bounds: CGRect(origin: .zero, size: size(466, 678)),
+                                      top: 0, left: 0, bottom: 34, right: 84,
+                                      division: nil, card: shareCard, margin: 16)
+check(coverCard == rect(21, 232, 340, 180) && coverCard.maxX <= 382,
+      "the share card centres in the cover's safe rect, clear of the side bar")
+let bookCard = DuoPosture.shareCard(bounds: CGRect(origin: .zero, size: book),
+                                     top: 0, left: 0, bottom: 34, right: 84,
+                                     division: bookFold, card: shareCard, margin: 16)
+check(bookCard.maxX <= bookFold.minX && bookCard.minX >= 16 && bookCard.width == 340,
+      "the share card sits on one book page, clear of the fold and the side bar")
+let splitCard = DuoPosture.shareCard(bounds: rect(0, 0, 480, 700), top: 10, left: 70, bottom: 20, right: 8,
+                                      division: nil, card: CGSize(width: 300, height: 100), margin: 16)
+check(splitCard == rect(121, 295, 300, 100),
+      "a split window centres the share card between unequal left and right insets")
+let tabletopCard = DuoPosture.shareCard(bounds: CGRect(origin: .zero, size: upright),
+                                         top: 82, left: 0, bottom: 34, right: 0,
+                                         division: laptopFold, card: CGSize(width: 300, height: 120), margin: 16)
+check(tabletopCard.minY >= laptopFold.maxY && tabletopCard.maxX <= upright.width,
+      "tabletop keeps the share card on the lower page")
 let localBook = DuoPosture(hinge: .partiallyOpen, fold: bookFold.offsetBy(dx: -140, dy: -20))
 let localBookSize = size(811, 649)
 let flatAgain = DuoPosture(hinge: .fullyOpen, fold: localBook.fold)
@@ -102,6 +166,12 @@ check(localBook.bookPictureSide(in: localBookSize) == .trailing &&
       rtlReader.bookPictureSide(in: localBookSize) == .leading &&
       rtlReader.bookPicturePage(in: localBookSize, side: .leading) == rect(0, 0, 455.5, 649),
       "mirrored reader coordinates still select the wider physical page through semantic placement")
+let rtlBand = rect(localBookSize.width - physicalBand.maxX, physicalBand.minY, physicalBand.width, physicalBand.height)
+let rtlLevels = besidePages(pickerLevels(rtlReader, localBookSize, regular: true))
+let ltrLevels = besidePages(pickerLevels(localBook, localBookSize, regular: true))
+check(ltrLevels?.0.width == 315.5 && rtlLevels?.0.width == 455.5 &&
+      (ltrLevels?.0.maxX ?? 999) <= physicalBand.minX && (rtlLevels?.0.maxX ?? 999) <= rtlBand.minX,
+      "right to left, the list stays on the leading page and off the fold")
 
 let headerOcclusion = rect(0, 0, bookFold.minX, 56)
 let bookWithCutout = DuoPosture(hinge: .partiallyOpen, fold: bookFold, occlusions: [headerOcclusion])

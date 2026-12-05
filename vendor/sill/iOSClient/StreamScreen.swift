@@ -3810,8 +3810,10 @@ struct ScopedWindowPicker: View {
     @State private var searchRequestID = UUID()
     @State private var searchInFlight = false
     @FocusState private var searchFocused: Bool
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var minimumColumn: CGFloat = 282
     @ScaledMetric(relativeTo: .body) private var minimumHeight: CGFloat = 344
+    @ScaledMetric(relativeTo: .body) private var minimumPane: CGFloat = 280
 
     private struct AppGroup: Identifiable {
         let id: String
@@ -3849,63 +3851,22 @@ struct ScopedWindowPicker: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let page = DuoPosture.read(geometry, duoEnvironment)
-                .pickerPage(in: geometry.size, headerHeight: headerHeight, minimumHeight: inline ? 200 : 240,
-                            minimumWidth: 2 * AppShareDesign.Layout.gutter + AppShareDesign.MinTarget.ios)
-            navigation
-                .frame(width: page.width, height: page.height)
-                .clipped()
-                .position(x: page.midX, y: page.midY)
+            let levels = DuoPosture.read(geometry, duoEnvironment)
+                .pickerLevels(in: geometry.size, regularWidth: horizontalSizeClass == .regular,
+                              headerHeight: headerHeight, minimumHeight: inline ? 200 : 240,
+                              minimumWidth: 2 * AppShareDesign.Layout.gutter + AppShareDesign.MinTarget.ios,
+                              minimumPane: minimumPane, gutter: AppShareDesign.Layout.gutter)
+            switch levels {
+            case .stack(let page):
+                navigation
+                    .frame(width: page.width, height: page.height)
+                    .clipped()
+                    .position(x: page.midX, y: page.midY)
+            case .beside(let list, let detail):
+                beside(list: list, detail: detail)
+            }
         }
         .background(Palette.panel.ignoresSafeArea())
-    }
-
-    private var navigation: some View {
-        NavigationStack(path: $path) {
-            pickerRail { columns in
-                VStack(spacing: AppShareDesign.Space.sm) {
-                    if scenePhase == .active, let picker = client.windowPicker {
-                        if !mirrorGallery, picker.allApps == WindowPickerState.allAppsVersion {
-                            catalogTabs
-                        }
-                        if picker.search == 1 {
-                            searchField
-                        }
-                        pickerContents(picker, columns: columns)
-                    }
-                }
-                .padding(.top, AppShareDesign.Space.sm)
-            }
-            .background(Palette.panel.ignoresSafeArea())
-            .foregroundStyle(Palette.text)
-            .navigationTitle(mirrorGallery ? "Window Previews" : "Choose App")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: String.self) { appID in
-                if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
-                   let app = apps.first(where: { $0.id == appID }) {
-                    pickerRail { columns in
-                        windowList(app, offer: offer, columns: columns)
-                            .padding(.top, AppShareDesign.Space.sm)
-                    }
-                    .navigationTitle(app.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(.visible, for: .navigationBar)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if !inline {
-                        Button("Cancel", systemImage: "xmark") {
-                            close()
-                        }
-                    }
-                }
-            }
-            .toolbarBackground(Palette.panel, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar(inline ? .hidden : .visible, for: .navigationBar)
-        }
-        .tint(Palette.accent)
         .task(id: requestID) { await loadApps() }
         .task(id: searchRequestID) {
             guard searchInFlight else { return }
@@ -3954,6 +3915,106 @@ struct ScopedWindowPicker: View {
                 requestProblem = nil
             }
         }
+    }
+
+    private func beside(list: CGRect, detail: CGRect) -> some View {
+        ZStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(mirrorGallery ? "Window Previews" : "Choose App")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !inline {
+                        Button("Cancel", systemImage: "xmark") { close() }
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                    }
+                }
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
+                .frame(minHeight: AppShareDesign.MinTarget.ios)
+                pickerColumn(selectsInPlace: true)
+            }
+            .frame(width: list.width, height: list.height)
+            .clipped()
+            .position(x: list.midX, y: list.midY)
+
+            VStack(alignment: .leading, spacing: 0) {
+                if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
+                   let id = path.last, let app = apps.first(where: { $0.id == id }) {
+                    Text(app.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, AppShareDesign.Layout.gutter)
+                        .frame(minHeight: AppShareDesign.MinTarget.ios)
+                    pickerRail { columns in
+                        windowList(app, offer: offer, columns: columns)
+                            .padding(.top, AppShareDesign.Space.sm)
+                    }
+                } else {
+                    Text(mirrorGallery ? "Choose a window" : "Choose an app")
+                        .font(.headline)
+                        .foregroundStyle(Palette.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(width: detail.width, height: detail.height)
+            .clipped()
+            .position(x: detail.midX, y: detail.midY)
+        }
+    }
+
+    private func pickerColumn(selectsInPlace: Bool) -> some View {
+        pickerRail { columns in
+            VStack(spacing: AppShareDesign.Space.sm) {
+                if scenePhase == .active, let picker = client.windowPicker {
+                    if !mirrorGallery, picker.allApps == WindowPickerState.allAppsVersion {
+                        catalogTabs
+                    }
+                    if picker.search == 1 {
+                        searchField
+                    }
+                    pickerContents(picker, columns: columns, selectsInPlace: selectsInPlace)
+                }
+            }
+            .padding(.top, AppShareDesign.Space.sm)
+        }
+    }
+
+    private var navigation: some View {
+        NavigationStack(path: $path) {
+            pickerColumn(selectsInPlace: false)
+            .background(Palette.panel.ignoresSafeArea())
+            .foregroundStyle(Palette.text)
+            .navigationTitle(mirrorGallery ? "Window Previews" : "Choose App")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: String.self) { appID in
+                if scenePhase == .active, !loading, let offer = client.windowPicker?.offer,
+                   let app = apps.first(where: { $0.id == appID }) {
+                    pickerRail { columns in
+                        windowList(app, offer: offer, columns: columns)
+                            .padding(.top, AppShareDesign.Space.sm)
+                    }
+                    .navigationTitle(app.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(.visible, for: .navigationBar)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if !inline {
+                        Button("Cancel", systemImage: "xmark") {
+                            close()
+                        }
+                    }
+                }
+            }
+            .toolbarBackground(Palette.panel, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(inline ? .hidden : .visible, for: .navigationBar)
+        }
+        .tint(Palette.accent)
     }
 
     private var catalogTabs: some View {
@@ -4058,7 +4119,7 @@ struct ScopedWindowPicker: View {
     }
 
     @ViewBuilder
-    private func pickerContents(_ picker: WindowPickerState, columns: Int) -> some View {
+    private func pickerContents(_ picker: WindowPickerState, columns: Int, selectsInPlace: Bool = false) -> some View {
         if loading {
             let message = searchInFlight ? "Searching…" : (mirrorGallery ? "Loading windows…" : "Loading apps…")
             status(message, busy: true)
@@ -4069,7 +4130,7 @@ struct ScopedWindowPicker: View {
             status("App List Unavailable", detail: note.isEmpty ? "The Mac didn’t provide its app list." : note)
         } else if picker.state == .ready, (picker.catalog == WindowPickerState.installedCatalog) == showsInstalledApps {
             if let offer = picker.offer, case let apps = apps, !apps.isEmpty {
-                appList(apps, offer: offer, columns: columns)
+                appList(apps, offer: offer, columns: columns, selectsInPlace: selectsInPlace)
             } else if picker.query?.isEmpty == false {
                 status("No Matching Apps", detail: "Try another app or window name.")
             } else if showsInstalledApps {
@@ -4108,7 +4169,7 @@ struct ScopedWindowPicker: View {
         }
     }
 
-    private func appList(_ apps: [AppGroup], offer: String, columns: Int) -> some View {
+    private func appList(_ apps: [AppGroup], offer: String, columns: Int, selectsInPlace: Bool = false) -> some View {
         let names = Dictionary(grouping: apps, by: \.name)
         let reopenSuggested = client.canSuggestWindowPickerReopen
             ? apps.first(where: { $0.windows.count == 1 && $0.windows[0].kind == WindowPickerState.Choice.reopenKind })
@@ -4125,7 +4186,7 @@ struct ScopedWindowPicker: View {
         let offersPreviews = mirrorGallery && !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
         return PickerRows(items: rest, id: \.id, columns: columns,
                           heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
-            appButton(app, offer: offer, names: names, favorites: selected)
+            appButton(app, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
         } pinned: {
             if offersPreviews {
                 appPreviewStrip(apps)
@@ -4133,7 +4194,7 @@ struct ScopedWindowPicker: View {
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                     PickerRowsHeading("Last Shared")
-                    appButton(suggested, offer: offer, names: names, favorites: selected)
+                    appButton(suggested, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
                         .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
@@ -4142,7 +4203,7 @@ struct ScopedWindowPicker: View {
                     PickerRowsHeading("Favorites")
                     VStack(spacing: 0) {
                         ForEach(favorites) { app in
-                            appButton(app, offer: offer, names: names, favorites: selected)
+                            appButton(app, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
                         }
                     }
                     .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
@@ -4218,9 +4279,10 @@ struct ScopedWindowPicker: View {
     }
 
     private func appButton(_ app: AppGroup, offer: String, names: [String: [AppGroup]],
-                           favorites: Set<String>) -> some View {
+                           favorites: Set<String>, selectsInPlace: Bool = false) -> some View {
         let detail = appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1)
         let hasWindowsToBrowse = app.windows.count > 1
+        let selectedHere = selectsInPlace && path.last == app.id
         return HStack(spacing: AppShareDesign.Space.xs) {
             if mirrorGallery, !hasWindowsToBrowse, let window = app.windows.first {
                 mirrorWindowRow(window, title: app.name, detail: detail, icon: app.iconPNG)
@@ -4228,6 +4290,8 @@ struct ScopedWindowPicker: View {
                 Button {
                     if !hasWindowsToBrowse, let window = app.windows.first {
                         choose(window, offer: offer)
+                    } else if selectsInPlace {
+                        path = [app.id]
                     } else {
                         path.append(app.id)
                     }
@@ -4251,6 +4315,9 @@ struct ScopedWindowPicker: View {
                 .accessibilityLabel(selected ? "Remove \(app.name) from favorites" : "Add \(app.name) to favorites")
             }
         }
+        .background(selectedHere ? Palette.controlOpen : Color.clear,
+                    in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+        .accessibilityAddTraits(selectedHere ? .isSelected : [])
     }
 
     private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {

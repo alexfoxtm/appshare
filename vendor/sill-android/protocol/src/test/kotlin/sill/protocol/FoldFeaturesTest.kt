@@ -346,6 +346,21 @@ class FoldFeaturesTest {
         assertFalse(plain.contains("virtualDesktop"))
     }
 
+    @Test fun pickerUsesTwoLevelsOnlyWhenTheMeasuredPaneIsWideAndTall() {
+        assertEquals(WindowBand.WidthClass.EXPANDED, WindowBand.widthClass(840))
+        assertEquals(WindowBand.WidthClass.MEDIUM, WindowBand.widthClass(600))
+        assertEquals(WindowBand.WidthClass.COMPACT, WindowBand.widthClass(599))
+        assertTrue(PickerArrangement.beside(840, 900))
+        assertTrue(PickerArrangement.beside(600, 800))
+        assertTrue(PickerArrangement.beside(700, 480))
+        assertFalse(PickerArrangement.beside(599, 900))
+        assertFalse(PickerArrangement.beside(926, 361))
+        assertFalse(PickerArrangement.beside(700, 479))
+        assertFalse(PickerArrangement.beside(360, 800))
+        assertFalse(PickerArrangement.beside(0, 800))
+        assertFalse(PickerArrangement.beside(800, 0))
+    }
+
     @Test fun scopedFitRefusesWholeHostStaleMacAndPrematureSend() {
         val stock = WindowList.parse("""{"macName":"Mac"}""".toByteArray())!!
         assertNull(stock.scopedViewport)

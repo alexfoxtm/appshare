@@ -829,3 +829,74 @@ extension DuoPosture {
         }
     }
 }
+
+extension DuoPosture {
+    /// Apps beside that app's windows, or one column. A vertical fold uses its two pages when each
+    /// can hold a pane. Otherwise a regular-width page wide enough for both splits inside that page
+    /// (the lower tabletop page, or the upper one when the keyboard crowds it). Compact width stays
+    /// one column, including a closed cover held sideways.
+    enum PickerLevels: Equatable {
+        case stack(CGRect)
+        case beside(list: CGRect, detail: CGRect)
+    }
+
+    func pickerLevels(in size: CGSize, regularWidth: Bool, headerHeight: CGFloat, minimumHeight: CGFloat,
+                      minimumWidth: CGFloat, minimumPane: CGFloat, gutter: CGFloat) -> PickerLevels {
+        let bounds = CGRect(origin: .zero, size: size)
+        let fold = info(in: size)
+        if let band = fold.verticalBand, band.width > 0, let pages = fold.pages(in: bounds) {
+            let list = clearOfOcclusions(pages.leading)
+            let detail = clearOfOcclusions(pages.trailing)
+            if list.width >= minimumPane && detail.width >= minimumPane &&
+                list.height >= minimumHeight && detail.height >= minimumHeight {
+                return .beside(list: list, detail: detail)
+            }
+        }
+        let page = pickerPage(in: size, headerHeight: headerHeight, minimumHeight: minimumHeight, minimumWidth: minimumWidth)
+        guard regularWidth else { return .stack(page) }
+        let gap = max(0, gutter)
+        guard page.width >= 2 * minimumPane + gap, page.height >= minimumHeight else { return .stack(page) }
+        let preferred = (page.width * 0.4).rounded(.down)
+        let listWidth = min(max(minimumPane, preferred), page.width - minimumPane - gap)
+        let list = CGRect(x: page.minX, y: page.minY, width: listWidth, height: page.height)
+        let detailX = page.minX + listWidth + gap
+        let detail = CGRect(x: detailX, y: page.minY, width: page.maxX - detailX, height: page.height)
+        return .beside(list: list, detail: detail)
+    }
+
+    /// A card in one clear page of `bounds`. Each inset is that physical edge. An active division
+    /// keeps the card off the band; without one, the card is centred in the safe rect.
+    static func shareCard(bounds: CGRect, top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat,
+                          division: CGRect?, card: CGSize, margin: CGFloat) -> CGRect {
+        let usable = CGRect(x: bounds.minX + left, y: bounds.minY + top,
+                            width: max(0, bounds.width - left - right),
+                            height: max(0, bounds.height - top - bottom))
+        func place(_ page: CGRect) -> CGRect {
+            let inset = max(0, margin)
+            let roomW = max(0, page.width - 2 * inset)
+            let roomH = max(0, page.height - 2 * inset)
+            let width = min(max(0, card.width), roomW)
+            let height = min(max(0, card.height), roomH)
+            let x = min(max(page.midX - width / 2, page.minX + inset), page.maxX - inset - width)
+            let y = min(max(page.midY - height / 2, page.minY + inset), page.maxY - inset - height)
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+        guard let division, !division.isNull, !division.isEmpty, usable.intersects(division),
+              let pages = FoldInfo.known(division).pages(in: usable) else {
+            return place(usable)
+        }
+        let horizontal = division.width >= division.height
+        let choices = [pages.leading, pages.trailing].filter { $0.width > 0 && $0.height > 0 }
+        func holds(_ page: CGRect) -> Bool {
+            page.width >= card.width + 2 * margin && page.height >= card.height + 2 * margin
+        }
+        let ranked = choices.sorted { a, b in
+            let areaA = a.width * a.height
+            let areaB = b.width * b.height
+            if areaA != areaB { return areaA > areaB }
+            return horizontal ? a.minY > b.minY : a.minX < b.minX
+        }
+        let page = ranked.first(where: holds) ?? ranked.first ?? usable
+        return place(page)
+    }
+}
