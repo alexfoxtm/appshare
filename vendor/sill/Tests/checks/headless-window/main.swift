@@ -1656,10 +1656,26 @@ let expectedHeadlessSettlements = [
     "restartInterruptedScopedCapture self . headlessResumeSettled ( share , microphone : false )",
     "restartScopedCapture headlessResumeSettled ( share )",
 ]
+let headlessWatchedNames: Set<String> = ["headlessResumeSettled", "noteConfirmedScopedShare"]
+let expectedHeadlessPlaces = [
+    "restoreSuspendedStageInPlace headlessResumeSettled",
+    "performScopedGrant headlessResumeSettled",
+    "performScopedGrant noteConfirmedScopedShare",
+    "- headlessResumeSettled",
+    "restartInterruptedScopedCapture headlessResumeSettled",
+    "restartScopedCapture headlessResumeSettled",
+    "- noteConfirmedScopedShare",
+]
+let expectedHeadlessDeclarations = [
+    "- func headlessResumeSettled",
+    "- func noteConfirmedScopedShare",
+]
 let headlessTokens = swiftSourceTokens(coordinator)
 check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
         && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4
-        && headlessSettlements(headlessTokens) == expectedHeadlessSettlements,
+        && headlessSettlements(headlessTokens) == expectedHeadlessSettlements
+        && swiftNamePlaces(headlessTokens, headlessWatchedNames) == expectedHeadlessPlaces
+        && swiftDeclarations(headlessTokens, headlessWatchedNames) == expectedHeadlessDeclarations,
       "every place a scoped generation goes live settles what a withdrawal owed")
 func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
     guard i < source.endIndex else { return false }
@@ -1668,7 +1684,11 @@ func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
         let n = source.index(after: i)
         guard n < source.endIndex else { return false }
         if source[n] == "/" {
-            i = source[n...].firstIndex(of: "\n") ?? source.endIndex
+            var j = source.index(after: n)
+            while j < source.endIndex, swiftLineEndLength(in: source, at: j) == 0 {
+                j = source.index(after: j)
+            }
+            i = j
             return true
         }
         if source[n] == "*" {
@@ -1764,12 +1784,12 @@ func isUnconditionalSettlementCall(_ source: String, _ at: String.Index) -> Bool
     }
     if begin > source.startIndex {
         let prev = source[source.index(before: begin)]
-        if prev != "\n" && prev != "{" && prev != ";" { return false }
+        if prev != "\n" && prev != "\r" && prev != "{" && prev != ";" { return false }
     }
     var i = source.index(at, offsetBy: word.count)
     while i < source.endIndex {
         let ch = source[i]
-        if ch == " " || ch == "\t" || ch == "\n" { i = source.index(after: i); continue }
+        if ch == " " || ch == "\t" || swiftLineEndLength(in: source, at: i) > 0 { i = source.index(after: i); continue }
         break
     }
     guard i < source.endIndex, source[i] == "(" else { return false }
@@ -1816,7 +1836,7 @@ func isUnconditionalSettlementCall(_ source: String, _ at: String.Index) -> Bool
     }
     if i >= source.endIndex { return true }
     let end = source[i]
-    return end == "\n" || end == "}"
+    return end == "\n" || end == "\r" || end == "}"
 }
 
 func settlementAt(_ source: String, _ i: String.Index, _ depth: Int) -> ActivationSettle? {
@@ -1877,75 +1897,7 @@ struct SrcTok {
 }
 
 func srcTokens(_ text: String) -> [SrcTok] {
-    var out: [SrcTok] = []
-    var i = text.startIndex
-    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
-    func emit(_ end: String.Index) {
-        out.append(SrcTok(text: String(text[i..<end]), lower: i, upper: end))
-        i = end
-    }
-    let operators = ["===", "...", "..<", ">>=", "<<=", "??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "?."]
-    while i < text.endIndex {
-        let c = text[i]
-        if c == "\n" { emit(text.index(after: i)); continue }
-        if c == "\r" || c == " " || c == "\t" { i = text.index(after: i); continue }
-        if c == "/" {
-            let next = text.index(after: i)
-            if next < text.endIndex, text[next] == "/" {
-                i = next
-                while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
-                continue
-            }
-            if next < text.endIndex, text[next] == "*" {
-                i = text.index(after: next)
-                while i < text.endIndex {
-                    let after = text.index(after: i)
-                    if text[i] == "*", after < text.endIndex, text[after] == "/" {
-                        i = text.index(after: after)
-                        break
-                    }
-                    i = text.index(after: i)
-                }
-                continue
-            }
-        }
-        if c == "\"" {
-            var j = text.index(after: i)
-            while j < text.endIndex {
-                if text[j] == "\\" {
-                    j = text.index(after: j)
-                    if j < text.endIndex { j = text.index(after: j) }
-                    continue
-                }
-                if text[j] == "\"" { j = text.index(after: j); break }
-                j = text.index(after: j)
-            }
-            emit(j)
-            continue
-        }
-        if c == "#" {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        var matched = false
-        for op in operators {
-            guard let end = text.index(i, offsetBy: op.count, limitedBy: text.endIndex), text[i..<end] == op else { continue }
-            emit(end)
-            matched = true
-            break
-        }
-        if matched { continue }
-        if ident(c) {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        emit(text.index(after: i))
-    }
-    return out
+    swiftSourceTokens(text).map { SrcTok(text: $0.text, lower: $0.start, upper: $0.end) }
 }
 
 
@@ -2028,9 +1980,12 @@ func settlesRegion(_ region: HeadlessRegion) {
         return Array(headlessTokens[member.open..<endAt])
     }()
     let tokensMatch = shipped != nil && span.map(\.text) == shipped!.map(\.text)
+    let directives = member.map { swiftConditionalLines(headlessTokens, open: $0.open, close: $0.close).isEmpty } ?? false
+    let placesMatch = swiftNamePlaces(headlessTokens, headlessWatchedNames) == expectedHeadlessPlaces
+        && swiftDeclarations(headlessTokens, headlessWatchedNames) == expectedHeadlessDeclarations
     let later = member != nil && endAt != nil && headlessCallLater(headlessTokens[endAt!...member!.close])
     let flow: ActivationSettle
-    if !tokensMatch || later || anchor == nil {
+    if !tokensMatch || !directives || !placesMatch || later || anchor == nil {
         flow = .earlyExit
     } else {
         let slice = String(coordinator[headlessTokens[member!.open].start...headlessTokens[member!.close].end])
@@ -2043,7 +1998,7 @@ func settlesRegion(_ region: HeadlessRegion) {
     if flow == .earlyExit {
         print("unrecognized control flow in \(region.name); update the check")
     }
-    let settled = tokensMatch && !later && flow == .settled
+    let settled = tokensMatch && directives && placesMatch && !later && flow == .settled
     check(settled, "\(region.name) settles that generation after the activation")
 }
 for region in headlessRegions { settlesRegion(region) }
