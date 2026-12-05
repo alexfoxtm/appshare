@@ -147,8 +147,9 @@ final class ScopedPublication: @unchecked Sendable {
         }
     }
 
-    /// Same rule as `MirrorSpacePreviews.admits`: the picture's display must be the grant's display.
-    /// A missing display admits nothing. Kept here so checks that compile this file alone still build.
+    /// The picture's display must be the grant's display. A missing display admits nothing.
+    /// `MirrorSpacePreviews.admits` calls this, so the compose filter and kind 217 share one rule.
+    /// The body stays in this file so checks that compile it alone still build.
     static func admitsPreview(pictureDisplay: String?, grantDisplay: String?) -> Bool {
         guard let picture = pictureDisplay, let covered = grantDisplay,
               !picture.isEmpty, !covered.isEmpty else { return false }

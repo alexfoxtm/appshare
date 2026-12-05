@@ -1465,10 +1465,10 @@ final class StreamClient: ObservableObject {
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if locked || next == nil || (next?.active != nil && next?.active != .mirror) {
             clearMirrorWorkspacePreviews()
-        } else if let displays = next?.mirror?.workspaces?.displays {
+        } else if let mirror = next?.mirror, let displays = mirror.workspaces?.displays {
             let listed = displays.flatMap { desk in desk.ids.map { (display: desk.display, space: $0) } }
             let keep = Set(MirrorWorkspaceCardPicture.hostPicturesToKeep(
-                listed: listed, hasLocal: Set(mirrorWorkspacePreviews.keys)))
+                listed: listed, grantedDisplay: mirror.display))
             mirrorWorkspaceHostPreviews = mirrorWorkspaceHostPreviews.filter { keep.contains($0.key) }
         }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
@@ -8724,7 +8724,7 @@ final class StreamClient: ObservableObject {
                     desk.ids.map { (display: desk.display, space: $0) }
                 } ?? []
                 let keep = Set(MirrorWorkspaceCardPicture.hostPicturesToKeep(
-                    listed: listed, hasLocal: Set(self.mirrorWorkspacePreviews.keys)))
+                    listed: listed, grantedDisplay: mirror.display))
                 self.mirrorWorkspaceHostPreviews = self.mirrorWorkspaceHostPreviews.filter { keep.contains($0.key) }
             }
         default:

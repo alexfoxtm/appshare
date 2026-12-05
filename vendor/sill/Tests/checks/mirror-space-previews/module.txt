@@ -1,0 +1,3 @@
+Sources/SillHost/MirrorSpacePreviews.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/StreamProtocol/StreamMessage.swift

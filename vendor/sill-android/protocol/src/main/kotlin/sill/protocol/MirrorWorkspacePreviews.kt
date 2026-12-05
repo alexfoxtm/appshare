@@ -28,7 +28,7 @@ object MirrorWorkspacePreviews {
         else -> CardPicture.NONE
     }
 
-    /** The catalog allows 32 Spaces on one display. Host pictures use that bound, not a smaller cap. */
+    /** The catalog allows 32 Spaces on each display. Host pictures use that bound, not a smaller cap. */
     const val HOST_PICTURE_LIMIT = 32
 
     /** A viewer asks once for the pictures it cleared. This is not a JPEG, so [parse] refuses it. */
@@ -37,19 +37,22 @@ object MirrorWorkspacePreviews {
     fun isReturnAsk(payload: ByteArray) = payload.contentEquals(RETURN_ASK)
 
     /**
-     * Listed cards with no local snapshot, in catalog order, at most [limit].
-     * A card that left the list is absent. A later card does not evict an earlier one.
+     * Listed cards on [grantedDisplay], in catalog order, at most [limit].
+     * Cards of other displays cannot hold a host picture, so they do not count and are not kept.
+     * A card that left the list is absent. A local snapshot does not drop the host picture;
+     * the snapshot still wins when the card is drawn. A later card does not evict an earlier one.
      */
     fun hostPicturesToKeep(
         listed: List<Pair<String, String>>,
-        hasLocal: Set<Pair<String, String>>,
+        grantedDisplay: String?,
         limit: Int = HOST_PICTURE_LIMIT,
     ): List<Pair<String, String>> {
-        if (limit <= 0) return emptyList()
+        if (grantedDisplay.isNullOrEmpty() || limit <= 0) return emptyList()
         val kept = ArrayList<Pair<String, String>>()
         val seen = HashSet<Pair<String, String>>()
         for (card in listed) {
-            if (!seen.add(card) || card in hasLocal) continue
+            if (!card.first.equals(grantedDisplay, ignoreCase = true)) continue
+            if (!seen.add(card)) continue
             if (kept.size >= limit) continue
             kept.add(card)
         }

@@ -4,5 +4,4 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 rm -f "$out/check"
-swiftc -O Sources/SillHost/MirrorSpacePreviews.swift "$here/main.swift" -o "$out/check"
-"$out/check"
+python3 "$here/../module.py" "$name" "$root" "$out/check"

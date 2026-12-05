@@ -2583,7 +2583,7 @@ class StreamView(
         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
         mirrorWorkspaceHostPictures[display to space] = bitmap
         val cards = mirrorControls?.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } } ?: emptyList()
-        val keep = MirrorWorkspacePreviews.hostPicturesToKeep(cards, mirrorWorkspacePictures.keys).toSet()
+        val keep = MirrorWorkspacePreviews.hostPicturesToKeep(cards, mirrorControls?.display).toSet()
         mirrorWorkspaceHostPictures.keys.retainAll(keep)
         val mirror = mirrorControls ?: return
         mirrorPreviewRail.show(mirror, enabled = mirrorActionsAvailable() && !mirrorChanging(),
@@ -2604,7 +2604,7 @@ class StreamView(
         }
         val listed = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }
         if (listed != null) {
-            val keep = MirrorWorkspacePreviews.hostPicturesToKeep(listed, mirrorWorkspacePictures.keys).toSet()
+            val keep = MirrorWorkspacePreviews.hostPicturesToKeep(listed, mirror.display).toSet()
             mirrorWorkspaceHostPictures.keys.retainAll(keep)
         }
         val enabled = mirrorActionsAvailable() && !mirrorChanging()

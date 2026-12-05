@@ -9,7 +9,9 @@ import StreamProtocol
 ///
 /// The caller sends it. This type does not publish the window list and does not ask for a keyframe.
 /// One capture pass runs at a time. Cancelling a pass keeps its slot until that pass has returned.
-/// A pass that is no longer for the live grant sends nothing.
+/// A screenshot uses the thumbnail path's timeout. The first one that does not return ends the pass,
+/// and a picture that arrives after that pass ended is not stored. A pass that is no longer for the
+/// live grant sends nothing.
 @MainActor
 final class MirrorSpacePreviewEngine {
     struct Desk {
@@ -110,9 +112,20 @@ final class MirrorSpacePreviewEngine {
                     if let cached = shots[item.window.windowID] {
                         image = cached
                     } else {
-                        let taken = await captureShot(item.window)
-                        shots[item.window.windowID] = taken
-                        image = taken
+                        let fetched = await captureShot(item.window)
+                        switch MirrorSpacePreviews.ShotBudget.decide(returned: !fetched.hung,
+                                                                      passCurrent: pass.current(token) && live(),
+                                                                      hasImage: fetched.image != nil) {
+                        case .endPass:
+                            pass.cancel()
+                            return
+                        case .discard:
+                            return
+                        case .blank, .keep:
+                            let taken = fetched.image
+                            shots[item.window.windowID] = taken
+                            image = taken
+                        }
                     }
                     guard pass.current(token), live() else { return }
                     images.append(image)
@@ -138,10 +151,31 @@ final class MirrorSpacePreviewEngine {
         }
     }
 
-    private func captureShot(_ window: SCWindow) async -> CGImage? {
-        guard let jpeg = await WindowCatalog.thumbnailJPEG(for: window, fitting: MirrorSpacePreviews.card, rejectBlank: true),
-              let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    private enum Fetch {
+        case ready(CGImage)
+        case empty
+        case hung
+
+        var hung: Bool {
+            if case .hung = self { return true }
+            return false
+        }
+
+        var image: CGImage? {
+            if case .ready(let image) = self { return image }
+            return nil
+        }
+    }
+
+    /// `boundedPreviewJPEG` is the thumbnail path's timed capture. A late framework callback is
+    /// dropped there, before this returns, so it cannot reach a newer pass or the store.
+    private func captureShot(_ window: SCWindow) async -> Fetch {
+        let shot = await WindowCatalog.boundedPreviewJPEG(for: window, fitting: MirrorSpacePreviews.card,
+                                                          rejectBlank: true, timeout: MirrorSpacePreviews.ShotBudget.timeout)
+        if shot.timedOut { return .hung }
+        guard let jpeg = shot.jpeg, let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return .empty }
+        return .ready(image)
     }
 }
 

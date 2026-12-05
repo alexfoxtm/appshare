@@ -198,11 +198,10 @@ enum MirrorSpacePreviews {
         var windowID: UInt32
     }
 
-    /// Pictures are composed, and a picture is accepted, only for the display the live grant covers.
-    /// A missing picture display or a missing grant display admits nothing.
+    /// Pictures are composed only for the display the live grant covers.
+    /// The send path uses the same rule: `ScopedPublication.allows` calls `admitsPreview`.
     static func admits(pictureDisplay: String, grantDisplay: String?) -> Bool {
-        guard let covered = grantDisplay, !pictureDisplay.isEmpty, !covered.isEmpty else { return false }
-        return pictureDisplay.lowercased() == covered.lowercased()
+        ScopedPublication.admitsPreview(pictureDisplay: pictureDisplay, grantDisplay: grantDisplay)
     }
 
     /// Spaces on the granted display. Other displays stay in the catalog and are not composed.
@@ -259,6 +258,26 @@ enum MirrorSpacePreviews {
         }
 
         var inFlight: Bool { occupied }
+    }
+
+    /// One screenshot of a pass. The thumbnail path bounds a capture with `captureThumbnail`.
+    /// The first shot that does not return ends the pass, so a hang does not wait once per window.
+    /// A result that arrives after the pass ended is discarded and cannot be stored.
+    enum ShotBudget {
+        static let timeout: TimeInterval = 2
+
+        enum Decision: Equatable {
+            case keep
+            case blank
+            case endPass
+            case discard
+        }
+
+        static func decide(returned: Bool, passCurrent: Bool, hasImage: Bool) -> Decision {
+            guard passCurrent else { return .discard }
+            guard returned else { return .endPass }
+            return hasImage ? .keep : .blank
+        }
     }
 
     private static func usable(_ rect: CGRect) -> Bool {

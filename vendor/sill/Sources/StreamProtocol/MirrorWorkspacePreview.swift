@@ -54,20 +54,23 @@ public enum MirrorWorkspaceCardPicture: Equatable, Sendable {
         return .none
     }
 
-    /// One display's Spaces. The same bound as `ViewerMirrorState.Spaces.maxCount`.
+    /// Spaces on one display. `ViewerMirrorState.Workspaces` applies `Spaces.maxCount` to each display.
     public static let hostPictureLimit = ViewerMirrorState.Spaces.maxCount
 
-    /// Listed cards with no local snapshot, in catalog order, at most `limit`.
-    /// A card that left the list is absent. A later card does not evict an earlier one.
+    /// Listed cards on `grantedDisplay`, in catalog order, at most `limit`.
+    /// Cards of other displays cannot hold a host picture, so they do not count and are not kept.
+    /// A card that left the list is absent. A local snapshot does not drop the host picture;
+    /// the snapshot still wins when the card is drawn. A later card does not evict an earlier one.
     public static func hostPicturesToKeep(listed: [(display: String, space: String)],
-                                          hasLocal: Set<String>,
+                                          grantedDisplay: String?,
                                           limit: Int = hostPictureLimit) -> [String] {
-        guard limit > 0 else { return [] }
+        guard let granted = grantedDisplay, !granted.isEmpty, limit > 0 else { return [] }
+        let covered = granted.lowercased()
         var kept: [String] = []
         var seen = Set<String>()
-        for card in listed {
+        for card in listed where card.display.lowercased() == covered {
             let key = card.display + ":" + card.space
-            guard seen.insert(key).inserted, !hasLocal.contains(key) else { continue }
+            guard seen.insert(key).inserted else { continue }
             if kept.count >= limit { continue }
             kept.append(key)
         }

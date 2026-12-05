@@ -780,17 +780,62 @@ check("a card shows the local snapshot, else the host picture, else nothing",
         && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: false) == .none)
 var listedPictures: [(display: String, space: String)] = []
 for number in 1...33 { listedPictures.append((display: "display-a", space: String(number))) }
-let keptPictures = MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: listedPictures, hasLocal: [])
+let keptPictures = MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: listedPictures, grantedDisplay: "display-a")
 check("33 listed cards on one display keep the first 32 host pictures",
       MirrorWorkspaceCardPicture.hostPictureLimit == ViewerMirrorState.Spaces.maxCount
         && MirrorWorkspaceCardPicture.hostPictureLimit == 32
         && keptPictures.count == 32 && keptPictures.first == "display-a:1" && keptPictures.last == "display-a:32"
         && !keptPictures.contains("display-a:33"))
+var oneDisplay: [(display: String, space: String)] = []
+for number in 1...32 { oneDisplay.append((display: "display-a", space: String(number))) }
+check("one display with 32 Spaces keeps every host picture",
+      MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: oneDisplay, grantedDisplay: "display-a").count == 32)
 let keptAfterLeave = MirrorWorkspaceCardPicture.hostPicturesToKeep(
-    listed: listedPictures.filter { $0.space != "2" }, hasLocal: ["display-a:3"])
-check("a card that left the list is dropped, and a listed card with a local snapshot is not kept",
-      !keptAfterLeave.contains("display-a:2") && !keptAfterLeave.contains("display-a:3")
-        && keptAfterLeave.contains("display-a:1") && keptAfterLeave.contains("display-a:33"))
+    listed: listedPictures.filter { $0.space != "2" }, grantedDisplay: "display-a")
+check("a card that left the list is dropped, and a listed card with a local snapshot keeps its host picture",
+      !keptAfterLeave.contains("display-a:2") && keptAfterLeave.contains("display-a:3")
+        && keptAfterLeave.contains("display-a:1") && keptAfterLeave.contains("display-a:33")
+        && MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: true) == .local)
+var crowdedPictures: [(display: String, space: String)] = []
+for number in 1...32 { crowdedPictures.append((display: "display-a", space: String(number))) }
+crowdedPictures.append((display: "display-b", space: "33"))
+crowdedPictures.append((display: "display-b", space: "34"))
+let crowdedKeep = MirrorWorkspaceCardPicture.hostPicturesToKeep(
+    listed: crowdedPictures, grantedDisplay: "display-b")
+check("32 Spaces on display A and 2 on the granted display keep both of B's pictures",
+      crowdedKeep.count == 2 && crowdedKeep.contains("display-b:33") && crowdedKeep.contains("display-b:34")
+        && !crowdedKeep.contains("display-a:1"))
+check("the grant moves from A to B and A's cards no longer take the bound",
+      MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: crowdedPictures, grantedDisplay: "display-a").count == 32
+        && !MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: crowdedPictures, grantedDisplay: "display-a").contains("display-b:34"))
+var visitListed: [(display: String, space: String)] = []
+for number in 1...18 { visitListed.append((display: "display-a", space: String(number))) }
+var hostVisit = Set(visitListed.prefix(17).map { $0.display + ":" + $0.space })
+var localVisit = ["display-a:18"]
+for number in 1...17 {
+    localVisit.append("display-a:\(number)")
+    if localVisit.count > 16 { localVisit.removeFirst() }
+    hostVisit.formIntersection(MirrorWorkspaceCardPicture.hostPicturesToKeep(
+        listed: visitListed, grantedDisplay: "display-a"))
+}
+check("after visiting Spaces 1 through 17, Space 1 still has a host picture",
+      !localVisit.contains("display-a:1") && hostVisit.contains("display-a:1")
+        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: true) == .host)
+var appleListed = oneDisplay
+appleListed.append((display: "display-b", space: "1"))
+var appleHost = Set((1...32).map { "display-a:\($0)" })
+var appleLocal = Set<String>()
+for key in (1...32).map({ "display-a:\($0)" }) + ["display-b:1"] {
+    if !appleLocal.contains(key), appleLocal.count >= 32, let evicted = appleLocal.sorted().first {
+        appleLocal.remove(evicted)
+    }
+    appleLocal.insert(key)
+    appleHost.formIntersection(MirrorWorkspaceCardPicture.hostPicturesToKeep(
+        listed: appleListed, grantedDisplay: "display-a"))
+}
+check("an evicted Apple local snapshot falls back to the host picture",
+      !appleLocal.contains("display-a:1") && appleHost.contains("display-a:1")
+        && MirrorWorkspaceCardPicture.choose(hasLocal: appleLocal.contains("display-a:1"), hasHost: appleHost.contains("display-a:1")) == .host)
 check("a return ask is not a picture",
       MirrorWorkspacePreview.isReturnAsk(MirrorWorkspacePreview.returnAsk)
         && MirrorWorkspacePreview.decode(MirrorWorkspacePreview.returnAsk) == nil)

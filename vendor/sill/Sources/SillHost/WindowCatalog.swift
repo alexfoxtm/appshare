@@ -592,51 +592,89 @@ final class WindowCatalog {
 
     nonisolated static func thumbnailJPEG(for window: SCWindow, fitting box: CGSize = CGSize(width: 208, height: 132),
                                          rejectBlank: Bool = false, timeout: TimeInterval? = nil) async -> Data? {
-        guard !Self.screenless, window.frame.width > 0, window.frame.height > 0 else { return nil }
+        switch await Self.grab(window, fitting: box, timeout: timeout) {
+        case .image(let image):
+            guard !rejectBlank || Self.thumbnailHasPixels(image) else { return nil }
+            return Self.jpeg(image, quality: 0.6)
+        case .timedOut, .none:
+            return nil
+        }
+    }
+
+    /// The timed thumbnail capture. `timedOut` is set only when the deadline won, so a blank
+    /// window or a saturated slot is not a hang. A callback that arrives after the deadline
+    /// is dropped inside `captureThumbnail` and is not returned here.
+    nonisolated static func boundedPreviewJPEG(for window: SCWindow, fitting box: CGSize, rejectBlank: Bool,
+                                               timeout: TimeInterval) async -> (jpeg: Data?, timedOut: Bool) {
+        switch await Self.grab(window, fitting: box, timeout: timeout) {
+        case .image(let image):
+            guard !rejectBlank || Self.thumbnailHasPixels(image), let jpeg = Self.jpeg(image, quality: 0.6) else {
+                return (nil, false)
+            }
+            return (jpeg, false)
+        case .timedOut:
+            return (nil, true)
+        case .none:
+            return (nil, false)
+        }
+    }
+
+    private enum Grabbed {
+        case image(CGImage)
+        case timedOut
+        case none
+    }
+
+    private nonisolated static func grab(_ window: SCWindow, fitting box: CGSize, timeout: TimeInterval?) async -> Grabbed {
+        guard !Self.screenless, window.frame.width > 0, window.frame.height > 0 else { return .none }
         let scale = min(box.width / window.frame.width, box.height / window.frame.height)
         let config = SCStreamConfiguration()
         config.width = max(2, Int(window.frame.width * scale))
         config.height = max(2, Int(window.frame.height * scale))
         config.showsCursor = false
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        let image: CGImage?
         if let timeout {
-            guard !Task.isCancelled else { return nil }
-            image = await Self.captureThumbnail(filter, configuration: config, timeout: timeout)
-        } else {
-            image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            guard !Task.isCancelled else { return .none }
+            return await Self.captureThumbnail(filter, configuration: config, timeout: timeout)
         }
-        guard let image, !rejectBlank || Self.thumbnailHasPixels(image) else { return nil }
-        return Self.jpeg(image, quality: 0.6)
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else {
+            return .none
+        }
+        return .image(image)
     }
 
     private nonisolated static let pickerCaptures = OSAllocatedUnfairLock(initialState: 0)
     nonisolated static var pickerCaptureSaturated: Bool { pickerCaptures.withLock { $0 >= 4 } }
 
     private nonisolated static func captureThumbnail(_ filter: SCContentFilter, configuration: SCStreamConfiguration,
-                                                     timeout: TimeInterval) async -> CGImage? {
+                                                     timeout: TimeInterval) async -> Grabbed {
         guard pickerCaptures.withLock({ count in
             guard count < 4 else { return false }
             count += 1
             return true
-        }) else { return nil }
+        }) else { return .none }
         let once = CaptureCompletion()
         let deadline = DispatchTime.now() + timeout
         return await withCheckedContinuation { continuation in
             DispatchQueue.global().asyncAfter(deadline: deadline) {
-                if once.first() { continuation.resume(returning: nil) }
+                if once.first() { continuation.resume(returning: .timedOut) }
             }
             // The timeout covers the framework entry point as well as its callback. A stalled request
-            // still occupies a slot until its callback arrives.
+            // still occupies a slot until its callback arrives. That callback does not resume again.
             DispatchQueue.global(qos: .utility).async(execute: DispatchWorkItem {
                 guard DispatchTime.now() < deadline else {
                     pickerCaptures.withLock { $0 -= 1 }
-                    if once.first() { continuation.resume(returning: nil) }
+                    if once.first() { continuation.resume(returning: .timedOut) }
                     return
                 }
                 SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, error in
                     pickerCaptures.withLock { $0 -= 1 }
-                    if once.first() { continuation.resume(returning: error == nil ? image : nil) }
+                    guard once.first() else { return }
+                    if error == nil, let image {
+                        continuation.resume(returning: .image(image))
+                    } else {
+                        continuation.resume(returning: .none)
+                    }
                 }
             })
         }

@@ -173,14 +173,17 @@ check("another display's Spaces are not composed",
 check("no grant composes nothing",
       MirrorSpacePreviews.desksToPicture(desks, grantDisplay: nil).isEmpty
         && MirrorSpacePreviews.desksToPicture(desks, grantDisplay: "").isEmpty)
-check("the send gate accepts the granted display",
-      MirrorSpacePreviews.admits(pictureDisplay: "Display-A", grantDisplay: "display-a"))
-check("the send gate refuses another display",
-      !MirrorSpacePreviews.admits(pictureDisplay: "display-b", grantDisplay: "display-a"))
+let (gate, gateRecipient, gateGeneration) = mirrorGate()
+func gateAllows(picture: String?, grant: String?) -> Bool {
+    gate.allows(.mirrorWorkspacePreview, to: gateRecipient, generation: gateGeneration,
+                previewDisplay: picture, grantDisplay: grant)
+}
+check("the send gate accepts the granted display", gateAllows(picture: "Display-A", grant: "display-a"))
+check("the send gate refuses another display", !gateAllows(picture: "display-b", grant: "display-a"))
 check("the send gate refuses a picture with no grant display",
-      !MirrorSpacePreviews.admits(pictureDisplay: "display-a", grantDisplay: nil)
-        && !MirrorSpacePreviews.admits(pictureDisplay: "", grantDisplay: "display-a")
-        && !MirrorSpacePreviews.admits(pictureDisplay: "display-a", grantDisplay: ""))
+      !gateAllows(picture: "display-a", grant: nil)
+        && !gateAllows(picture: "", grant: "display-a")
+        && !gateAllows(picture: "display-a", grant: ""))
 
 var returned = MirrorSpacePreviews.Store()
 returned.store("display-a:2", bytes: Data([1, 2, 3]), at: 100)
@@ -271,6 +274,34 @@ check("Mirror stopping while a capture is awaiting still holds the one slot",
       overlapped == nil)
 check("a locked Mac is still not sent a picture, and an old viewer without the flag is still not sent one",
       !MirrorSpacePreviews.shouldSend(open(locked: true)) && !MirrorSpacePreviews.shouldSend(open(flagged: false)))
+
+var hungPass = MirrorSpacePreviews.Pass()
+let hungToken = hungPass.start()!
+check("a screenshot that never returns ends the pass within one timeout",
+      MirrorSpacePreviews.ShotBudget.timeout == 2
+        && hungPass.current(hungToken)
+        && MirrorSpacePreviews.ShotBudget.decide(returned: false, passCurrent: true, hasImage: false) == .endPass)
+hungPass.cancel()
+check("Mirror stopping while that screenshot hangs still holds the one slot",
+      hungPass.inFlight && hungPass.start() == nil)
+let late = MirrorSpacePreviews.ShotBudget.decide(returned: true, passCurrent: hungPass.current(hungToken), hasImage: true)
+hungPass.finish()
+let restarted = hungPass.start()
+check("the slot is free after the hung pass ends, and a late result is discarded",
+      late == .discard && restarted.map { hungPass.current($0) } == true)
+if restarted != nil { hungPass.finish() }
+
+func mirrorGate() -> (ScopedPublication, ObjectIdentifier, UUID) {
+    let publication = ScopedPublication()
+    let recipient = ObjectIdentifier(NSObject())
+    let generation = UUID()
+    let epoch = UUID()
+    publication.prepare(.init(generation: generation, recipient: recipient, clipboard: false,
+                              microphone: false, mirrorDisplay: 1))
+    precondition(publication.bindCapture(epoch, generation: generation))
+    precondition(publication.activateCapture(epoch, generation: generation))
+    return (publication, recipient, generation)
+}
 
 func paintSplit() -> CGImage {
     let context = CGContext(data: nil, width: 30, height: 10, bitsPerComponent: 8, bytesPerRow: 30 * 4,
