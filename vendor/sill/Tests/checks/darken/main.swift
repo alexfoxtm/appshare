@@ -2346,12 +2346,11 @@ check(coordinator.contains("onInteractiveWrite"),
       "only an accepted Screen Sign-In write records the unlock witness")
 check(coordinator.contains("noteScopedScreenSignInUnlock"),
       "the settled unlock reads that witness before it decides takeback")
-let dividerGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedDividerDriver.swift", encoding: .utf8)) ?? ""
 let wheelGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedWheelScroll.swift", encoding: .utf8)) ?? ""
 let popupGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedPopupClick.swift", encoding: .utf8)) ?? ""
 let keyboardGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedKeyboardDelivery.swift", encoding: .utf8)) ?? ""
 let relayGate = (try? String(contentsOfFile: "Sources/SillHost/ScreenSignInRelay.swift", encoding: .utf8)) ?? ""
-check(dividerGate.contains("isExactRaisedCurtain") && wheelGate.contains("isExactRaisedCurtain")
+check(dividerSink.contains("isExactRaisedCurtain") && wheelGate.contains("isExactRaisedCurtain")
         && popupGate.contains("isExactRaisedCurtain") && keyboardGate.contains("isExactRaisedCurtain"),
       "divider, wheel, panel and keyboard gates skip only the exact curtain")
 check(relayGate.contains("onInteractiveWrite(connectionID, token, stamp.fence)"),
