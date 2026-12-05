@@ -42,7 +42,8 @@ for rel, path in listed:
 same = {rel: min(names) for names in groups.values() for rel in names}
 for rel, path in listed:
     st = os.lstat(path)
-    mode = format(st.st_mode & 0o777, "04o")
+    # All permission bits (set-user-ID, set-group-ID, sticky). The file type stays in `kind`.
+    mode = format(stat.S_IMODE(st.st_mode), "04o")
     if stat.S_ISLNK(st.st_mode):
         kind, target, digest = "symlink", os.readlink(path), "-"
     elif stat.S_ISDIR(st.st_mode):
