@@ -1653,6 +1653,22 @@ let settlementCalls = occurrences("headlessResumeSettled(", in: coordinator) - 1
 check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
         && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4,
       "every place a scoped generation goes live settles what a withdrawal owed")
+func settlesAfter(_ activation: String, before end: String, _ name: String) {
+    check(body(of: coordinator, from: activation, to: end)?.contains("headlessResumeSettled(") == true,
+          "\(name) settles that generation after the activation")
+}
+settlesAfter("publication.activateCapture(installed, generation: generation) {",
+             before: "let turn = HeadlessWindowPolicy.restoreTurn(",
+             "a restore that activates the installed capture")
+settlesAfter("guard publication.activate(startup) else { return abort() }",
+             before: "noteConfirmedScopedShare(share)",
+             "a start that activates its generation")
+settlesAfter("self.publication.activateCapture(installed, generation: share.publication.generation) {",
+             before: "share.refitting = false",
+             "a recovered capture that activates")
+settlesAfter("publication.activateCapture(epoch, generation: share.publication.generation) else { return false }",
+             before: "share.appliedAwayVideoTarget = target",
+             "a direct refit that activates")
 let stopBody = body(of: coordinator, from: "if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }",
                     to: "scopedCaptureRetryPolicy[share.publication.generation] = nil")
 check(ordered(stopBody, ["if headlessWithdrawal?.claim.generation == share.publication.generation { headlessWithdrawal = nil }",
