@@ -2093,7 +2093,7 @@ let release = DispatchSemaphore(value: 0)
 let overlapState = NSLock()
 var replacedWhileInside = false
 var workerWrites = 0
-var replacementWrites = 0
+var nextWrites = 0
 let stormFence = ScreenSignInFence()
 let workerRegistration = ScreenSignInFence.Registration { write in
     entered.signal()
@@ -2108,10 +2108,10 @@ let workerRegistration = ScreenSignInFence.Registration { write in
     }
     precondition(replaced)
 }
-let replacement = ScreenSignInFence.Registration { write in
+let nextRegistration = ScreenSignInFence.Registration { write in
     if write() != nil {
         overlapState.lock()
-        replacementWrites += 1
+        nextWrites += 1
         overlapState.unlock()
     }
 }
@@ -2123,7 +2123,7 @@ DispatchQueue.global().async {
     storm.leave()
 }
 check(entered.wait(timeout: .now() + 2) == .success, "the worker is inside its publication")
-stormFence.install(replacement)
+stormFence.install(nextRegistration)
 overlapState.lock()
 replacedWhileInside = true
 overlapState.unlock()
@@ -2131,13 +2131,13 @@ release.signal()
 storm.wait()
 overlapState.lock()
 let workerDidWrite = workerWrites
-let replacementBeforeNext = replacementWrites
+let replacementBeforeNext = nextWrites
 overlapState.unlock()
 check(workerDidWrite == 1 && replacementBeforeNext == 0,
       "the in-flight publication stayed on the registration it captured")
 stormFence.look(screen: .unlocked, console: .thisUser)
 overlapState.lock()
-let replacementAfter = replacementWrites
+let replacementAfter = nextWrites
 overlapState.unlock()
 check(replacementAfter == 1,
       "fence publication overlapped coordinator replacement without a shared result slot")
