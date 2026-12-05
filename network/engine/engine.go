@@ -267,7 +267,7 @@ type node struct {
 
 func (n *node) start(controlURL, displayName string) {
 	if err := n.initialize(controlURL, displayName); err != nil {
-		n.fail()
+		n.setState("error")
 		close(n.ready)
 		n.shutdown(false)
 		return
@@ -365,7 +365,7 @@ func (n *node) watch() {
 		}
 	}
 	if n.ctx.Err() == nil {
-		n.fail()
+		n.setState("error")
 		n.shutdown(false)
 	}
 }
@@ -408,10 +408,6 @@ func (n *node) setState(state string) {
 		n.loginRequested = true
 		n.active.Go(func() { _ = n.loginInteractive() })
 	}
-}
-
-func (n *node) fail() {
-	n.setState("error")
 }
 
 func (n *node) shutdown(logout bool) {

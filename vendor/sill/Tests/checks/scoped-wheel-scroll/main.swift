@@ -1583,8 +1583,7 @@ expect(hitSource.contains("cursor: cursor ?? CGEvent(source: nil)?.location)"),
 expect(hitSource.contains("if expired(deadline) { return .unreadable }"), "a copy that finishes past the deadline is unreadable")
 expect(!hitSource.contains("func role("), "protection returns the role it already read")
 expect(hitSource.contains("AXUIElementSetMessagingTimeout(system, 0.05)") == false, "the wheel does not leave the system timeout at 0")
-let popupActions = actions
-expect(popupActions.contains("AXUIElementSetMessagingTimeout(system, 0.05)"), "the popup sets the system-wide timeout to 0.05")
+expect(actions.contains("AXUIElementSetMessagingTimeout(system, 0.05)"), "the popup sets the system-wide timeout to 0.05")
 let divider = (try? String(contentsOfFile: "Sources/SillHost/ScopedDividerDriver.swift", encoding: .utf8)) ?? ""
 expect(divider.contains("AXUIElementSetMessagingTimeout(systemWide, 0.05)"), "the divider sets the system-wide timeout to 0.05 at init")
 

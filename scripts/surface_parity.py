@@ -321,10 +321,10 @@ def reduce(spec, state_name, elements):
     ignore = [template_regex(p) for p in spec.get("ignore", {}).get(surface, [])]
     if surface == "session.more":
         # The header is still in the tree behind the open menu; only the menu's items count.
-        header_state = {"surface": "session.header", "caps": state.get("caps", {}), "values": state.get("values", {})}
+        values = state.get("values", {})
         for slot in spec["surfaces"]["session.header"]["slots"]:
             label = slot["label"]
-            for n, v in header_state["values"].items():
+            for n, v in values.items():
                 if isinstance(v, str):
                     label = label.replace("{" + n + "}", v)
             label = PLACEHOLDER.sub("{*}", label)
