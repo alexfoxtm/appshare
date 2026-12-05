@@ -795,6 +795,9 @@ check("a Windows viewport request records the selection and the foreground witne
       scopedPick(viewportPick)?.selection == true && scopedPick(viewportPick)?.witness == true)
 check("a permitted Mirror picker request records the selection and the foreground witness",
       scopedPick(mirrorPick)?.selection == true && scopedPick(mirrorPick)?.witness == true)
+let refusedMirrorPick = VirtualDesktopMode.scopedPickerRoute(pickerInput(
+    windowPicker: true, viewport: false, hasModes: true, windowsMode: false, permits: false))
+check("a Mirror pick the modes refuse is dropped", refusedMirrorPick == .drop)
 let picker = slice(coordinator, from: "private func handlePicker(", to: "private static func exactSource(")
 check("a choice keeps its network foreground witness through actor dispatch and any picker task",
       coordinator.contains("arrived: arrived.reading, pickerForeground: foreground")

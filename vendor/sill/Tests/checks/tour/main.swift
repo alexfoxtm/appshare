@@ -1561,6 +1561,8 @@ do {
           "the scoped field requests focus once Settings and the tour have both released it")
     check(focusDecision(settingsOpen: true, tourOnScreen: false, fileClaim: nil, hintShown: false) == false,
           "a clearing hint while focus is denied does not request the keyboard")
+    check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, hintShown: false) == false,
+          "a clearing hint of .none while focus is allowed and Settings is closed does not request the keyboard")
     check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, composer: true) == false,
           "an active composer with a focused hint does not request the keyboard")
     check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, handoff: true) == false,

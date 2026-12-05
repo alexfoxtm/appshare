@@ -1527,7 +1527,7 @@ check(ordered(driver, ["let owner = claimHeadlessRestore(generation: generation)
                        "await runHeadlessWithdrawal(mine, share: share, cause: cause)",
                        "guard headlessResumeOwed == generation, held(), consent() else { return }",
                        "await restartScopedCapture(for: share", "publication.activateCapture(installed, generation: generation)",
-                       "headlessResumeSettled(share)", "HeadlessWindowPolicy.restoreTurn(",
+                       "HeadlessWindowPolicy.restoreTurn(",
                        "case .again:\n                retireReservation()\n                continue",
                        "case .stop:\n                stopScopedShare("]),
       "a restore that may not run parks its claim; one that runs sends the display home, reads consent again, restarts, and takes a parked claim as its next turn")
@@ -1740,7 +1740,7 @@ check(ordered(restart, ["let claimsAtProof = provedAt ?? headlessWithdrawalClaim
         && body(of: restart ?? "", from: "provedAt: Int? = nil", to: "let epoch = UUID()")?.contains("await ") == false,
       "recovery counts withdrawals, and reads one already decided, before its first wait")
 let proof = body(of: coordinator, from: "guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }",
-                 to: "self.headlessResumeSettled(share, microphone: false)")
+                 to: "self.publication.activateCapture(installed, generation: share.publication.generation)")
 check(ordered(proof, ["var provedAt = self.headlessWithdrawalClaims", "await self.lookupPickerContent(",
                       "provedAt = self.headlessWithdrawalClaims", "await self.lookupPickerContent(",
                       "captureWindow: restartWindow, provedAt: provedAt,"])
