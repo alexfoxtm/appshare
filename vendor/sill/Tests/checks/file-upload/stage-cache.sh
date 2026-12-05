@@ -21,6 +21,8 @@ done < <("$root/scripts/stage-ipad-app.sh" --print-inputs)
 git -C "$repo" init -q
 git -C "$repo" add .
 git -C "$repo" -c user.name=fixture -c user.email=fixture@invalid commit -qm legacy
+git -C "$repo" config user.name "$(git -C "$repo" log -1 --format=%an)"
+git -C "$repo" config user.email "$(git -C "$repo" log -1 --format=%ae)"
 export FIXTURE="$work" APPSHARE_STAGE_BUILD="$work/build" APPSHARE_STAGE_VERIFY="$verifier"
 export APPSHARE_IPAD_STATE_DIR="$work/cli-state"
 export APPSHARE_BUILD_STATE_DIR="$work/build-state" APPSHARE_STAGE_TOOLCHAIN=fixture APPSHARE_STAGE_GO=fixture
@@ -53,7 +55,7 @@ cp "$work/cache/AppShare.ipa" "$work/legacy.ipa"
 cp "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
 touch "$repo/vendor/sill/iOSClient/has-extension"
 git -C "$repo" add .
-git -C "$repo" -c user.name=fixture -c user.email=fixture@invalid commit -qm extension
+git -C "$repo" commit -qm extension
 cp "$root/scripts/"{deploy-mac-app,mac-signing}.sh "$work/router/"
 cat > "$work/router/stage-ipad-app.sh" <<'STAGE'
 #!/bin/bash
@@ -77,13 +79,16 @@ test "$(cat "$work/installed/AppShare.app/marker")" = candidate
 complete_ipa="$(shasum -a 256 < "$work/cache/AppShare.ipa")"
 complete_stamp="$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")"
 git -C "$repo" rm -q vendor/sill/iOSClient/has-extension
-git -C "$repo" -c user.name=fixture -c user.email=fixture@invalid commit -qm 'app only'
+git -C "$repo" commit -qm 'app only'
+installed_before="$(cat "$work/installed/AppShare.app/marker")"
+echo replacement > "$work/new/AppShare.app/marker"
+test "$installed_before" != "$(cat "$work/new/AppShare.app/marker")"
 rc=0
 "$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/downgrade.log" 2>&1 || rc=$?
 test "$rc" != 0
 grep -Fq 'the staged iPad app would lose its Share extension' "$work/downgrade.log"
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa")" = "$complete_ipa"
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")" = "$complete_stamp"
-test "$(cat "$work/installed/AppShare.app/marker")" = candidate
+test "$(cat "$work/installed/AppShare.app/marker")" = "$installed_before"
 test ! -e "$work/installed/.AppShare-deploy"
 echo 'PASS an extension stages; an app-only downgrade is refused and the complete package stays'
