@@ -636,7 +636,11 @@ check("a surface with no scale has no capture source", !target(filterScale: 0, s
 let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 func sourceText(_ path: String) -> String {
-    (try? String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)) ?? ""
+    if path == "Sources/SillHost/StreamCoordinator.swift",
+       let override = ProcessInfo.processInfo.environment["CHECK_COORDINATOR_SOURCE"], !override.isEmpty {
+        return (try? String(contentsOfFile: override, encoding: .utf8)) ?? ""
+    }
+    return (try? String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)) ?? ""
 }
 let coordinator = sourceText("Sources/SillHost/StreamCoordinator.swift")
 let captureSource = sourceText("Sources/SillHost/WindowCapture.swift")
@@ -761,7 +765,9 @@ check("a background viewer cannot use or publish a binding from its old lifetime
 let receive = sourceText("Sources/SillHost/StreamServer.swift")
 let picker = slice(coordinator, from: "private func handlePicker(", to: "private static func exactSource(")
 check("a choice keeps its network foreground witness through actor dispatch and any picker task",
-      receive.contains("onScopedPicker(message, c, lockAtArrival, client.pickerForeground())")
+      receive.contains("if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision")
+      && receive.contains("if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }")
+      && receive.contains("onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())")
       && coordinator.contains("arrived: arrived.reading, pickerForeground: foreground")
       && picker.contains("guard desktop == .scoped || foreground?() == true")
       && picker.contains("foreground: foreground")
