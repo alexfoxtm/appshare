@@ -769,6 +769,615 @@ check("a background viewer cannot use or publish a binding from its old lifetime
       && sourceText("Sources/SillHost/StreamServer.swift").contains("guard verifiedForeground?() == true else { return 0 }")
       && starting.contains("guard let foreground, foreground(), !Task.isCancelled")
       && coordinator.contains("virtualDesktopOwned(by: id), virtualDesktopForeground?() != true"))
+struct PickerRequest {
+    var kind: String
+    var pinned: Bool
+    var locked: Bool
+    var hasModes: Bool
+    var witness: Bool
+    var lockMatches: Bool
+    var activeMode: String
+    var permits: Bool
+    var hasCallback: Bool
+}
+
+struct PickerCallbackRecord {
+    var passedSelection: Bool
+    var foregroundWitness: Bool
+}
+
+enum PickerValue: Equatable {
+    case missing
+    case flag(Bool)
+    case token(String)
+}
+
+var pickerDriveError = ""
+
+enum Tok: Equatable {
+    case id(String)
+    case op(String)
+    case not, qmark, colon, comma, lparen, rparen, lbrace, rbrace, eof
+}
+
+struct Parser {
+    var toks: [Tok]
+    var i = 0
+    func peek(_ ahead: Int = 0) -> Tok {
+        let j = i + ahead
+        return j < toks.count ? toks[j] : .eof
+    }
+    mutating func pop() -> Tok {
+        let t = peek()
+        if i < toks.count { i += 1 }
+        return t
+    }
+}
+
+indirect enum Expr {
+    case id(String)
+    case call(String, [Expr])
+    case optionalCall(String, [Expr])
+    case unaryNot(Expr)
+    case binary(String, Expr, Expr)
+    case ternary(Expr, Expr, Expr)
+    case map(Expr, Expr)
+}
+
+func tokenize(_ text: String) -> [Tok] {
+    let chars = Array(text)
+    var i = 0
+    var out: [Tok] = []
+    func isIdent(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
+    while i < chars.count {
+        let c = chars[i]
+        if c.isWhitespace { i += 1; continue }
+        if c == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+            while i < chars.count && chars[i] != "\n" { i += 1 }
+            continue
+        }
+        if c == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+            i += 2
+            while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+            i = min(i + 2, chars.count)
+            continue
+        }
+        if c == "\"" {
+            i += 1
+            while i < chars.count && chars[i] != "\"" {
+                if chars[i] == "\\" { i += 1 }
+                if i < chars.count { i += 1 }
+            }
+            if i < chars.count { i += 1 }
+            out.append(.id("\"string\""))
+            continue
+        }
+        if i + 1 < chars.count {
+            let two = String(chars[i...i + 1])
+            if two == "==" || two == "!=" || two == "&&" || two == "||" {
+                out.append(.op(two)); i += 2; continue
+            }
+        }
+        switch c {
+        case "!": out.append(.not); i += 1
+        case "?": out.append(.qmark); i += 1
+        case ":": out.append(.colon); i += 1
+        case ",": out.append(.comma); i += 1
+        case "(": out.append(.lparen); i += 1
+        case ")": out.append(.rparen); i += 1
+        case "{": out.append(.lbrace); i += 1
+        case "}": out.append(.rbrace); i += 1
+        default:
+            if c == "." || isIdent(c) {
+                let start = i
+                if c == "." { i += 1 }
+                while i < chars.count && isIdent(chars[i]) { i += 1 }
+                while i < chars.count && chars[i] == "." && i + 1 < chars.count && isIdent(chars[i + 1]) {
+                    i += 1
+                    while i < chars.count && isIdent(chars[i]) { i += 1 }
+                }
+                out.append(.id(String(chars[start..<i])))
+            } else {
+                i += 1
+            }
+        }
+    }
+    return out
+}
+
+func parseExpression(_ text: String) -> Expr? {
+    var p = Parser(toks: tokenize(text))
+    guard let expr = parseTernary(&p), case .eof = p.peek() else { return nil }
+    return expr
+}
+
+func parseTernary(_ p: inout Parser) -> Expr? {
+    guard let cond = parseOr(&p) else { return nil }
+    if case .qmark = p.peek() {
+        _ = p.pop()
+        guard let yes = parseTernary(&p), case .colon = p.pop(), let no = parseTernary(&p) else { return nil }
+        return .ternary(cond, yes, no)
+    }
+    return cond
+}
+
+func parseOr(_ p: inout Parser) -> Expr? {
+    guard var left = parseAnd(&p) else { return nil }
+    while case .op("||") = p.peek() {
+        _ = p.pop()
+        guard let right = parseAnd(&p) else { return nil }
+        left = .binary("||", left, right)
+    }
+    return left
+}
+
+func parseAnd(_ p: inout Parser) -> Expr? {
+    guard var left = parseCmp(&p) else { return nil }
+    while case .op("&&") = p.peek() {
+        _ = p.pop()
+        guard let right = parseCmp(&p) else { return nil }
+        left = .binary("&&", left, right)
+    }
+    return left
+}
+
+func parseCmp(_ p: inout Parser) -> Expr? {
+    guard var left = parseUnary(&p) else { return nil }
+    if case .op(let op) = p.peek(), op == "==" || op == "!=" {
+        _ = p.pop()
+        guard let right = parseUnary(&p) else { return nil }
+        left = .binary(op, left, right)
+    }
+    return left
+}
+
+func parseUnary(_ p: inout Parser) -> Expr? {
+    if case .not = p.peek() {
+        _ = p.pop()
+        guard let inner = parseUnary(&p) else { return nil }
+        return .unaryNot(inner)
+    }
+    return parsePrimary(&p)
+}
+
+func calleeName(_ expr: Expr) -> String {
+    if case .id(let name) = expr { return name }
+    return ""
+}
+
+func parsePrimary(_ p: inout Parser) -> Expr? {
+    if case .lparen = p.peek() {
+        _ = p.pop()
+        guard let inner = parseTernary(&p), case .rparen = p.pop() else { return nil }
+        return parsePostfix(inner, &p)
+    }
+    guard case .id(let name) = p.pop() else { return nil }
+    return parsePostfix(.id(name), &p)
+}
+
+func parseArg(_ p: inout Parser) -> Expr? {
+    if case .id = p.peek(), case .colon = p.peek(1) {
+        _ = p.pop(); _ = p.pop()
+    }
+    return parseTernary(&p)
+}
+
+func parsePostfix(_ base: Expr, _ p: inout Parser) -> Expr? {
+    var expr = base
+    while true {
+        if case .qmark = p.peek(), case .lparen = p.peek(1) {
+            _ = p.pop(); _ = p.pop()
+            var args: [Expr] = []
+            if !parseArgList(&p, &args) { return nil }
+            expr = .optionalCall(calleeName(expr), args)
+            continue
+        }
+        if case .lparen = p.peek() {
+            _ = p.pop()
+            var args: [Expr] = []
+            if !parseArgList(&p, &args) { return nil }
+            expr = .call(calleeName(expr), args)
+            continue
+        }
+        if case .id(let member) = p.peek(), member == ".map", case .lbrace = p.peek(1) {
+            _ = p.pop(); _ = p.pop()
+            guard let body = parseTernary(&p), case .rbrace = p.pop() else { return nil }
+            expr = .map(expr, body)
+            continue
+        }
+        break
+    }
+    return expr
+}
+
+func parseArgList(_ p: inout Parser, _ args: inout [Expr]) -> Bool {
+    if case .rparen = p.peek() { _ = p.pop(); return true }
+    while true {
+        guard let arg = parseArg(&p) else { return false }
+        args.append(arg)
+        if case .comma = p.peek() { _ = p.pop(); continue }
+        if case .rparen = p.peek() { _ = p.pop(); return true }
+        return false
+    }
+}
+
+func sameValue(_ left: PickerValue, _ right: PickerValue) -> Bool {
+    switch (left, right) {
+    case (.missing, .missing): return true
+    case (.flag(let a), .flag(let b)): return a == b
+    case (.token(let a), .token(let b)): return a == b
+    default: return false
+    }
+}
+
+func resolveName(_ name: String, _ request: PickerRequest, _ bind: [String: PickerValue]) -> PickerValue? {
+    if let bound = bind[name] { return bound }
+    switch name {
+    case "nil": return .missing
+    case "true": return .flag(true)
+    case "false": return .flag(false)
+    case "header.kind": return .token(request.kind)
+    case ".windowPicker": return .token("windowPicker")
+    case ".viewport": return .token("viewport")
+    case ".windows": return .token("windows")
+    case ".mirror": return .token("mirror")
+    case "client.route.fingerprint": return request.pinned ? .token("fingerprint") : .missing
+    case "arrived.locked": return .flag(request.locked)
+    case "client.viewerModes": return request.hasModes ? .token("modes") : .missing
+    case "self.onScopedPicker": return request.hasCallback ? .token("callback") : .missing
+    case "modes.selected": return request.hasModes ? .token("selection") : .missing
+    case "modes.activeMode": return .token(request.activeMode)
+    case "selected.lockRevision": return request.lockMatches ? .token("revision") : .token("other-revision")
+    case "lockAtArrival.revision": return .token("revision")
+    default: return nil
+    }
+}
+
+func evalCall(_ name: String, _ request: PickerRequest) -> PickerValue? {
+    switch name {
+    case "client.pickerForeground": return request.witness ? .token("witness") : .missing
+    case "WindowPickerMessage.parse": return .token("action")
+    case "modes.permitsPicker": return .flag(request.permits)
+    case "StreamMessage": return .token("message")
+    case "onScopedPicker": return .token("callback")
+    default: return .token(name)
+    }
+}
+
+func evalExpr(_ expr: Expr, _ request: PickerRequest, _ bind: [String: PickerValue]) -> PickerValue? {
+    switch expr {
+    case .id(let name):
+        return resolveName(name, request, bind)
+    case .unaryNot(let inner):
+        guard case .flag(let value)? = evalExpr(inner, request, bind) else { return nil }
+        return .flag(!value)
+    case .binary(let op, let left, let right):
+        guard let lv = evalExpr(left, request, bind), let rv = evalExpr(right, request, bind) else { return nil }
+        switch op {
+        case "&&":
+            guard case .flag(let a) = lv, case .flag(let b) = rv else { return nil }
+            return .flag(a && b)
+        case "||":
+            guard case .flag(let a) = lv, case .flag(let b) = rv else { return nil }
+            return .flag(a || b)
+        case "==": return .flag(sameValue(lv, rv))
+        case "!=": return .flag(!sameValue(lv, rv))
+        default: return nil
+        }
+    case .ternary(let cond, let yes, let no):
+        guard case .flag(let value)? = evalExpr(cond, request, bind) else { return nil }
+        return evalExpr(value ? yes : no, request, bind)
+    case .call(let name, _):
+        if let bound = bind[name] { return bound }
+        return evalCall(name, request)
+    case .optionalCall:
+        return .missing
+    case .map(let receiver, let body):
+        guard let base = evalExpr(receiver, request, bind) else { return nil }
+        if case .missing = base { return .missing }
+        return evalExpr(body, request, bind)
+    }
+}
+
+func isCallback(_ name: String, _ bind: [String: PickerValue]) -> Bool {
+    if name == "onScopedPicker" { return true }
+    if case .token("callback")? = bind[name] { return true }
+    return false
+}
+
+final class BlockScan {
+    let chars: [Character]
+    var i = 0
+    init(_ text: String) { chars = Array(text) }
+    func skip() { while i < chars.count && chars[i].isWhitespace { i += 1 } }
+    func starts(_ prefix: String) -> Bool {
+        let want = Array(prefix)
+        guard i + want.count <= chars.count else { return false }
+        return Array(chars[i..<(i + want.count)]) == want
+    }
+    func eat(_ prefix: String) -> Bool {
+        guard starts(prefix) else { return false }
+        i += prefix.count
+        return true
+    }
+    var rest: String { i >= chars.count ? "" : String(chars[i...]) }
+}
+
+func readBalanced(_ scan: BlockScan, open: Character, close: Character) -> String? {
+    scan.skip()
+    guard scan.i < scan.chars.count, scan.chars[scan.i] == open else { return nil }
+    var depth = 0
+    let start = scan.i + 1
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == open { depth += 1 }
+        if c == close {
+            depth -= 1
+            if depth == 0 {
+                let body = String(scan.chars[start..<scan.i])
+                scan.i += 1
+                return body
+            }
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func readCondition(_ scan: BlockScan) -> String? {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" {
+            if paren == 0 && brace == 0 && bracket == 0 {
+                return String(scan.chars[start..<scan.i])
+            }
+            brace += 1
+        } else if c == "}" {
+            brace -= 1
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func continuesLine(_ line: String) -> Bool {
+    let trimmed = line.trimmingCharacters(in: .whitespaces)
+    return trimmed.hasSuffix(":") || trimmed.hasSuffix("?") || trimmed.hasSuffix(",")
+        || trimmed.hasSuffix("&&") || trimmed.hasSuffix("||") || trimmed.hasSuffix("=")
+}
+
+func readStatement(_ scan: BlockScan) -> String {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" { brace += 1 }
+        else if c == "}" { brace -= 1 }
+        else if c == "\n", paren == 0, brace == 0, bracket == 0 {
+            let line = String(scan.chars[start..<scan.i])
+            if continuesLine(line) { scan.i += 1; continue }
+            let stmt = String(scan.chars[start..<scan.i])
+            scan.i += 1
+            return stmt
+        }
+        scan.i += 1
+    }
+    return String(scan.chars[start..<scan.i])
+}
+
+func splitClauses(_ text: String) -> [String] {
+    var parts: [String] = []
+    var current = ""
+    var paren = 0, brace = 0, bracket = 0
+    for c in text {
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" { brace += 1 }
+        else if c == "}" { brace -= 1 }
+        if c == ",", paren == 0, brace == 0, bracket == 0 {
+            parts.append(current)
+            current = ""
+            continue
+        }
+        current.append(c)
+    }
+    if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(current) }
+    return parts
+}
+
+func evalClauses(_ text: String, _ request: PickerRequest, _ bind: inout [String: PickerValue]) -> Bool? {
+    for clause in splitClauses(text) {
+        let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("let ") {
+            let rest = trimmed.dropFirst(4).trimmingCharacters(in: .whitespaces)
+            guard let eq = rest.firstIndex(of: "=") else { pickerDriveError = "let without ="; return nil }
+            let name = rest[..<eq].trimmingCharacters(in: .whitespaces)
+            let exprText = rest[rest.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let expr = parseExpression(exprText) else { pickerDriveError = "let expr \(exprText)"; return nil }
+            guard let value = evalExpr(expr, request, bind) else { pickerDriveError = "let value \(exprText)"; return nil }
+            if case .missing = value { return false }
+            bind[String(name)] = value
+        } else {
+            guard let expr = parseExpression(trimmed) else { pickerDriveError = "clause \(trimmed)"; return nil }
+            guard case .flag(let ok)? = evalExpr(expr, request, bind) else { pickerDriveError = "clause value \(trimmed)"; return nil }
+            if !ok { return false }
+        }
+    }
+    return true
+}
+
+func recordCallback(_ expr: Expr, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+    guard case .call(_, let args) = expr, args.count >= 5 else {
+        pickerDriveError = "callback arity"
+        return false
+    }
+    guard let selection = evalExpr(args[3], request, bind), let foreground = evalExpr(args[4], request, bind) else {
+        pickerDriveError = "callback args"
+        return false
+    }
+    let passedSelection: Bool
+    switch selection {
+    case .missing: passedSelection = false
+    case .token("selection"): passedSelection = true
+    default:
+        pickerDriveError = "selection \(selection)"
+        return false
+    }
+    let witness: Bool
+    switch foreground {
+    case .token("witness"): witness = true
+    case .missing: witness = false
+    default:
+        pickerDriveError = "foreground \(foreground)"
+        return false
+    }
+    records.append(PickerCallbackRecord(passedSelection: passedSelection, foregroundWitness: witness))
+    return true
+}
+
+func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return true }
+    if trimmed.hasPrefix("let ") {
+        guard let held = evalClauses(trimmed, request, &bind) else { return false }
+        if !held { pickerDriveError = "let failed \(trimmed)"; return false }
+        return true
+    }
+    guard let expr = parseExpression(trimmed) else { pickerDriveError = "stmt \(trimmed)"; return false }
+    if case .call(let name, _) = expr, isCallback(name, bind) {
+        return recordCallback(expr, request, bind, &records)
+    }
+    return true
+}
+
+func execBlock(_ text: String, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+    let scan = BlockScan(text)
+    var local = bind
+    while true {
+        scan.skip()
+        if scan.i >= scan.chars.count { return true }
+        if scan.starts("if ") || scan.starts("if(") {
+            if !execIf(scan, request, &local, &records) { return false }
+            continue
+        }
+        let stmt = readStatement(scan)
+        if !execStatement(stmt, request, &local, &records) { return false }
+    }
+}
+
+func execIf(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+    scan.skip()
+    guard scan.eat("if") else { pickerDriveError = "expected if"; return false }
+    scan.skip()
+    guard let condition = readCondition(scan) else { pickerDriveError = "condition"; return false }
+    guard let body = readBalanced(scan, open: "{", close: "}") else { pickerDriveError = "if body"; return false }
+    var takenBind = bind
+    let decision = evalClauses(condition, request, &takenBind)
+    guard let decision else { return false }
+    if decision {
+        if !execBlock(body, request, takenBind, &records) { return false }
+    }
+    scan.skip()
+    if scan.eat("else") {
+        scan.skip()
+        if scan.starts("if ") || scan.starts("if(") {
+            if decision { return skipIf(scan) }
+            return execIf(scan, request, &bind, &records)
+        }
+        guard let elseBody = readBalanced(scan, open: "{", close: "}") else { pickerDriveError = "else body"; return false }
+        if !decision {
+            if !execBlock(elseBody, request, bind, &records) { return false }
+        }
+    }
+    return true
+}
+
+func skipIf(_ scan: BlockScan) -> Bool {
+    scan.skip()
+    guard scan.eat("if") else { return false }
+    scan.skip()
+    guard readCondition(scan) != nil, readBalanced(scan, open: "{", close: "}") != nil else { return false }
+    scan.skip()
+    if scan.eat("else") {
+        scan.skip()
+        if scan.starts("if ") || scan.starts("if(") { return skipIf(scan) }
+        return readBalanced(scan, open: "{", close: "}") != nil
+    }
+    return true
+}
+
+func stripSwiftComments(_ source: String) -> String {
+    var out = ""
+    let chars = Array(source)
+    var i = 0
+    while i < chars.count {
+        if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+            while i < chars.count && chars[i] != "\n" { i += 1 }
+            continue
+        }
+        if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+            i += 2
+            while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+            i = min(i + 2, chars.count)
+            continue
+        }
+        if chars[i] == "\"" {
+            out.append(chars[i]); i += 1
+            while i < chars.count {
+                out.append(chars[i])
+                if chars[i] == "\\" { i += 1; if i < chars.count { out.append(chars[i]); i += 1 }; continue }
+                if chars[i] == "\"" { i += 1; break }
+                i += 1
+            }
+            continue
+        }
+        out.append(chars[i])
+        i += 1
+    }
+    return out
+}
+
+func pickerDispatchBody(_ source: String) -> String? {
+    let marker = "} else if header.kind == .windowPicker || header.kind == .viewport {"
+    let clean = stripSwiftComments(source)
+    guard let found = clean.range(of: marker) else { return nil }
+    var depth = 1
+    var i = found.upperBound
+    while i < clean.endIndex {
+        let c = clean[i]
+        if c == "{" { depth += 1 }
+        if c == "}" {
+            depth -= 1
+            if depth == 0 { return String(clean[found.upperBound..<i]) }
+        }
+        i = clean.index(after: i)
+    }
+    return nil
+}
+
+func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
+    pickerDriveError = ""
+    guard let body = pickerDispatchBody(source) else {
+        pickerDriveError = "dispatch block missing"
+        return nil
+    }
+    var records: [PickerCallbackRecord] = []
+    guard execBlock(body, request, [:], &records) else { return nil }
+    return records
+}
+
 let receive = sourceText("Sources/SillHost/StreamServer.swift")
 let picker = slice(coordinator, from: "private func handlePicker(", to: "private static func exactSource(")
 check("a choice keeps its network foreground witness through actor dispatch and any picker task",
@@ -779,6 +1388,16 @@ check("a choice keeps its network foreground witness through actor dispatch and 
       && picker.contains("guard desktop == .scoped || foreground?() == true")
       && picker.contains("foreground: foreground")
       && !starting.contains("server.verifiedViewerForeground"))
+let selectedRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: false, hasModes: true, witness: true,
+                                    lockMatches: true, activeMode: "windows", permits: true, hasCallback: true)
+let legacyRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: false, hasModes: false, witness: true,
+                                  lockMatches: false, activeMode: "windows", permits: true, hasCallback: true)
+let selectedPick = driveScopedPicker(receive, selectedRequest)
+let legacyPick = driveScopedPicker(receive, legacyRequest)
+if selectedPick == nil || legacyPick == nil { print("FAIL picker drive \(pickerDriveError)") }
+check("a selected-mode pick and a legacy window pick each record their selection and foreground witness",
+      selectedPick?.count == 1 && selectedPick?.first?.passedSelection == true && selectedPick?.first?.foregroundWitness == true
+      && legacyPick?.count == 1 && legacyPick?.first?.passedSelection == false && legacyPick?.first?.foregroundWitness == true)
 let curtainEnd = slice(coordinator, from: "private func endVirtualDesktopCurtain(", to: "private func stopVirtualDesktop(")
 check("an explicit viewer disconnect preserves the curtain before the socket closes",
       coordinator.contains("stopVirtualDesktop(reason: .viewerDisconnect, owner: virtualDesktopOwners[id])")
