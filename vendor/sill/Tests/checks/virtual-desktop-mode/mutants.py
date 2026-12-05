@@ -75,8 +75,13 @@ def compile_check(mode_swift, exe):
         capture_output=True, text=True)
 
 
-def run_check(exe, env=None):
-    return subprocess.run([exe], capture_output=True, text=True, timeout=60, env=env)
+def run_check(exe, args=(), env=None):
+    # Drop an inherited override. Substitution is an argument on the coordinator-mutant
+    # invocation only; the baseline and the mode mutants read the tracked source.
+    if env is None:
+        env = os.environ.copy()
+        env.pop("CHECK_COORDINATOR_SOURCE", None)
+    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=60, env=env)
 
 
 baseline_dir = os.path.join(out, "baseline")
@@ -118,8 +123,8 @@ for i, (name, old, new) in enumerate(mutants, 1):
         print(f"M{i:02} CAUGHT   {name}")
     else:
         print(f"M{i:02} MISSED   {name}")
-# Coordinator publication order. The check reads StreamCoordinator.swift as text. These
-# mutants are written to a copy; CHECK_COORDINATOR_SOURCE points the check at it.
+# Coordinator publication order. The check reads the tracked StreamCoordinator.swift.
+# These mutants are written to a copy. Only this invocation is allowed to read that copy.
 coord_path = os.path.join(root, "Sources", "SillHost", "StreamCoordinator.swift")
 coord_src = open(coord_path).read()
 coord_mutants = [
@@ -178,9 +183,7 @@ for index, (name, old, new) in enumerate(coord_mutants, len(mutants) + 1):
     os.makedirs(directory, exist_ok=True)
     copy_path = os.path.join(directory, "StreamCoordinator.swift")
     open(copy_path, "w").write(coord_src.replace(old, new, 1))
-    env = os.environ.copy()
-    env["CHECK_COORDINATOR_SOURCE"] = copy_path
-    ran = run_check(baseline_exe, env)
+    ran = run_check(baseline_exe, ["--coordinator-mutant", copy_path])
     run += 1
     if ran.returncode != 0:
         caught += 1

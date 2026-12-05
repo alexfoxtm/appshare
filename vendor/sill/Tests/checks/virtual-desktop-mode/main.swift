@@ -635,9 +635,16 @@ check("a surface with no scale has no capture source", !target(filterScale: 0, s
 // The coordinator's own publication order. Helper decisions do not prove this.
 let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
+/// Only the coordinator-mutant invocation passes this argument. An inherited environment
+/// variable must not point the ordinary check, or the unmutated baseline, at another file.
+func coordinatorMutantSource() -> String? {
+    let args = CommandLine.arguments
+    guard let flag = args.firstIndex(of: "--coordinator-mutant"), flag + 1 < args.count else { return nil }
+    let path = args[flag + 1]
+    return path.isEmpty ? nil : path
+}
 func sourceText(_ path: String) -> String {
-    if path == "Sources/SillHost/StreamCoordinator.swift",
-       let override = ProcessInfo.processInfo.environment["CHECK_COORDINATOR_SOURCE"], !override.isEmpty {
+    if path == "Sources/SillHost/StreamCoordinator.swift", let override = coordinatorMutantSource() {
         return (try? String(contentsOfFile: override, encoding: .utf8)) ?? ""
     }
     return (try? String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)) ?? ""
