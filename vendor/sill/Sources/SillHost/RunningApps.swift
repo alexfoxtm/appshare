@@ -115,12 +115,12 @@ package enum RunningApps {
     /// The windows folded into `app`. An ordinary app with a positive pid gets only that process's
     /// own-bundle windows. A helper whose bundle extends the app's is a choice of that app (the
     /// longest match), including when the app itself has no process id. A second copy of the same
-    /// bundle does not take the helper. `owners` is `ownerBundle` of each of `windows`, in their order.
-    package static func windows(for app: App, in windows: [Window], owners: [String?], listed: [App]) -> [Window] {
+    /// bundle does not take the helper.
+    package static func windows(for app: App, in windows: [Window], listed: [App]) -> [Window] {
         let key = app.bundleID.lowercased()
         let siblings = listed.filter { $0.bundleID.lowercased() == key }
-        return zip(windows, owners).filter { window, owner in
-            if let owner {
+        return windows.filter { window in
+            if let owner = ownerBundle(of: window, listed: listed) {
                 guard owner.lowercased() == key else { return false }
                 if window.pid == app.pid { return true }
                 let helper = window.bundleID.map { extends($0, parent: app.bundleID) } ?? false
@@ -128,7 +128,7 @@ package enum RunningApps {
                 return siblings.count == 1
             }
             return app.pid > 0 && window.pid == app.pid
-        }.map(\.0)
+        }
     }
 
     /// The process a window choice is picked as. A window of the app itself uses the app. A folded
@@ -164,13 +164,12 @@ package enum RunningApps {
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
                                 windowStates: (App) -> [String: Bool]? = { _ in [:] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
-        let owners = windows.map { ownerBundle(of: $0, listed: rows) }
         var out: [WindowPickerBroker.Source] = []
         for app in rows {
             let launched = app.launched ?? .launchServices(Date(timeIntervalSince1970: 0))
             var choices: [WindowPickerBroker.Source] = []
             if !app.isHidden {
-                let mine = Self.windows(for: app, in: windows, owners: owners, listed: rows)
+                let mine = Self.windows(for: app, in: windows, listed: rows)
                 choices = mine.filter(\.isOnScreen).compactMap { window in
                     guard let identity = choiceIdentity(app: app, window: window, apps: apps) else { return nil }
                     return .init(windowID: window.windowID, pid: identity.pid, launched: identity.launched,

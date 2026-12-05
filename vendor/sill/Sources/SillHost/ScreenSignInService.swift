@@ -174,6 +174,8 @@ enum ScreenSignInService {
 
     static func runningTrusted(_ job: Job) -> Bool { trusted(job) && job.running && (job.pid ?? 0) > 1 }
 
+    // MARK: IO
+
     // MARK: The kernel's socket table
 
     /// The owner of the one ESTABLISHED tcp4 socket 127.0.0.1.5900 whose peer is 127.0.0.1.`localPort` (this

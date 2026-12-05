@@ -60,6 +60,7 @@ final class VirtualDesktopHost {
               surface: VirtualDesktopMode.Surface, still: () -> Bool, mayCreate: () -> Bool,
               onActualCreate: (HeadlessWindowPolicy.CreateEvent) -> Void) async -> VirtualDesktopMode.Session? {
         guard still(), case .virtualDesktop = book.decide(request) else { return nil }
+        // An empty list (no display attached) is refused too: this mode does not implement headless display support.
         guard let before = VirtualDesktopMode.activeDisplays() else { return nil }
         physicalAtCreate = before
         let main = CGMainDisplayID()
