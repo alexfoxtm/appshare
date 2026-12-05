@@ -1737,8 +1737,88 @@ func isExitKeyword(_ source: String, _ i: String.Index) -> Bool {
         || keywordAt(source, i, "break") || keywordAt(source, i, "continue")
 }
 
-/// Top-level `headlessResumeSettled` before any exit. A `return`, `throw`, `break`, or `continue`
-/// at any depth, including `return()` and a return nested in `if` or `guard`, leaves first.
+/// A settlement is the call statement `headlessResumeSettled(…)` or `self.headlessResumeSettled(…)`,
+/// and nothing else on that line. A ternary, an operator, or a bare reference is not a call.
+func isUnconditionalSettlementCall(_ source: String, _ at: String.Index) -> Bool {
+    let word = "headlessResumeSettled"
+    var begin = at
+    let selfDot = "self."
+    if let pre = source.index(begin, offsetBy: -selfDot.count, limitedBy: source.startIndex),
+       source[pre..<begin] == selfDot,
+       pre == source.startIndex || !isSwiftIdent(source[source.index(before: pre)]) {
+        begin = pre
+    }
+    while begin > source.startIndex {
+        let prev = source.index(before: begin)
+        let ch = source[prev]
+        if ch == " " || ch == "\t" { begin = prev; continue }
+        break
+    }
+    if begin > source.startIndex {
+        let prev = source[source.index(before: begin)]
+        if prev != "\n" && prev != "{" && prev != ";" { return false }
+    }
+    var i = source.index(at, offsetBy: word.count)
+    while i < source.endIndex {
+        let ch = source[i]
+        if ch == " " || ch == "\t" || ch == "\n" { i = source.index(after: i); continue }
+        break
+    }
+    guard i < source.endIndex, source[i] == "(" else { return false }
+    var depth = 0
+    while i < source.endIndex {
+        let ch = source[i]
+        if ch == "\"" {
+            i = source.index(after: i)
+            while i < source.endIndex {
+                if source[i] == "\\" {
+                    i = source.index(after: i)
+                    if i < source.endIndex { i = source.index(after: i) }
+                    continue
+                }
+                if source[i] == "\"" { i = source.index(after: i); break }
+                i = source.index(after: i)
+            }
+            continue
+        }
+        if ch == "(" { depth += 1 }
+        else if ch == ")" {
+            depth -= 1
+            if depth == 0 { i = source.index(after: i); break }
+        }
+        i = source.index(after: i)
+    }
+    guard depth == 0, i <= source.endIndex else { return false }
+    while i < source.endIndex {
+        let ch = source[i]
+        if ch == " " || ch == "\t" { i = source.index(after: i); continue }
+        break
+    }
+    if i < source.endIndex, source[i] == ";" {
+        i = source.index(after: i)
+        while i < source.endIndex {
+            let ch = source[i]
+            if ch == " " || ch == "\t" { i = source.index(after: i); continue }
+            break
+        }
+    }
+    if i < source.endIndex, source[i] == "/" {
+        let next = source.index(after: i)
+        if next < source.endIndex, source[next] == "/" { return true }
+    }
+    if i >= source.endIndex { return true }
+    let end = source[i]
+    return end == "\n" || end == "}"
+}
+
+func settlementAt(_ source: String, _ i: String.Index, _ depth: Int) -> ActivationSettle? {
+    guard depth == 0, keywordAt(source, i, "headlessResumeSettled") else { return nil }
+    return isUnconditionalSettlementCall(source, i) ? .settled : .earlyExit
+}
+
+/// An unconditional `headlessResumeSettled(…)` call statement before any exit. A `return`,
+/// `throw`, `break`, or `continue` at any depth leaves first. A mention that is not that call
+/// is not settlement.
 func settlesBeforeBranchReturn(_ body: String) -> ActivationSettle {
     var i = body.startIndex
     var depth = 0
@@ -1748,7 +1828,7 @@ func settlesBeforeBranchReturn(_ body: String) -> ActivationSettle {
         if c == "{" { depth += 1 }
         else if c == "}" { if depth > 0 { depth -= 1 } }
         else if isExitKeyword(body, i) { return .earlyExit }
-        else if depth == 0, keywordAt(body, i, "headlessResumeSettled") { return .settled }
+        else if let found = settlementAt(body, i, depth) { return found }
         i = body.index(after: i)
     }
     return .missed
@@ -1774,8 +1854,8 @@ func guardSuccessSettles(_ source: String, _ activation: String) -> ActivationSe
             depth -= 1
         } else if isExitKeyword(source, i) {
             return .earlyExit
-        } else if depth == 0, keywordAt(source, i, "headlessResumeSettled") {
-            return .settled
+        } else if let found = settlementAt(source, i, depth) {
+            return found
         }
         i = source.index(after: i)
     }
