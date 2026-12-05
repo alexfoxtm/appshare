@@ -1636,11 +1636,14 @@ func replaceIdent(_ text: String, _ name: String, with replacement: String) -> S
 
 // The view `body`, from its opening brace through the hint handler, is compared token by
 // token with the shipped view. Comments are dropped, so a commented-out copy is never the
-// handler that is read. The only holes are the expressions assigned to scopedFieldKeyboard
-// in the two focus handlers. A hole accepts the shipped expression, or names the evaluator
-// models, mapped to values a production identifier cannot spell. Anything else fails closed.
-// The hole is still evaluated, so a modeled expression that asks for the keyboard during
-// handoff fails that check.
+// handler that is read. A `#if` / `#else` / `#endif` that encloses `body`, or sits inside it,
+// is rejected: the shipped view has none. The only holes are the expressions assigned to
+// scopedFieldKeyboard in the two focus handlers. A hole accepts the shipped expression, or
+// names the evaluator models. `allowed` counts only in the handler whose closure binds it.
+// A declaration of a modeled name that the shipped file does not have is rejected. Every
+// reference to the keyboard, `canFocusScopedField`, and `scopedFieldFocus` must be the shipped
+// reference, in the same function and order. The hole is still evaluated, so a modeled
+// expression that asks for the keyboard during handoff fails that check.
 var focusFlowError = ""
 var focusFlowReported = ""
 
@@ -1671,6 +1674,82 @@ let expectedFocusWrites = [
     "replayTour = false",
     "prepareMacTerminalInput = false",
     "scopedLaptopControls = false }",
+]
+let focusWatchedNames: Set<String> = ["scopedFieldKeyboard", "canFocusScopedField", "scopedFieldFocus"]
+let focusModeledDeclarations: Set<String> = [
+    "allowed", "canFocusScopedField", "hint", "settingsOpen", "overlayShown", "drawerOpen",
+    "menusOpen", "windowPickerPresented", "confirmDisconnect", "pictureReady", "tour",
+    "tourHandoff", "tourFileClaim", "composerTarget", "scenePhase", "scopedFieldKeyboard",
+    "scopedFieldFocus",
+]
+let expectedFocusPlaces = [
+    "- scopedFieldKeyboard",
+    "body scopedFieldKeyboard",
+    "body canFocusScopedField",
+    "body scopedFieldFocus",
+    "body canFocusScopedField",
+    "body scopedFieldKeyboard",
+    "body scopedFieldFocus",
+    "body scopedFieldFocus",
+    "body scopedFieldKeyboard",
+    "body canFocusScopedField",
+    "body scopedFieldKeyboard",
+    "body scopedFieldFocus",
+    "body scopedFieldFocus",
+    "body scopedFieldKeyboard",
+    "body canFocusScopedField",
+    "- canFocusScopedField",
+    "keyboardTakers scopedFieldKeyboard",
+    "keyboardTakers canFocusScopedField",
+    "toggleStreamKeyboard canFocusScopedField",
+    "toggleStreamKeyboard scopedFieldKeyboard",
+    "toggleStreamKeyboard canFocusScopedField",
+    "toggleStreamKeyboard scopedFieldKeyboard",
+    "tourBusy scopedFieldKeyboard",
+    "startTour scopedFieldKeyboard",
+    "replayTour scopedFieldKeyboard",
+    "portrait scopedFieldKeyboard",
+    "streamHoldsKeyboard scopedFieldKeyboard",
+    "revealScopedEditor scopedFieldKeyboard",
+    "revealScopedEditor scopedFieldFocus",
+    "scopedHeader scopedFieldKeyboard",
+    "scopedHeader scopedFieldKeyboard",
+    "prepareMacTerminalInput scopedFieldKeyboard",
+    "scopedViewer scopedFieldKeyboard",
+    "scopedLaptopControls scopedFieldKeyboard",
+    "scopedLaptopControls scopedFieldKeyboard",
+    "scopedPictureContent scopedFieldFocus",
+    "- scopedFieldKeyboard",
+    "actions scopedFieldKeyboard",
+    "actions scopedFieldKeyboard",
+]
+let expectedFocusDeclarations = [
+    "- var drawerOpen",
+    "- var scopedFieldKeyboard",
+    "- var composerTarget",
+    "- var windowPickerPresented",
+    "- var confirmDisconnect",
+    "- var settingsOpen",
+    "- var menusOpen",
+    "- var scenePhase",
+    "- var tour",
+    "- var tourHandoff",
+    "body let hint",
+    "body let scenePhase",
+    "body closure allowed",
+    "body closure hint",
+    "streamViewportUpdates closure allowed",
+    "accessibilityDump let hint",
+    "- var overlayShown",
+    "- var canFocusScopedField",
+    "- var pictureReady",
+    "- var tourFileClaim",
+    "- let scopedFieldKeyboard",
+    "- let scenePhase",
+    "- var scenePhase",
+    "- var drawerOpen",
+    "- let settingsOpen",
+    "- var drawerOpen",
 ]
 
 func rejectFocus() {
@@ -1721,6 +1800,7 @@ func focusIdent(_ text: String) -> Bool {
 
 struct FocusHoleParser {
     var tokens: [String]
+    var bound: Set<String>
     var i = 0
     mutating func peek() -> String? { i < tokens.count ? tokens[i] : nil }
     mutating func pop() -> String? {
@@ -1779,7 +1859,11 @@ struct FocusHoleParser {
             return .known(.hint)
         }
         guard let name = parseName() else { return nil }
-        if name == "allowed" || name == "canFocusScopedField" { return .known(.permission) }
+        if name == "canFocusScopedField" { return .known(.permission) }
+        if name == "allowed" {
+            guard bound.contains("allowed") else { return nil }
+            return .known(.permission)
+        }
         guard focusHoleNames.contains(name) else { return nil }
         return .id(name)
     }
@@ -1805,16 +1889,16 @@ struct FocusHoleParser {
     }
 }
 
-func parseFocusHole(_ tokens: [String]) -> FExpr? {
+func parseFocusHole(_ tokens: [String], _ bound: Set<String>) -> FExpr? {
     guard let folded = foldFocusMaps(tokens) else { return nil }
     if folded.contains(where: { $0.hasPrefix("#") }) { return nil }
-    var parser = FocusHoleParser(tokens: folded)
+    var parser = FocusHoleParser(tokens: folded, bound: bound)
     return parser.parse()
 }
 
-func focusHoleAllowed(_ live: [String], _ shipped: [String]) -> Bool {
+func focusHoleAllowed(_ live: [String], _ shipped: [String], _ bound: Set<String>) -> Bool {
     if live == shipped { return true }
-    return parseFocusHole(live) != nil
+    return parseFocusHole(live, bound) != nil
 }
 
 func matchFocusSpan(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> (predicate: [String], hint: [String])? {
@@ -1829,7 +1913,8 @@ func matchFocusSpan(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -
             let liveRHS = takeFocusLine(live, &i)
             let shipRHS = takeFocusLine(shipped, &j)
             if shipRHS.contains("map") {
-                guard focusHoleAllowed(liveRHS, shipRHS) else { return nil }
+                let bound: Set<String> = holes.isEmpty ? ["allowed"] : ["hint"]
+                guard focusHoleAllowed(liveRHS, shipRHS, bound) else { return nil }
                 holes.append(liveRHS)
             } else if liveRHS != shipRHS {
                 return nil
@@ -1920,8 +2005,8 @@ func focusUseAfter(_ tokens: [SwiftSourceToken], _ from: Int, _ through: Int) ->
     return false
 }
 
-func evalFocusHole(_ rhs: [String], _ scene: FocusScene) -> Bool? {
-    guard let expr = parseFocusHole(rhs), case .flag(let value)? = fEval(expr, scene) else { return nil }
+func evalFocusHole(_ rhs: [String], _ scene: FocusScene, _ bound: Set<String>) -> Bool? {
+    guard let expr = parseFocusHole(rhs, bound), case .flag(let value)? = fEval(expr, scene) else { return nil }
     return value
 }
 
@@ -1951,7 +2036,10 @@ func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
     guard let holes = matchFocusSpan(span, shipped),
           !focusUseAfter(tokens, hintClose + 1, member.close),
           focusRegistrations(tokens) == expectedFocusRegistrations,
-          focusWrites(tokens) == expectedFocusWrites else {
+          focusWrites(tokens) == expectedFocusWrites,
+          swiftConditionalLines(tokens, open: member.open, close: member.close).isEmpty,
+          swiftNamePlaces(tokens, focusWatchedNames) == expectedFocusPlaces,
+          swiftDeclarations(tokens, focusModeledDeclarations) == expectedFocusDeclarations else {
         rejectFocus()
         if focusFlowError != focusFlowReported {
             focusFlowReported = focusFlowError
@@ -1970,8 +2058,8 @@ func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
     }
     var asking = scene
     asking.allowed = allowed
-    guard let fromPredicate = evalFocusHole(holes.predicate, asking),
-          let fromHint = evalFocusHole(holes.hint, asking) else {
+    guard let fromPredicate = evalFocusHole(holes.predicate, asking, ["allowed"]),
+          let fromHint = evalFocusHole(holes.hint, asking, ["hint"]) else {
         rejectFocus()
         if focusFlowError != focusFlowReported {
             focusFlowReported = focusFlowError
