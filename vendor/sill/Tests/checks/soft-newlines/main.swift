@@ -317,8 +317,13 @@ do {
     }
 
     var hm = ChatHarness()
-    hm.setMarked("A\r\n😀B\n", selected: NSRange(location: 3, length: 0), at: 1.0)
-    check((hm.composition.marked! as NSString).substring(from: 3) == "😀B\n",
+    let markedText = "A\r\n😀B\n"
+    hm.setMarked(markedText, selected: NSRange(location: 3, length: 0), at: 1.0)
+    let marked = hm.composition.marked! as NSString
+    let caret = hm.composition.markedSelection
+    let emoji = (markedText as NSString).range(of: "😀")
+    check(caret == NSRange(location: emoji.location, length: 0)
+          && marked.substring(from: caret.location) == "😀B\n",
           "marked text with CRLF before emoji keeps UTF-16 caret at emoji boundary")
     hm.unmark(at: 1.1)
     check(hm.submitted.isEmpty && hm.draft == "A\n😀B\n" && hm.composition.fence == 0,
