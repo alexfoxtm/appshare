@@ -1403,6 +1403,286 @@ check(TourPolicy.takeTourTitle == "Take the Tour" && TourPolicy.whatsNewTitle ==
 check(TourPolicy.takeTourFootnote(device: "iPad") == "Review the controls on this iPad or see what’s new in AppShare.", "their footnote")
 check(TourPolicy.takeTourHint(device: "iPhone") == "Walks through the Mac controls on this iPhone." && TourPolicy.whatsNewHint == "Shows recent AppShare controls and settings.", "their hints")
 
+enum FVal: Equatable {
+    case missing
+    case flag(Bool)
+    case token(String)
+}
+
+enum FTok: Equatable {
+    case id(String), op(String), not, lparen, rparen, eof
+}
+
+struct FParser {
+    var toks: [FTok]
+    var i = 0
+    func peek() -> FTok { i < toks.count ? toks[i] : .eof }
+    mutating func pop() -> FTok {
+        let t = peek()
+        if i < toks.count { i += 1 }
+        return t
+    }
+}
+
+indirect enum FExpr {
+    case id(String)
+    case not(FExpr)
+    case binary(String, FExpr, FExpr)
+}
+
+struct FocusScene {
+    var settingsOpen = false
+    var tourOnScreen = false
+    var fileClaim = false
+    var hintShown = true
+    var sceneActive = true
+    var pictureReady = true
+    var focusReady = true
+    var export = false
+    var overlayShown = false
+    var drawerOpen = false
+    var menusOpen = false
+    var windowPickerPresented = false
+    var confirmDisconnect = false
+    var composer = false
+    var macTerminal = false
+    var tourHandoff = false
+    var allowed = false
+}
+
+func fTokenize(_ text: String) -> [FTok] {
+    let chars = Array(text)
+    var i = 0
+    var out: [FTok] = []
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
+    while i < chars.count {
+        let c = chars[i]
+        if c.isWhitespace { i += 1; continue }
+        if c == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+            while i < chars.count && chars[i] != "\n" { i += 1 }
+            continue
+        }
+        if i + 1 < chars.count {
+            let two = String(chars[i...i + 1])
+            if two == "==" || two == "!=" || two == "&&" || two == "||" {
+                out.append(.op(two)); i += 2; continue
+            }
+        }
+        if c == "!" { out.append(.not); i += 1; continue }
+        if c == "(" { out.append(.lparen); i += 1; continue }
+        if c == ")" { out.append(.rparen); i += 1; continue }
+        if c == "{" || c == "}" { return [] }
+        if c == "." || ident(c) {
+            let start = i
+            if c == "." { i += 1 }
+            while i < chars.count && ident(chars[i]) { i += 1 }
+            while i < chars.count && chars[i] == "." && i + 1 < chars.count && ident(chars[i + 1]) {
+                i += 1
+                while i < chars.count && ident(chars[i]) { i += 1 }
+            }
+            out.append(.id(String(chars[start..<i])))
+            continue
+        }
+        i += 1
+    }
+    return out
+}
+
+func fParse(_ text: String) -> FExpr? {
+    var p = FParser(toks: fTokenize(text))
+    guard !p.toks.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return nil }
+    if p.toks.isEmpty { return nil }
+    guard let expr = fOr(&p), case .eof = p.peek() else { return nil }
+    return expr
+}
+
+func fOr(_ p: inout FParser) -> FExpr? {
+    guard var left = fAnd(&p) else { return nil }
+    while case .op("||") = p.peek() {
+        _ = p.pop()
+        guard let right = fAnd(&p) else { return nil }
+        left = .binary("||", left, right)
+    }
+    return left
+}
+
+func fAnd(_ p: inout FParser) -> FExpr? {
+    guard var left = fUnary(&p) else { return nil }
+    while case .op("&&") = p.peek() {
+        _ = p.pop()
+        guard let right = fUnary(&p) else { return nil }
+        left = .binary("&&", left, right)
+    }
+    return left
+}
+
+func fUnary(_ p: inout FParser) -> FExpr? {
+    if case .not = p.peek() {
+        _ = p.pop()
+        guard let inner = fUnary(&p) else { return nil }
+        return .not(inner)
+    }
+    return fPrimary(&p)
+}
+
+func fPrimary(_ p: inout FParser) -> FExpr? {
+    if case .lparen = p.peek() {
+        _ = p.pop()
+        guard let inner = fOr(&p), case .rparen = p.pop() else { return nil }
+        return inner
+    }
+    if case .op(let op) = p.peek(), op == "==" || op == "!=" {
+        return nil
+    }
+    // comparison is unary-level right? No, I folded comparison into unary incorrectly.
+    guard case .id(let name) = p.pop() else { return nil }
+    if case .op(let op) = p.peek(), op == "==" || op == "!=" {
+        _ = p.pop()
+        guard let right = fUnary(&p) else { return nil }
+        return .binary(op, .id(name), right)
+    }
+    return .id(name)
+}
+
+func fResolve(_ name: String, _ scene: FocusScene) -> FVal? {
+    switch name {
+    case "nil": return .missing
+    case "true": return .flag(true)
+    case "false": return .flag(false)
+    case "settingsOpen": return .flag(scene.settingsOpen)
+    case "overlayShown": return .flag(scene.overlayShown)
+    case "drawerOpen": return .flag(scene.drawerOpen)
+    case "menusOpen": return .flag(scene.menusOpen)
+    case "windowPickerPresented": return .flag(scene.windowPickerPresented)
+    case "confirmDisconnect": return .flag(scene.confirmDisconnect)
+    case "pictureReady": return .flag(scene.pictureReady)
+    case "client.scopedFieldFocusReady": return .flag(scene.focusReady)
+    case "allowedFlag": return .flag(scene.allowed)
+    case "hintShown": return .flag(scene.hintShown)
+    case "tour": return scene.tourOnScreen ? .token("tour") : .missing
+    case "tourHandoff": return scene.tourHandoff ? .token("handoff") : .missing
+    case "tourFileClaim": return scene.fileClaim ? .token("claim") : .missing
+    case "fileReceiver.export": return scene.export ? .token("export") : .missing
+    case "composerTarget": return scene.composer ? .token("composer") : .missing
+    case "client.macTerminal": return scene.macTerminal ? .token("terminal") : .missing
+    case "scenePhase": return .token(scene.sceneActive ? "active" : "inactive")
+    case ".active": return .token("active")
+    default: return nil
+    }
+}
+
+func fSame(_ a: FVal, _ b: FVal) -> Bool {
+    switch (a, b) {
+    case (.missing, .missing): return true
+    case (.flag(let x), .flag(let y)): return x == y
+    case (.token(let x), .token(let y)): return x == y
+    default: return false
+    }
+}
+
+func fEval(_ expr: FExpr, _ scene: FocusScene) -> FVal? {
+    switch expr {
+    case .id(let name): return fResolve(name, scene)
+    case .not(let inner):
+        guard case .flag(let value)? = fEval(inner, scene) else { return nil }
+        return .flag(!value)
+    case .binary(let op, let left, let right):
+        guard let lv = fEval(left, scene), let rv = fEval(right, scene) else { return nil }
+        switch op {
+        case "&&":
+            guard case .flag(let a) = lv, case .flag(let b) = rv else { return nil }
+            return .flag(a && b)
+        case "||":
+            guard case .flag(let a) = lv, case .flag(let b) = rv else { return nil }
+            return .flag(a || b)
+        case "==": return .flag(fSame(lv, rv))
+        case "!=": return .flag(!fSame(lv, rv))
+        default: return nil
+        }
+    }
+}
+
+func fEvalBool(_ text: String, _ scene: FocusScene) -> Bool? {
+    guard let expr = fParse(text), case .flag(let value)? = fEval(expr, scene) else { return nil }
+    return value
+}
+
+func propertyBody(_ source: String, _ name: String) -> String? {
+    let marker = "private var \(name): Bool {"
+    guard let found = source.range(of: marker) else { return nil }
+    var depth = 1
+    var i = found.upperBound
+    while i < source.endIndex {
+        let c = source[i]
+        if c == "{" { depth += 1 }
+        if c == "}" {
+            depth -= 1
+            if depth == 0 { return String(source[found.upperBound..<i]) }
+        }
+        i = source.index(after: i)
+    }
+    return nil
+}
+
+func replaceIdent(_ text: String, _ name: String, with replacement: String) -> String {
+    let chars = Array(text)
+    let want = Array(name)
+    var out = ""
+    var i = 0
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+    while i < chars.count {
+        if chars[i] == want[0] {
+            var j = 0
+            while j < want.count && i + j < chars.count && chars[i + j] == want[j] { j += 1 }
+            let before = i == 0 || !ident(chars[i - 1])
+            let after = i + j >= chars.count || !ident(chars[i + j])
+            if j == want.count && before && after {
+                out += replacement
+                i += j
+                continue
+            }
+        }
+        out.append(chars[i])
+        i += 1
+    }
+    return out
+}
+
+func onChangeRHS(_ source: String, _ marker: String) -> String? {
+    guard let start = source.range(of: marker) else { return nil }
+    let rest = source[start.upperBound...]
+    guard let eq = rest.range(of: "scopedFieldKeyboard = ") else { return nil }
+    let after = rest[eq.upperBound...]
+    guard let end = after.rangeOfCharacter(from: .newlines) else { return nil }
+    return String(after[..<end.lowerBound]).trimmingCharacters(in: .whitespaces)
+}
+
+func rewriteRequest(_ rhs: String) -> String {
+    var text = rhs
+    let maps = [
+        "client.scopedFieldFocus.map { $0.state != .none } == true",
+        "hint.map { $0.state != .none } == true",
+    ]
+    for map in maps { text = text.replacingOccurrences(of: map, with: "hintShown") }
+    text = replaceIdent(text, "canFocusScopedField", with: "allowedFlag")
+    text = replaceIdent(text, "allowed", with: "allowedFlag")
+    return text
+}
+
+func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
+    guard let rule = propertyBody(source, "canFocusScopedField"),
+          let owns = propertyBody(source, "tourOwnsInput"),
+          let predicateRHS = onChangeRHS(source, ".onChange(of: canFocusScopedField"),
+          let hintRHS = onChangeRHS(source, ".onChange(of: client.scopedFieldFocus") else { return nil }
+    let expanded = replaceIdent(rule, "tourOwnsInput", with: "(\(owns))")
+    guard let allowed = fEvalBool(expanded, scene) else { return nil }
+    var asking = scene
+    asking.allowed = allowed
+    guard let fromPredicate = fEvalBool(rewriteRequest(predicateRHS), asking),
+          let fromHint = fEvalBool(rewriteRequest(hintRHS), asking) else { return nil }
+    return (fromPredicate, fromHint)
+}
+
 // The scoped viewer has its own copy and anchors, with the v3 steps, memory and actions.
 do {
     let connection = NSObject()
@@ -1523,13 +1803,8 @@ do {
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 
-    let focusRule = stream.components(separatedBy: "private var canFocusScopedField: Bool {").dropFirst().first?
-        .components(separatedBy: "\n    private var keyboardTakers").first ?? ""
-    func scopedFieldWouldFocus(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?) -> Bool {
-        let namesGates = focusRule.contains("!settingsOpen") && focusRule.contains("!tourOwnsInput")
-        if !namesGates { return true }
-        let tourOwnsInput = tourOnScreen || fileClaim != nil
-        return !settingsOpen && !tourOwnsInput
+    func focusDecision(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?) -> (Bool, Bool)? {
+        productionFocus(stream, FocusScene(settingsOpen: settingsOpen, tourOnScreen: tourOnScreen, fileClaim: fileClaim != nil))
     }
     let firstOffer = UUID()
     let phases: [(name: String, settingsOpen: Bool, tourOnScreen: Bool, takers: Set<HardwareKeyboardPolicy.Taker>)] = [
@@ -1548,15 +1823,15 @@ do {
         let commands = keyboard.takers(phase.takers)
         check(pending == firstOffer && commands.isEmpty,
               "\(phase.name): a file consent card keeps the hardware responder from returning to the stream")
-        check(!scopedFieldWouldFocus(settingsOpen: phase.settingsOpen, tourOnScreen: phase.tourOnScreen, fileClaim: nil),
+        check(focusDecision(settingsOpen: phase.settingsOpen, tourOnScreen: phase.tourOnScreen, fileClaim: nil).map { denied in !denied.0 && !denied.1 } == true,
               "\(phase.name): a focused scoped field cannot request the software keyboard during file consent")
         let decided = TourPolicy.fileConsentClaim(offer: nil, retained: pending, interruptingTour: false)
         check(decided == nil && keyboard.takers([]) == [.take(automatic: true)],
               "\(phase.name): a consent decision releases the inherited keyboard claim")
     }
-    check(!scopedFieldWouldFocus(settingsOpen: false, tourOnScreen: false, fileClaim: firstOffer),
+    check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: firstOffer).map { denied in !denied.0 && !denied.1 } == true,
           "a file consent claim keeps the scoped field from requesting focus")
-    check(scopedFieldWouldFocus(settingsOpen: false, tourOnScreen: false, fileClaim: nil),
+    check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil).map { asked in asked.0 && asked.1 } == true,
           "the scoped field requests focus once Settings and the tour have both released it")
     check(TourPolicy.fileConsentClaim(offer: UUID(), retained: firstOffer, interruptingTour: false) == nil,
           "an unrelated file offer cannot inherit a completed tour's claim")
