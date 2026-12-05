@@ -330,15 +330,27 @@ def case_setup(out, tools):
 CASES = {"nohook": case_nohook, "live": case_live, "two": case_two, "lock": case_lock, "unpaired": case_unpaired,
          "hostile": case_hostile, "setup": case_setup}
 
+def selected_cases(which):
+    if which == "all":
+        return list(CASES)
+    if which not in CASES:
+        known = ", ".join(CASES)
+        raise SystemExit(f"unknown microphone case {which}; known cases: {known}")
+    return [which]
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2: raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1]); os.makedirs(out, exist_ok=True)
     which = sys.argv[2] if len(sys.argv) > 2 else "all"
+    names = selected_cases(which)
     tools = os.environ.get("MIC_TOOLS", os.path.join(out, "tools"))
     if not os.path.exists(os.path.join(tools, "tone.packets")): raise SystemExit(f"no tools in {tools}: Scripts/mic-check/build.sh {tools}")
     if not os.path.exists(HOST): raise SystemExit(f"no {HOST}: swift build -c release")
-    for name, case in CASES.items():
-        if which in (name, "all"): case(out, tools)
+    for name in names:
+        CASES[name](out, tools)
     failed = [w for ok, w in verdicts if not ok]
     print(f"{len(verdicts) - len(failed)} of {len(verdicts)} verdicts ok" + ("" if not failed else f"; FAILED: {failed}"))
+    if not verdicts:
+        sys.exit(1)
     sys.exit(1 if failed else 0)
