@@ -1,0 +1,5 @@
+# `mirror-space-previews`
+
+**Checks:** where a Space's windows land on a desktop card, and when that card's picture may be sent. Window frames are clipped to the display and letterboxed into the card; the front twelve are kept and drawn back to front, so a nearer window covers an overlap; a minimized window is left out; a window past the twelfth is left out; a window larger than the display is clipped rather than squeezed, and a very small one stays in proportion; a full-screen window fills the fitted display. Composed fixture images put each window's pixels on that rectangle, including a split-colour window, a plain fill where a Space is empty, and a letterbox. The send decision refuses a missing flag, a missing grant, a lock, a Space switch, a refresh younger than 10 seconds, an unchanged picture, and a non-finite interval. Stored pictures drop a Space that left the catalog, keep two displays, follow which display is streamed, and clear when the store is reset.
+
+**Compiles:** `Sources/SillHost/MirrorSpacePreviews.swift`

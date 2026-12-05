@@ -153,6 +153,7 @@ final class ScopedPublication: @unchecked Sendable {
             if grant.mirrorDisplay != nil {
                 if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
                 if kind == .scopedFieldFocus { return grant.generation == generation && mirrorInput != nil }
+                if kind == .mirrorWorkspacePreview { return grant.generation == generation }
                 return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
             switch kind {

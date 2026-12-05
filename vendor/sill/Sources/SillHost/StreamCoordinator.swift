@@ -282,6 +282,8 @@ package final class StreamCoordinator {
     private var scopedFieldFocusHellos: Set<ObjectIdentifier> = []
     private var mirrorFieldFocusHellos: [ObjectIdentifier: NWConnection] = [:]
     private var mirrorWorkspaceHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var mirrorWorkspacePreviewHellos: [ObjectIdentifier: NWConnection] = [:]
+    private let mirrorSpacePreviews = MirrorSpacePreviewEngine()
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -1239,6 +1241,7 @@ package final class StreamCoordinator {
                 self.scopedFieldFocusHellos.remove(id)
                 self.mirrorFieldFocusHellos[id] = nil
                 self.mirrorWorkspaceHellos[id] = nil
+                self.mirrorWorkspacePreviewHellos[id] = nil
                 self.scopedScrollHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
@@ -1659,6 +1662,11 @@ package final class StreamCoordinator {
                     self.scopedWindowSwitchHellos[id] = connection
                     if hello.mirrorWorkspaces == ViewerMirrorState.Workspaces.version {
                         self.mirrorWorkspaceHellos[id] = connection
+                        if hello.mirrorWorkspacePreviews == MirrorWorkspacePreview.version {
+                            self.mirrorWorkspacePreviewHellos[id] = connection
+                        } else {
+                            self.mirrorWorkspacePreviewHellos[id] = nil
+                        }
                     }
                     if hello.scopedFieldFocus == ScopedFieldFocus.generation { self.scopedFieldFocusHellos.insert(id) }
                     if hello.scopedFieldFocus == ScopedFieldFocus.generation, hello.mirrorFieldFocus == 1 {
@@ -11066,6 +11074,7 @@ extension StreamCoordinator {
 
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
+        mirrorSpacePreviews.reset()
         publication.revoke(mirror.generation)
         injector.stopRepeating()
         injector.releaseKeys(of: id, revoked: true)
@@ -11276,6 +11285,7 @@ extension StreamCoordinator {
             }
             print("Mirror capture ready in \(milliseconds(since: captureStartedAt)) ms (total \(milliseconds(since: requestedAt)) ms).")
             refreshMirrorSpaces(on: displayID)
+            considerMirrorSpacePreviews()
             republishPickers()
             if let activation = mirrorActivation, activation.epoch == epoch {
                 mirrorActivation = nil
@@ -11313,6 +11323,7 @@ extension StreamCoordinator {
                             republishPickers()
                             if let encoder { capture.recoverKeyframe(using: encoder) }
                         }
+                        considerMirrorSpacePreviews()
                     }
                 }
             }
@@ -11450,7 +11461,56 @@ extension StreamCoordinator {
             }
             self.republishPickers()
             if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+            self.considerMirrorSpacePreviews()
         }
+    }
+
+    /// A picture for each Space this Mirror is not streaming. It does not change `mirrorWorkspaces`,
+    /// so the watch above does not republish the window list or ask for a keyframe because of it.
+    private func considerMirrorSpacePreviews() {
+        guard let capture = mirrorCapture, mirrorSpaceSwitch == nil,
+              let connection = connections[capture.recipient],
+              mirrorWorkspaceHellos[capture.recipient] === connection,
+              mirrorWorkspacePreviewHellos[capture.recipient] === connection,
+              let catalog = mirrorWorkspaces, let grant = publication.grant,
+              grant.recipient == capture.recipient, grant.generation == capture.generation,
+              grant.mirrorDisplay == capture.display, lockReading == .unlocked else { return }
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0, count <= 16 else { return }
+        var active = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &active, &count) == .success else { return }
+        var byUUID: [String: CGDirectDisplayID] = [:]
+        for id in active.prefix(Int(count)) {
+            guard let uuid = WindowCatalog.displayUUID(id)?.lowercased(), byUUID.updateValue(id, forKey: uuid) == nil else { return }
+        }
+        let desks = catalog.displays.compactMap { offered -> MirrorSpacePreviewEngine.Desk? in
+            guard let id = byUUID[offered.display] else { return nil }
+            let bounds = CGDisplayBounds(id)
+            guard bounds.width > 0, bounds.height > 0 else { return nil }
+            return .init(displayUUID: offered.display, bounds: bounds, current: offered.current,
+                         ids: offered.ids, streamed: offered.display == capture.displayUUID)
+        }
+        guard desks.count == catalog.displays.count else { return }
+        let recipient = capture.recipient
+        let generation = capture.generation
+        let epoch = capture.epoch
+        let display = capture.display
+        mirrorSpacePreviews.consider(recipient: recipient, flagged: true, holdsGrant: true, locked: false,
+                                     switching: mirrorInputHeldForSpaces, now: ProcessInfo.processInfo.systemUptime,
+                                     desks: desks, live: { [weak self] in
+            guard let self, let current = self.mirrorCapture, current.epoch == epoch, current.recipient == recipient,
+                  self.lockReading == .unlocked, self.mirrorSpaceSwitch == nil, !self.mirrorInputHeldForSpaces,
+                  self.mirrorWorkspacePreviewHellos[recipient] === self.connections[recipient],
+                  let grant = self.publication.grant, grant.recipient == recipient, grant.generation == generation,
+                  grant.mirrorDisplay == display else { return false }
+            return true
+        }, send: { [weak self] payload in
+            guard let self, let connection = self.connections[recipient],
+                  self.mirrorWorkspacePreviewHellos[recipient] === connection else { return }
+            self.server.sendScoped(StreamMessage(kind: .mirrorWorkspacePreview, timestamp: Date().timeIntervalSince1970,
+                                                 isKeyframe: false, payload: payload),
+                                   to: connection, generation: generation)
+        })
     }
 
     private func handleMirrorMessage(_ message: StreamMessage, from connection: NWConnection, generation: UUID,

@@ -737,5 +737,47 @@ check("Mac terminal: wrong direction, invalid resize and oversize payload fail c
       && filteredStrings == Array("ABCDE".utf8)
       && bufferedEscape == [0x07] && bufferedCSI.isEmpty && completedCSI == [0x1b, 0x5b, 0x31, 0x6d])
 
+let previewDisplay = UUID(uuidString: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
+let previewJPEG = Data([0xff, 0xd8, 0xff, 0xd9])
+let previewPayload = MirrorWorkspacePreview.encode(display: previewDisplay, space: 42, jpeg: previewJPEG)
+let previewBack = previewPayload.flatMap(MirrorWorkspacePreview.decode)
+check("mirror workspace preview round-trips the display, the Space and the JPEG",
+      previewBack?.display == previewDisplay.uuidString.lowercased() && previewBack?.space == 42
+        && previewBack?.jpeg == previewJPEG && (previewPayload?.count ?? 0) <= MirrorWorkspacePreview.maxBytes)
+let biggestSpace = MirrorWorkspacePreview.encode(display: previewDisplay, space: UInt64.max, jpeg: previewJPEG)
+check("the largest Space id round-trips",
+      biggestSpace.flatMap(MirrorWorkspacePreview.decode)?.space == UInt64.max)
+check("a Space id of zero, a short JPEG and an uppercase display are refused",
+      MirrorWorkspacePreview.encode(display: previewDisplay, space: 0, jpeg: previewJPEG) == nil
+        && MirrorWorkspacePreview.encode(display: previewDisplay, space: 42, jpeg: Data([0xff, 0xd8])) == nil
+        && MirrorWorkspacePreview.decode(Data(previewDisplay.uuidString.uppercased().utf8) + Data(repeating: 1, count: 12)) == nil)
+var tooLarge = Data(count: MirrorWorkspacePreview.maxBytes + 1)
+tooLarge.replaceSubrange(0..<36, with: Data(previewDisplay.uuidString.lowercased().utf8))
+tooLarge[36] = 0
+tooLarge[43] = 1
+tooLarge[44] = 0xff
+tooLarge[45] = 0xd8
+check("a picture larger than a session thumbnail is refused",
+      MirrorWorkspacePreview.encode(display: previewDisplay, space: 7, jpeg: Data(count: MirrorWorkspacePreview.maxBytes)) == nil
+        && MirrorWorkspacePreview.decode(tooLarge) == nil)
+var previewHello = Hello()
+previewHello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
+let oldPreviewHello = Wire.encode(previewHello)
+check("a hello without the preview flag omits it",
+      !String(decoding: oldPreviewHello, as: UTF8.self).contains("mirrorWorkspacePreviews"))
+previewHello.mirrorWorkspacePreviews = MirrorWorkspacePreview.version
+let flaggedPreviewHello = Wire.encode(previewHello)
+let flaggedPreviewBack = Wire.decode(Hello.self, from: flaggedPreviewHello)
+let emptyPreviewHello = Wire.decode(Hello.self, from: Data("{}".utf8))
+check("the preview flag round-trips and an old hello leaves it unset",
+      flaggedPreviewBack?.mirrorWorkspacePreviews == MirrorWorkspacePreview.version
+        && String(decoding: flaggedPreviewHello, as: UTF8.self).contains("\"mirrorWorkspacePreviews\":1")
+        && emptyPreviewHello?.mirrorWorkspacePreviews == nil)
+check("a card shows the local snapshot, else the host picture, else nothing",
+      MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: true) == .local
+        && MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: false) == .local
+        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: true) == .host
+        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: false) == .none)
+
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

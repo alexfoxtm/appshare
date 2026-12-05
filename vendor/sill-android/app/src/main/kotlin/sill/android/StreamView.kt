@@ -80,6 +80,7 @@ import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
 import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
+import sill.protocol.MirrorWorkspacePreviews
 import sill.protocol.SessionThumbnails
 import sill.protocol.ScopedPointer
 import sill.protocol.Shortcuts
@@ -253,6 +254,7 @@ class StreamView(
         }
     }
     private val mirrorWorkspacePictures = LinkedHashMap<Pair<String, String>, Bitmap>()
+    private val mirrorWorkspaceHostPictures = LinkedHashMap<Pair<String, String>, Bitmap>()
     private var mirrorWorkspacePictureOwner: String? = null
     private var copiedMirrorPicture: String? = null
     private var copyingMirrorPicture: String? = null
@@ -2545,10 +2547,43 @@ class StreamView(
     private fun clearMirrorWorkspacePictures() {
         mirrorWorkspaceCaptureEpoch += 1
         mirrorWorkspacePictures.clear()
+        mirrorWorkspaceHostPictures.clear()
         mirrorWorkspacePictureOwner = null
         copiedMirrorPicture = null
         copyingMirrorPicture = null
-        mirrorPreviewRail.show(null, enabled = false, pictures = mirrorWorkspacePictures)
+        mirrorPreviewRail.show(null, enabled = false, pictures = mirrorCardPictures())
+    }
+
+    /** The snapshot taken here wins. Otherwise the host's picture of that desktop, or nothing. */
+    private fun mirrorCardPictures(): Map<Pair<String, String>, Bitmap> {
+        val keys = LinkedHashSet<Pair<String, String>>()
+        keys.addAll(mirrorWorkspaceHostPictures.keys)
+        keys.addAll(mirrorWorkspacePictures.keys)
+        val shown = LinkedHashMap<Pair<String, String>, Bitmap>()
+        for (key in keys) {
+            val bitmap = when (MirrorWorkspacePreviews.choose(
+                mirrorWorkspacePictures.containsKey(key), mirrorWorkspaceHostPictures.containsKey(key))) {
+                MirrorWorkspacePreviews.CardPicture.LOCAL -> mirrorWorkspacePictures[key]
+                MirrorWorkspacePreviews.CardPicture.HOST -> mirrorWorkspaceHostPictures[key]
+                MirrorWorkspacePreviews.CardPicture.NONE -> null
+            }
+            if (bitmap != null) shown[key] = bitmap
+        }
+        return shown
+    }
+
+    fun offerMirrorWorkspacePreview(display: String, space: String, jpeg: ByteArray) {
+        if (!fieldForeground || hostList?.locked == true || hostList?.offConsole == true || !viewerMirrorMode) return
+        val listed = mirrorControls?.workspaces?.displays?.any { it.display == display && space in it.ids } == true
+        if (!listed) return
+        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+        mirrorWorkspaceHostPictures[display to space] = bitmap
+        while (mirrorWorkspaceHostPictures.size > 16) {
+            mirrorWorkspaceHostPictures.remove(mirrorWorkspaceHostPictures.keys.first())
+        }
+        val mirror = mirrorControls ?: return
+        mirrorPreviewRail.show(mirror, enabled = mirrorActionsAvailable() && !mirrorChanging(),
+            pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
     }
 
     private fun updateMirrorWorkspaceRail() {
@@ -2563,8 +2598,10 @@ class StreamView(
             mirrorPreviewRail.suspendActions()
             return
         }
+        val live = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }?.toSet()
+        if (live != null) mirrorWorkspaceHostPictures.keys.retainAll(live)
         val enabled = mirrorActionsAvailable() && !mirrorChanging()
-        mirrorPreviewRail.show(mirror, enabled = enabled, pictures = mirrorWorkspacePictures, canControl = canSendMirrorInput())
+        mirrorPreviewRail.show(mirror, enabled = enabled, pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
         captureMirrorWorkspacePreview()
     }
 
@@ -2596,7 +2633,7 @@ class StreamView(
                 mirrorWorkspacePictures[mirror.display to space] = bitmap
                 while (mirrorWorkspacePictures.size > 16) mirrorWorkspacePictures.remove(mirrorWorkspacePictures.keys.first())
                 mirrorPreviewRail.show(current, enabled = mirrorActionsAvailable() && !mirrorChanging(),
-                    pictures = mirrorWorkspacePictures, canControl = canSendMirrorInput())
+                    pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
             }, Handler(Looper.getMainLooper()))
         } catch (_: IllegalArgumentException) {
             copyingMirrorPicture = null

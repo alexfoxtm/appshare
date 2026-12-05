@@ -552,13 +552,23 @@ struct ContentView: View {
         }
     }
 
+    private func mirrorWorkspacePreviewValue(_ tile: MirrorWorkspaceTile) -> String {
+        if tile.selected { return "Current workspace" }
+        switch MirrorWorkspaceCardPicture.choose(hasLocal: client.mirrorWorkspacePreviews[tile.id] != nil,
+                                                 hasHost: client.mirrorWorkspaceHostPreviews[tile.id] != nil) {
+        case .local: return "Last seen preview"
+        case .host: return "Desktop preview"
+        case .none: return "Preview not yet available"
+        }
+    }
+
     private func mirrorWorkspaceStrip(metrics: BarMetrics) -> some View {
         ScrollViewReader { scroll in
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: metrics.thumbSpacing) {
                 ForEach(mirrorWorkspaceTiles) { tile in
                     Button { selectWorkspace(tile) } label: {
-                        WindowThumbnailPreview(image: client.mirrorWorkspacePreviews[tile.id], icon: nil,
+                        WindowThumbnailPreview(image: client.mirrorWorkspaceImage(id: tile.id), icon: nil,
                                                appName: tile.name, title: "", isActive: tile.selected,
                                                width: metrics.thumbWidth, height: metrics.thumbHeight,
                                                radius: metrics.thumbRadius, badge: 0, placeholderSymbol: "desktopcomputer")
@@ -581,8 +591,7 @@ struct ContentView: View {
                         || (tile.space != nil && client.mirrorInputScope == nil
                              && !canViewWorkspaceWithoutControl(tile, in: client.viewerMirror)))
                     .accessibilityLabel("Display \(tile.displayIndex + 1), \(tile.name), \(tile.title)")
-                    .accessibilityValue(tile.selected ? "Current workspace" :
-                        client.mirrorWorkspacePreviews[tile.id] == nil ? "Preview not yet available" : "Last seen preview")
+                    .accessibilityValue(mirrorWorkspacePreviewValue(tile))
                     .accessibilityHint("Opens this Mac workspace")
                     .accessibilityAddTraits(tile.selected ? .isSelected : [])
                     .id(tile.id)

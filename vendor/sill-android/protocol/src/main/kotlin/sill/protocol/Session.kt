@@ -38,6 +38,8 @@ interface SessionListener {
     /** Kind 213. [shot] is already limited to the current paired foreground window list. */
     fun onSessionThumbnail(shot: SessionThumbnails.Shot) {}
     fun onPickerPreview(shot: PickerPreviews.Shot) {}
+    /** Kind 217. The payload has already been copied into [shot]. */
+    fun onMirrorWorkspacePreview(shot: MirrorWorkspacePreviews.Shot) {}
     fun onAppIcon(bundleID: String, png: ByteArray) {}
     fun onAppList(apps: List<AppInfo>) {}
     fun onHostSettings(state: Map<String, Any?>) {}
@@ -191,7 +193,8 @@ class Session(
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
-            sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes))
+            sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes,
+            mirrorWorkspacePreviews = supportsViewerModes))
     }
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
@@ -1303,6 +1306,11 @@ class Session(
                 val offer = pickerPreviewOffer ?: return
                 val shot = PickerPreviews.parse(m.payload) ?: return
                 if (offer == shot.offer) listener.onPickerPreview(shot)
+            }
+            Kind.MIRROR_WORKSPACE_PREVIEW -> {
+                if (!paired || ended.get() || goodbye != null || backgroundPaused) return
+                val shot = MirrorWorkspacePreviews.parse(m.payload) ?: return
+                listener.onMirrorWorkspacePreview(shot)
             }
             Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
             Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->

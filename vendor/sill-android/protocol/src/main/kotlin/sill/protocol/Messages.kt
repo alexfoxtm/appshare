@@ -349,7 +349,8 @@ object Payloads {
               compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
               virtualDesktop: Boolean = false, sessionCheck: Boolean = false,
               sessionThumbnails: Boolean = false, viewerModes: Boolean = false,
-              mirrorAutomaticControl: Boolean = false): Map<String, Any?> =
+              mirrorAutomaticControl: Boolean = false,
+              mirrorWorkspacePreviews: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (sessionCheck) put("sessionCheck", 1)
@@ -357,6 +358,7 @@ object Payloads {
             if (viewerModes) put(ViewerModes.KEY, ViewerModes.VERSION)
             if (viewerModes && mirrorAutomaticControl) put(ViewerModes.AUTOMATIC_CONTROL_KEY, ViewerModes.VERSION)
             if (viewerModes) put("mirrorWorkspaces", 1)
+            if (viewerModes && mirrorWorkspacePreviews) put(MirrorWorkspacePreviews.KEY, MirrorWorkspacePreviews.VERSION)
             if (scopedSiblingFollow) put("scopedSiblingFollow", 1)
             if (scopedWindowSwitch) put(WindowPicker.SCOPED_SWITCH_KEY, WindowPicker.SCOPED_SWITCH_GENERATION)
             if (compactQuality) {

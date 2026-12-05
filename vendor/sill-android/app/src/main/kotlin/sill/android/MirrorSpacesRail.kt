@@ -22,7 +22,7 @@ internal data class MirrorWorkspaceTile(
     val displayOnly: Boolean = false,
 )
 
-/** Each tile names one desktop with all its windows. Images come only from a previously viewed desktop. */
+/** Each tile names one desktop. A picture taken on this device wins; otherwise the host's picture is drawn. */
 internal class MirrorSpacesRail(context: Context, private val select: (MirrorWorkspaceTile) -> Unit) :
     HorizontalScrollView(context) {
     private val track = LinearLayout(context).apply {

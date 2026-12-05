@@ -80,6 +80,7 @@ import sill.protocol.ParameterSets
 import sill.protocol.PasteResult
 import sill.protocol.Payloads
 import sill.protocol.RecognitionTag
+import sill.protocol.MirrorWorkspacePreviews
 import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.SafeText
@@ -2660,6 +2661,16 @@ class MainActivity : Activity() {
                 if (epoch != tileEpoch || session !== bound) return@post
                 if (!tileReel.offer(copy, windowList, sessionPaired(bound), tilesForeground())) return@post
                 syncTiles(windowList)
+            }
+        }
+        override fun onMirrorWorkspacePreview(shot: MirrorWorkspacePreviews.Shot) {
+            val copy = shot.jpeg.copyOf()
+            val display = shot.display
+            val space = shot.space
+            val bound = self()
+            main.post {
+                if (session !== bound) return@post
+                streamView?.offerMirrorWorkspacePreview(display, space, copy)
             }
         }
         override fun onPickerPreview(shot: PickerPreviews.Shot) {
