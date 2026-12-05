@@ -22,7 +22,8 @@ extension FileUploadTransportTests {
                                       spaceRevision: revision, workspaceDisplay: second)
         XCTAssertEqual(Wire.decode(TrackpadGesture.self, from: Wire.encode(gesture)), gesture)
         let legacy = ViewerMirrorState(displays: mirror.displays, display: first, canControl: true)
-        XCTAssertNil(Wire.decode(ViewerMirrorState.self, from: Wire.encode(legacy))?.workspaces)
+        let decodedLegacy = try XCTUnwrap(Wire.decode(ViewerMirrorState.self, from: Wire.encode(legacy)))
+        XCTAssertNil(decodedLegacy.workspaces)
     }
 
     func testMirrorWorkspaceCatalogRefusesUnboundOrAmbiguousTopology() {
