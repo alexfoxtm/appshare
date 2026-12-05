@@ -1523,8 +1523,20 @@ do {
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 
+    let focusRule = stream.components(separatedBy: "private var canFocusScopedField: Bool {").dropFirst().first?
+        .components(separatedBy: "\n    private var keyboardTakers").first ?? ""
+    func scopedFieldWouldFocus(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?) -> Bool {
+        let namesGates = focusRule.contains("!settingsOpen") && focusRule.contains("!tourOwnsInput")
+        if !namesGates { return true }
+        let tourOwnsInput = tourOnScreen || fileClaim != nil
+        return !settingsOpen && !tourOwnsInput
+    }
     let firstOffer = UUID()
-    for phase in ["Settings close", "visible card"] {
+    let phases: [(name: String, settingsOpen: Bool, tourOnScreen: Bool, takers: Set<HardwareKeyboardPolicy.Taker>)] = [
+        ("Settings close", true, false, [.settings, .tour]),
+        ("visible card", false, true, [.tour]),
+    ]
+    for phase in phases {
         var keyboard = HardwareKeyboardPolicy(attached: true)
         _ = keyboard.joined()
         _ = keyboard.became(automatic: true)
@@ -1533,16 +1545,19 @@ do {
 
         let original = TourPolicy.fileConsentClaim(offer: firstOffer, retained: nil, interruptingTour: true)
         let pending = TourPolicy.fileConsentClaim(offer: firstOffer, retained: original, interruptingTour: false)
-        let commands = keyboard.takers(pending != nil ? [.tour] : [])
+        let commands = keyboard.takers(phase.takers)
         check(pending == firstOffer && commands.isEmpty,
-              "\(phase): a file consent card keeps the hardware responder from returning to the stream")
-        let focusedScopedField = true
-        check(!(focusedScopedField && pending == nil),
-              "\(phase): a focused scoped field cannot request the software keyboard during file consent")
+              "\(phase.name): a file consent card keeps the hardware responder from returning to the stream")
+        check(!scopedFieldWouldFocus(settingsOpen: phase.settingsOpen, tourOnScreen: phase.tourOnScreen, fileClaim: nil),
+              "\(phase.name): a focused scoped field cannot request the software keyboard during file consent")
         let decided = TourPolicy.fileConsentClaim(offer: nil, retained: pending, interruptingTour: false)
         check(decided == nil && keyboard.takers([]) == [.take(automatic: true)],
-              "\(phase): a consent decision releases the inherited keyboard claim")
+              "\(phase.name): a consent decision releases the inherited keyboard claim")
     }
+    check(!scopedFieldWouldFocus(settingsOpen: false, tourOnScreen: false, fileClaim: firstOffer),
+          "a file consent claim keeps the scoped field from requesting focus")
+    check(scopedFieldWouldFocus(settingsOpen: false, tourOnScreen: false, fileClaim: nil),
+          "the scoped field requests focus once Settings and the tour have both released it")
     check(TourPolicy.fileConsentClaim(offer: UUID(), retained: firstOffer, interruptingTour: false) == nil,
           "an unrelated file offer cannot inherit a completed tour's claim")
     check(stream.contains("private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen || tourFileClaim != nil }")
