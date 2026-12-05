@@ -795,7 +795,8 @@ let wake = homeRun("follower-wake", .init(key: 2_500_000, delta: 31_000), [.init
 let slower = homeRun("slower-link", .init(key: 2_500_000, delta: 8_000), [.init(mbps: 20)])[0]
 let pauses: [(at: Double, for: Double)] = [(1010, 0.1), (1020, 0.2), (1030, 0.3), (1040, 0.15)]
 let pauseViewer = HomeViewer(mbps: 40, pauses: pauses)
-let paused = homeRun("pause-120", .init(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48), [pauseViewer])[0]
+let pauseStream = HomeStream(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48)
+let paused = homeRun("pause-120", pauseStream, [pauseViewer])[0]
 let sound = homeRun("slow-with-sound", .init(key: 150_000, delta: 8_000, seconds: 45, sound: true), [.init(mbps: 4)])[0]
 let beside = homeRun("slow-beside-fast", .init(key: 250_000, delta: 31_000, seconds: 45), [.init(mbps: 6), .init(mbps: 1000)])
 let startupViewer = HomeViewer(mbps: 40)
@@ -822,10 +823,12 @@ let firstDeliveredKeyframe = pauseArrivals.first(where: \.key)
 let pictureAfterPause = firstDeliveredKeyframe.flatMap { key in
     pauseArrivals.first { $0.at > key.at && $0.at > pauseEnd }
 }
+let pauseRunEnd = HomeModel.start + pauseStream.seconds
 let pauseGap: Double = {
-    guard let key = firstDeliveredKeyframe, let after = pictureAfterPause else { return 0 }
-    let span = pauseArrivals.filter { $0.at >= key.at && $0.at <= after.at }.map(\.at)
-    return zip(span, span.dropFirst()).map { $1 - $0 }.max() ?? 0
+    guard let key = firstDeliveredKeyframe else { return 0 }
+    var times = pauseArrivals.filter { $0.at >= key.at && $0.at <= pauseRunEnd }.map(\.at)
+    if times.last != pauseRunEnd { times.append(pauseRunEnd) }
+    return zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? 0
 }()
 check(firstDeliveredKeyframe.map { $0.at < pauseStart } == true && pictureAfterPause != nil
       && pauseGap > 0 && pauseGap < 1,
