@@ -2,6 +2,19 @@
 # Exercise the real staging and deployment entry points. Only build/signature inputs and the
 # staging destination are fixtures. No signing identity, running app or installed path is used.
 set -euo pipefail
+# A bare `! cmp` cannot fail the script: bash ignores that status under set -e.
+require_different() {
+    local status=0
+    cmp -s "$1" "$2" || status=$?
+    if [[ "$status" -eq 0 ]]; then
+        printf 'promotion left %s identical to its legacy copy\n' "$1" >&2
+        exit 1
+    fi
+    if [[ "$status" -ne 1 ]]; then
+        printf 'could not compare %s with its legacy copy\n' "$1" >&2
+        exit 1
+    fi
+}
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../../.." && pwd)"
 verifier="${1:?pass the built appshare-ipad-refresh CLI}"
@@ -71,8 +84,8 @@ echo candidate > "$work/new/AppShare.app/marker"
 "$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/deploy.log" 2>&1
 "$verifier" verify "$work/cache/AppShare.ipa" >/dev/null
 grep -q '"shareExtension":true' <<<"$("$verifier" verify "$work/cache/AppShare.ipa")"
-! cmp -s "$work/cache/AppShare.ipa" "$work/legacy.ipa"
-! cmp -s "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
+require_different "$work/cache/AppShare.ipa" "$work/legacy.ipa"
+require_different "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
 grep -qx 'shareExtension=true' "$work/cache/AppShare.ipa.stamp"
 /usr/bin/unzip -p "$work/cache/AppShare.ipa" Payload/AppShare.app/PlugIns/AppShareShareExtension.appex/AppShareShareExtension >/dev/null
 test "$(cat "$work/installed/AppShare.app/marker")" = candidate
