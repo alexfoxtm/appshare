@@ -681,8 +681,7 @@ final class InlineFieldEditor<Element: Equatable> {
         let observedString = String(decoding: observed, as: UTF16.self)
         let targetString = String(decoding: target, as: UTF16.self)
         guard observedString.utf16.elementsEqual(observed), targetString.utf16.elementsEqual(target) else { return nil }
-        if observedString.lowercased().hasPrefix(targetString.lowercased()),
-           observed.count >= target.count {
+        if observedString.lowercased().hasPrefix(targetString.lowercased()) {
             return 0
         }
         for scheme in ["https://www.", "http://www.", "https://", "http://", "www."] {

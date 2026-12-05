@@ -298,7 +298,6 @@ final class SharedInboxServer: @unchecked Sendable {
     private func deliverOnMain(_ files: [ReceivedFile]) -> Bool {
         assert(Thread.isMainThread)
         targets.removeAll { $0.object == nil }
-        guard !targets.isEmpty else { return false }
         let ranked = targets.sorted { a, b in
             let aVis = a.isSceneVisible(), bVis = b.isSceneVisible()
             if aVis != bVis { return aVis && !bVis }

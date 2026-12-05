@@ -4331,7 +4331,7 @@ struct ScopedWindowPicker: View {
             base = nil
         }
         guard choice.virtualDesktop == 1 else { return base }
-        guard let base, !base.isEmpty else { return "Virtual Desktop" }
+        guard let base else { return "Virtual Desktop" }
         return base == "Virtual Desktop" ? base : "\(base) · Virtual Desktop"
     }
 
