@@ -200,24 +200,74 @@ MUTANTS += [
      'hint = "Under the windows: the row of keys, then the trackpad."'),
     ("the picture's room ignored", "let half = room ?? stream", "let half = stream"),
 ]
-caught = 0
-for (name, old, new), path in [(m, F) for m in MUTANTS] + [(m, LAYOUT) for m in LAYOUT_MUTANTS]:
-    src = open(path, encoding="utf-8").read()
-    if src.count(old) != 1:
-        print(f"{name}: NOT APPLIED (pattern found {src.count(old)} times)"); continue
-    with tempfile.TemporaryDirectory() as t:
-        mf = os.path.join(t, os.path.basename(path)); open(mf, "w", encoding="utf-8").write(src.replace(old, new, 1))
-        sources = [mf if s == path else s for s in SOURCES]
-        exe = os.path.join(t, "c")
-        r = subprocess.run(["swiftc", "-O", *sources, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True, text=True)
-        if not os.path.exists(exe): print(f"{name}: did not compile ({r.stderr.strip().splitlines()[:1]})"); continue
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
-        failed = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-        if r.returncode != 0:
-            caught += 1
-            print(f"{name}: caught ({failed[0][:100] if failed else f'exit status {r.returncode}'})")
-        else:
-            print(f"{name}: NOT CAUGHT")
-total = len(MUTANTS) + len(LAYOUT_MUTANTS)
-print(f"mutants caught: {caught} of {total}")
-sys.exit(0 if caught == total else 1)
+def compile_check(sources, exe):
+    return subprocess.run(
+        ["swiftc", "-O", *sources, os.path.join(HERE, "main.swift"), "-o", exe],
+        capture_output=True, text=True)
+
+
+def require_baseline(sources):
+    """The unmodified check has to pass before any mutant is compiled or credited."""
+    with tempfile.TemporaryDirectory() as directory:
+        exe = os.path.join(directory, "baseline")
+        built = compile_check(sources, exe)
+        if built.returncode != 0 or not os.path.exists(exe):
+            print("baseline: failed to compile")
+            detail = [line for line in built.stderr.splitlines() if line.strip()]
+            if detail:
+                print(detail[0])
+            sys.exit(1)
+        ran = subprocess.run([exe], capture_output=True, text=True, timeout=300)
+    if ran.returncode != 0:
+        print("baseline: failed")
+        sys.stdout.write(ran.stdout)
+        sys.stdout.write(ran.stderr)
+        sys.exit(1)
+    print("baseline: passed")
+
+
+def score(sources, mutants):
+    require_baseline(sources)
+    caught = 0
+    for (name, old, new), path in mutants:
+        src = open(path, encoding="utf-8").read()
+        if src.count(old) != 1:
+            print(f"{name}: NOT APPLIED (pattern found {src.count(old)} times)"); continue
+        with tempfile.TemporaryDirectory() as t:
+            mf = os.path.join(t, os.path.basename(path)); open(mf, "w", encoding="utf-8").write(src.replace(old, new, 1))
+            compiled = [mf if s == path else s for s in sources]
+            exe = os.path.join(t, "c")
+            r = compile_check(compiled, exe)
+            if not os.path.exists(exe): print(f"{name}: did not compile ({r.stderr.strip().splitlines()[:1]})"); continue
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
+            failed = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+            if r.returncode != 0:
+                caught += 1
+                print(f"{name}: caught ({failed[0][:100] if failed else f'exit status {r.returncode}'})")
+            else:
+                print(f"{name}: NOT CAUGHT")
+    total = len(mutants)
+    print(f"mutants caught: {caught} of {total}")
+    sys.exit(0 if caught == total else 1)
+
+
+shipped = [(m, F) for m in MUTANTS] + [(m, LAYOUT) for m in LAYOUT_MUTANTS]
+control = sys.argv[2] if len(sys.argv) > 2 else ""
+if control in ("red-baseline", "whitespace"):
+    # The unmodified check already fails. A whitespace mutant must not be credited for that.
+    original = open(F, encoding="utf-8").read()
+    needle = "static let version = 3"
+    if original.count(needle) != 1:
+        print(f"baseline control: pattern found {original.count(needle)} times")
+        sys.exit(1)
+    broken = original.replace(needle, "static let version = 2", 1)
+    with tempfile.TemporaryDirectory() as directory:
+        policy = os.path.join(directory, "TourPolicy.swift")
+        open(policy, "w", encoding="utf-8").write(broken)
+        sources = [policy if item == F else item for item in SOURCES]
+        mutants = []
+        if control == "whitespace":
+            mutants = [(("whitespace only", "static let version = 2", "static let version = 2 "), policy)]
+        score(sources, mutants)
+else:
+    score(SOURCES, shipped)
