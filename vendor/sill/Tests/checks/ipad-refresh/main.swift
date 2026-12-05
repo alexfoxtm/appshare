@@ -442,17 +442,20 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
     try! Data("\(o3.path)\t\(b3.path)/000-aside.mobileprovision\n".utf8).write(to: b3.appendingPathComponent(ProfileRenewer.manifestName))
     var sawParked = false
     w3.fake.xcodebuild = { a in
-        let names = w3.backups()
-        if names.count == 1 {
-            let dir = w3.userData.appendingPathComponent(names[0])
-            let manifest = (try? String(contentsOf: dir.appendingPathComponent(ProfileRenewer.manifestName), encoding: .utf8)) ?? ""
+        let interrupted = ProfileRenewer.backupPrefix + "CCCCCC"
+        let originalName = o3.lastPathComponent
+        for name in w3.backups() where name != interrupted {
+            let dir = w3.userData.appendingPathComponent(name)
+            guard let manifest = try? String(contentsOf: dir.appendingPathComponent(ProfileRenewer.manifestName), encoding: .utf8) else { continue }
             let parked = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.lastPathComponent != ProfileRenewer.manifestName }
-            sawParked = parked.count == 1
-                && (try? Data(contentsOf: parked[0])) == d3
-                && manifest.contains(o3.path)
-                && manifest.contains(parked[0].path)
-                && !fm.fileExists(atPath: o3.path)
+            if parked.contains(where: { file in
+                (try? Data(contentsOf: file)) == d3
+                    && manifest.contains(originalName)
+                    && manifest.contains(file.lastPathComponent)
+            }) {
+                sawParked = !fm.fileExists(atPath: o3.path)
+            }
         }
         return issues(w3, fresh)(a)
     }
