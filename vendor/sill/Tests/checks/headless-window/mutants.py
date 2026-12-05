@@ -118,35 +118,55 @@ MUTANTS = [
      "        restoreGeneration == shareGeneration\n"),
 ]
 
-caught = 0
-applied = 0
-for name, old, new in MUTANTS:
-    if orig.count(old) != 1:
-        print(f"{name}: NOT APPLIED (pattern found {orig.count(old)} times)")
-        continue
-    applied += 1
-    src = os.path.join(OUT, "HeadlessWindowPolicy.swift")
-    open(src, "w").write(orig.replace(old, new, 1))
+def compile_check(policy_text, exe):
+    open(os.path.join(OUT, "HeadlessWindowPolicy.swift"), "w").write(policy_text)
     open(os.path.join(OUT, "DisplayTopology.swift"), "w").write(topology)
     open(os.path.join(OUT, "DesktopDisplays.swift"), "w").write(displays)
     open(os.path.join(OUT, "main.swift"), "w").write(main)
-    exe = os.path.join(OUT, "mutant")
     if os.path.exists(exe):
         os.remove(exe)
-    c = subprocess.run(
-        ["swiftc", "-O", src, os.path.join(OUT, "DisplayTopology.swift"),
+    return subprocess.run(
+        ["swiftc", "-O", os.path.join(OUT, "HeadlessWindowPolicy.swift"),
+         os.path.join(OUT, "DisplayTopology.swift"),
          os.path.join(OUT, "DesktopDisplays.swift"), os.path.join(OUT, "main.swift"), "-o", exe],
         capture_output=True, text=True)
-    if c.returncode != 0:
-        print(f"{name}: did not compile: {c.stderr.strip().splitlines()[0] if c.stderr.strip() else ''}")
+
+
+baseline_exe = os.path.join(OUT, "baseline")
+built = compile_check(orig, baseline_exe)
+if built.returncode != 0:
+    detail = built.stderr.strip().splitlines()
+    print("baseline: failed to compile" + (f": {detail[0]}" if detail else ""))
+    sys.exit(1)
+baseline = subprocess.run([baseline_exe], capture_output=True, text=True, timeout=600)
+if baseline.returncode != 0:
+    print("baseline: failed")
+    sys.stdout.write(baseline.stdout)
+    sys.stdout.write(baseline.stderr)
+    sys.exit(1)
+print("baseline: passed")
+
+run = caught = not_run = 0
+for name, old, new in MUTANTS:
+    if orig.count(old) != 1:
+        not_run += 1
+        print(f"{name}: not run (pattern found {orig.count(old)} times)")
         continue
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=600)
-    failed = [line for line in r.stdout.splitlines() if line.startswith("FAIL")]
-    if r.returncode != 0:
+    exe = os.path.join(OUT, "mutant")
+    compiled = compile_check(orig.replace(old, new, 1), exe)
+    if compiled.returncode != 0:
+        not_run += 1
+        detail = compiled.stderr.strip().splitlines()
+        print(f"{name}: not run (did not compile{': ' + detail[0] if detail else ''})")
+        continue
+    result = subprocess.run([exe], capture_output=True, text=True, timeout=600)
+    run += 1
+    failed = [line for line in result.stdout.splitlines() if line.startswith("FAIL")]
+    if result.returncode != 0:
         caught += 1
-        print(f"{name}: caught ({failed[0][:110] if failed else f'exit {r.returncode}'})")
+        print(f"{name}: caught ({failed[0][:110] if failed else f'exit {result.returncode}'})")
     else:
         print(f"{name}: NOT CAUGHT")
 
-print(f"{caught} of {len(MUTANTS)} mutants caught")
-sys.exit(0 if caught == len(MUTANTS) else 1)
+print(f"run {run}, caught {caught}, not-run {not_run}")
+sys.exit(0 if not_run == 0 and caught == len(MUTANTS) else 1)
