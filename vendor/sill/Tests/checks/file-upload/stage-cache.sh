@@ -32,12 +32,13 @@ app = pathlib.Path(products) / 'AppShare.app'
 app.mkdir()
 def bundle(path, name, identifier, **other):
     info = dict(CFBundleExecutable=name, CFBundleIdentifier=identifier, CFBundleVersion=build,
-                CFBundleShortVersionString='0.6.2', CFBundleDisplayName='AppShare', **other)
+                CFBundleShortVersionString='0.6.2', CFBundleDisplayName='AppShare',
+                AppShareHandoffKeychainGroup='dev.appshare.ipad.handoff', **other)
     (path / 'Info.plist').write_bytes(plistlib.dumps(info))
     exe = path / name
     exe.write_bytes(b'fixture')
     exe.chmod(0o755)
-bundle(app, 'AppShare', 'dev.appshare.ipad')
+bundle(app, 'AppShare', 'dev.appshare.ipad', AppShareDefaultKeychainGroup='dev.appshare.ipad')
 if pathlib.Path(src, 'vendor/sill/iOSClient/has-extension').exists():
     ext = app / 'PlugIns/AppShareShareExtension.appex'
     ext.mkdir(parents=True)
@@ -65,19 +66,24 @@ CHECK
 chmod +x "$work/router/"*.sh
 echo incumbent > "$work/installed/AppShare.app/marker"
 echo candidate > "$work/new/AppShare.app/marker"
+"$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/deploy.log" 2>&1
+"$verifier" verify "$work/cache/AppShare.ipa" >/dev/null
+grep -q '"shareExtension":true' <<<"$("$verifier" verify "$work/cache/AppShare.ipa")"
+! cmp -s "$work/cache/AppShare.ipa" "$work/legacy.ipa"
+! cmp -s "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
+grep -qx 'shareExtension=true' "$work/cache/AppShare.ipa.stamp"
+/usr/bin/unzip -p "$work/cache/AppShare.ipa" Payload/AppShare.app/PlugIns/AppShareShareExtension.appex/AppShareShareExtension >/dev/null
+test "$(cat "$work/installed/AppShare.app/marker")" = candidate
+complete_ipa="$(shasum -a 256 < "$work/cache/AppShare.ipa")"
+complete_stamp="$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")"
+git -C "$repo" rm -q vendor/sill/iOSClient/has-extension
+git -C "$repo" -c user.name=fixture -c user.email=fixture@invalid commit -qm 'app only'
 rc=0
-"$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/deploy.log" 2>&1 || rc=$?
-if [[ "$rc" == 0 ]]; then
-    "$verifier" verify "$work/cache/AppShare.ipa" >/dev/null
-    ! cmp -s "$work/cache/AppShare.ipa" "$work/legacy.ipa" || exit 1
-    ! cmp -s "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp" || exit 1
-    test "$(cat "$work/installed/AppShare.app/marker")" = candidate
-    echo 'FAIL inventory accepted the extension, deployment replaced the cached IPA, stamp and Mac fixture'
-    exit 1
-fi
-grep -Fq 'Share extension needs a second provisioning profile' "$work/deploy.log"
-cmp "$work/cache/AppShare.ipa" "$work/legacy.ipa"
-cmp "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
-test "$(cat "$work/installed/AppShare.app/marker")" = incumbent
+"$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/downgrade.log" 2>&1 || rc=$?
+test "$rc" != 0
+grep -Fq 'the staged iPad app would lose its Share extension' "$work/downgrade.log"
+test "$(shasum -a 256 < "$work/cache/AppShare.ipa")" = "$complete_ipa"
+test "$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")" = "$complete_stamp"
+test "$(cat "$work/installed/AppShare.app/marker")" = candidate
 test ! -e "$work/installed/.AppShare-deploy"
-echo 'PASS staging held before promotion; incumbent IPA and stamp byte-identical, Mac fixture untouched'
+echo 'PASS an extension stages; an app-only downgrade is refused and the complete package stays'
