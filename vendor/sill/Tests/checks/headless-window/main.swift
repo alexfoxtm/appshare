@@ -1862,11 +1862,117 @@ func guardSuccessSettles(_ source: String, _ activation: String) -> ActivationSe
     return .missed
 }
 
+struct SrcTok {
+    var text: String
+    var lower: String.Index
+    var upper: String.Index
+}
+
+func srcTokens(_ text: String) -> [SrcTok] {
+    var out: [SrcTok] = []
+    var i = text.startIndex
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
+    func emit(_ end: String.Index) {
+        out.append(SrcTok(text: String(text[i..<end]), lower: i, upper: end))
+        i = end
+    }
+    let operators = ["===", "...", "..<", ">>=", "<<=", "??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "?."]
+    while i < text.endIndex {
+        let c = text[i]
+        if c == "\n" { emit(text.index(after: i)); continue }
+        if c == "\r" || c == " " || c == "\t" { i = text.index(after: i); continue }
+        if c == "/" {
+            let next = text.index(after: i)
+            if next < text.endIndex, text[next] == "/" {
+                i = next
+                while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
+                continue
+            }
+            if next < text.endIndex, text[next] == "*" {
+                i = text.index(after: next)
+                while i < text.endIndex {
+                    let after = text.index(after: i)
+                    if text[i] == "*", after < text.endIndex, text[after] == "/" {
+                        i = text.index(after: after)
+                        break
+                    }
+                    i = text.index(after: i)
+                }
+                continue
+            }
+        }
+        if c == "\"" {
+            var j = text.index(after: i)
+            while j < text.endIndex {
+                if text[j] == "\\" {
+                    j = text.index(after: j)
+                    if j < text.endIndex { j = text.index(after: j) }
+                    continue
+                }
+                if text[j] == "\"" { j = text.index(after: j); break }
+                j = text.index(after: j)
+            }
+            emit(j)
+            continue
+        }
+        if c == "#" {
+            var j = text.index(after: i)
+            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
+            emit(j)
+            continue
+        }
+        var matched = false
+        for op in operators {
+            guard let end = text.index(i, offsetBy: op.count, limitedBy: text.endIndex), text[i..<end] == op else { continue }
+            emit(end)
+            matched = true
+            break
+        }
+        if matched { continue }
+        if ident(c) {
+            var j = text.index(after: i)
+            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
+            emit(j)
+            continue
+        }
+        emit(text.index(after: i))
+    }
+    return out
+}
+
+
+let shippedHeadless_restore = "\n                headlessResumeSettled(share)\n                sendScopedCatalog()\n                if let encoder { capture.recoverKeyframe(using: encoder) }\n                retireReservation()\n                return\n            }\n            // Not live. Staging turned on and off again during that restart leaves a withdrawal of the\n            // display it made: this restore's next turn. So does a pause and a return that both crossed\n            // it, or a foreground restart that took the epoch for a grant that was no longer live.\n            "
+let shippedHeadless_startup = "\n        share.wasPublished = true\n        headlessResumeSettled(share)\n        "
+let shippedHeadless_recovery = "\n                    retries.recovered(now: ProcessInfo.processInfo.systemUptime)\n                    if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }\n                    let restoreForegroundInput = resumedFromBackground || self.headlessForegroundOwed == share.publication.generation\n                    self.headlessResumeSettled(share, microphone: false)   // the microphone starts below\n                    "
+let shippedHeadless_refit = "\n            headlessResumeSettled(share)\n        }\n        "
+
+func shippedHeadlessSpan(_ activation: String) -> String? {
+    switch activation {
+    case "publication.activateCapture(installed, generation: generation) {": return shippedHeadless_restore
+    case "guard publication.activate(startup) else { return abort() }": return shippedHeadless_startup
+    case "self.publication.activateCapture(installed, generation: share.publication.generation) {": return shippedHeadless_recovery
+    case "publication.activateCapture(epoch, generation: share.publication.generation) else { return false }": return shippedHeadless_refit
+    default: return nil
+    }
+}
+
+// The success region is compared token by token with the shipped region. A newline is a token
+// and comments are dropped. There is no hole: a continued expression, `#if`, or any other
+// difference fails closed, and the settlement call is still required before an exit.
 func settlesAfter(_ activation: String, before end: String, _ name: String) {
-    let ranged = body(of: coordinator, from: activation, to: end)?.contains("headlessResumeSettled(") == true
-    let flow = activation.hasSuffix("{")
-        ? ifSuccessSettles(coordinator, activation)
-        : guardSuccessSettles(coordinator, activation)
+    let span = body(of: coordinator, from: activation, to: end)
+    let shipped = shippedHeadlessSpan(activation)
+    let tokensMatch = span != nil && shipped != nil
+        && srcTokens(span!).map(\.text) == srcTokens(shipped!).map(\.text)
+    let ranged = span?.contains("headlessResumeSettled(") == true
+    let flow: ActivationSettle
+    if !tokensMatch {
+        flow = .earlyExit
+    } else if activation.hasSuffix("{") {
+        flow = ifSuccessSettles(coordinator, activation)
+    } else {
+        flow = guardSuccessSettles(coordinator, activation)
+    }
     if flow == .earlyExit {
         print("unrecognized control flow in \(name); update the check")
     }
