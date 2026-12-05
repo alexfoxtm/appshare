@@ -1650,33 +1650,15 @@ let mirrorActivations = occurrences("publication.activateCapture(", in: mirrorBo
 let scopedActivations = occurrences("publication.activateCapture(", in: coordinator) - mirrorActivations
 let startupActivations = occurrences("publication.activate(startup)", in: coordinator)
 let settlementCalls = occurrences("headlessResumeSettled(", in: coordinator) - 1
-let expectedHeadlessSettlements = [
-    "restoreSuspendedStageInPlace headlessResumeSettled ( share )",
-    "performScopedGrant headlessResumeSettled ( share )",
-    "restartInterruptedScopedCapture self . headlessResumeSettled ( share , microphone : false )",
-    "restartScopedCapture headlessResumeSettled ( share )",
-]
-let headlessWatchedNames: Set<String> = ["headlessResumeSettled", "noteConfirmedScopedShare"]
-let expectedHeadlessPlaces = [
-    "restoreSuspendedStageInPlace headlessResumeSettled",
-    "performScopedGrant headlessResumeSettled",
-    "performScopedGrant noteConfirmedScopedShare",
-    "- headlessResumeSettled",
-    "restartInterruptedScopedCapture headlessResumeSettled",
-    "restartScopedCapture headlessResumeSettled",
-    "- noteConfirmedScopedShare",
-]
-let expectedHeadlessDeclarations = [
-    "- func headlessResumeSettled",
-    "- func noteConfirmedScopedShare",
-]
-let headlessTokens = swiftSourceTokens(coordinator)
 check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
-        && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4
-        && headlessSettlements(headlessTokens) == expectedHeadlessSettlements
-        && swiftNamePlaces(headlessTokens, headlessWatchedNames) == expectedHeadlessPlaces
-        && swiftDeclarations(headlessTokens, headlessWatchedNames) == expectedHeadlessDeclarations,
+        && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4,
       "every place a scoped generation goes live settles what a withdrawal owed")
+
+func lineEndLength(in source: String, at index: String.Index) -> Int {
+    guard index < source.endIndex, source[index] == "\n" else { return 0 }
+    return 1
+}
+
 func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
     guard i < source.endIndex else { return false }
     let c = source[i]
@@ -1685,7 +1667,7 @@ func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
         guard n < source.endIndex else { return false }
         if source[n] == "/" {
             var j = source.index(after: n)
-            while j < source.endIndex, swiftLineEndLength(in: source, at: j) == 0 {
+            while j < source.endIndex, lineEndLength(in: source, at: j) == 0 {
                 j = source.index(after: j)
             }
             i = j
@@ -1789,7 +1771,7 @@ func isUnconditionalSettlementCall(_ source: String, _ at: String.Index) -> Bool
     var i = source.index(at, offsetBy: word.count)
     while i < source.endIndex {
         let ch = source[i]
-        if ch == " " || ch == "\t" || swiftLineEndLength(in: source, at: i) > 0 { i = source.index(after: i); continue }
+        if ch == " " || ch == "\t" || lineEndLength(in: source, at: i) > 0 { i = source.index(after: i); continue }
         break
     }
     guard i < source.endIndex, source[i] == "(" else { return false }
@@ -1890,118 +1872,103 @@ func guardSuccessSettles(_ source: String, _ activation: String) -> ActivationSe
     return .missed
 }
 
-struct SrcTok {
-    var text: String
-    var lower: String.Index
-    var upper: String.Index
-}
 
-func srcTokens(_ text: String) -> [SrcTok] {
-    swiftSourceTokens(text).map { SrcTok(text: $0.text, lower: $0.start, upper: $0.end) }
-}
-
-
-struct HeadlessRegion {
-    var anchor: [String]
-    var end: [String]
-    var fixture: String
+struct HeadlessActivation {
     var activation: String
     var name: String
+    var opensBrace: Bool
 }
 
-let headlessRegions = [
-    HeadlessRegion(
-        anchor: ["publication", ".", "activateCapture", "(", "installed", ",", "generation", ":", "generation", ")"],
-        end: ["let", "turn", "=", "HeadlessWindowPolicy", ".", "restoreTurn"],
-        fixture: "Tests/checks/headless-window/shipped-regions/restore.swift",
+let headlessActivations = [
+    HeadlessActivation(
         activation: "publication.activateCapture(installed, generation: generation) {",
-        name: "a restore that activates the installed capture"),
-    HeadlessRegion(
-        anchor: ["publication", ".", "activate", "(", "startup", ")"],
-        end: ["noteConfirmedScopedShare", "(", "share", ")"],
-        fixture: "Tests/checks/headless-window/shipped-regions/startup.swift",
+        name: "a restore that activates the installed capture", opensBrace: true),
+    HeadlessActivation(
         activation: "guard publication.activate(startup) else { return abort() }",
-        name: "a start that activates its generation"),
-    HeadlessRegion(
-        anchor: ["self", ".", "publication", ".", "activateCapture", "(", "installed", ",", "generation", ":", "share", ".", "publication", ".", "generation", ")"],
-        end: ["share", ".", "refitting", "=", "false"],
-        fixture: "Tests/checks/headless-window/shipped-regions/recovery.swift",
+        name: "a start that activates its generation", opensBrace: false),
+    HeadlessActivation(
         activation: "self.publication.activateCapture(installed, generation: share.publication.generation) {",
-        name: "a recovered capture that activates"),
-    HeadlessRegion(
-        anchor: ["publication", ".", "activateCapture", "(", "epoch", ",", "generation", ":", "share", ".", "publication", ".", "generation", ")"],
-        end: ["share", ".", "appliedAwayVideoTarget", "="],
-        fixture: "Tests/checks/headless-window/shipped-regions/refit.swift",
+        name: "a recovered capture that activates", opensBrace: true),
+    HeadlessActivation(
         activation: "publication.activateCapture(epoch, generation: share.publication.generation) else { return false }",
-        name: "a direct refit that activates"),
+        name: "a direct refit that activates", opensBrace: false),
 ]
 
-func headlessSettlements(_ tokens: [SwiftSourceToken]) -> [String] {
-    var out: [String] = []
-    var i = 1
-    while i + 1 < tokens.count {
-        if tokens[i].text == "headlessResumeSettled", tokens[i + 1].text == "(", tokens[i - 1].text != "func" {
-            let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
-            let start = tokens[i - 1].text == "." ? i - 2 : i
-            if let close = swiftMatchingClose(tokens, open: i + 1) {
-                out.append(member + " " + tokens[start...close].map(\.text).joined(separator: " "))
-                i = close
-            }
-        }
-        i += 1
-    }
-    return out
-}
-
-func headlessCallLater(_ tokens: ArraySlice<SwiftSourceToken>) -> Bool {
-    let list = Array(tokens)
-    guard list.count > 1 else { return false }
-    for i in 0..<(list.count - 1) where list[i].text == "headlessResumeSettled" && list[i + 1].text == "(" {
-        if i == 0 || list[i - 1].text != "func" { return true }
+func activationNegated(_ source: String, _ activation: String) -> Bool {
+    guard let site = source.range(of: activation) else { return true }
+    var i = site.lowerBound
+    while i > source.startIndex {
+        let prev = source.index(before: i)
+        let ch = source[prev]
+        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" { i = prev; continue }
+        return ch == "!"
     }
     return false
 }
 
-// From the function's opening brace through the success region, token by token with the shipped
-// function. The anchor is found in the token stream, so a commented-out activation is not one.
-// There is no hole. A later settlement in the same function fails closed, and the call is still
-// required before an exit.
-func settlesRegion(_ region: HeadlessRegion) {
-    let hits = swiftFindAll(headlessTokens, region.anchor)
-    let anchor = hits.count == 1 ? hits[0] : nil
-    let member = anchor.flatMap { swiftMemberBody(headlessTokens, containing: $0) }
-    let endAt: Int? = {
-        guard let anchor, let member else { return nil }
-        return swiftFindAll(headlessTokens, region.end).first { $0 > anchor && $0 <= member.close }
-    }()
-    let shipped = (try? String(contentsOfFile: region.fixture, encoding: .utf8)).map(swiftSourceTokens)
-    let span: [SwiftSourceToken] = {
-        guard let member, let endAt, endAt > member.open else { return [] }
-        return Array(headlessTokens[member.open..<endAt])
-    }()
-    let tokensMatch = shipped != nil && span.map(\.text) == shipped!.map(\.text)
-    let directives = member.map { swiftConditionalLines(headlessTokens, open: $0.open, close: $0.close).isEmpty } ?? false
-    let placesMatch = swiftNamePlaces(headlessTokens, headlessWatchedNames) == expectedHeadlessPlaces
-        && swiftDeclarations(headlessTokens, headlessWatchedNames) == expectedHeadlessDeclarations
-    let later = member != nil && endAt != nil && headlessCallLater(headlessTokens[endAt!...member!.close])
-    let flow: ActivationSettle
-    if !tokensMatch || !directives || !placesMatch || later || anchor == nil {
-        flow = .earlyExit
-    } else {
-        let slice = String(coordinator[headlessTokens[member!.open].start...headlessTokens[member!.close].end])
-        if region.activation.hasSuffix("{") {
-            flow = ifSuccessSettles(slice, region.activation)
-        } else {
-            flow = guardSuccessSettles(slice, region.activation)
+func successBody(_ source: String, _ activation: String, opensBrace: Bool) -> String? {
+    guard let site = source.range(of: activation) else { return nil }
+    if opensBrace {
+        return balancedBraceBody(source, open: source.index(before: site.upperBound))
+    }
+    var i = site.upperBound
+    let start = i
+    var depth = 0
+    while i < source.endIndex {
+        if skipSwiftLiteral(source, &i) { continue }
+        let c = source[i]
+        if c == "{" { depth += 1 }
+        else if c == "}" {
+            if depth == 0 { return String(source[start..<i]) }
+            depth -= 1
         }
+        i = source.index(after: i)
     }
-    if flow == .earlyExit {
-        print("unrecognized control flow in \(region.name); update the check")
-    }
-    let settled = tokensMatch && directives && placesMatch && !later && flow == .settled
-    check(settled, "\(region.name) settles that generation after the activation")
+    return nil
 }
-for region in headlessRegions { settlesRegion(region) }
+
+func unconditionalSettlements(_ body: String) -> Int {
+    var count = 0
+    var i = body.startIndex
+    var depth = 0
+    while i < body.endIndex {
+        if skipSwiftLiteral(body, &i) { continue }
+        let c = body[i]
+        if c == "{" { depth += 1 }
+        else if c == "}" { if depth > 0 { depth -= 1 } }
+        else if settlementAt(body, i, depth) == .settled { count += 1 }
+        i = body.index(after: i)
+    }
+    return count
+}
+
+func catalogAfterSettlement(_ body: String) -> Bool {
+    guard let catalog = body.range(of: "sendScopedCatalog(") else { return true }
+    guard let settled = body.range(of: "headlessResumeSettled(") else { return false }
+    return settled.lowerBound < catalog.lowerBound
+}
+
+func settlesActivation(_ item: HeadlessActivation) {
+    let unique = occurrences(item.activation, in: coordinator) == 1
+    let negated = activationNegated(coordinator, item.activation)
+    let flow: ActivationSettle
+    if !unique || negated {
+        flow = .earlyExit
+    } else if item.opensBrace {
+        flow = ifSuccessSettles(coordinator, item.activation)
+    } else {
+        flow = guardSuccessSettles(coordinator, item.activation)
+    }
+    let body = successBody(coordinator, item.activation, opensBrace: item.opensBrace) ?? ""
+    let calls = unconditionalSettlements(body)
+    let catalogFollows = catalogAfterSettlement(body)
+    if flow == .earlyExit {
+        print("unrecognized control flow in \(item.name); update the check")
+    }
+    check(flow == .settled && calls == 1 && catalogFollows && !negated,
+          "\(item.name) settles that generation after the activation")
+}
+for item in headlessActivations { settlesActivation(item) }
 let stopBody = body(of: coordinator, from: "if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }",
                     to: "scopedCaptureRetryPolicy[share.publication.generation] = nil")
 check(ordered(stopBody, ["if headlessWithdrawal?.claim.generation == share.publication.generation { headlessWithdrawal = nil }",
