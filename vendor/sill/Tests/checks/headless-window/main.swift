@@ -1561,7 +1561,7 @@ let startTail = body(of: start ?? "", from: "server.resetForNewStream()\n       
 check(startTail != nil && startTail?.contains("await ") == false,
       "nothing waits between a start's last look at the withdrawal and its activation")
 let departed = body(of: coordinator, from: "server.onClientDisconnected =", to: "server.onClientCountChanged =")
-let heldDrop = body(of: departed ?? "", from: "if !manualDisconnect,", to: "} else {")
+let heldDrop = body(of: departed ?? "", from: "if !usedViewerModes, !manualDisconnect,", to: "} else {")
 let stopScoped = body(of: coordinator, from: "private func stopScopedShare(reason:", to: "private func finishScopedCapture(")
 let fitRestore = body(of: coordinator, from: "private func restoreFits(", to: "private func verifyStoppedScopedFit(")
 let fitUpdate = body(of: coordinator, from: "private func updateScopedFit(", to: "private func logScopedFit(")
@@ -1642,10 +1642,16 @@ check(ordered(settledBody, ["if headlessResumeOwed == generation { headlessResum
                             "guard headlessForegroundOwed == generation else { return }", "headlessForegroundOwed = nil",
                             "clipboard.setEnabled(share.publication.clipboard)", "resumeScopedMicrophone(share)"]),
       "going live settles the owed resume, then gives a returned recipient its clipboard and microphone")
-check(coordinator.components(separatedBy: "headlessResumeSettled(").count - 2
-        == coordinator.components(separatedBy: "publication.activateCapture(").count - 1
-            + coordinator.components(separatedBy: "publication.activate(startup)").count - 1
-        && coordinator.components(separatedBy: "headlessResumeSettled(").count == 6,
+func occurrences(_ needle: String, in text: String) -> Int {
+    text.components(separatedBy: needle).count - 1
+}
+let mirrorBody = body(of: coordinator, from: "private func startViewerMirror(", to: "private func refreshMirrorSpaces(") ?? ""
+let mirrorActivations = occurrences("publication.activateCapture(", in: mirrorBody)
+let scopedActivations = occurrences("publication.activateCapture(", in: coordinator) - mirrorActivations
+let startupActivations = occurrences("publication.activate(startup)", in: coordinator)
+let settlementCalls = occurrences("headlessResumeSettled(", in: coordinator) - 1
+check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
+        && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4,
       "every place a scoped generation goes live settles what a withdrawal owed")
 let stopBody = body(of: coordinator, from: "if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }",
                     to: "scopedCaptureRetryPolicy[share.publication.generation] = nil")
