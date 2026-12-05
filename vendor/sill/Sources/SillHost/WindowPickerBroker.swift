@@ -677,7 +677,7 @@ package struct WindowPickerBroker {
     }
 
     private static func filteredPageCount(_ offer: Offer) -> Int {
-        pageCount(for: visibleIndices(offer).count)
+        pageCount(for: offer.choices.lazy.filter { matches($0.source, query: offer.query) }.count)
     }
 
     /// Indexes into the frozen snapshot, in offer order, after the current app/window-title filter.
@@ -828,7 +828,7 @@ package enum WindowPickerCatalog {
 
     package static func arrange(_ sources: [WindowPickerBroker.Source],
                                 preferredBundleID: String? = nil) -> [WindowPickerBroker.Source] {
-        struct Group { var sources: [WindowPickerBroker.Source]; let first: Int }
+        struct Group { var sources: [WindowPickerBroker.Source]; let first: Int; var rank = 0 }
         var groups: [Group] = []
         for (index, source) in sources.enumerated() {
             if let at = groups.firstIndex(where: { $0.sources[0].sameInstance(source) }) {
@@ -845,9 +845,9 @@ package enum WindowPickerCatalog {
             if group.sources.contains(where: { $0.kind == .minimized || $0.kind == .offscreen }) { return 1 }
             return 2
         }
+        for index in groups.indices { groups[index].rank = rank(groups[index]) }
         groups.sort {
-            let (r0, r1) = (rank($0), rank($1))
-            if r0 != r1 { return r0 < r1 }
+            if $0.rank != $1.rank { return $0.rank < $1.rank }
             let order = $0.sources[0].app.localizedStandardCompare($1.sources[0].app)
             if order != .orderedSame { return order == .orderedAscending }
             let (launch0, launch1) = ($0.sources[0].launched.dateForSorting, $1.sources[0].launched.dateForSorting)

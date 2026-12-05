@@ -252,16 +252,16 @@ package enum DarkenPolicy {
     /// Each service binds to at most one external display. A built-in panel that matches the same service counts as a
     /// claimant, so a virtual id cannot inherit it, and the built-in id is not itself bound here.
     static func boundServices(displays: [ExternalDisplay], services: [DisplayService]) -> [UInt32: UInt64] {
-        var claimants: [UInt64: [UInt32]] = [:]
+        var claimants: [UInt64: Int] = [:]
         var chosen: [UInt32: UInt64] = [:]
         for display in displays {
             guard let entry = attachedService(vendor: display.vendor, product: display.product, serial: display.serial,
                                               services: services) else { continue }
-            claimants[entry, default: []].append(display.id)
+            claimants[entry, default: 0] += 1
             if !display.builtin { chosen[display.id] = entry }
         }
         var bound: [UInt32: UInt64] = [:]
-        for (id, entry) in chosen where claimants[entry]?.count == 1 {
+        for (id, entry) in chosen where claimants[entry] == 1 {
             bound[id] = entry
         }
         return bound

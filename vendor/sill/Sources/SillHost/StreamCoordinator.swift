@@ -9022,7 +9022,7 @@ extension StreamCoordinator {
             }) { share.siblingClick = nil }
             return
         }
-        guard pickerState(for: share.publication.recipient) != nil,
+        guard pickerKey(for: share.publication.recipient) != nil,
               pickerSessionCurrent(share.publication.recipient, share.connection, key: key),
               let ticket = pickerBroker.beginFollow(from: share.publication.recipient, key: key, now: pickerNow) else { return }
         share.siblingClick = nil
@@ -11800,12 +11800,12 @@ extension StreamCoordinator {
         return target.map { ($0.0, $0.1) }
     }
 
-    /// This session's picker as its list says it: omitted without Sill.app's policy, while locked, for a
+    /// The key this session's list has a picker for: none without Sill.app's policy, while locked, for a
     /// session that is not paired and pinned, and for every peer but the one that can act: while another
     /// device's share is live, a manual grant is under way, or another key has a pick in flight or a handoff.
     /// The live recipient keeps its picker to change window. Pairing is the authorization: nothing is asked at
     /// the Mac (Alex, 2026-11-21).
-    private func pickerState(for id: ObjectIdentifier) -> WindowPickerState? {
+    private func pickerKey(for id: ObjectIdentifier) -> Data? {
         guard viewerModeOwner == nil || viewerModeOwner == id else { return nil }
         if let modes = viewerModes[id] {
             switch modes.activeMode {
@@ -11825,6 +11825,12 @@ extension StreamCoordinator {
                                       manualGrant: manualGrantsInFlight > 0,
                                       reservedByOther: key.map { pickerBroker.reserved(against: $0) } ?? true),
               let key else { return nil }
+        return key
+    }
+
+    /// This session's picker as its list says it, omitted exactly when `pickerKey` is nil.
+    private func pickerState(for id: ObjectIdentifier) -> WindowPickerState? {
+        guard let key = pickerKey(for: id) else { return nil }
         var state = pickerBroker.state(for: id, key: key)
         state.icons = WindowPickerIcon.version
         let gallery = viewerModes[id]?.activeMode == .mirror
@@ -12098,7 +12104,7 @@ extension StreamCoordinator {
                               foreground: (@Sendable () -> Bool)?) {
         let id = ObjectIdentifier(connection)
         guard scopedShare?.switchingSibling != true,
-              pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
+              pickerKey(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               let request = WindowPickerMessage.parse(message.payload) else { return }
         if let modes = viewerModes[id] {
             guard let selection = modes.selected, modes.permitsPicker(request.action, under: selection), foreground?() == true else { return }
@@ -12133,7 +12139,7 @@ extension StreamCoordinator {
                     @MainActor func wanted() -> Bool {
                         self.grantEpoch == epoch && modes?.selected == selection && (modes == nil || foreground?() == true)
                             && self.pickerSessionCurrent(id, connection, key: key)
-                            && self.pickerState(for: id) != nil
+                            && self.pickerKey(for: id) != nil
                             && self.pickerBroker.isLookingUp(lookup, for: id, key: key, now: self.pickerNow)
                     }
                     let (sources, closedAppIcon) = await self.pickerCatalog(
@@ -12310,7 +12316,7 @@ extension StreamCoordinator {
             !Task.isCancelled && interested() &&
                 (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror) &&
                 lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
-                pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
+                pickerKey(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }
         guard current(), captureAllowed() else { return }
         let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow,
@@ -12567,8 +12573,8 @@ extension StreamCoordinator {
         if includesReopenLast, !synthetic, let record = verifiedLastSharedApp(for: key) {
             preferredBundleID = record.bundleID
             let alreadyListed = sources.contains { $0.bundleID == record.bundleID }
-            let stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: record.bundleID)
-                .filter { !$0.isTerminated }.isEmpty
+            let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: record.bundleID)
+                .contains { !$0.isTerminated }
             if !alreadyListed && !stillRunning,
                let verified = Self.verifyClosedAppBundle(bundleID: record.bundleID, bundlePath: record.bundlePath) {
                 sources.append(.init(windowID: 0, pid: 0,
@@ -13324,7 +13330,7 @@ extension StreamCoordinator {
     /// A new session of the pinned device that changed window takes its one handoff, over the same route.
     private func claimPickerHandoff(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
-        guard pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
+        guard pickerKey(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               pickerBroker.handoffKey == key else { return }
         let limit = pickerHandoffRoute?.controls
         let taken = pickerBroker.takeHandoff(for: key, route: Self.handoffRoute(route), now: pickerNow)

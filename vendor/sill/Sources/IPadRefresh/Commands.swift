@@ -171,7 +171,7 @@ enum Files {
     /// Regular files only (no links followed), sorted by name.
     static func regularFiles(in dir: URL, suffix: String) -> [URL] {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
-        return names.sorted().filter { $0.hasSuffix(suffix) }.map { dir.appendingPathComponent($0) }.filter { url in
+        return names.filter { $0.hasSuffix(suffix) }.sorted().map { dir.appendingPathComponent($0) }.filter { url in
             var st = stat()
             return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
         }

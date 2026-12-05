@@ -762,7 +762,7 @@ final class WindowSizer {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 1.0)
-        guard let ax = Self.axWindow(matching: window, in: app, uniqueFrame: false) else {
+        guard let ax = Self.axWindow(matching: window, in: app) else {
             print("Window placement: no Accessibility window matches \"\(window.title ?? "")\"; not moving it.")
             return nil
         }
@@ -880,7 +880,7 @@ final class WindowSizer {
     ///    pick the one whose origin and size are within a few points of the window's live bounds,
     ///    among the title matches if there were any, else among all of the app's windows.
     /// 3. Otherwise nil: resizing the wrong window is worse than not resizing.
-    private static func axWindow(matching window: SCWindow, in app: AXUIElement, uniqueFrame: Bool = false) -> AXUIElement? {
+    private static func axWindow(matching window: SCWindow, in app: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let candidates = value as? [AXUIElement], !candidates.isEmpty else { return nil }
@@ -894,13 +894,11 @@ final class WindowSizer {
 
         let bounds = liveBounds(of: window.windowID) ?? window.frame
         let pool = titled.isEmpty ? candidates : titled
-        let matched = pool.filter { candidate in
+        return pool.first { candidate in
             guard let f = frame(of: candidate) else { return false }
             return abs(f.minX - bounds.minX) <= frameTolerance && abs(f.minY - bounds.minY) <= frameTolerance
                 && abs(f.width - bounds.width) <= frameTolerance && abs(f.height - bounds.height) <= frameTolerance
         }
-        if uniqueFrame { return HeadlessWindowPolicy.soleMatch(matched) }
-        return matched.first
     }
 
     /// The window server's current bounds (CG global, top-left origin — the same space AX uses).
