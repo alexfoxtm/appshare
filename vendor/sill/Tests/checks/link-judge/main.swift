@@ -332,6 +332,7 @@ struct LongPath {
     var lastAckDue = 0.0
     var steps: [(t: Double, step: AwayVideoQuality.ProbeStep)] = []
     var targets: [(t: Double, target: AwayVideoQuality.Target)] = []
+    var committedRungs: [Int] = []
     var frameDelays: [(at: Double, delay: Double)] = []
     var keyDrains: [(from: Double, to: Double)] = []   // a keyframe's encode to the end of its serialization
     var trialStarts: [Double] = []
@@ -371,6 +372,7 @@ struct LongPath {
     }
 
     mutating func run(until end: Double) {
+        noteCommitted()
         let tick = 0.005
         var nextFrame = now
         var nextSecond = (now + 1).rounded(.down)
@@ -432,6 +434,7 @@ struct LongPath {
                 if let target { targets.append((now, target)) }
                 if !was, quality.probingUpward { trialStarts.append(now) }
             }
+            noteCommitted()
         }
     }
     var results: [AwayVideoQuality.ProbeResult] { steps.compactMap(\.step.result) }
@@ -453,13 +456,12 @@ struct LongPath {
             spans.contains { f.at >= $0.from && f.at <= $0.to } && !keyDrains.contains { f.at >= $0.from && f.at < $0.to }
         }.map(\.delay).max() ?? 0
     }
-    /// Rungs the stable target held, in order (pulses left out).
-    var stableRungs: [Int] {
-        var out: [Int] = []
-        for (_, target) in targets where [250_000, 650_000, 1_250_000, 2_500_000, 5_000_000, 9_000_000, 15_000_000].contains(target.bitrate) {
-            if out.last != target.bitrate { out.append(target.bitrate) }
-        }
-        return out
+    /// Committed targets, in order. A probe pulse is not one of them, and a custom ceiling is.
+    var stableRungs: [Int] { committedRungs }
+
+    mutating func noteCommitted() {
+        let bitrate = quality.stableBitrate
+        if committedRungs.last != bitrate { committedRungs.append(bitrate) }
     }
 }
 
