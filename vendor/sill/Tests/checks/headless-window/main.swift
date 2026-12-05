@@ -1650,8 +1650,16 @@ let mirrorActivations = occurrences("publication.activateCapture(", in: mirrorBo
 let scopedActivations = occurrences("publication.activateCapture(", in: coordinator) - mirrorActivations
 let startupActivations = occurrences("publication.activate(startup)", in: coordinator)
 let settlementCalls = occurrences("headlessResumeSettled(", in: coordinator) - 1
+let expectedHeadlessSettlements = [
+    "restoreSuspendedStageInPlace headlessResumeSettled ( share )",
+    "performScopedGrant headlessResumeSettled ( share )",
+    "restartInterruptedScopedCapture self . headlessResumeSettled ( share , microphone : false )",
+    "restartScopedCapture headlessResumeSettled ( share )",
+]
+let headlessTokens = swiftSourceTokens(coordinator)
 check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
-        && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4,
+        && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4
+        && headlessSettlements(headlessTokens) == expectedHeadlessSettlements,
       "every place a scoped generation goes live settles what a withdrawal owed")
 func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
     guard i < source.endIndex else { return false }
@@ -1941,55 +1949,104 @@ func srcTokens(_ text: String) -> [SrcTok] {
 }
 
 
-let shippedHeadless_restore = "\n                headlessResumeSettled(share)\n                sendScopedCatalog()\n                if let encoder { capture.recoverKeyframe(using: encoder) }\n                retireReservation()\n                return\n            }\n            // Not live. Staging turned on and off again during that restart leaves a withdrawal of the\n            // display it made: this restore's next turn. So does a pause and a return that both crossed\n            // it, or a foreground restart that took the epoch for a grant that was no longer live.\n            "
-let shippedHeadless_startup = "\n        share.wasPublished = true\n        headlessResumeSettled(share)\n        "
-let shippedHeadless_recovery = "\n                    retries.recovered(now: ProcessInfo.processInfo.systemUptime)\n                    if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }\n                    let restoreForegroundInput = resumedFromBackground || self.headlessForegroundOwed == share.publication.generation\n                    self.headlessResumeSettled(share, microphone: false)   // the microphone starts below\n                    "
-let shippedHeadless_refit = "\n            headlessResumeSettled(share)\n        }\n        "
-
-func shippedHeadlessSpan(_ activation: String) -> String? {
-    switch activation {
-    case "publication.activateCapture(installed, generation: generation) {": return shippedHeadless_restore
-    case "guard publication.activate(startup) else { return abort() }": return shippedHeadless_startup
-    case "self.publication.activateCapture(installed, generation: share.publication.generation) {": return shippedHeadless_recovery
-    case "publication.activateCapture(epoch, generation: share.publication.generation) else { return false }": return shippedHeadless_refit
-    default: return nil
-    }
+struct HeadlessRegion {
+    var anchor: [String]
+    var end: [String]
+    var fixture: String
+    var activation: String
+    var name: String
 }
 
-// The success region is compared token by token with the shipped region. A newline is a token
-// and comments are dropped. There is no hole: a continued expression, `#if`, or any other
-// difference fails closed, and the settlement call is still required before an exit.
-func settlesAfter(_ activation: String, before end: String, _ name: String) {
-    let span = body(of: coordinator, from: activation, to: end)
-    let shipped = shippedHeadlessSpan(activation)
-    let tokensMatch = span != nil && shipped != nil
-        && srcTokens(span!).map(\.text) == srcTokens(shipped!).map(\.text)
-    let ranged = span?.contains("headlessResumeSettled(") == true
+let headlessRegions = [
+    HeadlessRegion(
+        anchor: ["publication", ".", "activateCapture", "(", "installed", ",", "generation", ":", "generation", ")"],
+        end: ["let", "turn", "=", "HeadlessWindowPolicy", ".", "restoreTurn"],
+        fixture: "Tests/checks/headless-window/shipped-regions/restore.swift",
+        activation: "publication.activateCapture(installed, generation: generation) {",
+        name: "a restore that activates the installed capture"),
+    HeadlessRegion(
+        anchor: ["publication", ".", "activate", "(", "startup", ")"],
+        end: ["noteConfirmedScopedShare", "(", "share", ")"],
+        fixture: "Tests/checks/headless-window/shipped-regions/startup.swift",
+        activation: "guard publication.activate(startup) else { return abort() }",
+        name: "a start that activates its generation"),
+    HeadlessRegion(
+        anchor: ["self", ".", "publication", ".", "activateCapture", "(", "installed", ",", "generation", ":", "share", ".", "publication", ".", "generation", ")"],
+        end: ["share", ".", "refitting", "=", "false"],
+        fixture: "Tests/checks/headless-window/shipped-regions/recovery.swift",
+        activation: "self.publication.activateCapture(installed, generation: share.publication.generation) {",
+        name: "a recovered capture that activates"),
+    HeadlessRegion(
+        anchor: ["publication", ".", "activateCapture", "(", "epoch", ",", "generation", ":", "share", ".", "publication", ".", "generation", ")"],
+        end: ["share", ".", "appliedAwayVideoTarget", "="],
+        fixture: "Tests/checks/headless-window/shipped-regions/refit.swift",
+        activation: "publication.activateCapture(epoch, generation: share.publication.generation) else { return false }",
+        name: "a direct refit that activates"),
+]
+
+func headlessSettlements(_ tokens: [SwiftSourceToken]) -> [String] {
+    var out: [String] = []
+    var i = 1
+    while i + 1 < tokens.count {
+        if tokens[i].text == "headlessResumeSettled", tokens[i + 1].text == "(", tokens[i - 1].text != "func" {
+            let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
+            let start = tokens[i - 1].text == "." ? i - 2 : i
+            if let close = swiftMatchingClose(tokens, open: i + 1) {
+                out.append(member + " " + tokens[start...close].map(\.text).joined(separator: " "))
+                i = close
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+func headlessCallLater(_ tokens: ArraySlice<SwiftSourceToken>) -> Bool {
+    let list = Array(tokens)
+    guard list.count > 1 else { return false }
+    for i in 0..<(list.count - 1) where list[i].text == "headlessResumeSettled" && list[i + 1].text == "(" {
+        if i == 0 || list[i - 1].text != "func" { return true }
+    }
+    return false
+}
+
+// From the function's opening brace through the success region, token by token with the shipped
+// function. The anchor is found in the token stream, so a commented-out activation is not one.
+// There is no hole. A later settlement in the same function fails closed, and the call is still
+// required before an exit.
+func settlesRegion(_ region: HeadlessRegion) {
+    let hits = swiftFindAll(headlessTokens, region.anchor)
+    let anchor = hits.count == 1 ? hits[0] : nil
+    let member = anchor.flatMap { swiftMemberBody(headlessTokens, containing: $0) }
+    let endAt: Int? = {
+        guard let anchor, let member else { return nil }
+        return swiftFindAll(headlessTokens, region.end).first { $0 > anchor && $0 <= member.close }
+    }()
+    let shipped = (try? String(contentsOfFile: region.fixture, encoding: .utf8)).map(swiftSourceTokens)
+    let span: [SwiftSourceToken] = {
+        guard let member, let endAt, endAt > member.open else { return [] }
+        return Array(headlessTokens[member.open..<endAt])
+    }()
+    let tokensMatch = shipped != nil && span.map(\.text) == shipped!.map(\.text)
+    let later = member != nil && endAt != nil && headlessCallLater(headlessTokens[endAt!...member!.close])
     let flow: ActivationSettle
-    if !tokensMatch {
+    if !tokensMatch || later || anchor == nil {
         flow = .earlyExit
-    } else if activation.hasSuffix("{") {
-        flow = ifSuccessSettles(coordinator, activation)
     } else {
-        flow = guardSuccessSettles(coordinator, activation)
+        let slice = String(coordinator[headlessTokens[member!.open].start...headlessTokens[member!.close].end])
+        if region.activation.hasSuffix("{") {
+            flow = ifSuccessSettles(slice, region.activation)
+        } else {
+            flow = guardSuccessSettles(slice, region.activation)
+        }
     }
     if flow == .earlyExit {
-        print("unrecognized control flow in \(name); update the check")
+        print("unrecognized control flow in \(region.name); update the check")
     }
-    check(ranged && flow == .settled, "\(name) settles that generation after the activation")
+    let settled = tokensMatch && !later && flow == .settled
+    check(settled, "\(region.name) settles that generation after the activation")
 }
-settlesAfter("publication.activateCapture(installed, generation: generation) {",
-             before: "let turn = HeadlessWindowPolicy.restoreTurn(",
-             "a restore that activates the installed capture")
-settlesAfter("guard publication.activate(startup) else { return abort() }",
-             before: "noteConfirmedScopedShare(share)",
-             "a start that activates its generation")
-settlesAfter("self.publication.activateCapture(installed, generation: share.publication.generation) {",
-             before: "share.refitting = false",
-             "a recovered capture that activates")
-settlesAfter("publication.activateCapture(epoch, generation: share.publication.generation) else { return false }",
-             before: "share.appliedAwayVideoTarget = target",
-             "a direct refit that activates")
+for region in headlessRegions { settlesRegion(region) }
 let stopBody = body(of: coordinator, from: "if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }",
                     to: "scopedCaptureRetryPolicy[share.publication.generation] = nil")
 check(ordered(stopBody, ["if headlessWithdrawal?.claim.generation == share.publication.generation { headlessWithdrawal = nil }",
