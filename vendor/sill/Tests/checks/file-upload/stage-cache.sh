@@ -79,8 +79,16 @@ cat > "$work/router/check-mac-signature.sh" <<'CHECK'
 test -f "$1/marker"
 CHECK
 chmod +x "$work/router/"*.sh
-echo incumbent > "$work/installed/AppShare.app/marker"
-echo candidate > "$work/new/AppShare.app/marker"
+fill_app() {
+    local app="$1" label="$2"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    printf '%s\n' "$label" > "$app/marker"
+    printf '%s\n' "$label" > "$app/Contents/Info.plist"
+    printf '%s\n' "$label" > "$app/Contents/Resources/payload"
+    printf '%s\n' "$label" > "$app/Contents/MacOS/AppShare"
+}
+fill_app "$work/installed/AppShare.app" incumbent
+fill_app "$work/new/AppShare.app" candidate
 "$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/deploy.log" 2>&1
 "$verifier" verify "$work/cache/AppShare.ipa" >/dev/null
 grep -q '"shareExtension":true' <<<"$("$verifier" verify "$work/cache/AppShare.ipa")"
@@ -89,13 +97,19 @@ require_different "$work/cache/AppShare.ipa.stamp" "$work/legacy.stamp"
 grep -qx 'shareExtension=true' "$work/cache/AppShare.ipa.stamp"
 /usr/bin/unzip -p "$work/cache/AppShare.ipa" Payload/AppShare.app/PlugIns/AppShareShareExtension.appex/AppShareShareExtension >/dev/null
 test "$(cat "$work/installed/AppShare.app/marker")" = candidate
+test "$(cat "$work/installed/AppShare.app/Contents/Resources/payload")" = candidate
+test "$(cat "$work/installed/AppShare.app/Contents/MacOS/AppShare")" = candidate
 complete_ipa="$(shasum -a 256 < "$work/cache/AppShare.ipa")"
 complete_stamp="$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")"
 git -C "$repo" rm -q vendor/sill/iOSClient/has-extension
 git -C "$repo" commit -qm 'app only'
 installed_before="$(cat "$work/installed/AppShare.app/marker")"
-echo replacement > "$work/new/AppShare.app/marker"
+fill_app "$work/new/AppShare.app" replacement
 test "$installed_before" != "$(cat "$work/new/AppShare.app/marker")"
+test "$(cat "$work/installed/AppShare.app/Contents/Resources/payload")" != "$(cat "$work/new/AppShare.app/Contents/Resources/payload")"
+test "$(cat "$work/installed/AppShare.app/Contents/MacOS/AppShare")" != "$(cat "$work/new/AppShare.app/Contents/MacOS/AppShare")"
+rm -rf "$work/complete-app"
+/usr/bin/ditto "$work/installed/AppShare.app" "$work/complete-app"
 rc=0
 "$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/downgrade.log" 2>&1 || rc=$?
 test "$rc" != 0
@@ -103,5 +117,12 @@ grep -Fq 'the staged iPad app would lose its Share extension' "$work/downgrade.l
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa")" = "$complete_ipa"
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")" = "$complete_stamp"
 test "$(cat "$work/installed/AppShare.app/marker")" = "$installed_before"
+bundle_status=0
+/usr/bin/diff -rq "$work/complete-app" "$work/installed/AppShare.app" >"$work/bundle.diff" || bundle_status=$?
+if [[ "$bundle_status" -ne 0 ]]; then
+    printf 'refused deploy changed the installed bundle\n' >&2
+    cat "$work/bundle.diff" >&2
+    exit 1
+fi
 test ! -e "$work/installed/.AppShare-deploy"
 echo 'PASS an extension stages; an app-only downgrade is refused and the complete package stays'
