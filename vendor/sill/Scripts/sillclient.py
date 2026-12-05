@@ -527,7 +527,10 @@ def mic_file(path):
     cookie = d[22:22 + cl]; i = 22 + cl; (count,) = struct.unpack(">I", d[i:i + 4]); i += 4
     packets = []
     for _ in range(count):
-        (n,) = struct.unpack(">H", d[i:i + 2]); packets.append(d[i + 2:i + 2 + n]); i += 2 + n
+        if i + 2 > len(d): raise ValueError(f"--mic: {path} is cut short")
+        (n,) = struct.unpack(">H", d[i:i + 2]); i += 2
+        if i + n > len(d): raise ValueError(f"--mic: {path} is cut short")
+        packets.append(d[i:i + n]); i += n
     if len(packets) != count or not packets: raise ValueError(f"--mic: {path} is cut short")
     return {"fpp": fpp, "priming": priming, "bitrate": bitrate, "cookie": cookie, "packets": packets}
 
