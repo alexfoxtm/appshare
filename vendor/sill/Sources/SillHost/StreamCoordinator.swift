@@ -2489,9 +2489,7 @@ package final class StreamCoordinator {
             let launched = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: .launchServices(.distantPast),
                                                      app: req.bundleID, title: "", bundleID: req.bundleID, kind: .app(hidden: false))
             switch await consumeVirtualDesktop(launched, connection: connection, ticket: nil, open: url) {
-            case .denied, .inherited:
-                return
-            case .granted:
+            case .denied, .inherited, .granted:
                 return
             case .scoped:
                 break
