@@ -2088,52 +2088,58 @@ check(secondLedger.settle(settledAt: 208, window: D.remoteUnlockWindow)?.written
 overlapFence.look(screen: .unlocked, console: .thisUser)
 check(secondRecorded.looks.count == 1 && secondRecorded.looks[0].unlock == .own && firstRecorded.looks.count == 1,
       "the next publication uses the replacement registration")
-let overlapCounts = NSLock()
-var overlapTotal = [0, 0]
+let entered = DispatchSemaphore(value: 0)
+let release = DispatchSemaphore(value: 0)
+let overlapState = NSLock()
+var replacedWhileInside = false
+var workerWrites = 0
+var nextWrites = 0
 let stormFence = ScreenSignInFence()
-let stormLedgers = [D.SignInLedger(), D.SignInLedger()]
-func stormRegistration(_ index: Int) -> ScreenSignInFence.Registration {
-    let ledger = stormLedgers[index]
-    return ScreenSignInFence.Registration { write in
-        ledger.whileLocked {
-            if write() != nil {
-                overlapCounts.lock()
-                overlapTotal[index] += 1
-                overlapCounts.unlock()
-            }
-        }
+let workerRegistration = ScreenSignInFence.Registration { write in
+    entered.signal()
+    precondition(release.wait(timeout: .now() + 2) == .success)
+    overlapState.lock()
+    let replaced = replacedWhileInside
+    overlapState.unlock()
+    if write() != nil {
+        overlapState.lock()
+        workerWrites += 1
+        overlapState.unlock()
+    }
+    precondition(replaced)
+}
+let nextRegistration = ScreenSignInFence.Registration { write in
+    if write() != nil {
+        overlapState.lock()
+        nextWrites += 1
+        overlapState.unlock()
     }
 }
-stormFence.install(stormRegistration(0))
-let stormStop = NSLock()
-var stormStopped = false
-func stormIsStopped() -> Bool {
-    stormStop.lock(); defer { stormStop.unlock() }
-    return stormStopped
-}
+stormFence.install(workerRegistration)
 let storm = DispatchGroup()
 storm.enter()
 DispatchQueue.global().async {
-    var locked = false
-    while !stormIsStopped() {
-        stormFence.note(locked ? .screenUnlocked : .screenLocked)
-        locked.toggle()
-    }
+    stormFence.note(.screenLocked)
     storm.leave()
 }
-var flips = 0
-func stormTotal() -> Int {
-    overlapCounts.lock(); defer { overlapCounts.unlock() }
-    return overlapTotal[0] + overlapTotal[1]
-}
-while stormTotal() == 0 && flips < 20 {
-    stormFence.note(flips % 2 == 0 ? .screenLocked : .screenUnlocked)
-    flips += 1
-}
-for index in 0..<40 { stormFence.install(stormRegistration(index % 2)) }
-stormStop.lock(); stormStopped = true; stormStop.unlock()
+check(entered.wait(timeout: .now() + 2) == .success, "the worker is inside its publication")
+stormFence.install(nextRegistration)
+overlapState.lock()
+replacedWhileInside = true
+overlapState.unlock()
+release.signal()
 storm.wait()
-check(stormTotal() > 0,
+overlapState.lock()
+let workerDidWrite = workerWrites
+let replacementBeforeNext = nextWrites
+overlapState.unlock()
+check(workerDidWrite == 1 && replacementBeforeNext == 0,
+      "the in-flight publication stayed on the registration it captured")
+stormFence.look(screen: .unlocked, console: .thisUser)
+overlapState.lock()
+let replacementAfter = nextWrites
+overlapState.unlock()
+check(replacementAfter == 1,
       "fence publication overlapped coordinator replacement without a shared result slot")
 
 let freshOffer = D.SignInLedger()

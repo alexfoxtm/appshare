@@ -600,16 +600,24 @@ var steady = H(); ready(&steady); _ = steady.handle(.appChanged(true), at: 0)
 _ = steady.handle(.joined(1, key: "k", paired: true, name: "iPad"), at: 0)
 _ = steady.handle(.format(1, F(claim: true)), at: 0); _ = steady.handle(.format(1, epoch(1)), at: 0)
 var all = true
-for i in 0..<3600 { all = all && steady.takesPackets(1, epoch: 1, packets: 10, framesPerPacket: 480, at: Double(i) * 0.1).take }
+let interval = 0.1
+let hour = 3600.0
+let packetsInAnHour = Int(hour / interval)
+let lastPacket = Double(packetsInAnHour - 1) * interval
+for i in 0..<packetsInAnHour {
+    all = all && steady.takesPackets(1, epoch: 1, packets: 10, framesPerPacket: 480, at: Double(i) * interval).take
+}
 check(all, "an hour of one second a second: every message taken")
-// Silence.
-fx = steady.handle(.tick, at: 360.5)
+// Silence. The gap is measured from the last packet, and the line is the policy's own boundary.
+fx = steady.handle(.tick, at: lastPacket + 1.6)
 check(lines(fx).isEmpty, "1.6 s without a packet: nothing")
-fx = steady.handle(.tick, at: 362)
+let silenceAt = lastPacket + H.silenceAfter
+fx = steady.handle(.tick, at: silenceAt)
 check(lines(fx) == ["Microphone: iPad went silent for 2 s."], "2 s: one line")
-check(lines(steady.handle(.tick, at: 365)).isEmpty, "said once")
-_ = steady.takesPackets(1, epoch: 1, packets: 10, framesPerPacket: 480, at: 366)
-check(lines(steady.handle(.tick, at: 368.5)) == ["Microphone: iPad went silent for 2 s."], "again after sound came back")
+check(lines(steady.handle(.tick, at: silenceAt + 3)).isEmpty, "said once")
+let resumed = silenceAt + 4
+_ = steady.takesPackets(1, epoch: 1, packets: 10, framesPerPacket: 480, at: resumed)
+check(lines(steady.handle(.tick, at: resumed + H.silenceAfter + 0.5)) == ["Microphone: iPad went silent for 2 s."], "again after sound came back")
 // Names are cleaned.
 var nm = H(); ready(&nm)
 _ = nm.handle(.joined(1, key: "k", paired: true, name: "Evil\nMicrophone: forged"), at: 0)

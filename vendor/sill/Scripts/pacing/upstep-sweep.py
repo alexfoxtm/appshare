@@ -20,6 +20,7 @@ unless --candidate is a Harness path or a side directory.
 --score reads saved {row}-{seed}-{side}.host.log pairs and does not build or
 run the harness. Repeat it to pool seeds. A tripwire that fires on three or
 more paired seeds of one row is a miss; fewer seeds stay a held verdict.
+Copies of the same seed count once.
 
 Rows use 560 ms RTT unless the name says otherwise. The link is the ratio times
 the stable rung. Compact is 0.25 Mbit/s (compact-1.1x, compact-1.3x,
@@ -512,11 +513,16 @@ def install_harness(source, pacing_out, side):
     binary = source / ".build" / "release" / "Harness" if source.is_dir() else source
     if not binary.is_file():
         raise SystemExit(f"upstep-sweep: no harness at {source}")
+    # Resolve the input before touching the destination. The selected output can
+    # already be that binary; unlinking it first would leave a symlink to itself.
+    target = binary.resolve()
     dest = Path(pacing_out) / side / ".build" / "release" / "Harness"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_symlink() or dest.exists():
+    if dest.exists() or dest.is_symlink():
+        if dest.resolve() == target:
+            return
         dest.unlink()
-    dest.symlink_to(binary.resolve())
+    dest.symlink_to(target)
 
 
 def ensure_pair(base, candidate, pacing_out, skip_build):
@@ -632,7 +638,9 @@ def score_dirs(dirs):
             if text.startswith("MISS"):
                 missed.append(f"{row.name} seed {seed}")
             if tripwire_hit(candidate, base, row):
-                trips.setdefault(row.name, []).append(seed)
+                seeds = trips.setdefault(row.name, [])
+                if seed not in seeds:
+                    seeds.append(seed)
     for name in sorted(trips):
         count = len(trips[name])
         if cross_seed_miss(count):
@@ -810,6 +818,54 @@ def self_test():
     assert parse_stem("link-2m-800-1-new")[0].name == "link-2m-800"
     assert parse_stem("rung125-1.3x-2-base")[0].name == "rung125-1.3x"
     assert parse_stem("high-rtt-2m-1-base") is None
+    same = Path(os.environ.get("TMPDIR", "/tmp")) / f"upstep-install-{os.getpid()}"
+    if same.exists():
+        raise SystemExit(f"upstep-sweep: self-test path already exists: {same}")
+    harness = same / "base" / ".build" / "release" / "Harness"
+    harness.parent.mkdir(parents=True)
+    harness.write_bytes(b"harness-bytes")
+    install_harness(harness, same, "base")
+    assert harness.is_file() and not harness.is_symlink(), harness
+    assert harness.read_bytes() == b"harness-bytes"
+    other = same / "elsewhere" / "Harness"
+    other.parent.mkdir()
+    other.write_bytes(b"other-bytes")
+    install_harness(other, same, "new")
+    installed = same / "new" / ".build" / "release" / "Harness"
+    assert installed.is_symlink() and installed.resolve() == other.resolve()
+    assert installed.read_bytes() == b"other-bytes"
+    import shutil
+    shutil.rmtree(same)
+    print("installing a harness onto itself leaves the binary in place")
+    over_wait = int(tripwire_limit(200) + 1)
+
+    def write_pair(folder, seed, base_wait, new_wait):
+        folder.mkdir(parents=True, exist_ok=True)
+        device = "00:00:00.000 device: connected 1 at\n"
+        row = "compact-1.1x"
+
+        def host(wait):
+            return (f"00:00:01.000 [1s] net.waitKey {wait}\n"
+                    "00:00:01.000 Targets: 250000 bit/s 15 fps\n")
+
+        (folder / f"{row}-{seed}-base.host.log").write_text(host(base_wait))
+        (folder / f"{row}-{seed}-base.device.txt").write_text(device)
+        (folder / f"{row}-{seed}-new.host.log").write_text(host(new_wait))
+        (folder / f"{row}-{seed}-new.device.txt").write_text(device)
+
+    copies_root = same.parent / f"upstep-seeds-{os.getpid()}"
+    copies = [copies_root / f"copy-{i}" for i in range(3)]
+    for folder in copies:
+        write_pair(folder, 1, 200, over_wait)
+    copy_misses = score_dirs(copies)
+    assert not any("tripwire" in item for item in copy_misses), copy_misses
+    distinct = [copies_root / f"seed-{seed}" for seed in (1, 2, 3)]
+    for seed, folder in zip((1, 2, 3), distinct):
+        write_pair(folder, seed, 200, over_wait)
+    distinct_misses = score_dirs(distinct)
+    assert any(item.endswith("tripwire") for item in distinct_misses), distinct_misses
+    shutil.rmtree(copies_root)
+    print("three copies of seed 1 stay held; seeds 1, 2 and 3 miss")
     print("self-test passed")
     print(f"fixture base p50 {base['p50']:.3f} frames {base['frames']} clean {base['clean_s']}; "
           f"new p50 {new['p50']:.3f} peakFail {new['peak_fail']:.3f} "

@@ -9,6 +9,18 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
     checks += 1
     if !ok { failures += 1; print("FAIL (line \(line)): \(what())") }
 }
+func manifestParks(_ manifest: String, original: String, parked: String) -> Bool {
+    func same(_ field: String, _ expected: String) -> Bool {
+        URL(fileURLWithPath: field).resolvingSymlinksInPath().path
+            == URL(fileURLWithPath: expected).resolvingSymlinksInPath().path
+    }
+    let destinations = manifest.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard fields.count >= 2, same(fields[1], parked) else { return nil }
+        return fields[0]
+    }
+    return destinations.count == 1 && same(destinations[0], original)
+}
 
 let env = ProcessInfo.processInfo.environment
 let fm = FileManager.default
@@ -440,10 +452,25 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
     try! fm.createDirectory(at: b3, withIntermediateDirectories: true)
     try! d3.write(to: b3.appendingPathComponent("000-aside.mobileprovision"))
     try! Data("\(o3.path)\t\(b3.path)/000-aside.mobileprovision\n".utf8).write(to: b3.appendingPathComponent(ProfileRenewer.manifestName))
-    var sawRestored = false
-    w3.fake.xcodebuild = { a in sawRestored = !fm.fileExists(atPath: o3.path); return issues(w3, fresh)(a) }
+    var sawParked = false
+    w3.fake.xcodebuild = { a in
+        let interrupted = ProfileRenewer.backupPrefix + "CCCCCC"
+        for name in w3.backups() where name != interrupted {
+            let dir = w3.userData.appendingPathComponent(name)
+            guard let manifest = try? String(contentsOf: dir.appendingPathComponent(ProfileRenewer.manifestName), encoding: .utf8) else { continue }
+            let parked = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent != ProfileRenewer.manifestName }
+            if parked.contains(where: { file in
+                (try? Data(contentsOf: file)) == d3
+                    && manifestParks(manifest, original: o3.path, parked: file.path)
+            }) {
+                sawParked = !fm.fileExists(atPath: o3.path)
+            }
+        }
+        return issues(w3, fresh)(a)
+    }
     let r3 = w3.renewer().renew(udid: udid)
-    check(r3.state == .renewed && sawRestored && w3.backups().isEmpty, "a renewal restores an interrupted backup first, then moves it aside itself")
+    check(r3.state == .renewed && sawParked && w3.backups().isEmpty, "a renewal restores an interrupted backup first, then moves it aside itself")
 }
 do {  // A renewal that stops early (signed out) still restores an interrupted run's backup first.
     let w = World("recoversignedout", account: false)

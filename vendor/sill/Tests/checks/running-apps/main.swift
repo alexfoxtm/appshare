@@ -197,14 +197,17 @@ let notesWithHelper = RunningApps.sources(
     ],
     ownPID: ownPID)
 let notesArranged = WindowPickerCatalog.arrange(notesWithHelper)
+let foldedChoices = notesArranged.filter { $0.ownerBundleID != nil }
 check(notesArranged.count == 2 && notesArranged.allSatisfy { $0.app == "Notes" }
-      && !notesArranged.contains { $0.app.contains("(2)") },
+      && !notesArranged.contains { $0.app.contains("(2)") }
+      && foldedChoices.count == 1,
       "a positive-pid app and its folded helper stay one row")
-if let foldedChoice = notesArranged.first(where: { $0.ownerBundleID != nil }) {
-    check(WindowPickerBroker.iconKey(for: foldedChoice) == .bundle("com.apple.notes")
-          && WindowPickerBroker.iconKey(for: foldedChoice) != .pid(201),
-          "a folded helper window uses the regular app's icon key")
-}
+let foldedChoice = foldedChoices.first
+check(foldedChoice?.windowID == 15
+      && foldedChoice?.ownerBundleID == "com.apple.Notes.helper"
+      && foldedChoice.map { WindowPickerBroker.iconKey(for: $0) } == .bundle("com.apple.notes")
+      && foldedChoice.map { WindowPickerBroker.iconKey(for: $0) } != .pid(201),
+      "a folded helper window uses the regular app's icon key")
 let notesOwn = WindowPickerBroker.Source(windowID: 1, pid: 20, launched: launch, app: "Notes", title: "Note",
                                         bundleID: "com.apple.Notes")
 let notesOther = WindowPickerBroker.Source(windowID: 11, pid: 21, launched: launch, app: "Notes", title: "Old note",

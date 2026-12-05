@@ -681,9 +681,8 @@ do {   // The interactive channel.
     c.authenticated(now: 5)
     check(c.state == .interactive && c.accepted, "interactive after the account")
     check(!c.mayPicture(now: 5) && c.picture(jpeg, now: 5).isEmpty, "the result's data first")
-    if case .frames(let f) = c.fromDevice(F(op: .data, token: token, body: Data([1])), now: 5) {
-        check(f == [F(op: .ack, token: token)], "device ClientInit acked, dropped")
-    }
+    check(c.fromDevice(F(op: .data, token: token, body: Data([1])), now: 5) == .frames([F(op: .ack, token: token)]),
+          "device ClientInit acked, dropped")
     _ = c.fromDevice(F(op: .ack, token: token), now: 5.1)
     check(c.fromDevice(F(op: .interaction, token: token, body: key(1, 0x61)), now: 5.1) == .frames([]) && c.state == .interactive,
           "no input routed before any picture")

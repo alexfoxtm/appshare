@@ -65,30 +65,66 @@ mutants = [
     ("an expired original ticket resumes the old binding", "if ownsRevision && (!ticketHolds || !finalPlacement)", "if ownsRevision && !finalPlacement"),
     ("a stop during replacement keeps the predecessor callbacks", "            if previous != nil {\n                frame = nil\n                attached = nil\n            }\n", ""),
 ]
-caught = 0
-ok = True
+def compile_check(mode_swift, exe):
+    return subprocess.run(
+        ["swiftc", "-O", "-package-name", "sill", mode_swift,
+         os.path.join(root, "Sources", "SillHost", "StreamRate.swift"),
+         os.path.join(root, "Sources", "SillHost", "DisplayTopology.swift"),
+         os.path.join(root, "Sources", "StreamProtocol", "DesktopDisplays.swift"),
+         os.path.join(here, "main.swift"), "-o", exe],
+        capture_output=True, text=True)
+
+
+def run_check(exe, args=(), env=None):
+    # Drop an inherited override. Substitution is an argument on the coordinator-mutant
+    # invocation only; the baseline and the mode mutants read the tracked source.
+    if env is None:
+        env = os.environ.copy()
+        env.pop("CHECK_COORDINATOR_SOURCE", None)
+    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=60, env=env)
+
+
+baseline_dir = os.path.join(out, "baseline")
+os.makedirs(baseline_dir, exist_ok=True)
+baseline_exe = os.path.join(baseline_dir, "check")
+built = compile_check(os.path.join(root, "Sources", "SillHost", "VirtualDesktopMode.swift"), baseline_exe)
+if built.returncode != 0:
+    print("baseline: failed to compile")
+    print(built.stderr)
+    sys.exit(1)
+baseline = run_check(baseline_exe)
+if baseline.returncode != 0:
+    print("baseline: failed")
+    sys.stdout.write(baseline.stdout)
+    sys.stdout.write(baseline.stderr)
+    sys.exit(1)
+print("baseline: passed")
+
+run = caught = not_run = 0
 for i, (name, old, new) in enumerate(mutants, 1):
     if src.count(old) != 1:
-        print(f"M{i:02} BAD      {name}: found {src.count(old)} times")
-        ok = False
+        not_run += 1
+        print(f"M{i:02} NOT RUN  {name}: found {src.count(old)} times")
         continue
     directory = os.path.join(out, f"m{i:02}")
     os.makedirs(directory, exist_ok=True)
-    open(os.path.join(directory, "VirtualDesktopMode.swift"), "w").write(src.replace(old, new, 1))
-    built = subprocess.run(["swiftc", "-O", "-package-name", "sill", os.path.join(directory, "VirtualDesktopMode.swift"), os.path.join(root, "Sources", "SillHost", "StreamRate.swift"), os.path.join(root, "Sources", "SillHost", "DisplayTopology.swift"), os.path.join(root, "Sources", "StreamProtocol", "DesktopDisplays.swift"), os.path.join(here, "main.swift"), "-o", os.path.join(directory, "check")], capture_output=True, text=True)
+    mode_path = os.path.join(directory, "VirtualDesktopMode.swift")
+    open(mode_path, "w").write(src.replace(old, new, 1))
+    exe = os.path.join(directory, "check")
+    built = compile_check(mode_path, exe)
     if built.returncode != 0:
-        print(f"M{i:02} NOBUILD  {name}")
-        ok = False
+        not_run += 1
+        print(f"M{i:02} NOT RUN  {name}: did not compile")
         continue
-    ran = subprocess.run([os.path.join(directory, "check")], capture_output=True, text=True, timeout=60)
+    ran = run_check(exe)
+    run += 1
     if ran.returncode != 0:
         caught += 1
         print(f"M{i:02} CAUGHT   {name}")
     else:
-        ok = False
         print(f"M{i:02} MISSED   {name}")
-# Coordinator publication order. The check reads StreamCoordinator.swift as text, so these
-# mutants patch that file, run the unmutated check, and always restore it.
+# Coordinator publication order. The check reads the tracked StreamCoordinator.swift.
+# These mutants are written to a copy. Only this invocation is allowed to read that copy.
 coord_path = os.path.join(root, "Sources", "SillHost", "StreamCoordinator.swift")
 coord_src = open(coord_path).read()
 coord_mutants = [
@@ -138,30 +174,23 @@ coord_mutants = [
                                         crop: crop, displayActive: true, stream: streamID,
                                         foreground: foreground) else { return false }"""),
 ]
-clean = os.path.join(out, "coordinator-order")
-os.makedirs(clean, exist_ok=True)
-built = subprocess.run(["swiftc", "-O", "-package-name", "sill", os.path.join(root, "Sources", "SillHost", "VirtualDesktopMode.swift"), os.path.join(root, "Sources", "SillHost", "StreamRate.swift"), os.path.join(root, "Sources", "SillHost", "DisplayTopology.swift"), os.path.join(root, "Sources", "StreamProtocol", "DesktopDisplays.swift"), os.path.join(here, "main.swift"), "-o", os.path.join(clean, "check")], capture_output=True, text=True)
-if built.returncode != 0:
-    ok = False
-    print("COORD NOBUILD  coordinator order check")
-    print(built.stderr)
-else:
-    try:
-        for index, (name, old, new) in enumerate(coord_mutants, len(mutants) + 1):
-            if coord_src.count(old) != 1:
-                print(f"M{index:02} BAD      {name}: found {coord_src.count(old)} times")
-                ok = False
-                continue
-            open(coord_path, "w").write(coord_src.replace(old, new, 1))
-            ran = subprocess.run([os.path.join(clean, "check")], capture_output=True, text=True, timeout=60)
-            if ran.returncode != 0:
-                caught += 1
-                print(f"M{index:02} CAUGHT   {name}")
-            else:
-                ok = False
-                print(f"M{index:02} MISSED   {name}")
-    finally:
-        open(coord_path, "w").write(coord_src)
+for index, (name, old, new) in enumerate(coord_mutants, len(mutants) + 1):
+    if coord_src.count(old) != 1:
+        not_run += 1
+        print(f"M{index:02} NOT RUN  {name}: found {coord_src.count(old)} times")
+        continue
+    directory = os.path.join(out, f"m{index:02}")
+    os.makedirs(directory, exist_ok=True)
+    copy_path = os.path.join(directory, "StreamCoordinator.swift")
+    open(copy_path, "w").write(coord_src.replace(old, new, 1))
+    ran = run_check(baseline_exe, ["--coordinator-mutant", copy_path])
+    run += 1
+    if ran.returncode != 0:
+        caught += 1
+        print(f"M{index:02} CAUGHT   {name}")
+    else:
+        print(f"M{index:02} MISSED   {name}")
 total = len(mutants) + len(coord_mutants)
+print(f"run {run}, caught {caught}, not-run {not_run}")
 print(f"{caught} of {total} mutants caught")
-sys.exit(0 if ok and caught == total else 1)
+sys.exit(0 if not_run == 0 and caught == total else 1)

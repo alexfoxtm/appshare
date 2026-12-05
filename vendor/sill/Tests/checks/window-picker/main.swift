@@ -494,7 +494,8 @@ precondition(WindowPickerMessage.parse(Data(#"{"action":"choose","offer":"\#(u)"
 precondition(WindowPickerMessage.parse(Data(#"{"action":"open"}"#.utf8)) == nil)
 precondition(WindowPickerMessage.parse(Data(repeating: 32, count: 513)) == nil)
 let old = #"{"macName":"M","windows":[],"active":{"none":{}}}"#
-precondition((try? JSONDecoder().decode(WindowList.self, from: Data(old.utf8)))?.windowPicker == nil)
+let legacyList = try! JSONDecoder().decode(WindowList.self, from: Data(old.utf8))
+precondition(legacyList.windowPicker == nil)
 let olderState = #"{"version":1,"state":"ready","offer":"\#(u)","choices":[{"id":"\#(u)","app":"A","title":"T"}]}"#
 let decoded = try! JSONDecoder().decode(WindowPickerState.self, from: Data(olderState.utf8))
 precondition(decoded.page == nil && decoded.pageCount == nil && decoded.choices![0].kind == nil && decoded.choices![0].detail == nil)

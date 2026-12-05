@@ -794,7 +794,9 @@ print("home model         frames a second, frame age median/p95, requests a seco
 let wake = homeRun("follower-wake", .init(key: 2_500_000, delta: 31_000), [.init(mbps: 40)])[0]
 let slower = homeRun("slower-link", .init(key: 2_500_000, delta: 8_000), [.init(mbps: 20)])[0]
 let pauses: [(at: Double, for: Double)] = [(1010, 0.1), (1020, 0.2), (1030, 0.3), (1040, 0.15)]
-let paused = homeRun("pause-120", .init(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48), [.init(mbps: 40, pauses: pauses)])[0]
+let pauseViewer = HomeViewer(mbps: 40, pauses: pauses)
+let pauseStream = HomeStream(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48)
+let paused = homeRun("pause-120", pauseStream, [pauseViewer])[0]
 let sound = homeRun("slow-with-sound", .init(key: 150_000, delta: 8_000, seconds: 45, sound: true), [.init(mbps: 4)])[0]
 let beside = homeRun("slow-beside-fast", .init(key: 250_000, delta: 31_000, seconds: 45), [.init(mbps: 6), .init(mbps: 1000)])
 let startupViewer = HomeViewer(mbps: 40)
@@ -814,7 +816,23 @@ check(wake.fps >= 30 && wake.requests <= 0.5 && wake.gap <= 1,
       "deltas follow a 2.5 MB home keyframe on 40 Mbit/s (the base: 1.5 frames a second)")
 check(slower.fps >= 5 * 1.5 && slower.lastThird <= slower.firstThird + 0.1,
       "a 2.5 MB home keyframe that takes a second on 20 Mbit/s keeps its picture (the base: 1.5 frames a second)")
-check(paused.gap < 1, "a pause at 120 frames a second costs under a second (the base: 2.26 s)")
+let pauseStart = pauses.map(\.at).min() ?? 0
+let pauseEnd = pauses.map { $0.at + $0.for }.max() ?? 0
+let pauseArrivals = pauseViewer.arrivals
+let firstDeliveredKeyframe = pauseArrivals.first(where: \.key)
+let pictureAfterPause = firstDeliveredKeyframe.flatMap { key in
+    pauseArrivals.first { $0.at > key.at && $0.at > pauseEnd }
+}
+let pauseRunEnd = HomeModel.start + pauseStream.seconds
+let pauseGap: Double = {
+    guard let key = firstDeliveredKeyframe else { return 0 }
+    var times = pauseArrivals.filter { $0.at >= key.at && $0.at <= pauseRunEnd }.map(\.at)
+    if times.last != pauseRunEnd { times.append(pauseRunEnd) }
+    return zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? 0
+}()
+check(firstDeliveredKeyframe.map { $0.at < pauseStart } == true && pictureAfterPause != nil
+      && pauseGap > 0 && pauseGap < 1,
+      "a pause at 120 frames a second costs under a second (the base: 2.26 s)")
 check(slowKey.fps >= 30 && slowKey.requests <= 0.5,
       "a 2.5 MB home keyframe that takes 1.7 s on 12 Mbit/s keeps its picture (the base: 1.5 frames a second)")
 check(upstream.fps >= 30 && upstream.requests <= 0.5 && upstream.gap <= 1,

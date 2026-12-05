@@ -18,15 +18,58 @@ MUTANTS = [
     ("reverify while preflight true", "guard !preflight, inFlight == nil,", "guard inFlight == nil,"),
     ("late eligible count applied", "guard token == epoch, verdict.accessGranted else { return }", "guard verdict.accessGranted else { return }"),
 ]
-src = open(F).read(); caught = 0
+def compile_check(swift_path, exe):
+    return subprocess.run(
+        ["swiftc", "-package-name", "SillHost", swift_path, os.path.join(HERE, "main.swift"), "-o", exe],
+        capture_output=True, text=True)
+
+
+def first_line(text):
+    lines = text.strip().splitlines()
+    return lines[0] if lines else ""
+
+
+src = open(F).read()
+with tempfile.TemporaryDirectory() as base:
+    baseline_swift = os.path.join(base, "CaptureReadiness.swift")
+    open(baseline_swift, "w").write(src)
+    baseline_exe = os.path.join(base, "check")
+    built = compile_check(baseline_swift, baseline_exe)
+    if built.returncode != 0:
+        print("baseline: failed to compile")
+        print(first_line(built.stderr))
+        sys.exit(1)
+    ran = subprocess.run([baseline_exe], capture_output=True, text=True)
+    if ran.returncode != 0:
+        print("baseline: failed")
+        sys.stdout.write(ran.stdout)
+        sys.stdout.write(ran.stderr)
+        sys.exit(1)
+print("baseline: passed")
+
+run = caught = not_run = 0
 for name, old, new in MUTANTS:
-    assert src.count(old) == 1, name
+    if src.count(old) != 1:
+        not_run += 1
+        print(f"not run  {name}: pattern found {src.count(old)} times")
+        continue
     with tempfile.TemporaryDirectory() as d:
-        m = os.path.join(d, "CaptureReadiness.swift"); open(m, "w").write(src.replace(old, new))
+        mutant = os.path.join(d, "CaptureReadiness.swift")
+        open(mutant, "w").write(src.replace(old, new, 1))
         exe = os.path.join(d, "check")
-        b = subprocess.run(["swiftc", "-package-name", "SillHost", m, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True)
-        failed = b.returncode != 0 or subprocess.run([exe], capture_output=True).returncode != 0
-    caught += failed
-    print(("caught  " if failed else "MISSED  ") + name)
+        built = compile_check(mutant, exe)
+        if built.returncode != 0:
+            not_run += 1
+            detail = first_line(built.stderr)
+            print(f"not run  {name}: did not compile" + (f": {detail}" if detail else ""))
+            continue
+        ran = subprocess.run([exe], capture_output=True, text=True)
+    run += 1
+    if ran.returncode != 0:
+        caught += 1
+        print(f"caught  {name}")
+    else:
+        print(f"MISSED  {name}")
+print(f"run {run}, caught {caught}, not-run {not_run}")
 print(f"{caught} of {len(MUTANTS)} mutants caught")
-sys.exit(0 if caught == len(MUTANTS) else 1)
+sys.exit(0 if not_run == 0 and caught == len(MUTANTS) else 1)
