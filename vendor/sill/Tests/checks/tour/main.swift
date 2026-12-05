@@ -1424,8 +1424,11 @@ struct FParser {
     }
 }
 
+enum FocusKnown { case permission, hint }
+
 indirect enum FExpr {
     case id(String)
+    case known(FocusKnown)
     case not(FExpr)
     case binary(String, FExpr, FExpr)
 }
@@ -1557,8 +1560,6 @@ func fResolve(_ name: String, _ scene: FocusScene) -> FVal? {
     case "confirmDisconnect": return .flag(scene.confirmDisconnect)
     case "pictureReady": return .flag(scene.pictureReady)
     case "client.scopedFieldFocusReady": return .flag(scene.focusReady)
-    case "allowedFlag": return .flag(scene.allowed)
-    case "hintShown": return .flag(scene.hintShown)
     case "tour": return scene.tourOnScreen ? .token("tour") : .missing
     case "tourHandoff": return scene.tourHandoff ? .token("handoff") : .missing
     case "tourFileClaim": return scene.fileClaim ? .token("claim") : .missing
@@ -1582,6 +1583,8 @@ func fSame(_ a: FVal, _ b: FVal) -> Bool {
 
 func fEval(_ expr: FExpr, _ scene: FocusScene) -> FVal? {
     switch expr {
+    case .known(.permission): return .flag(scene.allowed)
+    case .known(.hint): return .flag(scene.hintShown)
     case .id(let name): return fResolve(name, scene)
     case .not(let inner):
         guard case .flag(let value)? = fEval(inner, scene) else { return nil }
@@ -1605,23 +1608,6 @@ func fEval(_ expr: FExpr, _ scene: FocusScene) -> FVal? {
 func fEvalBool(_ text: String, _ scene: FocusScene) -> Bool? {
     guard let expr = fParse(text), case .flag(let value)? = fEval(expr, scene) else { return nil }
     return value
-}
-
-func propertyBody(_ source: String, _ name: String) -> String? {
-    let marker = "private var \(name): Bool {"
-    guard let found = source.range(of: marker) else { return nil }
-    var depth = 1
-    var i = found.upperBound
-    while i < source.endIndex {
-        let c = source[i]
-        if c == "{" { depth += 1 }
-        if c == "}" {
-            depth -= 1
-            if depth == 0 { return String(source[found.upperBound..<i]) }
-        }
-        i = source.index(after: i)
-    }
-    return nil
 }
 
 func replaceIdent(_ text: String, _ name: String, with replacement: String) -> String {
@@ -1648,267 +1634,346 @@ func replaceIdent(_ text: String, _ name: String, with replacement: String) -> S
     return out
 }
 
-// The handler is the whole closure, from its opening brace through the closing brace,
-// including the parameter list and any capture list. Tokens are compared with the shipped
-// closure. A newline is a token, and comments are dropped. The only hole is the expression
-// assigned to scopedFieldKeyboard. A hole that is not the shipped expression must parse as
-// the boolean grammar after the known focus-map rewrites: names, `!`, `&&`, `||`, `==`,
-// `!=`, and parentheses. Anything else — a capture list, a changed parameter, another
-// statement, a token on the next line, a closure, or `#if` — fails closed. The hole is
-// still evaluated, so a modeled expression that asks for the keyboard during handoff fails.
+// The view `body`, from its opening brace through the hint handler, is compared token by
+// token with the shipped view. Comments are dropped, so a commented-out copy is never the
+// handler that is read. The only holes are the expressions assigned to scopedFieldKeyboard
+// in the two focus handlers. A hole accepts the shipped expression, or names the evaluator
+// models, mapped to values a production identifier cannot spell. Anything else fails closed.
+// The hole is still evaluated, so a modeled expression that asks for the keyboard during
+// handoff fails that check.
 var focusFlowError = ""
 var focusFlowReported = ""
 
-let shippedPredicateClosure = "{ _, allowed in\n                scopedFieldKeyboard = allowed && client.scopedFieldFocus.map { $0.state != .none } == true\n            }"
-let shippedHintClosure = "{ _, hint in\n                if hint?.state == .secure, case .field = composerTarget { composerTarget = nil }\n                scopedFieldKeyboard = canFocusScopedField && hint.map { $0.state != .none } == true\n            }"
+let focusPredicateAnchor = [".", "onChange", "(", "of", ":", "canFocusScopedField"]
+let focusHintAnchor = [".", "onChange", "(", "of", ":", "client", ".", "scopedFieldFocus", ")", "{", "_", ",", "hint", "in"]
+let focusMapFocus = ["client", ".", "scopedFieldFocus", ".", "map", "{", "$0", ".", "state", "!=", ".", "none", "}", "==", "true"]
+let focusMapHint = ["hint", ".", "map", "{", "$0", ".", "state", "!=", ".", "none", "}", "==", "true"]
+let focusHintMark = "\u{0}"
+let focusHoleNames: Set<String> = [
+    "nil", "true", "false", "settingsOpen", "overlayShown", "drawerOpen", "menusOpen",
+    "windowPickerPresented", "confirmDisconnect", "pictureReady", "client.scopedFieldFocusReady",
+    "tour", "tourHandoff", "tourFileClaim", "fileReceiver.export", "composerTarget",
+    "client.macTerminal", "scenePhase", ".active",
+]
+let expectedFocusRegistrations = [
+    "body of : canFocusScopedField , initial : true ) { _ , allowed in",
+    "body of : client . scopedFieldFocus ) { _ , hint in",
+    "scopedPictureContent of : client . scopedFieldFocus ) { _ , _ in",
+]
+let expectedFocusWrites = [
+    "- = false",
+    "body = false }",
+    "body hole",
+    "body hole",
+    "toggleStreamKeyboard toggle",
+    "toggleStreamKeyboard toggle",
+    "startTour = false",
+    "replayTour = false",
+    "prepareMacTerminalInput = false",
+    "scopedLaptopControls = false }",
+]
 
-struct SrcTok {
-    var text: String
-    var lower: String.Index
-    var upper: String.Index
+func rejectFocus() {
+    focusFlowError = "unrecognized control flow in body; update the check"
 }
 
-func srcTokens(_ text: String) -> [SrcTok] {
-    var out: [SrcTok] = []
-    var i = text.startIndex
-    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
-    func emit(_ end: String.Index) {
-        out.append(SrcTok(text: String(text[i..<end]), lower: i, upper: end))
-        i = end
-    }
-    let operators = ["===", "...", "..<", ">>=", "<<=", "??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "?."]
-    while i < text.endIndex {
-        let c = text[i]
-        if c == "\n" { emit(text.index(after: i)); continue }
-        if c == "\r" || c == " " || c == "\t" { i = text.index(after: i); continue }
-        if c == "/" {
-            let next = text.index(after: i)
-            if next < text.endIndex, text[next] == "/" {
-                i = next
-                while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
-                continue
-            }
-            if next < text.endIndex, text[next] == "*" {
-                i = text.index(after: next)
-                while i < text.endIndex {
-                    let after = text.index(after: i)
-                    if text[i] == "*", after < text.endIndex, text[after] == "/" {
-                        i = text.index(after: after)
-                        break
-                    }
-                    i = text.index(after: i)
-                }
-                continue
-            }
-        }
-        if c == "\"" {
-            var j = text.index(after: i)
-            while j < text.endIndex {
-                if text[j] == "\\" {
-                    j = text.index(after: j)
-                    if j < text.endIndex { j = text.index(after: j) }
-                    continue
-                }
-                if text[j] == "\"" { j = text.index(after: j); break }
-                j = text.index(after: j)
-            }
-            emit(j)
-            continue
-        }
-        if c == "#" {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        var matched = false
-        for op in operators {
-            guard let end = text.index(i, offsetBy: op.count, limitedBy: text.endIndex), text[i..<end] == op else { continue }
-            emit(end)
-            matched = true
-            break
-        }
-        if matched { continue }
-        if ident(c) {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        emit(text.index(after: i))
+func boolPropertyBody(_ tokens: [SwiftSourceToken], _ name: String) -> String? {
+    guard let at = swiftFindUnique(tokens, ["var", name, ":", "Bool", "{"]) else { return nil }
+    let open = at + 4
+    guard let close = swiftMatchingClose(tokens, open: open), close > open + 1 else { return nil }
+    return swiftJoined(tokens[(open + 1)..<close])
+}
+
+func takeFocusLine(_ tokens: [SwiftSourceToken], _ index: inout Int) -> [String] {
+    var out: [String] = []
+    while index < tokens.count, tokens[index].text != "\n" {
+        out.append(tokens[index].text)
+        index += 1
     }
     return out
 }
 
-func closureRegion(_ source: String, _ marker: String) -> String? {
-    guard let found = source.range(of: marker) else { return nil }
-    var i = found.upperBound
-    while i < source.endIndex {
-        if source[i] == "\"" {
-            i = source.index(after: i)
-            while i < source.endIndex {
-                if source[i] == "\\" {
-                    i = source.index(after: i)
-                    if i < source.endIndex { i = source.index(after: i) }
-                    continue
-                }
-                if source[i] == "\"" { i = source.index(after: i); break }
-                i = source.index(after: i)
-            }
+func foldFocusMaps(_ tokens: [String]) -> [String]? {
+    if tokens.contains(focusHintMark) { return nil }
+    var out: [String] = []
+    var i = 0
+    while i < tokens.count {
+        if tokens[i...].starts(with: focusMapFocus) {
+            out.append(focusHintMark)
+            i += focusMapFocus.count
             continue
         }
-        if source[i] == "/" {
-            let next = source.index(after: i)
-            if next < source.endIndex, source[next] == "/" {
-                while i < source.endIndex, source[i] != "\n" { i = source.index(after: i) }
-                continue
-            }
-        }
-        if source[i] == "{" { break }
-        i = source.index(after: i)
-    }
-    guard i < source.endIndex, source[i] == "{" else { return nil }
-    let open = i
-    var depth = 0
-    while i < source.endIndex {
-        if source[i] == "\"" {
-            i = source.index(after: i)
-            while i < source.endIndex {
-                if source[i] == "\\" {
-                    i = source.index(after: i)
-                    if i < source.endIndex { i = source.index(after: i) }
-                    continue
-                }
-                if source[i] == "\"" { i = source.index(after: i); break }
-                i = source.index(after: i)
-            }
+        if tokens[i...].starts(with: focusMapHint) {
+            out.append(focusHintMark)
+            i += focusMapHint.count
             continue
         }
-        if source[i] == "/" {
-            let next = source.index(after: i)
-            if next < source.endIndex, source[next] == "/" {
-                while i < source.endIndex, source[i] != "\n" { i = source.index(after: i) }
-                continue
-            }
+        out.append(tokens[i])
+        i += 1
+    }
+    return out
+}
+
+func focusIdent(_ text: String) -> Bool {
+    guard let first = text.first, first.isLetter || first == "_" || first == "$" else { return false }
+    return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
+}
+
+struct FocusHoleParser {
+    var tokens: [String]
+    var i = 0
+    mutating func peek() -> String? { i < tokens.count ? tokens[i] : nil }
+    mutating func pop() -> String? {
+        guard i < tokens.count else { return nil }
+        let text = tokens[i]
+        i += 1
+        return text
+    }
+    mutating func parse() -> FExpr? {
+        guard let expr = parseOr(), i == tokens.count else { return nil }
+        return expr
+    }
+    mutating func parseOr() -> FExpr? {
+        guard var left = parseAnd() else { return nil }
+        while peek() == "||" {
+            _ = pop()
+            guard let right = parseAnd() else { return nil }
+            left = .binary("||", left, right)
         }
-        if source[i] == "{" { depth += 1 }
-        else if source[i] == "}" {
-            depth -= 1
-            if depth == 0 { return String(source[open...i]) }
+        return left
+    }
+    mutating func parseAnd() -> FExpr? {
+        guard var left = parseCmp() else { return nil }
+        while peek() == "&&" {
+            _ = pop()
+            guard let right = parseCmp() else { return nil }
+            left = .binary("&&", left, right)
         }
-        i = source.index(after: i)
+        return left
     }
-    return nil
-}
-
-func rejectFocus(_ handler: String) {
-    focusFlowError = "unrecognized control flow in \(handler); update the check"
-}
-
-func focusGrammarToken(_ text: String) -> Bool {
-    switch text {
-    case "!", "&&", "||", "==", "!=", "(", ")": return true
-    default:
-        guard let first = text.first, first.isLetter || first == "_" || first == "$" else { return false }
-        return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
+    mutating func parseCmp() -> FExpr? {
+        guard var left = parseUnary() else { return nil }
+        if peek() == "==" || peek() == "!=" {
+            let op = pop()!
+            guard let right = parseUnary() else { return nil }
+            left = .binary(op, left, right)
+        }
+        return left
+    }
+    mutating func parseUnary() -> FExpr? {
+        if peek() == "!" {
+            _ = pop()
+            guard let inner = parseUnary() else { return nil }
+            return .not(inner)
+        }
+        return parsePrimary()
+    }
+    mutating func parsePrimary() -> FExpr? {
+        if peek() == "(" {
+            _ = pop()
+            guard let inner = parseOr(), pop() == ")" else { return nil }
+            return inner
+        }
+        if peek() == focusHintMark {
+            _ = pop()
+            return .known(.hint)
+        }
+        guard let name = parseName() else { return nil }
+        if name == "allowed" || name == "canFocusScopedField" { return .known(.permission) }
+        guard focusHoleNames.contains(name) else { return nil }
+        return .id(name)
+    }
+    mutating func parseName() -> String? {
+        guard let first = peek() else { return nil }
+        if first == "." {
+            _ = pop()
+            guard let part = peek(), focusIdent(part) else { return nil }
+            _ = pop()
+            return "." + part
+        }
+        guard focusIdent(first) else { return nil }
+        _ = pop()
+        var name = first
+        while peek() == "." {
+            let saved = i
+            _ = pop()
+            guard let part = peek(), focusIdent(part) else { i = saved; break }
+            _ = pop()
+            name += "." + part
+        }
+        return name
     }
 }
 
-func takeKeyboardHole(_ toks: [SrcTok], _ index: inout Int, _ source: String) -> String? {
-    let start = index
-    var limit = index
-    while limit < toks.count, toks[limit].text != "\n" { limit += 1 }
-    var best: Int?
-    var k = start + 1
-    while k <= limit {
-        let piece = String(source[toks[start].lower..<toks[k - 1].upper])
-        if fParse(rewriteRequest(piece)) != nil { best = k }
-        k += 1
-    }
-    guard let best else { return nil }
-    index = best
-    return String(source[toks[start].lower..<toks[best - 1].upper])
+func parseFocusHole(_ tokens: [String]) -> FExpr? {
+    guard let folded = foldFocusMaps(tokens) else { return nil }
+    if folded.contains(where: { $0.hasPrefix("#") }) { return nil }
+    var parser = FocusHoleParser(tokens: folded)
+    return parser.parse()
 }
 
-func keyboardHoleAllowed(_ live: String, _ shipped: String) -> Bool {
-    if srcTokens(live).map(\.text) == srcTokens(shipped).map(\.text) { return true }
-    if live.contains("\n") || live.contains("#") { return false }
-    let rewritten = rewriteRequest(live)
-    guard fParse(rewritten) != nil else { return false }
-    return srcTokens(rewritten).allSatisfy { focusGrammarToken($0.text) }
+func focusHoleAllowed(_ live: [String], _ shipped: [String]) -> Bool {
+    if live == shipped { return true }
+    return parseFocusHole(live) != nil
 }
 
-func matchFocusClosure(_ live: String, _ shipped: String, _ handler: String) -> String? {
-    let got = srcTokens(live)
-    let want = srcTokens(shipped)
+func matchFocusSpan(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> (predicate: [String], hint: [String])? {
     var i = 0
     var j = 0
-    var hole: String?
-    while i < got.count || j < want.count {
-        if j + 1 < want.count, want[j].text == "scopedFieldKeyboard", want[j + 1].text == "=" {
-            guard i + 1 < got.count, got[i].text == "scopedFieldKeyboard", got[i + 1].text == "=" else {
-                rejectFocus(handler)
-                return nil
-            }
+    var holes: [[String]] = []
+    while i < live.count || j < shipped.count {
+        if j + 1 < shipped.count, shipped[j].text == "scopedFieldKeyboard", shipped[j + 1].text == "=" {
+            guard i + 1 < live.count, live[i].text == "scopedFieldKeyboard", live[i + 1].text == "=" else { return nil }
             i += 2
             j += 2
-            guard let liveHole = takeKeyboardHole(got, &i, live),
-                  let shipHole = takeKeyboardHole(want, &j, shipped),
-                  keyboardHoleAllowed(liveHole, shipHole) else {
-                rejectFocus(handler)
+            let liveRHS = takeFocusLine(live, &i)
+            let shipRHS = takeFocusLine(shipped, &j)
+            if shipRHS.contains("map") {
+                guard focusHoleAllowed(liveRHS, shipRHS) else { return nil }
+                holes.append(liveRHS)
+            } else if liveRHS != shipRHS {
                 return nil
             }
-            hole = liveHole
             continue
         }
-        guard i < got.count, j < want.count, got[i].text == want[j].text else {
-            rejectFocus(handler)
-            return nil
-        }
+        guard i < live.count, j < shipped.count, live[i].text == shipped[j].text else { return nil }
         i += 1
         j += 1
     }
-    guard let hole else {
-        rejectFocus(handler)
-        return nil
-    }
-    return hole
+    guard holes.count == 2 else { return nil }
+    return (holes[0], holes[1])
 }
 
-func keyboardReached(_ body: String, _ scene: FocusScene, _ handler: String, _ shipped: String) -> Bool? {
-    guard let hole = matchFocusClosure(body, shipped, handler) else { return nil }
-    guard let value = fEvalBool(rewriteRequest(hole), scene) else {
-        rejectFocus(handler)
-        return nil
+func focusRegistration(_ tokens: [SwiftSourceToken], _ i: Int) -> String? {
+    let arg = Array(tokens[(i + 5)..<min(i + 12, tokens.count)]).map(\.text)
+    let focus = arg.starts(with: ["canFocusScopedField"]) || arg.starts(with: ["client", ".", "scopedFieldFocus"])
+    guard focus else { return nil }
+    let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
+    var j = i + 3
+    var parts = [member]
+    var depth = 0
+    var seen = false
+    while j < tokens.count && j < i + 30 {
+        let text = tokens[j].text
+        parts.append(text)
+        if text == "{" { seen = true; depth += 1 }
+        else if text == "}" { depth -= 1 }
+        if seen, text == "in", depth == 1 { break }
+        j += 1
     }
+    return parts.joined(separator: " ")
+}
+
+func focusRegistrations(_ tokens: [SwiftSourceToken]) -> [String] {
+    swiftFindAll(tokens, [".", "onChange", "(", "of", ":"]).compactMap { focusRegistration(tokens, $0) }
+}
+
+func focusWrites(_ tokens: [SwiftSourceToken]) -> [String] {
+    var out: [String] = []
+    var holes = 0
+    var i = 0
+    while i < tokens.count {
+        if tokens[i].text == "scopedFieldKeyboard", i + 1 < tokens.count {
+            let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
+            if tokens[i + 1].text == "=" {
+                var j = i + 2
+                var rhs: [String] = []
+                while j < tokens.count, tokens[j].text != "\n" {
+                    rhs.append(tokens[j].text)
+                    j += 1
+                }
+                if member == "body", holes < 2, rhs.contains("map") {
+                    holes += 1
+                    out.append("body hole")
+                } else {
+                    out.append(member + " = " + rhs.joined(separator: " "))
+                }
+                i = j
+                continue
+            }
+            if i + 2 < tokens.count, tokens[i + 1].text == ".", tokens[i + 2].text == "toggle" {
+                out.append(member + " toggle")
+                i += 3
+                continue
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+func focusUseAfter(_ tokens: [SwiftSourceToken], _ from: Int, _ through: Int) -> Bool {
+    var i = from
+    let limit = min(through, tokens.count - 1)
+    while i <= limit {
+        if tokens[i].text == "scopedFieldKeyboard", i + 1 <= limit {
+            if tokens[i + 1].text == "=" || (i + 2 <= limit && tokens[i + 1].text == "." && tokens[i + 2].text == "toggle") {
+                return true
+            }
+        }
+        if i + 8 <= limit, focusRegistration(tokens, i) != nil,
+           tokens[i].text == ".", tokens[i + 1].text == "onChange" {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func evalFocusHole(_ rhs: [String], _ scene: FocusScene) -> Bool? {
+    guard let expr = parseFocusHole(rhs), case .flag(let value)? = fEval(expr, scene) else { return nil }
     return value
-}
-
-func rewriteRequest(_ rhs: String) -> String {
-    var text = rhs
-    let maps = [
-        "client.scopedFieldFocus.map { $0.state != .none } == true",
-        "hint.map { $0.state != .none } == true",
-    ]
-    for map in maps { text = text.replacingOccurrences(of: map, with: "hintShown") }
-    text = replaceIdent(text, "canFocusScopedField", with: "allowedFlag")
-    text = replaceIdent(text, "allowed", with: "allowedFlag")
-    return text
 }
 
 func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
     focusFlowError = ""
-    guard let rule = propertyBody(source, "canFocusScopedField"),
-          let owns = propertyBody(source, "tourOwnsInput"),
-          let predicateBody = closureRegion(source, ".onChange(of: canFocusScopedField"),
-          let hintBody = closureRegion(source, ".onChange(of: client.scopedFieldFocus") else { return nil }
+    let tokens = swiftSourceTokens(source)
+    guard let rule = boolPropertyBody(tokens, "canFocusScopedField"),
+          let owns = boolPropertyBody(tokens, "tourOwnsInput"),
+          let predicate = swiftFindUnique(tokens, focusPredicateAnchor),
+          let hint = swiftFindUnique(tokens, focusHintAnchor),
+          let member = swiftMemberBody(tokens, containing: predicate),
+          member.name == "body",
+          let hintMember = swiftMemberBody(tokens, containing: hint),
+          hintMember.name == "body",
+          let hintClose = swiftMatchingClose(tokens, open: hint + 9),
+          hintClose <= member.close,
+          let shippedText = try? String(contentsOfFile: "Tests/checks/tour/shipped-regions/body-through-hint.swift", encoding: .utf8) else {
+        rejectFocus()
+        if focusFlowError != focusFlowReported {
+            focusFlowReported = focusFlowError
+            print(focusFlowError)
+        }
+        return nil
+    }
+    let span = Array(tokens[member.open...hintClose])
+    let shipped = swiftSourceTokens(shippedText)
+    guard let holes = matchFocusSpan(span, shipped),
+          !focusUseAfter(tokens, hintClose + 1, member.close),
+          focusRegistrations(tokens) == expectedFocusRegistrations,
+          focusWrites(tokens) == expectedFocusWrites else {
+        rejectFocus()
+        if focusFlowError != focusFlowReported {
+            focusFlowReported = focusFlowError
+            print(focusFlowError)
+        }
+        return nil
+    }
     let expanded = replaceIdent(rule, "tourOwnsInput", with: "(\(owns))")
-    guard let allowed = fEvalBool(expanded, scene) else { return nil }
+    guard let allowed = fEvalBool(expanded, scene) else {
+        rejectFocus()
+        if focusFlowError != focusFlowReported {
+            focusFlowReported = focusFlowError
+            print(focusFlowError)
+        }
+        return nil
+    }
     var asking = scene
     asking.allowed = allowed
-    guard let fromPredicate = keyboardReached(predicateBody, asking, "canFocusScopedField handler", shippedPredicateClosure),
-          let fromHint = keyboardReached(hintBody, asking, "scopedFieldFocus handler", shippedHintClosure) else {
-        if !focusFlowError.isEmpty && focusFlowError != focusFlowReported {
+    guard let fromPredicate = evalFocusHole(holes.predicate, asking),
+          let fromHint = evalFocusHole(holes.hint, asking) else {
+        rejectFocus()
+        if focusFlowError != focusFlowReported {
             focusFlowReported = focusFlowError
             print(focusFlowError)
         }
@@ -1916,6 +1981,7 @@ func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
     }
     return (fromPredicate, fromHint)
 }
+
 
 // The scoped viewer has its own copy and anchors, with the v3 steps, memory and actions.
 do {
