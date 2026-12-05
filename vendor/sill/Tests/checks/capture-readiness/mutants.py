@@ -71,4 +71,5 @@ for name, old, new in MUTANTS:
     else:
         print(f"MISSED  {name}")
 print(f"run {run}, caught {caught}, not-run {not_run}")
+print(f"{caught} of {len(MUTANTS)} mutants caught")
 sys.exit(0 if not_run == 0 and caught == len(MUTANTS) else 1)
