@@ -1667,45 +1667,340 @@ func closureAfter(_ source: String, _ marker: String) -> String? {
     return nil
 }
 
-/// The handler's last write is the keyboard request that remains. An earlier assignment can be overwritten.
-func lastKeyboardRHS(_ body: String) -> String? {
+// The keyboard request is the assignment a path actually reaches. The shipped handlers are one
+// assignment, plus the hint handler's secure-field `if`, which does not write the keyboard and
+// does not exit. Any other return, throw, break, continue, guard, or branch is run when its
+// condition evaluates, and rejected when it does not.
+var focusFlowError = ""
+var focusFlowReported = ""
+
+final class HScan {
+    let chars: [Character]
+    var i = 0
+    init(_ text: String) { chars = Array(text) }
+    func skip() {
+        while i < chars.count {
+            if chars[i].isWhitespace { i += 1; continue }
+            if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+                while i < chars.count && chars[i] != "\n" { i += 1 }
+                continue
+            }
+            break
+        }
+    }
+    func startsKeyword(_ word: String) -> Bool {
+        let want = Array(word)
+        guard i + want.count <= chars.count else { return false }
+        guard Array(chars[i..<(i + want.count)]) == want else { return false }
+        if i > 0 {
+            let prev = chars[i - 1]
+            if prev.isLetter || prev.isNumber || prev == "_" { return false }
+        }
+        let after = i + want.count
+        if after < chars.count {
+            let next = chars[after]
+            if next.isLetter || next.isNumber || next == "_" { return false }
+        }
+        return true
+    }
+    func eatKeyword(_ word: String) -> Bool {
+        guard startsKeyword(word) else { return false }
+        i += word.count
+        return true
+    }
+}
+
+final class FocusWalk {
+    var keyboard: Bool?
+    var stopped = false
+    let scene: FocusScene
+    let handler: String
+    init(_ scene: FocusScene, _ handler: String) {
+        self.scene = scene
+        self.handler = handler
+    }
+    func reject() -> Bool {
+        focusFlowError = "unrecognized control flow in \(handler); update the check"
+        return false
+    }
+}
+
+func stripClosureSignature(_ body: String) -> String {
     let chars = Array(body)
-    let name = Array("scopedFieldKeyboard")
-    var last: String?
+    var i = 0
+    var depth = 0
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+    while i < chars.count {
+        let c = chars[i]
+        if c == "{" { depth += 1 }
+        else if c == "}" && depth > 0 { depth -= 1 }
+        else if depth == 0, c == "i", i + 1 < chars.count, chars[i + 1] == "n" {
+            let before = i == 0 || !ident(chars[i - 1])
+            let after = i + 2
+            if before && (after >= chars.count || !ident(chars[after])) {
+                return String(chars[after...])
+            }
+        }
+        i += 1
+    }
+    return body
+}
+
+func readBalancedH(_ scan: HScan) -> String? {
+    scan.skip()
+    guard scan.i < scan.chars.count, scan.chars[scan.i] == "{" else { return nil }
+    var depth = 0
+    let start = scan.i + 1
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "{" { depth += 1 }
+        if c == "}" {
+            depth -= 1
+            if depth == 0 {
+                let body = String(scan.chars[start..<scan.i])
+                scan.i += 1
+                return body
+            }
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func readUntilBraceH(_ scan: HScan) -> String? {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" {
+            if paren == 0 && brace == 0 && bracket == 0 { return String(scan.chars[start..<scan.i]) }
+            brace += 1
+        } else if c == "}" {
+            brace -= 1
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func readUntilKeywordH(_ scan: HScan, _ word: String) -> String? {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" { brace += 1 }
+        else if c == "}" { brace -= 1 }
+        else if paren == 0, brace == 0, bracket == 0, scan.startsKeyword(word) {
+            return String(scan.chars[start..<scan.i])
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func readHandlerStatement(_ scan: HScan) -> String {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" { brace += 1 }
+        else if c == "}" { brace -= 1 }
+        else if (c == "\n" || c == ";"), paren == 0, brace == 0, bracket == 0 {
+            let stmt = String(scan.chars[start..<scan.i])
+            scan.i += 1
+            if c == "\n" {
+                let trimmed = stmt.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasSuffix(":") || trimmed.hasSuffix("?") || trimmed.hasSuffix(",")
+                    || trimmed.hasSuffix("&&") || trimmed.hasSuffix("||") || trimmed.hasSuffix("=") {
+                    continue
+                }
+            }
+            return stmt
+        }
+        scan.i += 1
+    }
+    return String(scan.chars[start..<scan.i])
+}
+
+func regionAffectsKeyboard(_ body: String) -> Bool {
+    let chars = Array(body)
     var i = 0
     func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+    let words = ["return", "throw", "break", "continue", "guard", "switch", "for", "while", "defer",
+                 "do", "catch", "fallthrough", "repeat", "scopedFieldKeyboard"]
     while i < chars.count {
         if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
             while i < chars.count && chars[i] != "\n" { i += 1 }
             continue
         }
-        if i + name.count <= chars.count && Array(chars[i..<(i + name.count)]) == name {
-            let beforeOK = i == 0 || !ident(chars[i - 1])
-            let after = i + name.count
-            if beforeOK && (after >= chars.count || !ident(chars[after])) {
-                var j = after
-                while j < chars.count && chars[j].isWhitespace { j += 1 }
-                if j < chars.count && chars[j] == "=" && (j + 1 >= chars.count || chars[j + 1] != "=") {
-                    j += 1
-                    while j < chars.count && chars[j].isWhitespace { j += 1 }
-                    var end = j
-                    while end < chars.count && chars[end] != "\n" { end += 1 }
-                    var rhs = String(chars[j..<end])
-                    if let comment = rhs.range(of: "//") { rhs = String(rhs[..<comment.lowerBound]) }
-                    last = rhs.trimmingCharacters(in: .whitespaces)
-                    i = end
-                    continue
-                }
+        if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+            i += 2
+            while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+            i = min(i + 2, chars.count)
+            continue
+        }
+        if chars[i] == "\"" {
+            i += 1
+            while i < chars.count {
+                if chars[i] == "\\" { i += 2; continue }
+                if chars[i] == "\"" { i += 1; break }
+                i += 1
             }
+            continue
+        }
+        for word in words {
+            let want = Array(word)
+            guard i + want.count <= chars.count, Array(chars[i..<(i + want.count)]) == want else { continue }
+            let before = i == 0 || !ident(chars[i - 1])
+            let after = i + want.count
+            if before && (after >= chars.count || !ident(chars[after])) { return true }
         }
         i += 1
     }
-    return last
+    return false
 }
 
-func onChangeRHS(_ source: String, _ marker: String) -> String? {
-    guard let body = closureAfter(source, marker) else { return nil }
-    return lastKeyboardRHS(body)
+func keyboardRHS(_ stmt: String) -> String? {
+    let trimmed = stmt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = "scopedFieldKeyboard"
+    guard trimmed.hasPrefix(name) else { return nil }
+    let rest = trimmed.dropFirst(name.count)
+    guard let first = rest.first, !first.isLetter, !first.isNumber, first != "_" else { return nil }
+    let afterName = rest.drop(while: \.isWhitespace)
+    guard afterName.first == "=" else { return nil }
+    let rhs = afterName.dropFirst()
+    if rhs.first == "=" { return nil }
+    return rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func skipIfH(_ scan: HScan) -> Bool {
+    scan.skip()
+    guard scan.eatKeyword("if") else { return false }
+    scan.skip()
+    guard readUntilBraceH(scan) != nil, readBalancedH(scan) != nil else { return false }
+    scan.skip()
+    if scan.eatKeyword("else") {
+        scan.skip()
+        if scan.startsKeyword("if") { return skipIfH(scan) }
+        return readBalancedH(scan) != nil
+    }
+    return true
+}
+
+func walkHandler(_ text: String, _ walk: FocusWalk) -> Bool {
+    let scan = HScan(text)
+    while true {
+        scan.skip()
+        if scan.i >= scan.chars.count || walk.stopped { return true }
+        if scan.startsKeyword("if") {
+            if !walkIf(scan, walk) { return false }
+            continue
+        }
+        if scan.startsKeyword("guard") {
+            if !walkGuard(scan, walk) { return false }
+            continue
+        }
+        if scan.startsKeyword("return") || scan.startsKeyword("throw")
+            || scan.startsKeyword("break") || scan.startsKeyword("continue") {
+            _ = readHandlerStatement(scan)
+            walk.stopped = true
+            return true
+        }
+        if scan.startsKeyword("switch") || scan.startsKeyword("for") || scan.startsKeyword("while")
+            || scan.startsKeyword("defer") || scan.startsKeyword("do") || scan.startsKeyword("catch")
+            || scan.startsKeyword("fallthrough") || scan.startsKeyword("repeat") {
+            return walk.reject()
+        }
+        if scan.chars[scan.i] == "{" {
+            guard let inner = readBalancedH(scan) else { return walk.reject() }
+            if !walkHandler(inner, walk) { return false }
+            continue
+        }
+        let stmt = readHandlerStatement(scan)
+        let trimmed = stmt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { continue }
+        if let rhs = keyboardRHS(trimmed) {
+            if regionAffectsKeyboard(rhs) { return walk.reject() }
+            guard let value = fEvalBool(rewriteRequest(rhs), walk.scene) else { return walk.reject() }
+            walk.keyboard = value
+            continue
+        }
+        if regionAffectsKeyboard(trimmed) { return walk.reject() }
+    }
+}
+
+func walkIf(_ scan: HScan, _ walk: FocusWalk) -> Bool {
+    scan.skip()
+    guard scan.eatKeyword("if") else { return walk.reject() }
+    scan.skip()
+    guard let condition = readUntilBraceH(scan) else { return walk.reject() }
+    guard let body = readBalancedH(scan) else { return walk.reject() }
+    scan.skip()
+    var elseBody: String?
+    var elseIf = false
+    if scan.eatKeyword("else") {
+        scan.skip()
+        if scan.startsKeyword("if") {
+            elseIf = true
+        } else {
+            guard let other = readBalancedH(scan) else { return walk.reject() }
+            elseBody = other
+        }
+    }
+    if let decision = fEvalBool(rewriteRequest(condition), walk.scene) {
+        if decision {
+            if !walkHandler(body, walk) { return false }
+            if elseIf, !skipIfH(scan) { return walk.reject() }
+        } else if elseIf {
+            if !walkIf(scan, walk) { return false }
+        } else if let elseBody {
+            if !walkHandler(elseBody, walk) { return false }
+        }
+        return true
+    }
+    if regionAffectsKeyboard(body) || (elseBody.map(regionAffectsKeyboard) == true) || elseIf {
+        return walk.reject()
+    }
+    if elseIf, !skipIfH(scan) { return walk.reject() }
+    return true
+}
+
+func walkGuard(_ scan: HScan, _ walk: FocusWalk) -> Bool {
+    scan.skip()
+    guard scan.eatKeyword("guard") else { return walk.reject() }
+    scan.skip()
+    guard let condition = readUntilKeywordH(scan, "else") else { return walk.reject() }
+    guard scan.eatKeyword("else") else { return walk.reject() }
+    scan.skip()
+    guard let body = readBalancedH(scan) else { return walk.reject() }
+    guard let decision = fEvalBool(rewriteRequest(condition), walk.scene) else { return walk.reject() }
+    if !decision {
+        if !walkHandler(body, walk) { return false }
+        if !walk.stopped { return walk.reject() }
+    }
+    return true
+}
+
+func keyboardReached(_ body: String, _ scene: FocusScene, _ handler: String) -> Bool? {
+    let walk = FocusWalk(scene, handler)
+    guard walkHandler(stripClosureSignature(body), walk) else { return nil }
+    guard let value = walk.keyboard else {
+        focusFlowError = "unrecognized control flow in \(handler); update the check"
+        return nil
+    }
+    return value
 }
 
 func rewriteRequest(_ rhs: String) -> String {
@@ -1721,16 +2016,23 @@ func rewriteRequest(_ rhs: String) -> String {
 }
 
 func productionFocus(_ source: String, _ scene: FocusScene) -> (Bool, Bool)? {
+    focusFlowError = ""
     guard let rule = propertyBody(source, "canFocusScopedField"),
           let owns = propertyBody(source, "tourOwnsInput"),
-          let predicateRHS = onChangeRHS(source, ".onChange(of: canFocusScopedField"),
-          let hintRHS = onChangeRHS(source, ".onChange(of: client.scopedFieldFocus") else { return nil }
+          let predicateBody = closureAfter(source, ".onChange(of: canFocusScopedField"),
+          let hintBody = closureAfter(source, ".onChange(of: client.scopedFieldFocus") else { return nil }
     let expanded = replaceIdent(rule, "tourOwnsInput", with: "(\(owns))")
     guard let allowed = fEvalBool(expanded, scene) else { return nil }
     var asking = scene
     asking.allowed = allowed
-    guard let fromPredicate = fEvalBool(rewriteRequest(predicateRHS), asking),
-          let fromHint = fEvalBool(rewriteRequest(hintRHS), asking) else { return nil }
+    guard let fromPredicate = keyboardReached(predicateBody, asking, "canFocusScopedField handler"),
+          let fromHint = keyboardReached(hintBody, asking, "scopedFieldFocus handler") else {
+        if !focusFlowError.isEmpty && focusFlowError != focusFlowReported {
+            focusFlowReported = focusFlowError
+            print(focusFlowError)
+        }
+        return nil
+    }
     return (fromPredicate, fromHint)
 }
 
