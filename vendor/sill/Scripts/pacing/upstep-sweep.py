@@ -148,7 +148,6 @@ def default_rows():
         for ratio in (1.1, 1.3, 1.55, 2.0, 4.0):
             rows.append(Row(f"{rung}-{rate_text(ratio)}x", mbps * ratio, 560, 75, rung, ratio))
         if rung == "compact":
-            # Defined only. The live sweep does not run it; the harness is held elsewhere.
             rows.append(Row("compact-2x-kf8", mbps * 2.0, 560, 75, rung, 2.0, kf=KF8_BYTES))
     rows.append(Row("link-2m-800", 2.0, 800, 90, "link", None))
     return rows
