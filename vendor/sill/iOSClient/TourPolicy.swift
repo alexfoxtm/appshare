@@ -333,6 +333,49 @@ enum TourPolicy {
         return offer
     }
 
+    /// The gates and the field hint the stream screen reads when it decides whether the scoped
+    /// field's software keyboard is up. `hint` is the focus the Mac last sent: absent, `.none`,
+    /// or a field that can take text.
+    struct ScopedFieldKeyboard: Equatable {
+        var export = false
+        var focusReady = false
+        var pictureReady = false
+        var sceneActive = false
+        var settingsOpen = false
+        var overlayShown = false
+        var handoff = false
+        var tourRun = false
+        var fileClaim = false
+        var drawerOpen = false
+        var menusOpen = false
+        var windowPickerPresented = false
+        var confirmDisconnect = false
+        var composer = false
+        var macTerminal = false
+        enum Hint: Equatable { case absent, none, focused }
+        var hint: Hint = .absent
+    }
+
+    /// Whether that keyboard is requested. A handoff, a tour run, or a file-consent claim keeps
+    /// it down, and so does Settings, a composer, or a hint that is gone or `.none`.
+    static func scopedFieldKeyboard(_ request: ScopedFieldKeyboard) -> Bool {
+        if request.handoff {
+            let handoffKeyboard = false
+            return handoffKeyboard
+        }
+        let tourOwnsInput = request.handoff || request.tourRun || request.fileClaim
+        let allowed = !request.export && request.focusReady && request.pictureReady && request.sceneActive
+            && !request.settingsOpen
+            && !request.overlayShown && !tourOwnsInput && !request.drawerOpen && !request.menusOpen
+            && !request.windowPickerPresented && !request.confirmDisconnect
+            && !request.composer
+            && !request.macTerminal
+        let hintShown = request.hint != .absent && request.hint != .none
+        var keyboard = false
+        keyboard = allowed && hintShown
+        return keyboard
+    }
+
     /// A second after the picture, or after a turn, with nothing happening in it.
     static let beat = 1.0
 

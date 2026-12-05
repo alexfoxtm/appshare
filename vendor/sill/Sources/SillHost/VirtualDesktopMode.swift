@@ -1271,4 +1271,64 @@ package enum VirtualDesktopMode {
         let fraction = min(max((value - roomOrigin) / free, 0), 1)
         return destFree * fraction
     }
+
+    /// What the receive loop knows about a window-picker or viewport message before it chooses a callback.
+    package struct PickerRouteInput: Equatable {
+        package var windowPicker: Bool
+        package var viewport: Bool
+        package var pinned: Bool
+        package var locked: Bool
+        package var hasModes: Bool
+        package var hasCallback: Bool
+        package var hasWitness: Bool
+        package var hasSelection: Bool
+        package var lockMatches: Bool
+        package var windowsMode: Bool
+        package var permits: Bool
+
+        package init(windowPicker: Bool, viewport: Bool, pinned: Bool, locked: Bool, hasModes: Bool,
+                     hasCallback: Bool, hasWitness: Bool, hasSelection: Bool, lockMatches: Bool,
+                     windowsMode: Bool, permits: Bool) {
+            self.windowPicker = windowPicker
+            self.viewport = viewport
+            self.pinned = pinned
+            self.locked = locked
+            self.hasModes = hasModes
+            self.hasCallback = hasCallback
+            self.hasWitness = hasWitness
+            self.hasSelection = hasSelection
+            self.lockMatches = lockMatches
+            self.windowsMode = windowsMode
+            self.permits = permits
+        }
+    }
+
+    /// Which callback a pick or a viewport message goes to, and whether that callback gets the
+    /// current selection and the foreground witness.
+    package enum PickerRoute: Equatable {
+        case drop
+        case scoped(selection: Bool, witness: Bool)
+        case message
+    }
+
+    /// A pinned, unlocked session. A selected Windows or Mirror pick, a Windows viewport, and a
+    /// legacy window pick (no viewer modes) go to the scoped picker callback. Anything else in
+    /// this branch goes to the ordinary message callback, or nowhere.
+    package static func scopedPickerRoute(_ input: PickerRouteInput) -> PickerRoute {
+        guard input.windowPicker || input.viewport else { return .drop }
+        guard input.pinned, !input.locked else { return .drop }
+        let pickerCallback = input.windowPicker || input.hasModes
+        if pickerCallback, input.hasCallback {
+            if input.hasModes {
+                if input.hasWitness, input.hasSelection, input.lockMatches {
+                    let permitted = input.viewport ? input.windowsMode : input.permits
+                    if permitted { return .scoped(selection: true, witness: true) }
+                }
+                return .drop
+            } else {
+                return .scoped(selection: false, witness: input.hasWitness)
+            }
+        }
+        return .message
+    }
 }

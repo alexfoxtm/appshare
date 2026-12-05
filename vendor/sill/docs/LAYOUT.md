@@ -236,7 +236,10 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   the listener built with or without peer-to-peer and replaced live when Direct
   Wireless changes, and turned off, the devices on peer-to-peer Wi-Fi
   disconnected; the test-only SILL_TEST_SERVICE_TYPE, SILL_TEST_SWAP_FAIL,
-  SILL_TEST_PEER_TO_PEER_INTERFACE and SILL_TEST_LOOPBACK), `ClientLink`
+  SILL_TEST_PEER_TO_PEER_INTERFACE and SILL_TEST_LOOPBACK; a scoped window-picker or viewport
+  message is routed by `VirtualDesktopMode.scopedPickerRoute`, which names the callback and
+  whether it receives the current selection and the foreground witness, and
+  `Tests/checks/virtual-desktop-mode` calls that function), `ClientLink`
   (which route a client came by, from its endpoint's scope, and the menu card's
   word for it: Wired, Wi-Fi, Direct or none; pure, checked on its own with
   `swiftc -package-name sill`, which its `package` access needs),
@@ -320,7 +323,10 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   actual create is counted, and that marker finishes when initialization returns;
   Settings › Virtual Display › Try Again clears that latch. A sleeping panel still
   counts as a physical display, including beside a dark stand-in. Product 0x0002
-  is recognized and not created here), `HostShutdown` (signal
+  is recognized and not created here. `scopedGenerationLive` is the order after a scoped
+  capture goes live: settle once, then publish the catalog when that path owns the publish.
+  Matching bounds do not skip the settlement, and Mirror start gets no step. StreamCoordinator
+  runs those steps; `Tests/checks/headless-window` calls the function), `HostShutdown` (signal
   sources + atexit, installed only with the flag in the CLI, always in the app;
   `releaseForQuit` for the app's Quit; `installKeyRelease` for the CLI's
   default path: a device's keys let go and a sized window goes back, then the
@@ -1092,7 +1098,10 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   cleared once), what a session decided and the reconnect's, a rotation
   mid-run, the crease, where the card goes, every word, with `TourFeatures`,
   what this Mac and this device have, and "New:" (`newPrefix`, `TourSpan.isNew`);
-  pure, Foundation and CoreGraphics, `Tests/checks/tour`) and `TourOverlay`
+  pure, Foundation and CoreGraphics, `Tests/checks/tour`. `scopedFieldKeyboard` decides whether
+  the scoped field's software keyboard is up: StreamScreen's two focus handlers only gather the
+  gates and the hint, then assign what it returns. Settings, a tour run, a handoff, a file-consent
+  claim, a composer, and a hint that is gone or `.none` keep it down) and `TourOverlay`
   (the dim with the lit cutout and its ring, the card placed by a Layout, the
   "New:" drawn in the accent, the targets' preference in the stream screen's
   named space `sill.screen`, `TourStore` for `Sill.tourSeen`,

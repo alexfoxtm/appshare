@@ -2622,15 +2622,65 @@ final class StreamServer {
                         if client.route.fingerprint != nil, !arrived.locked {
                             let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                         isKeyframe: header.isKeyframe, payload: payload)
+                            // Witness, then selection, then permission. A permission read before the witness
+                            // misses a selection the main actor activates during that read, and a read the
+                            // old branch skipped (no modes, no witness, no callback) is not done at all.
                             if header.kind == .windowPicker || client.viewerModes != nil, let onScopedPicker = self.onScopedPicker {
                                 if let modes = client.viewerModes {
-                                    if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision {
+                                    if let foreground = client.pickerForeground(), let selected = modes.selected,
+                                       selected.lockRevision == lockAtArrival.revision {
                                         let permitted = header.kind == .viewport ? modes.activeMode == .windows :
                                             WindowPickerMessage.parse(payload).map { modes.permitsPicker($0.action, under: selected) } == true
-                                        if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }
+                                        let route = VirtualDesktopMode.scopedPickerRoute(.init(
+                                            windowPicker: header.kind == .windowPicker,
+                                            viewport: header.kind == .viewport,
+                                            pinned: true,
+                                            locked: false,
+                                            hasModes: true,
+                                            hasCallback: true,
+                                            hasWitness: true,
+                                            hasSelection: true,
+                                            lockMatches: true,
+                                            windowsMode: header.kind == .viewport && permitted,
+                                            permits: header.kind != .viewport && permitted))
+                                        switch route {
+                                        case .drop:
+                                            break
+                                        case .scoped(let passSelection, let passWitness):
+                                            let witness = passWitness ? foreground : nil
+                                            if passSelection {
+                                                if let witness {
+                                                    onScopedPicker(message, c, lockAtArrival, selected, witness)
+                                                }
+                                            } else {
+                                                onScopedPicker(message, c, lockAtArrival, nil, witness)
+                                            }
+                                        case .message:
+                                            self.onMessage?(message, c, lockAtArrival)
+                                        }
                                     }
                                 } else {
-                                    onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())
+                                    let foreground = client.pickerForeground()
+                                    let route = VirtualDesktopMode.scopedPickerRoute(.init(
+                                        windowPicker: header.kind == .windowPicker,
+                                        viewport: header.kind == .viewport,
+                                        pinned: true,
+                                        locked: false,
+                                        hasModes: false,
+                                        hasCallback: true,
+                                        hasWitness: foreground != nil,
+                                        hasSelection: false,
+                                        lockMatches: false,
+                                        windowsMode: false,
+                                        permits: false))
+                                    switch route {
+                                    case .drop:
+                                        break
+                                    case .scoped(_, let passWitness):
+                                        onScopedPicker(message, c, lockAtArrival, nil, passWitness ? foreground : nil)
+                                    case .message:
+                                        self.onMessage?(message, c, lockAtArrival)
+                                    }
                                 }
                             } else {
                                 self.onMessage?(message, c, lockAtArrival)
