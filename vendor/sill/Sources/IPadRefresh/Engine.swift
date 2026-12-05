@@ -441,8 +441,6 @@ public final class RefreshEngine: @unchecked Sendable {
         do {
             try worker.run(member: member, automatic: automatic, armedExpiry: armedExpiry, reusedUUIDs: reusedUUIDs,
                            update: update, allowed: allowed, out: &outcome)
-        } catch let stop as Stop {
-            outcome.message = stop.message
         } catch {
             outcome.message = "\(error)"
         }

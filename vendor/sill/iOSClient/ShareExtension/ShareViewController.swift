@@ -341,7 +341,7 @@ final class ShareViewController: UIViewController {
                     return
                 }
                 if firstError != nil || nextIndex >= providers.count {
-                    if active == 0 && !finishedAll {
+                    if active == 0 {
                         finishedAll = true
                         let err = firstError
                         let collected = slots.compactMap { $0 }

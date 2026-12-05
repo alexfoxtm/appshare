@@ -60,7 +60,8 @@ final class VirtualDesktopHost {
               surface: VirtualDesktopMode.Surface, still: () -> Bool, mayCreate: () -> Bool,
               onActualCreate: (HeadlessWindowPolicy.CreateEvent) -> Void) async -> VirtualDesktopMode.Session? {
         guard still(), case .virtualDesktop = book.decide(request) else { return nil }
-        guard let before = Self.physicalIDs() else { return nil }
+        // An empty list (no display attached) is refused too: this mode does not implement headless display support.
+        guard let before = VirtualDesktopMode.activeDisplays() else { return nil }
         physicalAtCreate = before
         let main = CGMainDisplayID()
         if synthetic {
@@ -69,7 +70,7 @@ final class VirtualDesktopHost {
             guard case .dedicated = VirtualDesktopMode.claim(id: id, physical: before, main: main) else { return nil }
             let object: UInt64 = 0x5111_0007_0000_0001
             guard let lease = ledger.noteCreated(lane: .ownedDesktop, object: object, id: id) else { return nil }
-            let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: Self.topology(before), lease: lease.revision)
+            let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(before), lease: lease.revision)
             guard let started = book.begin(request, claim: .dedicated(id), homes: homes, binding: binding, grant: UUID()) else {
                 ledger.tearDown(.captureFailure, lane: .ownedDesktop, object: object, revision: lease.revision)
                 return nil
@@ -101,7 +102,7 @@ final class VirtualDesktopHost {
             made.destroy()
             return nil
         }
-        let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: Self.topology(before), lease: lease.revision)
+        let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(before), lease: lease.revision)
         guard let started = book.begin(request, claim: .dedicated(id), homes: homes, binding: binding, grant: UUID()) else {
             ledger.tearDown(.captureFailure, lane: .ownedDesktop, object: object, revision: lease.revision)
             made.destroy()
@@ -233,7 +234,7 @@ final class VirtualDesktopHost {
         } else {
             return nil
         }
-        guard let active = Self.physicalIDs() else {
+        guard let active = VirtualDesktopMode.activeDisplays() else {
             return VirtualDesktopMode.Observation(objectID: object, displayID: id, topology: session.binding.topology, unreadable: true)
         }
         if display != nil, !active.contains(id) {
@@ -241,7 +242,7 @@ final class VirtualDesktopHost {
         }
         let others = active.subtracting([id])
         return VirtualDesktopMode.Observation(
-            objectID: object, displayID: id, topology: Self.topology(others),
+            objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(others),
             mirrored: CGDisplayIsInMirrorSet(id) != 0,
             headlessMain: id == CGMainDisplayID() && others.isEmpty,
             physical: physicalAtCreate.contains(id),
@@ -271,18 +272,6 @@ final class VirtualDesktopHost {
 
     private static func identity(_ display: VirtualDisplay) -> UInt64 {
         UInt64(UInt(bitPattern: ObjectIdentifier(display)))
-    }
-
-    private static func topology(_ ids: Set<UInt32>) -> UInt64 { VirtualDesktopMode.topologyHash(ids) }
-
-    /// Nil when the list cannot be read, or when no physical display is attached. The second case
-    /// belongs to headless display support, which this mode does not implement.
-    private static func physicalIDs() -> Set<UInt32>? {
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &ids, &count) == .success, count > 0 else { return nil }
-        return Set(ids.prefix(Int(count)).map { $0 })
     }
 
     private static func serial(_ recipient: String) -> UInt32 {

@@ -4039,7 +4039,7 @@ struct ScopedWindowPicker: View {
             let note = picker.note.map { SafeText.label($0, limit: WindowPickerState.maxNote) } ?? ""
             status("App List Unavailable", detail: note.isEmpty ? "The Mac didn’t provide its app list." : note)
         } else if picker.state == .ready, (picker.catalog == WindowPickerState.installedCatalog) == showsInstalledApps {
-            if let offer = picker.offer, !apps.isEmpty {
+            if let offer = picker.offer, case let apps = apps, !apps.isEmpty {
                 appList(apps, offer: offer, columns: columns)
             } else if picker.query?.isEmpty == false {
                 status("No Matching Apps", detail: "Try another app or window name.")
@@ -4331,7 +4331,7 @@ struct ScopedWindowPicker: View {
             base = nil
         }
         guard choice.virtualDesktop == 1 else { return base }
-        guard let base, !base.isEmpty else { return "Virtual Desktop" }
+        guard let base else { return "Virtual Desktop" }
         return base == "Virtual Desktop" ? base : "\(base) · Virtual Desktop"
     }
 
@@ -5698,7 +5698,7 @@ private struct DraftComposer: View {
 }
 
 /// Compact terminal key bar docked directly above the iPad keyboard for iTerm2 sessions,
-/// replacing the blocking modal sheet so the live terminal remains fully visible while typing.
+/// so the live terminal remains fully visible while typing.
 private struct ScopedTerminalKeyBar: View {
     let sendKey: (UInt16, KeyModifiers) -> Void
     let hideKeyboard: () -> Void

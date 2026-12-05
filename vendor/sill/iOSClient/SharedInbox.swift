@@ -23,34 +23,17 @@ enum SharedInbox {
         var name: String
         var size: UInt64
         var type: String?
-
-        init(name: String, size: UInt64, type: String? = nil) {
-            self.name = name
-            self.size = size
-            self.type = type
-        }
     }
 
     struct TransferHeader: Codable, Equatable, Sendable {
         var batchID: String
         var items: [ItemMeta]
-
-        init(batchID: String, items: [ItemMeta]) {
-            self.batchID = batchID
-            self.items = items
-        }
     }
 
     struct EndpointInfo: Codable, Equatable, Sendable {
         var port: UInt16
         var secretHex: String
         var updatedAt: Double
-
-        init(port: UInt16, secretHex: String, updatedAt: Double) {
-            self.port = port
-            self.secretHex = secretHex
-            self.updatedAt = updatedAt
-        }
     }
 
     enum AckStatus: UInt8, Sendable {
@@ -298,7 +281,6 @@ final class SharedInboxServer: @unchecked Sendable {
     private func deliverOnMain(_ files: [ReceivedFile]) -> Bool {
         assert(Thread.isMainThread)
         targets.removeAll { $0.object == nil }
-        guard !targets.isEmpty else { return false }
         let ranked = targets.sorted { a, b in
             let aVis = a.isSceneVisible(), bVis = b.isSceneVisible()
             if aVis != bVis { return aVis && !bVis }
@@ -748,7 +730,6 @@ enum SharedInboxClient {
                             finish(.unreachable)
                             return
                         }
-                        // Authenticated live AppShare receiver confirmed in user space!
                         watchdog.bump(timeout: SharedInbox.clientProgressTimeout)
                         let proof = SharedInbox.hmac(secret: secret, role: "appshare-handoff-transfer-v2", nonce: transcript)
                         conn.send(content: proof + headerFrame, completion: .contentProcessed { hdrErr in

@@ -114,14 +114,11 @@ struct AppShareStatusPanel: View {
             case .ready: "checkmark.circle"
             }
         }
-
-        var canCapture: Bool { self == .ready || self == .viewOnly || self == .noWindows }
     }
 
     static let width: CGFloat = 356
     private static let networkImage = Bundle.main.url(forResource: "AppShareNetwork", withExtension: "svg")
         .flatMap { NSImage(contentsOf: $0) }
-    static var hasCanonicalNetworkIcon: Bool { networkImage != nil }
     let session: Session
     var readiness: Readiness? = nil
     let attention: [StatusPresentation.Attention]
@@ -650,9 +647,9 @@ struct LiveAppShareStatusPanel: View {
                          detail: paired ? "Open this Mac in AppShare on a paired device." : nil,
                          notice: coordinator.scopedWindowNote)
         }
-        let viewerName = viewerName(for: viewers[0].id, coordinator: coordinator)
-        return .init(access: .ready, title: viewers.count == 1 ? viewerName : "\(viewers.count) devices connected",
-                     notice: coordinator.scopedWindowNote)
+        let title = viewers.count == 1 ? viewerName(for: viewers[0].id, coordinator: coordinator)
+            : "\(viewers.count) devices connected"
+        return .init(access: .ready, title: title, notice: coordinator.scopedWindowNote)
     }
 
     private static func viewerName(for id: ObjectIdentifier, coordinator: StreamCoordinator) -> String {

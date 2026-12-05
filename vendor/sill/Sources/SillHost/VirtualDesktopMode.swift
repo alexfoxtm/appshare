@@ -1198,10 +1198,9 @@ package enum VirtualDesktopMode {
             guard session == nil, hold == nil else { return nil }
             resources.displays += 1
             resources.wakes += 1
-            let approval = request.approval.normalized()
             let started = Session(owner: request.owner, recipient: request.recipient, bundleID: request.bundleID,
                                   displayID: id, homes: homes, resources: resources, binding: binding,
-                                  control: approval.control, grant: grant, retention: approval.retention)
+                                  control: request.approval.control, grant: grant, retention: request.approval.retention)
             session = started
             return started
         }
@@ -1213,7 +1212,7 @@ package enum VirtualDesktopMode {
             let previous = homePlan(live.homes)
             live.bundleID = request.bundleID
             live.homes = homes
-            live.control = request.approval.normalized().control
+            live.control = request.approval.control
             session = live
             return (previous, live)
         }
@@ -1249,9 +1248,7 @@ package enum VirtualDesktopMode {
             guard let hold, now >= hold.until else {
                 return Ended(homes: [], resources: resources, grantRevoked: false, releaseDisplay: false)
             }
-            self.hold = nil
-            resources.displays = max(0, resources.displays - 1)
-            return Ended(homes: [], resources: resources, grantRevoked: false, releaseDisplay: true)
+            return cancelHold()
         }
     }
 

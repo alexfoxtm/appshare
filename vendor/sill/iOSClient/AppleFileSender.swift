@@ -36,12 +36,11 @@ final class AppleFileSender: ObservableObject {
     private var clock: DispatchWorkItem?
     private var paths = [String]()
     private(set) var generation = UUID()
-    private var pending = false
+    private(set) var needsConfirmation = false
     private var dropProgress: Progress?
     @Published var picking = false
     @Published private(set) var status: String?
     @Published private(set) var saved = false
-    var needsConfirmation: Bool { pending }
     init(_ client: StreamClient) { self.client = client }
 
     deinit {
@@ -237,7 +236,7 @@ final class AppleFileSender: ObservableObject {
     }()
 
     private func queueConfirmation(_ name: String) {
-        pending = true
+        needsConfirmation = true
         status = "Send \(name) to \(client?.hostName ?? "Mac")?"
         arm(60)
     }
@@ -247,10 +246,10 @@ final class AppleFileSender: ObservableObject {
         return client?.canUpload(owner, scene) == true
     }
 
-    var busy: Bool { picking || dropProgress != nil || pending || !urls.isEmpty }
+    var busy: Bool { picking || dropProgress != nil || needsConfirmation || !urls.isEmpty }
     func confirm() {
-        guard pending, current(.active) else { return }
-        pending = false
+        guard needsConfirmation, current(.active) else { return }
+        needsConfirmation = false
         prepare()
     }
 
@@ -400,7 +399,7 @@ final class AppleFileSender: ObservableObject {
         urls = []
         paths = []
         picking = false
-        pending = false
+        needsConfirmation = false
         saved = false
         status = nil
     }

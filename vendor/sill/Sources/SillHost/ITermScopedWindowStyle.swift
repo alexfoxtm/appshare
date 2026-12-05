@@ -106,12 +106,12 @@ enum ITermScopedWindowStyle {
         guard children.count <= 64 else { return nil }
         var identified: [AXUIElement] = []
         var named: [(AXUIElement, String)] = []
+        let attributes = [kAXRoleAttribute, kAXIdentifierAttribute, kAXTitleAttribute] as CFArray
         let deadline = ProcessInfo.processInfo.systemUptime + 0.25
         for child in children {
             guard ProcessInfo.processInfo.systemUptime < deadline,
                   AXUIElementSetMessagingTimeout(child, timeout) == .success else { return nil }
             var raw: CFArray?
-            let attributes = [kAXRoleAttribute, kAXIdentifierAttribute, kAXTitleAttribute] as CFArray
             guard AXUIElementCopyMultipleAttributeValues(child, attributes, [], &raw) == .success,
                   let values = raw as? [Any], values.count == 3 else { return nil }
             guard values[0] as? String == role else { continue }

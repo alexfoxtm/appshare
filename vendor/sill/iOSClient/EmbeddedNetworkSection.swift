@@ -267,8 +267,9 @@ struct EmbeddedNetworkSection: View {
     private func peerRow(_ peer: EmbeddedNetwork.Peer) -> some View {
         let saved = client.embeddedSavedMac(peer.id)
         let reconnects = saved.map { $0.revoked != true && $0.newKey != true } ?? false
-        let title = saved.map { client.displayName($0.macID) } ?? peer.label
-        let duplicateLabel = network.snapshot.peers.contains { $0.id != peer.id && $0.label == peer.label }
+        let label = peer.label
+        let title = saved.map { client.displayName($0.macID) } ?? label
+        let duplicateLabel = network.snapshot.peers.contains { $0.id != peer.id && $0.label == label }
         return Button {
             if reconnects, let saved {
                 client.connectEmbedded(peer, macID: saved.macID)

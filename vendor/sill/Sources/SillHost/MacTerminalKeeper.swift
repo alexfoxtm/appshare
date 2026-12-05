@@ -265,10 +265,9 @@ package final class MacTerminalKeeper {
 
     func handle(_ request: IPC.Request) -> IPC.Reply {
         tick()
-        let response = perform(request)
-        var counted = response
-        counted.count = sessions.count
-        return counted
+        var reply = perform(request)
+        reply.count = sessions.count
+        return reply
     }
 
     private func perform(_ request: IPC.Request) -> IPC.Reply {

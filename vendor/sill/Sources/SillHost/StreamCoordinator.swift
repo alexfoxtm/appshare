@@ -200,7 +200,7 @@ package final class StreamCoordinator {
     private var virtualDesktopElement: AXUIElement?
     private var virtualDesktopBoundCrop = CGRect.zero
     private let virtualDesktopFrames = VirtualDesktopFrameGate()
-    private var virtualDesktopWindow = (id: UInt32(0), local: CGRect.zero, focused: UInt32(0))
+    private var virtualDesktopWindow = (id: UInt32(0), local: CGRect.zero)
     private var virtualDesktopPID: Int32 = 0
     private var virtualDesktopAttemptSerial: UInt64 = 1
     private var virtualDesktopTicketByRevision: [UInt64: WindowPickerBroker.Ticket] = [:]
@@ -2489,9 +2489,7 @@ package final class StreamCoordinator {
             let launched = WindowPickerBroker.Source(windowID: 0, pid: 0, launched: .launchServices(.distantPast),
                                                      app: req.bundleID, title: "", bundleID: req.bundleID, kind: .app(hidden: false))
             switch await consumeVirtualDesktop(launched, connection: connection, ticket: nil, open: url) {
-            case .denied, .inherited:
-                return
-            case .granted:
+            case .denied, .inherited, .granted:
                 return
             case .scoped:
                 break
@@ -6859,7 +6857,7 @@ extension StreamCoordinator {
     /// The live display object, not its vendor. `ObjectIdentifier` is the object's address for
     /// this process; a later display that reuses the ID has a different one.
     private func headlessDisplayToken(_ display: VirtualDisplay) -> UInt64 {
-        UInt64(UInt(bitPattern: unsafeBitCast(ObjectIdentifier(display), to: Int.self)))
+        UInt64(UInt(bitPattern: ObjectIdentifier(display)))
     }
 
     /// Binds the stage's current display. Nil when the object, ID or revision cannot authorize it,
@@ -7171,8 +7169,6 @@ extension StreamCoordinator {
         }
     }
 
-    /// `stopScopedShare` cannot await. The window goes home, then the display is removed
-    /// (`VirtualStage.release`). A sibling keeps the display for the next approved window.
     /// Global bounds of the approved window on the display this claim names. Nil when the identity does not prove it.
     private func provedHeadlessFrame(_ window: SCWindow, share: ScopedWindowShare) -> CGRect? {
         let recipient = share.publication.recipient
@@ -8938,7 +8934,7 @@ extension StreamCoordinator {
         guard canSendSessionThumbnails(for: share), share.previewTask == nil,
               share.previewStartedAt.map({ now - $0 >= 4 }) ?? true else { return }
         share.previewStartedAt = now
-        let ids = [share.window.windowID] + (share.siblingPreviewsEnabled && includeSiblings ? Array(share.siblings.prefix(5).map(\.id)) : [])
+        let ids = [share.window.windowID] + (share.siblingPreviewsEnabled && includeSiblings ? share.siblings.prefix(5).map(\.id) : [])
         let pid = share.process.processIdentifier
         let lock = lockGate.snapshot
         share.previewTask = Task { @MainActor [weak self, weak share] in
@@ -9030,7 +9026,7 @@ extension StreamCoordinator {
             }) { share.siblingClick = nil }
             return
         }
-        guard pickerState(for: share.publication.recipient) != nil,
+        guard pickerKey(for: share.publication.recipient) != nil,
               pickerSessionCurrent(share.publication.recipient, share.connection, key: key),
               let ticket = pickerBroker.beginFollow(from: share.publication.recipient, key: key, now: pickerNow) else { return }
         share.siblingClick = nil
@@ -11808,12 +11804,12 @@ extension StreamCoordinator {
         return target.map { ($0.0, $0.1) }
     }
 
-    /// This session's picker as its list says it: omitted without Sill.app's policy, while locked, for a
+    /// The key this session's list has a picker for: none without Sill.app's policy, while locked, for a
     /// session that is not paired and pinned, and for every peer but the one that can act: while another
     /// device's share is live, a manual grant is under way, or another key has a pick in flight or a handoff.
     /// The live recipient keeps its picker to change window. Pairing is the authorization: nothing is asked at
     /// the Mac (Alex, 2026-11-21).
-    private func pickerState(for id: ObjectIdentifier) -> WindowPickerState? {
+    private func pickerKey(for id: ObjectIdentifier) -> Data? {
         guard viewerModeOwner == nil || viewerModeOwner == id else { return nil }
         if let modes = viewerModes[id] {
             switch modes.activeMode {
@@ -11833,6 +11829,12 @@ extension StreamCoordinator {
                                       manualGrant: manualGrantsInFlight > 0,
                                       reservedByOther: key.map { pickerBroker.reserved(against: $0) } ?? true),
               let key else { return nil }
+        return key
+    }
+
+    /// This session's picker as its list says it, omitted exactly when `pickerKey` is nil.
+    private func pickerState(for id: ObjectIdentifier) -> WindowPickerState? {
+        guard let key = pickerKey(for: id) else { return nil }
         var state = pickerBroker.state(for: id, key: key)
         state.icons = WindowPickerIcon.version
         let gallery = viewerModes[id]?.activeMode == .mirror
@@ -12106,7 +12108,7 @@ extension StreamCoordinator {
                               foreground: (@Sendable () -> Bool)?) {
         let id = ObjectIdentifier(connection)
         guard scopedShare?.switchingSibling != true,
-              pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
+              pickerKey(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               let request = WindowPickerMessage.parse(message.payload) else { return }
         if let modes = viewerModes[id] {
             guard let selection = modes.selected, modes.permitsPicker(request.action, under: selection), foreground?() == true else { return }
@@ -12141,7 +12143,7 @@ extension StreamCoordinator {
                     @MainActor func wanted() -> Bool {
                         self.grantEpoch == epoch && modes?.selected == selection && (modes == nil || foreground?() == true)
                             && self.pickerSessionCurrent(id, connection, key: key)
-                            && self.pickerState(for: id) != nil
+                            && self.pickerKey(for: id) != nil
                             && self.pickerBroker.isLookingUp(lookup, for: id, key: key, now: self.pickerNow)
                     }
                     let (sources, closedAppIcon) = await self.pickerCatalog(
@@ -12318,7 +12320,7 @@ extension StreamCoordinator {
             !Task.isCancelled && interested() &&
                 (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror) &&
                 lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
-                pickerState(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
+                pickerKey(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }
         guard current(), captureAllowed() else { return }
         let choices = pickerBroker.previewSources(for: id, key: key, offerID: offer, now: pickerNow,
@@ -12575,8 +12577,8 @@ extension StreamCoordinator {
         if includesReopenLast, !synthetic, let record = verifiedLastSharedApp(for: key) {
             preferredBundleID = record.bundleID
             let alreadyListed = sources.contains { $0.bundleID == record.bundleID }
-            let stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: record.bundleID)
-                .filter { !$0.isTerminated }.isEmpty
+            let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: record.bundleID)
+                .contains { !$0.isTerminated }
             if !alreadyListed && !stillRunning,
                let verified = Self.verifyClosedAppBundle(bundleID: record.bundleID, bundlePath: record.bundlePath) {
                 sources.append(.init(windowID: 0, pid: 0,
@@ -13332,7 +13334,7 @@ extension StreamCoordinator {
     /// A new session of the pinned device that changed window takes its one handoff, over the same route.
     private func claimPickerHandoff(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
-        guard pickerState(for: id) != nil, let route = routes[id], let key = route.fingerprint,
+        guard pickerKey(for: id) != nil, let route = routes[id], let key = route.fingerprint,
               pickerBroker.handoffKey == key else { return }
         let limit = pickerHandoffRoute?.controls
         let taken = pickerBroker.takeHandoff(for: key, route: Self.handoffRoute(route), now: pickerNow)
@@ -13828,7 +13830,7 @@ extension StreamCoordinator {
             guard let local = VirtualDesktopMode.localCrop(frame, display: display) else { return nil }
             virtualDesktopElement = nil
             virtualDesktopBoundCrop = local
-            virtualDesktopWindow = (exact == 0 ? 1 : exact, local, exact == 0 ? 1 : exact)
+            virtualDesktopWindow = (exact == 0 ? 1 : exact, local)
             let title = fallbackTitle.isEmpty ? bundle : fallbackTitle
             virtualDesktopPresented = (title: title, app: bundle, bundle: bundle)
             return PlacedVirtualWindow(windowID: virtualDesktopWindow.id, local: local)
@@ -13912,7 +13914,7 @@ extension StreamCoordinator {
         virtualDesktopPID = window.pid
         virtualDesktopElement = element
         virtualDesktopBoundCrop = local
-        virtualDesktopWindow = (window.id, local, 0)
+        virtualDesktopWindow = (window.id, local)
         let axTitle = Self.axTitle(element)
         let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? bundle
         let title = axTitle.isEmpty ? (fallbackTitle.isEmpty ? app : fallbackTitle) : axTitle
@@ -14229,7 +14231,7 @@ extension StreamCoordinator {
 
     private func closeVerifiedCapture() {
         virtualDesktopFrames.close()
-        server.setVerifiedCapture(epoch: nil, window: 0, display: 0, topology: 0, crop: .zero, displayActive: false)
+        server.clearVerifiedCapture()
     }
 
     /// Disarms the binding and ends its watcher before anything that can move the window, change the
@@ -14498,7 +14500,7 @@ extension StreamCoordinator {
         if endCurtain { endVirtualDesktopCurtain(reason: reason, recipient: recipient) }
         virtualDesktopGrant = nil
         virtualDesktopEpoch = nil
-        virtualDesktopWindow = (0, .zero, 0)
+        virtualDesktopWindow = (0, .zero)
         if live != nil {
             virtualDesktopHold?.cancel()
             virtualDesktopHold = nil

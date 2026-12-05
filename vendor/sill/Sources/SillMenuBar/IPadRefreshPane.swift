@@ -93,7 +93,8 @@ struct IPadRefreshPane: View {
                     }
                 }
                 Section("Available to Add") {
-                    let others = (page.devices ?? []).filter { device in !page.managedDevices.contains { $0.device.udid == device.udid } }
+                    let managed = Set(page.managedDevices.map(\.device.udid))
+                    let others = (page.devices ?? []).filter { !managed.contains($0.udid) }
                     ForEach(others, id: \.udid) { device in deviceRow(device, row: nil, page: page) }
                     if others.isEmpty && !scanning {
                         Text(page.devices == nil ? "Scan for iPhones and iPads paired with this Mac." : "No other paired iPhones or iPads found.")

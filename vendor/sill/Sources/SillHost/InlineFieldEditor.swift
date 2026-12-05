@@ -448,8 +448,7 @@ final class InlineFieldEditor<Element: Equatable> {
             guard let observed = text.value(field) else { continue }
             let end = prefix.count + wanted.count
             let exactMatch = accepts(observed, target: target, prefix: prefix, wanted: wanted, in: current)
-            let autocompleteMatch = exactMatch ? nil : acceptsAutocomplete(observed, target: target, prefix: prefix,
-                                                                           wanted: wanted, in: current)
+            let autocompleteMatch = exactMatch ? nil : acceptsAutocomplete(observed, target: target, in: current)
             guard exactMatch || autocompleteMatch != nil else { continue }
             var observedAutocompletePrefix = 0
             var observedAutocompleteSpan = 0
@@ -667,8 +666,7 @@ final class InlineFieldEditor<Element: Equatable> {
     /// Single-line text controls (such as Chrome's address bar with history) can append a selected
     /// inline autocomplete suffix immediately after the typed text, optionally matching case-insensitively
     /// or prepending a URL scheme (`https://`, `http://`, `www.`). Returns the scheme prefix length in UTF-16.
-    private func acceptsAutocomplete(_ observed: [UInt16], target: [UInt16], prefix: [UInt16], wanted: [UInt16],
-                                     in binding: Binding) -> Int? {
+    private func acceptsAutocomplete(_ observed: [UInt16], target: [UInt16], in binding: Binding) -> Int? {
         guard !binding.multiline, binding.suffix.isEmpty, !target.isEmpty else { return nil }
         let isChromeSearch = binding.wholeValueStyle == .chromeSearch
         let eligible: Bool
@@ -683,8 +681,7 @@ final class InlineFieldEditor<Element: Equatable> {
         let observedString = String(decoding: observed, as: UTF16.self)
         let targetString = String(decoding: target, as: UTF16.self)
         guard observedString.utf16.elementsEqual(observed), targetString.utf16.elementsEqual(target) else { return nil }
-        if observedString.lowercased().hasPrefix(targetString.lowercased()),
-           observed.count >= target.count {
+        if observedString.lowercased().hasPrefix(targetString.lowercased()) {
             return 0
         }
         for scheme in ["https://www.", "http://www.", "https://", "http://", "www."] {

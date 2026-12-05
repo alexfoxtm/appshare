@@ -177,12 +177,12 @@ final class ScopedAXActions {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
         }
-        func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control, activatedNow: Bool,
+        func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control,
                                   exactLeaf: AXUIElement? = nil) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
-                var waitedForFocus = activatedNow
+                var waitedForFocus = true
                 var lastRefusal: ScopedPopupClick.Refusal?
                 for attempt in 0..<10 {
                     try? await Task.sleep(for: .milliseconds(attempt == 0 ? 45 : 35))
@@ -238,7 +238,7 @@ final class ScopedAXActions {
             if press, exactWebClick || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
                     onAccepted()
-                    schedulePointerRetry(for: target, control: control, activatedNow: true,
+                    schedulePointerRetry(for: target, control: control,
                                              exactLeaf: exactLeaf)
                     return
                 }
@@ -254,7 +254,7 @@ final class ScopedAXActions {
                         WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                     }
                     onAccepted()
-                    schedulePointerRetry(for: target, control: control, activatedNow: true,
+                    schedulePointerRetry(for: target, control: control,
                                              exactLeaf: exactLeaf)
                     return
                 }
@@ -292,7 +292,7 @@ final class ScopedAXActions {
                     WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                 }
                 if status != .success { onAccepted() }
-                schedulePointerRetry(for: target, control: control, activatedNow: true)
+                schedulePointerRetry(for: target, control: control)
             }
         }
         if selectsField {
@@ -850,7 +850,7 @@ final class ScopedAXActions {
             path,
             vertical: vertical,
             hasTime: { access.hasTime },
-            readVertical: { target(in: $0, vertical: true, access: access) },
+            readVertical: { readVertical(in: $0, access: access) },
             readHorizontal: { readHorizontal(in: $0, access: access) }
         )
         if vertical { verticalTarget = outcome.vertical }
@@ -863,7 +863,7 @@ final class ScopedAXActions {
         wheelSearch.finishWalk(walk, hasTime: access.hasTime)
     }
 
-    /// The horizontal bar, then the page action, as `target(in:vertical:)` reads them. A failed bar read
+    /// The horizontal bar, then the page action, as `readVertical(in:access:)` reads the vertical ones. A failed bar read
     /// still reads the page action, as `7a997e2b` did, and reports the failure with it.
     private func readHorizontal(in area: AXUIElement, access: ScopedAXAccess) -> ScopedWheelSearch.HorizontalHit<ScrollTarget> {
         var bar = ScopedWheelSearch.Read.missing
@@ -888,14 +888,12 @@ final class ScopedAXActions {
         }
     }
 
-    private func target(in area: AXUIElement, vertical: Bool, access: ScopedAXAccess) -> ScrollTarget? {
-        let attribute = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
-        if let bar = access.element(area, attribute), access.path(from: bar, through: area, pid: pid) != nil,
+    private func readVertical(in area: AXUIElement, access: ScopedAXAccess) -> ScrollTarget? {
+        if let bar = access.element(area, kAXVerticalScrollBarAttribute), access.path(from: bar, through: area, pid: pid) != nil,
            access.isScrollBar(bar) {
-            return barTarget(bar, in: area, vertical: vertical, access: access)
+            return barTarget(bar, in: area, vertical: true, access: access)
         }
-        let probe = vertical ? "AXScrollDownByPage" : "AXScrollRightByPage"
-        return access.supports(probe, on: area) ? .page(area: area) : nil
+        return access.supports("AXScrollDownByPage", on: area) ? .page(area: area) : nil
     }
 
     /// A scroll bar that cannot move this axis is nil, so the next area out may scroll.

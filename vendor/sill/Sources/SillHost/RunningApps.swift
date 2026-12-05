@@ -189,7 +189,7 @@ package enum RunningApps {
                     } else {
                         continue
                     }
-                    let surfaceCounts = Dictionary(grouping: mine.filter { $0.pid == app.pid }, by: \.title)
+                    let surfaceCounts = offScreen.isEmpty ? [:] : Dictionary(grouping: mine.filter { $0.pid == app.pid }, by: \.title)
                     for window in offScreen {
                         guard let title = window.title, let minimized = states[title],
                               surfaceCounts[title]?.count == 1,

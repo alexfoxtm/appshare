@@ -73,8 +73,7 @@ public enum UploadNames {
 
     /// White space at both ends and dots at the end, by scalars, until neither is left.
     static func trimmed(_ s: String) -> String {
-        var scalars = Array(s.unicodeScalars)
-        while let first = scalars.first, first.properties.isWhitespace { scalars.removeFirst() }
+        var scalars = Array(s.unicodeScalars.drop(while: \.properties.isWhitespace))
         while let last = scalars.last, last.properties.isWhitespace || last == "." { scalars.removeLast() }
         var view = String.UnicodeScalarView()
         view.append(contentsOf: scalars)

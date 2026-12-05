@@ -7251,7 +7251,7 @@ final class StreamClient: ObservableObject {
     }
 
     /// Routes direct iPad software keyboard typing (including Backspace, Return, Tab, and dictation)
-    /// into an approved iTerm2 session without a blocking modal sheet.
+    /// into an approved iTerm2 session.
     private func sendTerminalStreamText(_ text: String, to source: StreamSource, sessionStartedAt: Date) {
         var chunk = ""
         func flushChunk() {

@@ -505,29 +505,30 @@ struct ContentView: View {
     private func workspaceTiles(in mirror: ViewerMirrorState) -> [MirrorWorkspaceTile] {
         if let topology = mirror.workspaces, topology.valid {
             return topology.displays.flatMap { group in
-                guard let display = mirror.displays.first(where: { $0.id == group.display }) else {
+                guard let displayIndex = mirror.displays.firstIndex(where: { $0.id == group.display }) else {
                     return [MirrorWorkspaceTile]()
                 }
+                let display = mirror.displays[displayIndex]
                 return group.ids.enumerated().map { index, id in
                     MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        displayIndex: displayIndex,
                                         space: id, index: index,
                                         revision: topology.revision,
                                         selected: display.id == mirror.display && id == group.current)
                 }
             }
         }
-        return mirror.displays.flatMap { display in
+        return mirror.displays.enumerated().flatMap { displayIndex, display in
             if display.id == mirror.display, let spaces = mirror.spaces, spaces.valid {
                 return spaces.ids.enumerated().map { index, id in
                     MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        displayIndex: displayIndex,
                                         space: id, index: index,
                                         revision: spaces.revision, selected: id == spaces.current)
                 }
             }
             return [MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: mirror.displays.firstIndex(where: { $0.id == display.id }) ?? 0,
+                                        displayIndex: displayIndex,
                                         space: nil, index: nil,
                                         revision: nil, selected: display.id == mirror.display)]
         }
@@ -2145,10 +2146,9 @@ struct ConnectScreen: View {
     }
 
     private var showsTiles: Bool {
-        let hasPreviews = client.macs.contains { mac in
+        style == .tiles && (styleRaw != nil || client.macs.contains { mac in
             ConnectionList.tileMac(macID: mac.macID, savedByName: mac.savedByName).flatMap { client.macPreviews[$0] } != nil
-        }
-        return style == .tiles && (styleRaw != nil || hasPreviews)
+        })
     }
 
     init(client: StreamClient, adding: Bool = false, typed: Bool = false, scannerOverride: CodeScanner.Mode? = nil,
