@@ -635,7 +635,6 @@ struct Win {
     var link = P.DeviceLink()
     var recording = false
     var epoch = 0
-    var seq: UInt32 = 0
 }
 struct Dev {
     var switchOn = false
@@ -661,7 +660,6 @@ for run in 0..<3000 {
     for i in devs.indices { for _ in 0..<rng.int(1...2) { wins.append(Win(device: i)) } }
     var nextConn = 1
     var upQueue: [Int: [Up]] = [:]          // per connection, in order
-    var downState: [Int: MicrophoneState?] = [:]   // per connection, the latest kind 16
     var pendingDown: [(at: Double, conn: Int, state: MicrophoneState?)] = []
     var connOf: [Int: Int] = [:]            // connection → window index
     var lockedNow = true
@@ -727,7 +725,6 @@ for run in 0..<3000 {
         while let first = pendingDown.first, first.at <= now {
             pendingDown.removeFirst()
             if let i = connOf[first.conn] { wins[i].d.state = first.state }
-            downState[first.conn] = first.state
         }
         // Each device chooses its window, and each window steps.
         for dv in devs.indices {
@@ -759,7 +756,6 @@ for run in 0..<3000 {
             if rec && !wins[i].recording {
                 wins[i].recording = true
                 wins[i].epoch = devs[dv].nextEpoch & 0xFFFF; devs[dv].nextEpoch += 1
-                wins[i].seq = 0
                 upQueue[c, default: []].append(.msg(.format(F.epoch(wins[i].epoch, primingFrames: 240, cookie: cookie))))
             } else if !rec && wins[i].recording {
                 wins[i].recording = false
@@ -817,21 +813,22 @@ for run in 0..<3000 {
             check(mac.state(of: id, at: now).map { [S.off, S.notReady, S.unpaired].contains($0.state) } ?? true, "run \(run): an unpaired session never hears idle or inUse")
         }
     }
-    // Quiet: one device on, in front, paired, alone with an available Mac an app uses: it records.
-    if run % 10 == 0 {
-        var m = H(); ready(&m); _ = m.handle(.appChanged(true), at: 0)
-        _ = m.handle(.joined(1, key: "k", paired: true, name: "iPad"), at: 0)
-        var d = P.Device(); d.connected = true; d.list = m.advertised; d.switchOn = true; d.permission = .granted
-        var l = P.DeviceLink()
-        var owed = true
-        for step in 0..<4 {
-            d.state = m.state(of: 1, at: Double(step))
-            let s = l.step(d, claimOwed: owed)
-            if s.claimed { owed = false }
-            for msg in s.send { if case .format(let f) = msg { _ = m.handle(.format(1, f), at: Double(step)) } }
-        }
-        check(P.records(d) && m.wanted(1, at: 4), "run \(run): one device alone records")
+}
+
+// Quiet: one device on, in front, paired, alone with an available Mac an app uses: it records.
+do {
+    var m = H(); ready(&m); _ = m.handle(.appChanged(true), at: 0)
+    _ = m.handle(.joined(1, key: "k", paired: true, name: "iPad"), at: 0)
+    var d = P.Device(); d.connected = true; d.list = m.advertised; d.switchOn = true; d.permission = .granted
+    var l = P.DeviceLink()
+    var owed = true
+    for step in 0..<4 {
+        d.state = m.state(of: 1, at: Double(step))
+        let s = l.step(d, claimOwed: owed)
+        if s.claimed { owed = false }
+        for msg in s.send { if case .format(let f) = msg { _ = m.handle(.format(1, f), at: Double(step)) } }
     }
+    check(P.records(d) && m.wanted(1, at: 4), "one device alone records")
 }
 check(everAnotherAfterClaim, "a takeover always tells the previous holder's session")
 print("random sessions: \(coverage.taken) packet messages taken, \(coverage.takeovers) takeovers, \(coverage.moves) moves (\(coverage.movesRecording) while recording), \(coverage.ends) ends (\(coverage.selfHeals) with the switch on), \(coverage.lockedDrops) refused while locked")

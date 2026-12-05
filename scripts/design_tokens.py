@@ -167,10 +167,9 @@ def swift(t):
 
     group("Neutral", "Semantic neutrals, 0xRRGGBB with R = G = B. No colour accent.", t["color"].items(),
           lambda k, e: f"public static let {k}: UInt32 = 0x{rgb(value(e)):06X}")
-    state_items = list(t["state"].items())
     out.append("    /// State colours for platforms that draw no pressed state of their own.")
     out.append("    public enum State {")
-    for key, entry in state_items:
+    for key, entry in t["state"].items():
         out.append(f"        /// {doc(entry)}")
         out.append(f"        public static let {key}: UInt32 = 0x{rgb(value(entry)):06X}")
         if "alpha" in entry:

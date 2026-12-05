@@ -192,8 +192,8 @@ func ardParams() -> Data {
 let credentialBlock = Data((0..<256).map { UInt8(($0 * 13) & 0xff) })   // synthetic, no credential
 let fbWidth = 64, fbHeight = 48
 
-/// A synthetic Screen Sharing: the ARD handshake, a 64x48 ServerInit, a Raw update for every request. Counts every
-/// client message after the ServerInit and every byte after `mark`.
+/// A synthetic Screen Sharing server: the ARD handshake, a 64x48 ServerInit, a Raw update for every request.
+/// Counts keys and every byte after `mark`.
 final class FakeScreenSharing: @unchecked Sendable {
     let queue = DispatchQueue(label: "fake-screen-sharing")
     let listener: NWListener
@@ -201,10 +201,8 @@ final class FakeScreenSharing: @unchecked Sendable {
     private var conn: NWConnection?
     private var phase = 0
     private var buffer = Data()
-    private var _requests = 0, _keys = 0, _pointers = 0, _sinceMark = 0, _eof = false, _marked = false
-    var requests: Int { lock.lock(); defer { lock.unlock() }; return _requests }
+    private var _keys = 0, _sinceMark = 0, _eof = false, _marked = false
     var keys: Int { lock.lock(); defer { lock.unlock() }; return _keys }
-    var pointers: Int { lock.lock(); defer { lock.unlock() }; return _pointers }
     var sinceMark: Int { lock.lock(); defer { lock.unlock() }; return _sinceMark }
     var eof: Bool { lock.lock(); defer { lock.unlock() }; return _eof }
     var port: UInt16 { listener.port?.rawValue ?? 0 }
@@ -280,10 +278,9 @@ final class FakeScreenSharing: @unchecked Sendable {
                     guard take(4 + 4 * n) != nil else { return }
                 case 3:
                     guard take(10) != nil else { return }
-                    lock.lock(); _requests += 1; lock.unlock()
                     c.send(content: update(), completion: .idempotent)
                 case 4: guard take(8) != nil else { return }; lock.lock(); _keys += 1; lock.unlock()
-                case 5: guard take(6) != nil else { return }; lock.lock(); _pointers += 1; lock.unlock()
+                case 5: guard take(6) != nil else { return }
                 default: buffer.removeAll(); return
                 }
             }

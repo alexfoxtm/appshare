@@ -133,7 +133,6 @@ func run(_ steps: [(fromServer: Bool, bytes: Data)], chunk: Int = .max) -> Run {
             if s.fromServer { r.toDevice.append(out.toPeer) } else { r.toServer.append(out.toPeer) }
             if let f = out.fail { r.fail = f }
         }
-        if s.bytes.isEmpty, r.fail == nil {}
     }
     return r
 }
@@ -230,10 +229,9 @@ for r in [LockPolicy.Reading.unlocked, .offConsole] { var f = yes; f.reading = r
 
 // MARK: The token
 
-final class Box { let id = 0 }
-let a = ObjectIdentifier(Box()), aBox = Box(), bBox = Box()
+final class Box {}
+let aBox = Box(), bBox = Box()
 let idA = ObjectIdentifier(aBox), idB = ObjectIdentifier(bBox)
-_ = a
 var made = 0
 func mk() -> String { made += 1; return UUID().uuidString.lowercased() }
 let s1 = ScreenSignInPolicy.Stamp(revision: 4, fence: 9)

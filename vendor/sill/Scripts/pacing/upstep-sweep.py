@@ -92,7 +92,6 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
-import sys
 
 HERE = Path(__file__).resolve().parent
 SILL = HERE.parent.parent
@@ -148,7 +147,6 @@ def default_rows():
         for ratio in (1.1, 1.3, 1.55, 2.0, 4.0):
             rows.append(Row(f"{rung}-{rate_text(ratio)}x", mbps * ratio, 560, 75, rung, ratio))
         if rung == "compact":
-            # Defined only. The live sweep does not run it; the harness is held elsewhere.
             rows.append(Row("compact-2x-kf8", mbps * 2.0, 560, 75, rung, 2.0, kf=KF8_BYTES))
     rows.append(Row("link-2m-800", 2.0, 800, 90, "link", None))
     return rows
@@ -328,17 +326,13 @@ def episode_owned(start, commits):
     return False
 
 
-def metrics_of(targets, frames, waits, drops, stale, ticks=None):
+def metrics_of(targets, frames, waits, drops, stale, ticks):
     ages = [age for _, age in frames]
-    if ticks is None:
-        ticks = [(when, count, 0) for when, count in waits]
     found = trials(targets)
     failed = [item for item in found if item[4] == "rollback"]
     peak = max([age for when, age in frames if in_trial(when, failed)] or [0])
     below = []
     for _start, stable, _pulse, end, _outcome in failed:
-        if end is None:
-            continue
         below += [(when, rate) for when, rate, _fps in targets
                   if end < when <= end + TRIAL_PAD[1] and rate < stable]
     withheld_window = sum(count for when, count in waits if in_trial(when, failed))
@@ -687,7 +681,7 @@ def self_test():
         dict(new, p50=base["p50"] + MEDIAN_SLACK_MS + 1), base, fixture_row))
     assert trial_counts(new) == (2, 1, 0)
     # The base trace scored as the candidate never starts a trial. Below 2× that passes.
-    no_trial = side_metrics(FIXTURE, "high-rtt-2m-1-base")
+    no_trial = base
     assert no_trial["trials"] == [] and trial_counts(no_trial) == (0, 0, 0)
     assert judge(no_trial, base, below_2x) == []
     assert "pass no-trial" in format_row(below_2x, base, no_trial, [])

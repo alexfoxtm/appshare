@@ -44,7 +44,6 @@ PROVENANCE = ("build", "device", "captured")
 PLACEHOLDER = re.compile(r"\{([A-Za-z*][A-Za-z0-9]*|\*)\}")
 
 
-# ---------------------------------------------------------------- spec
 
 def load(path=SPEC):
     with open(path, encoding="utf-8") as f:
@@ -148,7 +147,6 @@ def template_regex(label):
     return re.compile("^" + ".*".join(re.escape(p) for p in parts) + "$", re.S)
 
 
-# ---------------------------------------------------------------- captures
 
 def normalize(text):
     text = unicodedata.normalize("NFC", text or "")
@@ -313,7 +311,6 @@ def viewer_of(path):
     return base.split(".", 1)[0]
 
 
-# ---------------------------------------------------------------- comparison
 
 def reduce(spec, state_name, elements):
     """Map captured elements to contract entries. Returns (matched, extras), matched in capture
@@ -324,10 +321,10 @@ def reduce(spec, state_name, elements):
     ignore = [template_regex(p) for p in spec.get("ignore", {}).get(surface, [])]
     if surface == "session.more":
         # The header is still in the tree behind the open menu; only the menu's items count.
-        header_state = {"surface": "session.header", "caps": state.get("caps", {}), "values": state.get("values", {})}
+        values = state.get("values", {})
         for slot in spec["surfaces"]["session.header"]["slots"]:
             label = slot["label"]
-            for n, v in header_state["values"].items():
+            for n, v in values.items():
                 if isinstance(v, str):
                     label = label.replace("{" + n + "}", v)
             label = PLACEHOLDER.sub("{*}", label)
@@ -397,13 +394,15 @@ def longest_increasing(values):
     tails, prev, idx = [], [-1] * len(values), []
     import bisect
     for i, v in enumerate(values):
-        j = bisect.bisect_left([values[k] for k in idx], v)
+        j = bisect.bisect_left(tails, v)
         if j > 0:
             prev[i] = idx[j - 1]
         if j == len(idx):
             idx.append(i)
+            tails.append(v)
         else:
             idx[j] = i
+            tails[j] = v
     out, k = set(), idx[-1]
     while k != -1:
         out.add(k)
@@ -430,7 +429,6 @@ def check_capture(spec, state_name, path, viewer=None):
     return viewer, findings, sequence, meta
 
 
-# ---------------------------------------------------------------- bindings
 
 def swift_source(spec):
     lines = [f"// {HEADER}", "// The AppShare surface contract (design/surfaces.json): order, words and conditions of each",
@@ -505,7 +503,6 @@ def bindings(check):
     return stale
 
 
-# ---------------------------------------------------------------- commands
 
 def find_captures(state):
     folder = os.path.join(CAPTURES, state)
@@ -597,7 +594,6 @@ def cmd_expect(state):
     return 0
 
 
-# ---------------------------------------------------------------- self-test
 
 def self_test():
     """Unit tests of the parsers and the matcher. These inputs exercise the tool; they are not

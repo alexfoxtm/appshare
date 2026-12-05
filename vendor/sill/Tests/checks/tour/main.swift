@@ -1476,12 +1476,8 @@ do {
           && stream.contains("scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen")
           && stream.contains("tourKeyboardAfter = !usesScopedViewer && keyboard"),
           "the live tour is tied to the paired frame and Settings replay cannot cross into a different share")
-}
 
-// The attached keyboard stays released across both manual handoffs and returns when they end.
-do {
-    let stream = try String(contentsOfFile: "iOSClient/StreamScreen.swift", encoding: .utf8)
-    let client = try String(contentsOfFile: "iOSClient/StreamClient.swift", encoding: .utf8)
+    // The attached keyboard stays released across both manual handoffs and returns when they end.
     let replay = stream.components(separatedBy: "private func replayTour(from").last!
         .components(separatedBy: "private func cancelTourHandoff").first!
     let openSettings = stream.components(separatedBy: "private func tourOpenSettings()").last!

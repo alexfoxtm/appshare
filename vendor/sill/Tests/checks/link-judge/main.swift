@@ -332,7 +332,6 @@ struct LongPath {
     var lastAckDue = 0.0
     var steps: [(t: Double, step: AwayVideoQuality.ProbeStep)] = []
     var targets: [(t: Double, target: AwayVideoQuality.Target)] = []
-    var worstDelay = 0.0                 // the longest from a frame's encode to its acknowledgement
     var frameDelays: [(at: Double, delay: Double)] = []
     var keyDrains: [(from: Double, to: Double)] = []   // a keyframe's encode to the end of its serialization
     var trialStarts: [Double] = []
@@ -380,7 +379,6 @@ struct LongPath {
             while let ack = acks.first, ack.due <= now {
                 acks.removeFirst()
                 acknowledged = ack.end
-                worstDelay = max(worstDelay, ack.due - ack.at)
                 frameDelays.append((ack.at, ack.due - ack.at))
                 quality.observeAcked([(at: ack.at + wallOffset, end: ack.end)], now: wall)
                 if ack.key > 0, measureKeyframes {
@@ -455,7 +453,6 @@ struct LongPath {
             spans.contains { f.at >= $0.from && f.at <= $0.to } && !keyDrains.contains { f.at >= $0.from && f.at < $0.to }
         }.map(\.delay).max() ?? 0
     }
-    func results(after t: Double) -> [AwayVideoQuality.ProbeResult] { steps.filter { $0.t > t }.compactMap(\.step.result) }
     /// Rungs the stable target held, in order (pulses left out).
     var stableRungs: [Int] {
         var out: [Int] = []
@@ -464,13 +461,6 @@ struct LongPath {
         }
         return out
     }
-}
-
-func trace(_ p: LongPath) -> String {
-    p.steps.compactMap { s in s.step.result.map { "\($0)@\(String(format: "%.2f", s.t))" } }.joined(separator: " ")
-        + " | starts " + p.trialStarts.map { String(format: "%.1f", $0) }.joined(separator: ",")
-        + " | median \(String(format: "%.3f", p.medianDelay)) trial peak \(String(format: "%.3f", p.trialPeak))"
-        + " | worst \(String(format: "%.3f", p.worstDelay)) | target \(p.quality.target.bitrate) wait \(p.quality.upwardWait)"
 }
 
 // A fast link: every trial is accepted, one rung at a time, each after its pulse is acknowledged. The
@@ -548,7 +538,7 @@ eq(known.knownRate(uptime: 16.5), 250_000, "a keyframe measure lasts 12 s")
 var overshoot = LongPath(link: 400_000)
 overshoot.pulseOffer = 3 * 388_888
 overshoot.run(until: 60)
-let overshootEnds = zip(overshoot.trialSpans, overshoot.trialStarts).compactMap { span, start in
+let overshootEnds = overshoot.trialStarts.compactMap { start in
     overshoot.steps.first { $0.t > start && $0.step.target?.bitrate == 250_000 }.map { $0.t - start }
 }
 check(!overshootEnds.isEmpty && overshootEnds.allSatisfy { $0 < 0.3 },

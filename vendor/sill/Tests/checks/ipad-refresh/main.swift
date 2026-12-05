@@ -54,7 +54,6 @@ let appURL = URL(fileURLWithPath: "/x/AppShare.app"), entURL = URL(fileURLWithPa
 check(signer.codesignArguments(app: appURL, entitlements: entURL)
       == ["--force", "--sign", "80F731EE19E02914C4634D57E8F7B1ADDDD63FD2", "--timestamp=none", "--generate-entitlement-der",
           "--entitlements", "/x/e.plist", "/x/AppShare.app"], "codesign arguments: \(signer.codesignArguments(app: appURL, entitlements: entURL))")
-check(!signer.codesignArguments(app: appURL, entitlements: entURL).contains("-"), "never ad hoc (--sign -)")
 check(signer.verifyArguments(app: appURL) == ["--verify", "--deep", "--strict", "-R", "=" + IPadRefreshPins.appShare.requirement, "/x/AppShare.app"],
       "verify arguments")
 let goodDisplay = "Executable=/x\nIdentifier=dev.appshare.ipad\nCodeDirectory v=20400 size=1 flags=0x0(none)\nAuthority=Apple Development: Someone (86RNYWFF97)\nAuthority=Apple Worldwide Developer Relations Certification Authority\nTeamIdentifier=5H4D7574Z4\n"
@@ -243,7 +242,6 @@ struct World {
     let root: URL
     let xcodeProfiles: URL, deviceProfiles: URL, userData: URL, prefs: URL, scratch: URL, state: URL
     let fake: Fake
-    var logs: [String] = []
 
     init(_ name: String, account: Bool = true) {
         root = worldRoot.appendingPathComponent(name + "-" + UUID().uuidString)

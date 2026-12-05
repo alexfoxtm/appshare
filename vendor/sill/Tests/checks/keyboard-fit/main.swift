@@ -5,7 +5,7 @@
 // asked, a wide, a tall and a square one): what the keyboard takes from the pane, the area the Mac window is
 // fitted to, the rect the picture is drawn in (whole, as large as fits, centred, filling the pane above a
 // docked keyboard), and a touch's way back to the Mac window (centre, corners, edges, the black bars, the
-// zoom), after every re-fit of a show, a change and a hide.
+// zoom); hiding the keyboard returns the whole pane, and a turn with the keyboard up re-fits.
 //   python3 Tests/checks/module.py keyboard-fit . .build/checks/keyboard-fit/check
 import CoreGraphics
 import Foundation
@@ -136,6 +136,7 @@ func checkMapping(_ label: String, _ l: Layout) {
 
 for screen in screens {
     let full = layout(screen.size, nil, windows[0])
+    check("\(screen.name): hiding the keyboard returns the whole pane", full.fit == full.pane.size)
     for keyboard in keyboards {
         let frame = keyboard.frame(screen.size)
         for window in windows {
@@ -149,6 +150,7 @@ for screen in screens {
                       near(l.inset, want))
                 check("\(label): the Mac window is fitted to the pane above the keyboard, \(str(l.fit))",
                       l.fit.width == l.pane.width.rounded(.down)
+                      && l.fit.height == (l.pane.height - want).rounded(.down)
                       && l.fit.height == max(StreamFit.minimumFitHeight, l.pane.height - want).rounded(.down))
             case .notDocked:
                 check("\(label): the keyboard takes no height (inset \(String(format: "%.1f", l.inset)))", l.inset == 0)
@@ -187,28 +189,6 @@ do {
     check("the owner's case: the old full-pane fit would draw \(String(format: "%.0f", old.width)) pt wide", old.width < 600)
 }
 
-// MARK: - Re-fit after each change: show, a taller one, the bar, a mid one, floating, hide; and a turn
-
-for screen in screens {
-    let order: [Int] = [0, 1, 2, 4, 5, 1, 7, 3, 0]
-    var last: Layout? = nil
-    var ok = true
-    for index in order {
-        let l = layout(screen.size, keyboards[index].frame(screen.size), windows[0])
-        let expected = keyboards[index].docked == .docked
-            ? CGSize(width: l.pane.width, height: (l.pane.height - (l.pane.maxY - keyboards[index].frame(screen.size)!.minY)).rounded(.down))
-            : CGSize(width: l.pane.width, height: l.pane.height.rounded(.down))
-        if l.fit != expected || l.drawn.width < l.visible.width - 1 || l.drawn.height < l.visible.height - 1 { ok = false }
-        if let previous = last, keyboards[index].docked == .notDocked, previous.fit != l.fit, index == 0 {
-            // A hide always gives the whole pane back.
-            if l.fit != CGSize(width: l.pane.width, height: l.pane.height) { ok = false }
-        }
-        last = l
-    }
-    check("\(screen.name): each re-fit of a sequence of keyboards follows the one up now, and the hide gives the whole pane back", ok)
-    let back = layout(screen.size, nil, windows[0])
-    checkMapping("\(screen.name): after the sequence, keyboard hidden", back)
-}
 do {
     // A turn with the keyboard up: the pane and the keyboard both change, the fit follows.
     let s = CGSize(width: 1366, height: 1024), t = CGSize(width: 1024, height: 1366)

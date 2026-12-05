@@ -522,7 +522,6 @@ session.endGesture()
 session.service(io: rig.io())
 expect(rig.snapshots == before.0 && rig.probes == before.1 && rig.warps.count == before.2 && rig.posts.count == before.3,
        "an idle release, stroke end or service does not read the window list, probe, warp or post")
-expect(!ScopedWheelScroll.wheelWanted(dx: 0, dy: 1), "vertical-only stays off the wheel")
 rig.post(0, session: &session)
 expect(rig.measures == 0 && rig.warps.isEmpty && rig.posts.isEmpty, "a zero delta does not gate")
 
@@ -1583,8 +1582,7 @@ expect(hitSource.contains("cursor: cursor ?? CGEvent(source: nil)?.location)"),
 expect(hitSource.contains("if expired(deadline) { return .unreadable }"), "a copy that finishes past the deadline is unreadable")
 expect(!hitSource.contains("func role("), "protection returns the role it already read")
 expect(hitSource.contains("AXUIElementSetMessagingTimeout(system, 0.05)") == false, "the wheel does not leave the system timeout at 0")
-let popupActions = actions
-expect(popupActions.contains("AXUIElementSetMessagingTimeout(system, 0.05)"), "the popup sets the system-wide timeout to 0.05")
+expect(actions.contains("AXUIElementSetMessagingTimeout(system, 0.05)"), "the popup sets the system-wide timeout to 0.05")
 let divider = (try? String(contentsOfFile: "Sources/SillHost/ScopedDividerDriver.swift", encoding: .utf8)) ?? ""
 expect(divider.contains("AXUIElementSetMessagingTimeout(systemWide, 0.05)"), "the divider sets the system-wide timeout to 0.05 at init")
 

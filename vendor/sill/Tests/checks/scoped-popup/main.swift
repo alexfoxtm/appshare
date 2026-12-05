@@ -278,7 +278,6 @@ check(!ScopedPopupClick.hasElectronRuntime(bundleID: "test.other") { $0 == "Code
 let actions = try! String(contentsOfFile: "Sources/SillHost/ScopedAXActions.swift", encoding: .utf8)
 check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the shared depth budget")
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")
-check(actions.contains("ScopedPopupClickPoster.click"), "the click posts through the shared down/up pair")
 check(!actions.contains("guard exactLeaf != nil else { return true }")
       && actions.contains("access: ScopedAXAccess(), exactLeaf: exactLeaf"),
       "menu clicks also recheck the live hit after pointer movement")

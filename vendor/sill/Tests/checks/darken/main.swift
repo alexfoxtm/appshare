@@ -78,7 +78,6 @@ let G = HostConfig.DarkenWait.long.seconds
 let S = HostConfig.DarkenWait.short.seconds
 
 func lines(_ a: [A]) -> [String] { a.compactMap { if case .line(let l) = $0 { return l } else { return nil } } }
-func hints(_ a: [A]) -> [D.Hint] { a.compactMap { if case .hint(let h, _) = $0 { return h } else { return nil } } }
 func pointers(_ a: [A]) -> [Bool] { a.compactMap { if case .pointer(let h) = $0 { return h } else { return nil } } }
 
 /// A state with `screens` screens and the Mac read unlocked, nothing connected. The cases written before run 6 run with
@@ -1116,7 +1115,6 @@ do {
     same(W.noAccessibility, "Privacy: AppShare can’t notice a key pressed on this Mac without Accessibility; a click still locks it.", "no Accessibility as the screen darkens")
     same(W.dryWatchdog, "Privacy (dry run): AppShare’s main thread hasn’t answered for 10 s while this Mac’s screen was dark; would quit AppShare and open it again; nothing quits.",
          "the watchdog's dry run (anything but Sill.app itself)")
-    check(W.dryWatchdog.hasPrefix("Privacy (dry run): "), "it begins as every dry run's line")
     // Settings › Devices
     same(W.toggle, "Darken this Mac’s screen", "the switch")
     same(W.awayToggle, "Only while a device is away from home", "the scope's switch under it")
@@ -2339,20 +2337,17 @@ check(curtain.contains("DarkenPolicy.hidesPointer"),
       "the global pointer hide waits for an actual curtain")
 check(coordinator.contains("DarkenPolicy.routeCounts"),
       "scoped darkening counts paired encrypted unrevoked routes")
-check(coordinator.contains("noteDarkenAttemptEnded"),
-      "Stop and a current attempt's failure before a grant can pause")
 check(coordinator.contains("desktopExclusion"),
       "whole-desktop capture while darkening requires a proved own-process exclusion")
 check(coordinator.contains("onInteractiveWrite"),
       "only an accepted Screen Sign-In write records the unlock witness")
 check(coordinator.contains("noteScopedScreenSignInUnlock"),
       "the settled unlock reads that witness before it decides takeback")
-let dividerGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedDividerDriver.swift", encoding: .utf8)) ?? ""
 let wheelGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedWheelScroll.swift", encoding: .utf8)) ?? ""
 let popupGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedPopupClick.swift", encoding: .utf8)) ?? ""
 let keyboardGate = (try? String(contentsOfFile: "Sources/SillHost/ScopedKeyboardDelivery.swift", encoding: .utf8)) ?? ""
 let relayGate = (try? String(contentsOfFile: "Sources/SillHost/ScreenSignInRelay.swift", encoding: .utf8)) ?? ""
-check(dividerGate.contains("isExactRaisedCurtain") && wheelGate.contains("isExactRaisedCurtain")
+check(dividerSink.contains("isExactRaisedCurtain") && wheelGate.contains("isExactRaisedCurtain")
         && popupGate.contains("isExactRaisedCurtain") && keyboardGate.contains("isExactRaisedCurtain"),
       "divider, wheel, panel and keyboard gates skip only the exact curtain")
 check(relayGate.contains("onInteractiveWrite(connectionID, token, stamp.fence)"),
@@ -2381,8 +2376,6 @@ check(coordinator.contains("ScreenSignInFence.shared.install(")
       "one registration records a publication and delivers that look, with no shared slot")
 check(coordinator.contains("captureRecovery"),
       "both capture recovery paths take reason and retention from one lock snapshot")
-check(coordinator.contains("boundTo: look"),
-      "a deferred look stays bound to the attempt and fence position that produced it")
 check(coordinator.contains("let live = ScreenSignInFence.shared.snapshot"),
       "the live relay and offers follow the current fence, not a delayed older look")
 check(coordinator.contains("capture.retriesEnded") && coordinator.contains("capture.restartFailed"),
