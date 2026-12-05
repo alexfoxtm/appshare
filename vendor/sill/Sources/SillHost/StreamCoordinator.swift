@@ -6853,7 +6853,7 @@ extension StreamCoordinator {
     /// The live display object, not its vendor. `ObjectIdentifier` is the object's address for
     /// this process; a later display that reuses the ID has a different one.
     private func headlessDisplayToken(_ display: VirtualDisplay) -> UInt64 {
-        UInt64(UInt(bitPattern: unsafeBitCast(ObjectIdentifier(display), to: Int.self)))
+        UInt64(UInt(bitPattern: ObjectIdentifier(display)))
     }
 
     /// Binds the stage's current display. Nil when the object, ID or revision cannot authorize it,
@@ -8930,7 +8930,7 @@ extension StreamCoordinator {
         guard canSendSessionThumbnails(for: share), share.previewTask == nil,
               share.previewStartedAt.map({ now - $0 >= 4 }) ?? true else { return }
         share.previewStartedAt = now
-        let ids = [share.window.windowID] + (share.siblingPreviewsEnabled && includeSiblings ? Array(share.siblings.prefix(5).map(\.id)) : [])
+        let ids = [share.window.windowID] + (share.siblingPreviewsEnabled && includeSiblings ? share.siblings.prefix(5).map(\.id) : [])
         let pid = share.process.processIdentifier
         let lock = lockGate.snapshot
         share.previewTask = Task { @MainActor [weak self, weak share] in
