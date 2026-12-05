@@ -1648,13 +1648,64 @@ func replaceIdent(_ text: String, _ name: String, with replacement: String) -> S
     return out
 }
 
-func onChangeRHS(_ source: String, _ marker: String) -> String? {
+func closureAfter(_ source: String, _ marker: String) -> String? {
     guard let start = source.range(of: marker) else { return nil }
     let rest = source[start.upperBound...]
-    guard let eq = rest.range(of: "scopedFieldKeyboard = ") else { return nil }
-    let after = rest[eq.upperBound...]
-    guard let end = after.rangeOfCharacter(from: .newlines) else { return nil }
-    return String(after[..<end.lowerBound]).trimmingCharacters(in: .whitespaces)
+    guard let open = rest.firstIndex(of: "{") else { return nil }
+    var depth = 1
+    var i = rest.index(after: open)
+    let bodyStart = i
+    while i < rest.endIndex {
+        let c = rest[i]
+        if c == "{" { depth += 1 }
+        if c == "}" {
+            depth -= 1
+            if depth == 0 { return String(rest[bodyStart..<i]) }
+        }
+        i = rest.index(after: i)
+    }
+    return nil
+}
+
+/// The handler's last write is the keyboard request that remains. An earlier assignment can be overwritten.
+func lastKeyboardRHS(_ body: String) -> String? {
+    let chars = Array(body)
+    let name = Array("scopedFieldKeyboard")
+    var last: String?
+    var i = 0
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+    while i < chars.count {
+        if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+            while i < chars.count && chars[i] != "\n" { i += 1 }
+            continue
+        }
+        if i + name.count <= chars.count && Array(chars[i..<(i + name.count)]) == name {
+            let beforeOK = i == 0 || !ident(chars[i - 1])
+            let after = i + name.count
+            if beforeOK && (after >= chars.count || !ident(chars[after])) {
+                var j = after
+                while j < chars.count && chars[j].isWhitespace { j += 1 }
+                if j < chars.count && chars[j] == "=" && (j + 1 >= chars.count || chars[j + 1] != "=") {
+                    j += 1
+                    while j < chars.count && chars[j].isWhitespace { j += 1 }
+                    var end = j
+                    while end < chars.count && chars[end] != "\n" { end += 1 }
+                    var rhs = String(chars[j..<end])
+                    if let comment = rhs.range(of: "//") { rhs = String(rhs[..<comment.lowerBound]) }
+                    last = rhs.trimmingCharacters(in: .whitespaces)
+                    i = end
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    return last
+}
+
+func onChangeRHS(_ source: String, _ marker: String) -> String? {
+    guard let body = closureAfter(source, marker) else { return nil }
+    return lastKeyboardRHS(body)
 }
 
 func rewriteRequest(_ rhs: String) -> String {
@@ -1803,8 +1854,9 @@ do {
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 
-    func focusDecision(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?) -> (Bool, Bool)? {
-        productionFocus(stream, FocusScene(settingsOpen: settingsOpen, tourOnScreen: tourOnScreen, fileClaim: fileClaim != nil))
+    func focusDecision(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?, handoff: Bool = false) -> (Bool, Bool)? {
+        productionFocus(stream, FocusScene(settingsOpen: settingsOpen, tourOnScreen: tourOnScreen,
+                                            fileClaim: fileClaim != nil, tourHandoff: handoff))
     }
     let firstOffer = UUID()
     let phases: [(name: String, settingsOpen: Bool, tourOnScreen: Bool, takers: Set<HardwareKeyboardPolicy.Taker>)] = [
@@ -1833,6 +1885,8 @@ do {
           "a file consent claim keeps the scoped field from requesting focus")
     check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil).map { asked in asked.0 && asked.1 } == true,
           "the scoped field requests focus once Settings and the tour have both released it")
+    check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, handoff: true).map { denied in !denied.0 && !denied.1 } == true,
+          "after Settings closes and before the card appears, an active handoff keeps the scoped field from requesting the keyboard")
     check(TourPolicy.fileConsentClaim(offer: UUID(), retained: firstOffer, interruptingTour: false) == nil,
           "an unrelated file offer cannot inherit a completed tour's claim")
     check(stream.contains("private var tourPausesInput: Bool { tourHandoff != nil || tourOnScreen || tourFileClaim != nil }")
