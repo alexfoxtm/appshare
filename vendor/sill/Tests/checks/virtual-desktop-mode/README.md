@@ -1,6 +1,6 @@
 # `virtual-desktop-mode`
 
-**Checks:** Host-approved opt-in beside AppShare's one-window share, dedicated display and recipient ownership, capture and input fencing, and the Mac-only display hold. It also reads `StreamCoordinator.swift` and requires every catalog producer to send the committed window only, with catalog materialization and the live reads before the final ticket check and the binding open.
+**Checks:** Host-approved opt-in beside AppShare's one-window share, dedicated display and recipient ownership, capture and input fencing, and the Mac-only display hold. A window-picker or viewport message is routed by `VirtualDesktopMode.scopedPickerRoute`: a selected Windows pick, a legacy window pick, a Windows viewport, and a permitted Mirror pick, each with the selection and foreground witness that callback gets. The check calls that function. It also reads `StreamCoordinator.swift` and requires every catalog producer to send the committed window only, with catalog materialization and the live reads before the final ticket check and the binding open.
 
 **Compiles:** `VirtualDesktopMode.swift`, `StreamRate.swift`, `DisplayTopology.swift`, and `DesktopDisplays.swift` with the policy fixture.
 

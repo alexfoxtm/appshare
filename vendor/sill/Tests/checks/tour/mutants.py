@@ -175,6 +175,16 @@ MUTANTS = [
     ("What's New's Hide Thumbnails While Typing where it is not offered", "if let on = f.hideThumbnails {", "if let on = Optional(f.hideThumbnails ?? false) {"),
     ("Hide Thumbnails While Typing on worded as off", '            rows.append(on\n                ? row("rectangle.compress.vertical"', '            rows.append(false\n                ? row("rectangle.compress.vertical"'),
     ("Hide Thumbnails While Typing not by its switch's name", '[strong(PhoneKeyboardLift.Copy.title), plain(" frees up space', '[strong("Hide Thumbnails"), plain(" frees up space'),
+    ("drop the hint assignment", "        keyboard = allowed && hintShown\n", ""),
+    ("negate allowed", "        keyboard = allowed && hintShown", "        keyboard = !allowed && hintShown"),
+    ("equality instead of the real test when the hint clears", "request.hint != .none", "request.hint == .none"),
+    ("composerTarget != nil added", "&& !request.composer", "&& (!request.composer || request.composer)"),
+    ("settingsOpen removed", "\n            && !request.settingsOpen", ""),
+    ("tourOwnsInput removed", "&& !tourOwnsInput ", ""),
+    ("a later scopedFieldKeyboard = true", "        return keyboard", "        keyboard = true\n        return keyboard"),
+    ("the handoff assignment and return changed",
+     "            let handoffKeyboard = false\n            return handoffKeyboard",
+     "            let handoffKeyboard = true\n            return true"),
 ]
 # Larger Picture only while a window streams (Noah, 2026-10-15): the rule is PhonePortraitLayout's
 # (compiled into this check), and the tour's targets, words and places follow it. Each of these

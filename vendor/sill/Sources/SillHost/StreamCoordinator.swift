@@ -7339,8 +7339,16 @@ extension StreamCoordinator {
                 consent: held() && consent() && !Task.isCancelled && recipientCurrent && captureAllowed(),
                 frameReady: capture.hasCompleteFrame, boundsMatch: boundsMatch),
                publication.activateCapture(installed, generation: generation) {
-                headlessResumeSettled(share)
-                sendScopedCatalog()
+                let live = HeadlessWindowPolicy.scopedGenerationLive(
+                    activated: true, boundsMatch: boundsMatch, mirror: false, catalog: true)
+                for step in live {
+                    switch step {
+                    case .settle:
+                        headlessResumeSettled(share)
+                    case .publishCatalog:
+                        sendScopedCatalog()
+                    }
+                }
                 if let encoder { capture.recoverKeyframe(using: encoder) }
                 retireReservation()
                 return
@@ -8030,25 +8038,33 @@ extension StreamCoordinator {
         // the same unlocked Mac, recipient and ticket. A capture stop revokes the generation here too.
         if let failure = controlFailure() { return abort(failure) }
         guard publication.activate(startup) else { return abort() }
-        share.wasPublished = true
-        headlessResumeSettled(share)
-        noteConfirmedScopedShare(share)
-        switching = false
-        clipboard.setEnabled(shareClipboard)
-        if let terminalBinding = share.terminalBinding {
-            scopedWindowNote = terminalBinding.note(controlNote: controlNote, unavailableNote: terminalUnavailableNote)
-        } else {
-            scopedWindowNote = controlNote
+        let live = HeadlessWindowPolicy.scopedGenerationLive(
+            activated: true, boundsMatch: true, mirror: false, catalog: true)
+        for step in live {
+            switch step {
+            case .settle:
+                share.wasPublished = true
+                headlessResumeSettled(share)
+                noteConfirmedScopedShare(share)
+                switching = false
+                clipboard.setEnabled(shareClipboard)
+                if let terminalBinding = share.terminalBinding {
+                    scopedWindowNote = terminalBinding.note(controlNote: controlNote, unavailableNote: terminalUnavailableNote)
+                } else {
+                    scopedWindowNote = controlNote
+                }
+                if previous == nil {
+                    startScopedMicrophone(share, defaultInput: defaultInput,
+                                          pickedOnDevice: hold?.defaultInputFromPicker ?? restoring?.defaultInputFromPicker
+                                              ?? keepConnectionOnAbort)
+                } else if !share.publication.microphone {
+                    microphone?.bind(.none)
+                    endMicrophoneRoute()
+                }
+            case .publishCatalog:
+                sendScopedCatalog()
+            }
         }
-        if previous == nil {
-            startScopedMicrophone(share, defaultInput: defaultInput,
-                                  pickedOnDevice: hold?.defaultInputFromPicker ?? restoring?.defaultInputFromPicker
-                                      ?? keepConnectionOnAbort)
-        } else if !share.publication.microphone {
-            microphone?.bind(.none)
-            endMicrophoneRoute()
-        }
-        sendScopedCatalog()
         publishSettings()
         audioFollow()   // nothing until the recipient listens under this grant (kind 204)
         if scopedMenuSubscribers.contains(share.publication.recipient), let taskUI = share.taskUI {
@@ -10418,13 +10434,21 @@ extension StreamCoordinator {
                     retries.recovered(now: ProcessInfo.processInfo.systemUptime)
                     if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                     let restoreForegroundInput = resumedFromBackground || self.headlessForegroundOwed == share.publication.generation
-                    self.headlessResumeSettled(share, microphone: false)   // the microphone starts below
-                    share.refitting = false
-                    if self.scopedWindowNote == note {
-                        self.scopedWindowNote = nil
+                    let live = HeadlessWindowPolicy.scopedGenerationLive(
+                        activated: true, boundsMatch: boundsMatch, mirror: false, catalog: true)
+                    for step in live {
+                        switch step {
+                        case .settle:
+                            self.headlessResumeSettled(share, microphone: false)   // the microphone starts below
+                            share.refitting = false
+                            if self.scopedWindowNote == note {
+                                self.scopedWindowNote = nil
+                            }
+                            if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
+                        case .publishCatalog:
+                            self.sendScopedCatalog()
+                        }
                     }
-                    if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
-                    self.sendScopedCatalog()
                     if restoreForegroundInput {
                         self.resumeScopedMicrophone(share)
                     } else {
@@ -10658,7 +10682,16 @@ extension StreamCoordinator {
                 restarted: true, epochMatches: share.captureEpoch == epoch,
                 consent: resumed(), frameReady: capture.hasCompleteFrame),
                   publication.activateCapture(epoch, generation: share.publication.generation) else { return false }
-            headlessResumeSettled(share)
+            let live = HeadlessWindowPolicy.scopedGenerationLive(
+                activated: true, boundsMatch: true, mirror: false, catalog: false)
+            for step in live {
+                switch step {
+                case .settle:
+                    headlessResumeSettled(share)
+                case .publishCatalog:
+                    sendScopedCatalog()
+                }
+            }
         }
         share.appliedAwayVideoTarget = target
         if recovering { return true }
@@ -11282,6 +11315,14 @@ extension StreamCoordinator {
                   session.activate(selection) else {
                 fail("capture activation", "The Mac display changed before capture was ready. Choose again.")
                 return
+            }
+            let mirrorLive = HeadlessWindowPolicy.scopedGenerationLive(
+                activated: true, boundsMatch: true, mirror: true, catalog: false)
+            for step in mirrorLive {
+                switch step {
+                case .settle, .publishCatalog:
+                    break
+                }
             }
             print("Mirror capture ready in \(milliseconds(since: captureStartedAt)) ms (total \(milliseconds(since: requestedAt)) ms).")
             refreshMirrorSpaces(on: displayID)

@@ -12,6 +12,7 @@ Run `Tests/checks/tour/run.sh` from the Apple vendor tree. Add `--mutants` to ch
 - The existing AppShare defaults keys, migration of unversioned and versioned progress, Skip, stale progress from a second viewer window, and protection for settings written by newer builds.
 - The first-picture beat, activity and modal gating, reconnect, Skip, and rotation while a card is visible.
 - Keyboard ownership across both Settings handoffs, software keyboard return, and input staying with a file consent decision that interrupted the tour.
+- The scoped field's software keyboard is `TourPolicy.scopedFieldKeyboard`. The two focus handlers only gather the screen's gates and the hint, then assign what it returns. The check calls that function. Settings, a tour run, a handoff, a file-consent claim, a composer, and a hint that is gone or `.none` keep the keyboard down.
 - Coach-mark placement across phone, tablet, and foldable layouts, including the Larger Picture variant, narrow windows, and accessibility text sizing.
 - Every combination of supported feature inputs, the limits on card length, VoiceOver wording, and the four arrow glyphs staying together.
 

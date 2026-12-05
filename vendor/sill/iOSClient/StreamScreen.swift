@@ -552,12 +552,12 @@ struct StreamScreen: View {
             .onChange(of: canFocusInlineField) { _, canFocus in
                 if !canFocus { inlineFieldKeyboard = false }
             }
-            .onChange(of: canFocusScopedField, initial: true) { _, allowed in
-                scopedFieldKeyboard = allowed && client.scopedFieldFocus.map { $0.state != .none } == true
+            .onChange(of: canFocusScopedField, initial: true) { _, _ in
+                assignScopedFieldKeyboard(hint: client.scopedFieldFocus)
             }
             .onChange(of: client.scopedFieldFocus) { _, hint in
                 if hint?.state == .secure, case .field = composerTarget { composerTarget = nil }
-                scopedFieldKeyboard = canFocusScopedField && hint.map { $0.state != .none } == true
+                assignScopedFieldKeyboard(hint: hint)
             }
             .onChange(of: client.scopedFieldTarget) { old, target in
                 if case .field(let editing) = composerTarget, editing != target {
@@ -1505,6 +1505,35 @@ struct StreamScreen: View {
         fileReceiver.export == nil && client.scopedFieldFocusReady && pictureReady && scenePhase == .active && !settingsOpen
             && !overlayShown && !tourOwnsInput && !drawerOpen && !menusOpen && !windowPickerPresented
             && !confirmDisconnect && composerTarget == nil && client.macTerminal == nil
+    }
+
+    private static func fieldHint(_ hint: ScopedFieldFocus?) -> TourPolicy.ScopedFieldKeyboard.Hint {
+        guard let state = hint?.state else { return .absent }
+        switch state {
+        case .none: return .none
+        case .text, .secure: return .focused
+        }
+    }
+
+    /// The two focus handlers only collect the gates. `TourPolicy.scopedFieldKeyboard` decides.
+    private func assignScopedFieldKeyboard(hint: ScopedFieldFocus?) {
+        scopedFieldKeyboard = TourPolicy.scopedFieldKeyboard(.init(
+            export: fileReceiver.export != nil,
+            focusReady: client.scopedFieldFocusReady,
+            pictureReady: pictureReady,
+            sceneActive: scenePhase == .active,
+            settingsOpen: settingsOpen,
+            overlayShown: overlayShown,
+            handoff: tourHandoff != nil,
+            tourRun: tour != nil,
+            fileClaim: tourFileClaim != nil,
+            drawerOpen: drawerOpen,
+            menusOpen: menusOpen,
+            windowPickerPresented: windowPickerPresented,
+            confirmDisconnect: confirmDisconnect,
+            composer: composerTarget != nil,
+            macTerminal: client.macTerminal != nil,
+            hint: Self.fieldHint(hint)))
     }
 
     /// What is open over the stream that takes the keyboard for itself or must keep keys from the Mac
