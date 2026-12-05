@@ -190,15 +190,8 @@ enum DarkenFacts {
     @discardableResult
     static func acceptWrite(_ book: inout SignInBook, connection: ObjectIdentifier, attempt: String, epoch: UInt64,
                             writtenAt: Double, generation: UInt64) -> Bool {
-        guard generation == book.generation else { return false }
-        if let terminal = book.terminal, !keepsSignInWitness(terminal) { return false }
-        let event = SignInAttempt(connection: connection, attempt: attempt, epoch: epoch, generation: generation)
-        guard book.relay == event || book.pending == event else { return false }
-        guard let witness = signInWitness(connection: connection, attempt: attempt, epoch: epoch,
-                                          interactiveInput: true, fenceAccepted: true, written: true,
-                                          writtenAt: writtenAt, generation: generation) else { return false }
-        book.witness = witness
-        return true
+        commitSend(&book, connection: connection, attempt: attempt, epoch: epoch, generation: generation,
+                   clock: { writtenAt }, send: { true })
     }
 
     /// The send and the timestamp share the attempt's lock. Settlement cannot retire the attempt between them.

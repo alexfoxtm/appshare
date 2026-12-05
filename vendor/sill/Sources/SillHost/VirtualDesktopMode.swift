@@ -1249,9 +1249,7 @@ package enum VirtualDesktopMode {
             guard let hold, now >= hold.until else {
                 return Ended(homes: [], resources: resources, grantRevoked: false, releaseDisplay: false)
             }
-            self.hold = nil
-            resources.displays = max(0, resources.displays - 1)
-            return Ended(homes: [], resources: resources, grantRevoked: false, releaseDisplay: true)
+            return cancelHold()
         }
     }
 

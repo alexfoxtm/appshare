@@ -60,7 +60,7 @@ final class VirtualDesktopHost {
               surface: VirtualDesktopMode.Surface, still: () -> Bool, mayCreate: () -> Bool,
               onActualCreate: (HeadlessWindowPolicy.CreateEvent) -> Void) async -> VirtualDesktopMode.Session? {
         guard still(), case .virtualDesktop = book.decide(request) else { return nil }
-        guard let before = Self.physicalIDs() else { return nil }
+        guard let before = VirtualDesktopMode.activeDisplays() else { return nil }
         physicalAtCreate = before
         let main = CGMainDisplayID()
         if synthetic {
@@ -233,7 +233,7 @@ final class VirtualDesktopHost {
         } else {
             return nil
         }
-        guard let active = Self.physicalIDs() else {
+        guard let active = VirtualDesktopMode.activeDisplays() else {
             return VirtualDesktopMode.Observation(objectID: object, displayID: id, topology: session.binding.topology, unreadable: true)
         }
         if display != nil, !active.contains(id) {
@@ -274,16 +274,6 @@ final class VirtualDesktopHost {
     }
 
     private static func topology(_ ids: Set<UInt32>) -> UInt64 { VirtualDesktopMode.topologyHash(ids) }
-
-    /// Nil when the list cannot be read, or when no physical display is attached. The second case
-    /// belongs to headless display support, which this mode does not implement.
-    private static func physicalIDs() -> Set<UInt32>? {
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &ids, &count) == .success, count > 0 else { return nil }
-        return Set(ids.prefix(Int(count)).map { $0 })
-    }
 
     private static func serial(_ recipient: String) -> UInt32 {
         var hash: UInt32 = 2166136261

@@ -14227,7 +14227,7 @@ extension StreamCoordinator {
 
     private func closeVerifiedCapture() {
         virtualDesktopFrames.close()
-        server.setVerifiedCapture(epoch: nil, window: 0, display: 0, topology: 0, crop: .zero, displayActive: false)
+        server.clearVerifiedCapture()
     }
 
     /// Disarms the binding and ends its watcher before anything that can move the window, change the

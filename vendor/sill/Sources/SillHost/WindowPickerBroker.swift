@@ -256,7 +256,7 @@ package struct WindowPickerBroker {
         var page: Int
         /// Nil until a device sets a filter. An empty string is an explicit clear and is echoed.
         var query: String? = nil
-        var pageCount: Int { max(1, (choices.count + WindowPickerState.maxChoices - 1) / WindowPickerState.maxChoices) }
+        var pageCount: Int { WindowPickerBroker.pageCount(for: choices.count) }
     }
     private enum Phase {
         case pending(request: UUID, asked: TimeInterval, page: Int, includesIcons: Bool,
