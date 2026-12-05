@@ -660,9 +660,9 @@ enum InlineFieldCheck {
         check(r?.revision == 2 && r?.outcome == .applied && field.string == "Hello bigger world", "growing segment")
         r = await send(editor, 2, " Big")  // IME correction
         check(r?.outcome == .applied && field.string == "Hello Big world" && field.selection == (9, 0), "correction keeps caret at segment end")
-        r = await send(editor, 3, " Big")  // unchanged: applied without writing
         let writes = field.writes.count
-        check(r?.revision == 4 && field.writes.count == writes, "no-op applied without a write")
+        r = await send(editor, 3, " Big")  // unchanged: applied without writing
+        check(r?.outcome == .applied && r?.revision == 4 && field.writes.count == writes, "no-op applied without a write")
         r = await send(editor, 4, " two\nlines")
         check(r?.outcome == .applied && field.string == "Hello two\nlines world", "multiline in a text area")
         r = await send(editor, 5, "")
