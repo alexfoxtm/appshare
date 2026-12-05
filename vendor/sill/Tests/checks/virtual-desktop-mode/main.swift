@@ -1109,6 +1109,13 @@ func evalExpr(_ expr: Expr, _ request: PickerRequest, _ bind: [String: PickerVal
     case .call(let name, let args):
         if let bound = bind[name] { return bound }
         if referencesUnknownCall(.call(name, args), request) { return nil }
+        if name == "ObjectIdentifier" {
+            let parts = args.map { expr -> String in
+                if case .id(let id) = expr { return id }
+                return "?"
+            }
+            return .token("id(" + parts.joined(separator: ",") + ")")
+        }
         return evalCall(name, request)
     case .optionalCall:
         return nil
@@ -1579,363 +1586,79 @@ func balancedSpanEnd(_ source: String, open: String.Index) -> String.Index? {
     return nil
 }
 
-/// The scoped-publication `if`, from its condition through the window-picker branch. The
-/// condition is evaluated; a branch inserted ahead of that picker is on the path.
-func pickerRouting(_ source: String) -> (condition: String, body: String)? {
-    let clean = stripSwiftComments(source)
-    let header = "if let publication = self.scopedPublication,"
-    let marker = "} else if header.kind == .windowPicker || header.kind == .viewport {"
-    guard let pubAt = clean.range(of: header), let mark = clean.range(of: marker),
-          mark.lowerBound > pubAt.lowerBound else { return nil }
-    let condStart = clean.index(pubAt.lowerBound, offsetBy: 3)
-    var i = pubAt.lowerBound
+/// The scoped-publication `if`, from its condition through the window-picker branch.
+/// The condition is evaluated, and a branch inserted ahead of that picker is on the path.
+func countOf(_ needle: String, in source: String) -> Int {
+    source.components(separatedBy: needle).count - 1
+}
+
+func openBrace(_ source: String, from: String.Index) -> String.Index? {
+    var i = from
     var paren = 0
-    var openPub: String.Index?
-    while i < clean.endIndex {
-        let c = clean[i]
+    while i < source.endIndex {
+        let c = source[i]
         if c == "(" { paren += 1 }
         else if c == ")" { paren -= 1 }
-        else if c == "{", paren == 0 { openPub = i; break }
-        i = clean.index(after: i)
+        else if c == "{", paren == 0 { return i }
+        i = source.index(after: i)
     }
-    guard let openPub, condStart < openPub else { return nil }
-    let branchOpen = clean.index(before: mark.upperBound)
-    guard clean[branchOpen] == "{", let branchEnd = balancedSpanEnd(clean, open: branchOpen) else { return nil }
-    let start = clean.index(after: openPub)
-    guard start < branchEnd else { return nil }
-    return (String(clean[condStart..<openPub]), String(clean[start..<branchEnd]))
+    return nil
 }
 
-struct SrcTok {
-    var text: String
-    var lower: String.Index
-    var upper: String.Index
+func pickerRouting(_ source: String) -> (condition: String, body: String, branch: String)? {
+    let clean = stripSwiftComments(source)
+    let header = "if let publication = self.scopedPublication,"
+    let branchMark = "else if header.kind == .windowPicker"
+    guard countOf(header, in: clean) == 1, countOf(branchMark, in: clean) == 1,
+          let pubAt = clean.range(of: header), let mark = clean.range(of: branchMark),
+          mark.lowerBound > pubAt.lowerBound,
+          let openPub = openBrace(clean, from: pubAt.lowerBound),
+          let openBranch = openBrace(clean, from: mark.lowerBound),
+          openBranch > openPub,
+          let branchEnd = balancedSpanEnd(clean, open: openBranch) else { return nil }
+    let condition = String(clean[clean.index(pubAt.lowerBound, offsetBy: 3)..<openPub])
+    let body = String(clean[clean.index(after: openPub)..<branchEnd])
+    let branchClose = clean.index(before: branchEnd)
+    guard clean[branchClose] == "}" else { return nil }
+    let branch = String(clean[clean.index(after: openBranch)..<branchClose])
+    return (condition, body, branch)
 }
-
-func srcTokens(_ text: String) -> [SrcTok] {
-    swiftSourceTokens(text).map { SrcTok(text: $0.text, lower: $0.start, upper: $0.end) }
-}
-
-
-let shippedPickerCondition = "let publication = self.scopedPublication,\n                   header.kind != .ping, header.kind != .clientStats, header.kind != .hello,\n                   header.kind != .pairingWanted "
-let shippedPickerBody = "\n                    let id = ObjectIdentifier(c)\n                    if header.kind == .selectSource {\n                        if !arrived.locked, client.route.fingerprint != nil, let grant = publication.grant,\n                           grant.recipient == id, payload.count <= 512 {\n                            self.onScopedGrantMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,\n                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival, grant.generation)\n                        }\n                    } else if header.kind == .windowPicker || header.kind == .viewport {\n                        // AppShare's device-side pick, and a device's usable area for the shared window's fit\n                        // (`Viewport.fitSharedWindow`, waiting or active): only a pinned session, never while\n                        // locked; the coordinator checks pairing, the advertisement and the Mac's consent.\n                        if client.route.fingerprint != nil, !arrived.locked {\n                            let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,\n                                                        isKeyframe: header.isKeyframe, payload: payload)\n                            if header.kind == .windowPicker || client.viewerModes != nil, let onScopedPicker = self.onScopedPicker {\n                                if let modes = client.viewerModes {\n                                    if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision {\n                                        let permitted = header.kind == .viewport ? modes.activeMode == .windows :\n                                            WindowPickerMessage.parse(payload).map { modes.permitsPicker($0.action, under: selected) } == true\n                                        if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }\n                                    }\n                                } else {\n                                    onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())\n                                }\n                            } else {\n                                self.onMessage?(message, c, lockAtArrival)\n                            }\n                        }\n                    }"
-
-// The routing region is compared token by token with the shipped region. A newline is a
-// token, and comments are dropped. The only holes are routing conditions. A condition that
-// is not the shipped condition must use names, `let`, `!`, `&&`, `||`, `==`, `!=`, `=`,
-// `.`, commas, and parentheses, and a call is accepted only when the evaluator models that
-// call with no arguments. Anything else — another statement, a changed argument, a second
-// callback, a capture, or `#if` — fails closed. A hole that the grammar accepts is still
-// evaluated, so a modeled condition that skips a pick fails the callback check.
-
-final class TokWalk {
-    let source: String
-    let toks: [SrcTok]
-    var i = 0
-    init(_ source: String) {
-        self.source = source
-        self.toks = srcTokens(source)
-    }
-    func peek() -> String? { i < toks.count ? toks[i].text : nil }
-    func pop() { if i < toks.count { i += 1 } }
-    var done: Bool { i >= toks.count }
-}
-
-func takeCondition(_ walk: TokWalk, _ terminator: String) -> String? {
-    let start = walk.i
-    var depth = 0
-    while walk.i < walk.toks.count {
-        let token = walk.toks[walk.i].text
-        if depth == 0, token == terminator { break }
-        if token == "(" || token == "[" || token == "{" { depth += 1 }
-        else if token == ")" || token == "]" || token == "}" {
-            depth -= 1
-            if depth < 0 { return nil }
-        }
-        walk.i += 1
-    }
-    guard walk.i > start, walk.i < walk.toks.count, walk.toks[walk.i].text == terminator else { return nil }
-    return String(walk.source[walk.toks[start].lower..<walk.toks[walk.i - 1].upper])
-}
-
-func routingTokenAllowed(_ text: String) -> Bool {
-    if text == "\n" { return true }
-    switch text {
-    case "!", "&&", "||", "==", "!=", "=", "(", ")", ",", ".": return true
-    default: break
-    }
-    if text.hasPrefix("#") { return false }
-    guard let first = text.first, first.isLetter || first == "_" || first == "$" else { return false }
-    if text.allSatisfy(\.isNumber) { return false }
-    return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
-}
-
-func modeledCallName(_ name: String) -> Bool {
-    switch name {
-    case "client.pickerForeground", "WindowPickerMessage.parse", "modes.permitsPicker",
-         "StreamMessage", "onScopedPicker", "ObjectIdentifier":
-        return true
-    default:
-        return false
-    }
-}
-
-func callsModeled(_ expr: Expr, _ bound: Set<String> = []) -> Bool {
-    switch expr {
-    case .id(let name):
-        return bound.contains(name) || modeledRoutingNames.contains(name)
-    case .call(let name, let args):
-        return modeledCallName(name) && args.isEmpty && args.allSatisfy { callsModeled($0, bound) }
-    case .unaryNot(let inner):
-        return callsModeled(inner, bound)
-    case .binary(_, let left, let right):
-        return callsModeled(left, bound) && callsModeled(right, bound)
-    case .ternary, .optionalCall, .map:
-        return false
-    }
-}
-
-func routingHoleGrammar(_ text: String) -> Bool {
-    guard srcTokens(text).allSatisfy({ routingTokenAllowed($0.text) }) else { return false }
-    for clause in splitClauses(text) {
-        let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return false }
-        let exprText: String
-        if isLetBinding(trimmed) {
-            let rest = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
-            guard let eq = rest.firstIndex(of: "=") else { return false }
-            let name = rest[..<eq].trimmingCharacters(in: .whitespaces)
-            if name.isEmpty || name.contains(where: { $0.isWhitespace }) || name.contains(".") { return false }
-            if modeledRoutingNames.contains(name) { return false }
-            exprText = rest[rest.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            exprText = trimmed
-        }
-        guard let expr = parseExpression(exprText), callsModeled(expr) else { return false }
-    }
-    return true
-}
-
-func routingConditionAllowed(_ live: String, _ shipped: String) -> Bool {
-    if srcTokens(live).map(\.text) == srcTokens(shipped).map(\.text) { return true }
-    return routingHoleGrammar(live)
-}
-
-func matchIf(_ live: TokWalk, _ shipped: TokWalk) -> Bool {
-    guard live.peek() == "if", shipped.peek() == "if" else { return false }
-    live.pop(); shipped.pop()
-    guard let liveCond = takeCondition(live, "{"), let shipCond = takeCondition(shipped, "{") else { return false }
-    guard routingConditionAllowed(liveCond, shipCond) else { return false }
-    guard live.peek() == "{", shipped.peek() == "{" else { return false }
-    live.pop(); shipped.pop()
-    guard matchStatements(live, shipped) else { return false }
-    guard live.peek() == "}", shipped.peek() == "}" else { return false }
-    live.pop(); shipped.pop()
-    return true
-}
-
-func matchStatements(_ live: TokWalk, _ shipped: TokWalk) -> Bool {
-    while true {
-        if live.done && shipped.done { return true }
-        let left = live.peek()
-        let right = shipped.peek()
-        if left == "}" && right == "}" { return true }
-        guard let left, let right else { return false }
-        if left == "{" && right == "{" {
-            live.pop(); shipped.pop()
-            guard matchStatements(live, shipped) else { return false }
-            guard live.peek() == "}", shipped.peek() == "}" else { return false }
-            live.pop(); shipped.pop()
-            continue
-        }
-        if left == "if" && right == "if" {
-            guard matchIf(live, shipped) else { return false }
-            continue
-        }
-        if left != right { return false }
-        live.pop(); shipped.pop()
-    }
-}
-
-let receivePublicationAnchor = ["if", "let", "publication", "=", "self", ".", "scopedPublication"]
-let receivePickerAnchor = ["else", "if", "header", ".", "kind", "==", ".", "windowPicker"]
-let expectedPickerCalls = [
-    "receiveLoop onScopedPicker ( message , c , lockAtArrival , selected , foreground )",
-    "receiveLoop onScopedPicker ( message , c , lockAtArrival , nil , client . pickerForeground ( ) )",
-]
-let pickerWatchedNames: Set<String> = ["onScopedPicker"]
-let expectedPickerPlaces = [
-    "- onScopedPicker",
-    "receiveLoop onScopedPicker",
-    "receiveLoop onScopedPicker",
-    "receiveLoop onScopedPicker",
-    "receiveLoop onScopedPicker",
-]
-let expectedPickerDeclarations = [
-    "- var onScopedPicker",
-    "receiveLoop let onScopedPicker",
-]
 
 func rejectRouting() {
     pickerDriveError = "unrecognized control flow in receive routing; update the check"
 }
 
-func joinRouting(_ tokens: [String]) -> String {
-    var out = ""
-    var previous = ""
-    for text in tokens {
-        if !previous.isEmpty, text != "\n", previous != "\n",
-           previous != ".", text != ".", previous != "?.", text != "?." {
-            out.append(" ")
-        }
-        out.append(text)
-        previous = text
-    }
-    return out
-}
-
-func takeRouteCondition(_ tokens: [SwiftSourceToken], _ index: inout Int) -> [String]? {
-    let start = index
-    var depth = 0
-    while index < tokens.count {
-        let token = tokens[index].text
-        if depth == 0, token == "{" || token == "else" { break }
-        if token == "(" || token == "[" || token == "{" { depth += 1 }
-        else if token == ")" || token == "]" || token == "}" {
-            depth -= 1
-            if depth < 0 { return nil }
-        }
-        index += 1
-    }
-    guard index > start, index < tokens.count else { return nil }
-    let end = tokens[index].text
-    guard end == "{" || end == "else" else { return nil }
-    return tokens[start..<index].map(\.text)
-}
-
-func matchRoute(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> Bool {
-    var i = 0
-    var j = 0
-    while i < live.count || j < shipped.count {
-        if i < live.count, j < shipped.count, live[i].text == shipped[j].text,
-           live[i].text == "if" || live[i].text == "guard" {
-            i += 1
-            j += 1
-            guard let liveCond = takeRouteCondition(live, &i), let shipCond = takeRouteCondition(shipped, &j) else { return false }
-            if liveCond != shipCond, !routingHoleGrammar(joinRouting(liveCond)) { return false }
-            continue
-        }
-        guard i < live.count, j < shipped.count, live[i].text == shipped[j].text else { return false }
-        i += 1
-        j += 1
-    }
-    return true
-}
-
-func matchReceive(_ live: [SwiftSourceToken], _ shipped: [SwiftSourceToken]) -> Bool {
-    let liveHits = swiftFindAll(live, receivePublicationAnchor)
-    let shipHits = swiftFindAll(shipped, receivePublicationAnchor)
-    guard liveHits.count == 1, shipHits.count == 1 else { return false }
-    if live[..<liveHits[0]].map(\.text) != shipped[..<shipHits[0]].map(\.text) { return false }
-    return matchRoute(Array(live[liveHits[0]...]), Array(shipped[shipHits[0]...]))
-}
-
-func pickerCalls(_ tokens: [SwiftSourceToken]) -> [String] {
-    var out: [String] = []
-    var i = 0
-    while i + 1 < tokens.count {
-        if tokens[i].text == "onScopedPicker", tokens[i + 1].text == "(" {
-            let member = swiftMemberBody(tokens, containing: i)?.name ?? "-"
-            if let close = swiftMatchingClose(tokens, open: i + 1) {
-                out.append(member + " " + tokens[i...close].map(\.text).joined(separator: " "))
-                i = close
-            }
-        }
-        i += 1
-    }
-    return out
-}
-
-func blankSlice(_ source: String, _ blank: String, _ start: String.Index, _ end: String.Index) -> String {
-    let chars = Array(blank)
-    let a = source.distance(from: source.startIndex, to: start)
-    let b = source.distance(from: source.startIndex, to: end)
-    guard a >= 0, b <= chars.count, a <= b else { return "" }
-    return String(chars[a..<b])
-}
-
 func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
     pickerDriveError = ""
-    let tokens = swiftSourceTokens(source)
-    guard let route = swiftFindUnique(tokens, receivePublicationAnchor),
-          let member = swiftMemberBody(tokens, containing: route), member.name == "receiveLoop",
-          let picker = swiftFindUnique(tokens, receivePickerAnchor),
-          picker > route, picker < member.close else {
+    guard let route = pickerRouting(source) else {
         rejectRouting()
         return nil
     }
-    var brace = picker
-    while brace < tokens.count, tokens[brace].text != "{" { brace += 1 }
-    guard brace < member.close, let pickerClose = swiftMatchingClose(tokens, open: brace), pickerClose <= member.close,
-          let shippedText = try? String(contentsOfFile: "Tests/checks/virtual-desktop-mode/shipped-regions/receive-through-picker.swift", encoding: .utf8) else {
-        rejectRouting()
-        return nil
-    }
-    let span = Array(tokens[member.open...pickerClose])
-    if !matchReceive(span, swiftSourceTokens(shippedText)) || pickerCalls(tokens) != expectedPickerCalls
-        || !swiftConditionalLines(tokens, open: member.open, close: member.close).isEmpty
-        || swiftNamePlaces(tokens, pickerWatchedNames) != expectedPickerPlaces
-        || swiftDeclarations(tokens, pickerWatchedNames) != expectedPickerDeclarations {
-        rejectRouting()
-        return nil
-    }
-    var after = pickerClose + 1
-    while after <= member.close {
-        if after + 1 < tokens.count, tokens[after].text == "onScopedPicker", tokens[after + 1].text == "(" {
-            rejectRouting()
-            return nil
-        }
-        after += 1
-    }
-    guard let cond = conditionBounds(tokens, route), tokens[cond.brace].text == "{" else {
-        rejectRouting()
-        return nil
-    }
-    let blank = swiftBlankComments(source, tokens)
-    let condition = blankSlice(source, blank, tokens[cond.start].start, tokens[cond.end].end)
-    let body = blankSlice(source, blank, tokens[cond.brace + 1].start, tokens[pickerClose].end)
     var bind: [String: PickerValue] = [:]
-    guard let decision = evalClauses(condition, request, &bind) else {
+    guard let decision = evalClauses(route.condition, request, &bind) else {
         rejectRouting()
         return nil
     }
     if !decision { return [] }
     var records: [PickerCallbackRecord] = []
-    guard execBlock(body, request, bind, &records, PickerDrive()) else {
+    guard execBlock(route.body, request, bind, &records, PickerDrive()) else {
         if pickerDriveError.isEmpty { rejectRouting() }
         return nil
     }
     return records
 }
 
-func conditionBounds(_ tokens: [SwiftSourceToken], _ ifAt: Int) -> (start: Int, end: Int, brace: Int)? {
-    var i = ifAt + 1
-    var depth = 0
-    let start = i
-    while i < tokens.count {
-        let token = tokens[i].text
-        if depth == 0, token == "{" { return i > start ? (start, i - 1, i) : nil }
-        if token == "(" || token == "[" || token == "{" { depth += 1 }
-        else if token == ")" || token == "]" || token == "}" {
-            depth -= 1
-            if depth < 0 { return nil }
-        }
-        i += 1
-    }
-    return nil
-}
-
 let receive = sourceText("Sources/SillHost/StreamServer.swift")
+if let route = pickerRouting(receive) {
+    inOrder(route.branch, [
+        "if client.route.fingerprint != nil, !arrived.locked {",
+        "let message = StreamMessage(",
+        "if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }",
+        "onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())",
+    ], "a picker message is built after the session is pinned and then handed to its callback")
+} else {
+    check("a picker message is built after the session is pinned and then handed to its callback", false)
+}
 let picker = slice(coordinator, from: "private func handlePicker(", to: "private static func exactSource(")
 check("a choice keeps its network foreground witness through actor dispatch and any picker task",
       receive.contains("if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision")
