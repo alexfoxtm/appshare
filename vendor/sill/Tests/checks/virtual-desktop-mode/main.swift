@@ -1247,9 +1247,22 @@ func recordCallback(_ expr: Expr, _ request: PickerRequest, _ bind: [String: Pic
     return true
 }
 
-func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+final class PickerDrive {
+    var returned = false
+}
+
+func isPickerReturn(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed == "return" || trimmed.hasPrefix("return ") || trimmed.hasPrefix("return\t")
+}
+
+func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return true }
+    if isPickerReturn(trimmed) {
+        drive.returned = true
+        return true
+    }
     if trimmed.hasPrefix("let ") {
         guard let held = evalClauses(trimmed, request, &bind) else { return false }
         if !held { pickerDriveError = "let failed \(trimmed)"; return false }
@@ -1262,22 +1275,24 @@ func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [Stri
     return true
 }
 
-func execBlock(_ text: String, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+func execBlock(_ text: String, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
     let scan = BlockScan(text)
     var local = bind
     while true {
         scan.skip()
-        if scan.i >= scan.chars.count { return true }
+        if scan.i >= scan.chars.count || drive.returned { return true }
         if scan.starts("if ") || scan.starts("if(") {
-            if !execIf(scan, request, &local, &records) { return false }
+            if !execIf(scan, request, &local, &records, drive) { return false }
+            if drive.returned { return true }
             continue
         }
         let stmt = readStatement(scan)
-        if !execStatement(stmt, request, &local, &records) { return false }
+        if !execStatement(stmt, request, &local, &records, drive) { return false }
+        if drive.returned { return true }
     }
 }
 
-func execIf(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord]) -> Bool {
+func execIf(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
     scan.skip()
     guard scan.eat("if") else { pickerDriveError = "expected if"; return false }
     scan.skip()
@@ -1287,18 +1302,18 @@ func execIf(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: 
     let decision = evalClauses(condition, request, &takenBind)
     guard let decision else { return false }
     if decision {
-        if !execBlock(body, request, takenBind, &records) { return false }
+        if !execBlock(body, request, takenBind, &records, drive) { return false }
     }
     scan.skip()
     if scan.eat("else") {
         scan.skip()
         if scan.starts("if ") || scan.starts("if(") {
             if decision { return skipIf(scan) }
-            return execIf(scan, request, &bind, &records)
+            return execIf(scan, request, &bind, &records, drive)
         }
         guard let elseBody = readBalanced(scan, open: "{", close: "}") else { pickerDriveError = "else body"; return false }
         if !decision {
-            if !execBlock(elseBody, request, bind, &records) { return false }
+            if !execBlock(elseBody, request, bind, &records, drive) { return false }
         }
     }
     return true
@@ -1374,7 +1389,7 @@ func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCal
         return nil
     }
     var records: [PickerCallbackRecord] = []
-    guard execBlock(body, request, [:], &records) else { return nil }
+    guard execBlock(body, request, [:], &records, PickerDrive()) else { return nil }
     return records
 }
 
