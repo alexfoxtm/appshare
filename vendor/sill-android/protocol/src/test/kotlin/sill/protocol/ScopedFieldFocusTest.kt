@@ -9,6 +9,13 @@ import kotlin.test.assertTrue
 class ScopedFieldFocusTest {
     private val scope = "00000000-0000-0000-0000-000000000001"
 
+    @Test fun helloCarriesMirrorFieldFocusOnlyWithScopedFieldFocus() {
+        val asked = Payloads.hello("1", "1", "Tablet", scopedWindowSwitch = true, scopedFieldFocus = true)
+        assertEquals(1, asked["mirrorFieldFocus"])
+        assertFalse(Payloads.hello("1", "1", "Tablet", scopedWindowSwitch = true).containsKey("mirrorFieldFocus"))
+        assertFalse(Payloads.hello("1", "1", "Tablet", scopedFieldFocus = true).containsKey("mirrorFieldFocus"))
+    }
+
     @Test fun negotiatedFocusBindsEditingToTheListedWindowAndSequence() {
         val list = WindowList.parse("""{"scopedWindow":true,"active":{"window":{"_0":42}},
             "scopedWindowSwitch":"$scope","scopedFieldFocus":2}""".toByteArray())!!
@@ -43,5 +50,119 @@ class ScopedFieldFocusTest {
         assertNull(manual.encodeInput(Input.key(0x2a, true, Modifiers.COMMAND), manual = true))
         assertNull(hint.copy(state = ScopedFieldFocus.State.TEXT).encodeInput(Input.key(0x2a, true, Modifiers.CONTROL)))
         assertNull(ScopedFieldFocus.parse("""{"scope":"$scope","seq":0,"state":"none"}""".toByteArray()))
+    }
+
+    @Test fun mirrorControlScopeIsTheGrantOnAMirrorDesktopAndNullForAWindowShare() {
+        val mirror = mirrorList(control)
+        assertEquals(control, ScopedFieldFocus.mirrorControlScope(mirror))
+        assertNull(ScopedFieldFocus.scope(mirror))
+        assertEquals(control, ScopedFieldFocus.mirrorControlScope(mirrorList(control, paused = true)))
+        assertNull(ScopedFieldFocus.mirrorControlScope(windowShare(scope)))
+        assertEquals(scope, ScopedFieldFocus.scope(windowShare(scope)))
+        assertNull(ScopedFieldFocus.mirrorControlScope(mirrorList(null)))
+        assertNull(ScopedFieldFocus.mirrorControlScope(mirrorList(null, canControl = false)))
+    }
+
+    @Test fun mirrorKeyboardOpensForTextAndClosesOnlyAnAutomaticKeyboard() {
+        val text = ScopedFieldFocus.State.TEXT
+        val none = ScopedFieldFocus.State.NONE
+        val secure = ScopedFieldFocus.State.SECURE
+        assertEquals(MirrorKeyboardChange(true, false, true), ScopedFieldFocus.mirrorKeyboard(text, true, false, false))
+        assertEquals(MirrorKeyboardChange(false, false, true), ScopedFieldFocus.mirrorKeyboard(text, true, true, true))
+        assertEquals(MirrorKeyboardChange(false, false, false), ScopedFieldFocus.mirrorKeyboard(none, true, true, false))
+        assertEquals(MirrorKeyboardChange(false, true, false), ScopedFieldFocus.mirrorKeyboard(none, true, true, true))
+        assertEquals(MirrorKeyboardChange(false, false, false), ScopedFieldFocus.mirrorKeyboard(text, false, false, false))
+        assertEquals(MirrorKeyboardChange(false, false, true), ScopedFieldFocus.mirrorKeyboard(text, false, true, true))
+        assertEquals(MirrorKeyboardChange(false, true, false), ScopedFieldFocus.mirrorKeyboard(secure, true, true, true))
+        assertEquals(MirrorKeyboardChange(false, false, false), ScopedFieldFocus.mirrorKeyboard(secure, true, false, false))
+        assertEquals(MirrorKeyboardChange(true, false, true), ScopedFieldFocus.mirrorKeyboard(text, true, false, false))
+    }
+
+    @Test fun mirrorFieldFocusFollowsTheControlScopeAndRejectsAStaleOrForeignHint() {
+        FocusFixture().use { fixture ->
+            fixture.list(mirrorList(control))
+            fixture.focus(control, 2, "text")
+            fixture.list(mirrorList(control))
+            fixture.focus(control, 2, "text")
+            fixture.focus(control, 1, "text")
+            fixture.focus(control, 3, "text")
+            assertEquals(listOf(2L, 3L), fixture.hints.map { it.seq })
+            assertEquals(control, fixture.session.scopedFieldFocusForPicture()?.scope)
+            fixture.list(mirrorList(otherControl))
+            fixture.focus(control, 4, "text")
+            fixture.focus(otherControl, 1, "text")
+            assertEquals(listOf(2L, 3L, 1L), fixture.hints.map { it.seq })
+            assertEquals(otherControl, fixture.hints.last().scope)
+            fixture.list(mirrorList(null))
+            assertNull(fixture.session.scopedFieldFocusForPicture())
+            fixture.focus(control, 5, "text")
+            fixture.list(mirrorList(null, canControl = false))
+            fixture.focus(control, 6, "text")
+            assertEquals(3, fixture.hints.size)
+        }
+        FocusFixture().use { fixture ->
+            fixture.list(mirrorList(control))
+            fixture.focus(control, 1, "text")
+            fixture.focus(control, 2, "none")
+            fixture.list(windowShare(scope))
+            assertNull(fixture.session.scopedFieldFocusForPicture())
+            fixture.focus(control, 3, "text")
+            fixture.keyframe()
+            fixture.focus(scope, 1, "text")
+            assertEquals(listOf(control, control, scope), fixture.hints.map { it.scope })
+            assertEquals(listOf(ScopedFieldFocus.State.TEXT, ScopedFieldFocus.State.NONE, ScopedFieldFocus.State.TEXT),
+                fixture.hints.map { it.state })
+            assertEquals(scope, fixture.session.scopedFieldFocusForPicture()?.scope)
+        }
+    }
+
+    private val control = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    private val otherControl = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    private val display = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    private val generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+    private fun mirrorList(controlScope: String?, canControl: Boolean = true, paused: Boolean = false): WindowList {
+        val grant = controlScope?.let { ",\"controlScope\":\"$it\"" } ?: ""
+        val pause = if (paused) ",\"inputPaused\":true" else ""
+        return WindowList.parse("""
+            {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
+            "viewerModes":{"generation":"$generation","offered":["mirror","windows"],"active":"mirror",
+            "mirror":{"displays":[{"id":"$display","name":"Main"}],"display":"$display","canControl":$canControl$grant$pause}}}
+        """.trimIndent().toByteArray())!!
+    }
+
+    private fun windowShare(token: String) = WindowList.parse("""
+        {"windows":[],"active":{"window":{"_0":42}},"launchID":"fixture","scopedWindow":true,
+        "scopedWindowSwitch":"$token","scopedFieldFocus":2}
+    """.trimIndent().toByteArray())!!
+
+    private class FocusFixture : AutoCloseable {
+        val hints = mutableListOf<ScopedFieldFocus>()
+        val session = Session(Target("fixture.local", 1, ByteArray(32)), DeviceIdentity.generate(),
+            "Fixture", "1", "1", object : SessionListener {
+                override fun onScopedFieldFocus(hint: ScopedFieldFocus) { hints.add(hint) }
+            }).apply { autoDesktop = false }
+        private val onList = Session::class.java.getDeclaredMethod("onWindowList", WindowList::class.java)
+            .apply { isAccessible = true }
+        private val handle = Session::class.java.getDeclaredMethod("handle", Message::class.java)
+            .apply { isAccessible = true }
+
+        init {
+            Session::class.java.getDeclaredField("supportsViewerModes").apply { isAccessible = true }
+                .setBoolean(session, true)
+        }
+
+        fun list(windows: WindowList) { onList.invoke(session, windows) }
+
+        fun focus(token: String, seq: Long, state: String) {
+            handle.invoke(session, Message(Kind.SCOPED_FIELD_FOCUS, Wire.now(), false,
+                """{"scope":"$token","seq":$seq,"state":"$state"}""".toByteArray()))
+        }
+
+        fun keyframe() {
+            handle.invoke(session, Message(Kind.FRAME, Wire.now(), true, byteArrayOf(1)))
+        }
+
+        override fun close() = session.close()
     }
 }

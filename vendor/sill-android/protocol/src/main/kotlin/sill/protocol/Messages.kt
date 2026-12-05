@@ -370,7 +370,10 @@ object Payloads {
                 put("macTerminalPersistence", MacTerminal.PERSISTENCE_GENERATION)
             }
             if (virtualDesktop) put("virtualDesktop", 1)
-            if (scopedWindowSwitch && scopedFieldFocus) put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
+            if (scopedWindowSwitch && scopedFieldFocus) {
+                put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
+                put("mirrorFieldFocus", 1)
+            }
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
             if (inlineLiteralInput) put("inlineLiteralInput", InlineField.LITERAL_INPUT_GENERATION)

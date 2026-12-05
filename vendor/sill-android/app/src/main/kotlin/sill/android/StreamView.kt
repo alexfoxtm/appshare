@@ -270,6 +270,8 @@ class StreamView(
     private var mirrorRequestedDisplay: String? = null
     private var mirrorInput: TerminalInput? = null
     private var mirrorKeyboardOnFocus = false
+    /** True only while the keyboard was opened by a Mirror text-field hint, not the toolbar button. */
+    private var mirrorKeyboardFromHint = false
     private var mirrorDisplayPicker: AlertDialog? = null
     private val mirrorKeys = HorizontalScrollView(context)
     private val mirrorModifiers = mutableMapOf<Long, Button>()
@@ -1798,7 +1800,10 @@ class StreamView(
     }
 
     fun onScopedFieldFocus(hint: ScopedFieldFocus) {
-        if (viewerMirrorMode) return
+        if (viewerMirrorMode) {
+            presentMirrorFieldFocus(hint)
+            return
+        }
         if (!hint.follows(focusedKeyboard.hint, ScopedFieldFocus.scope(hostList))) return
         focusedKeyboard.observe(hint)
         if (hint.state == ScopedFieldFocus.State.SECURE) clearInlineField()
@@ -1807,6 +1812,13 @@ class StreamView(
         syncScopedKeyboard()
         updateAppBar()
         requestLayout()
+    }
+
+    private fun presentMirrorFieldFocus(hint: ScopedFieldFocus) {
+        val controlOn = canSendMirrorInput() && mirrorControls?.controlScope == hint.scope
+        val change = ScopedFieldFocus.mirrorKeyboard(hint.state, controlOn, mirrorInput != null, mirrorKeyboardFromHint)
+        if (change.close) dismissMirrorKeyboard() else if (change.open) openMirrorKeyboard()
+        mirrorKeyboardFromHint = if (change.open) mirrorInput != null else change.automatic
     }
 
     private fun canOpenScopedKeyboard(): Boolean = !viewerMirrorMode && macTerminalPane == null && !waiting && !signInOpen &&
@@ -1953,6 +1965,7 @@ class StreamView(
     }
 
     fun dismissMirrorKeyboard(hide: Boolean = true): Boolean {
+        mirrorKeyboardFromHint = false
         val pending = mirrorKeyboardOnFocus
         mirrorKeyboardOnFocus = false
         val input = mirrorInput ?: return pending

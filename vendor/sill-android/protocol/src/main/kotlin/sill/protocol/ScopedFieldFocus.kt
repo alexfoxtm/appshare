@@ -1,5 +1,7 @@
 package sill.protocol
 
+data class MirrorKeyboardChange(val open: Boolean, val close: Boolean, val automatic: Boolean)
+
 data class ScopedFieldFocus(val scope: String, val seq: Long, val state: State, val frame: Frame? = null) {
     enum class State { NONE, TEXT, SECURE }
     data class Frame(val x: Double, val y: Double, val width: Double, val height: Double) {
@@ -22,6 +24,24 @@ data class ScopedFieldFocus(val scope: String, val seq: Long, val state: State, 
         fun scope(list: WindowList?): String? = list?.scopedWindowSwitch?.takeIf {
             list.scopedFieldFocus == GENERATION && list.scopedWindow == true &&
                 list.locked != true && list.active is Source.Window && ScopedField.validToken(it)
+        }
+
+        /** Kind 207 for Full Screen Mirror. [scope] stays null for that list. */
+        fun mirrorControlScope(list: WindowList?): String? {
+            if (list?.scopedWindow != true || list.locked == true || list.active !is Source.Desktop) return null
+            val mirror = list.viewerModes?.takeIf { it.active == "mirror" }?.mirror?.takeIf { it.canControl } ?: return null
+            return mirror.controlScope?.takeIf(ScopedField::validToken)
+        }
+
+        /**
+         * Whether a Mirror field hint should show the viewer's own keyboard.
+         * Only text opens it. A `none` or secure hint closes it only when this hint opened it,
+         * so a keyboard the person opened from the toolbar stays up. Control off does not open it.
+         */
+        fun mirrorKeyboard(state: State, controlOn: Boolean, keyboardOpen: Boolean, automatic: Boolean): MirrorKeyboardChange {
+            if (state != State.TEXT) return MirrorKeyboardChange(open = false, close = automatic, automatic = false)
+            if (!controlOn || keyboardOpen) return MirrorKeyboardChange(open = false, close = false, automatic = automatic)
+            return MirrorKeyboardChange(open = true, close = false, automatic = true)
         }
 
         fun parse(payload: ByteArray): ScopedFieldFocus? {

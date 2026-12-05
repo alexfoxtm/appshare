@@ -142,8 +142,11 @@ class Session(
     @Volatile private var backgroundPaused = false
     @Volatile private var scopedFieldFocus: ScopedFieldFocus? = null
 
-    fun scopedFieldFocusForPicture(): ScopedFieldFocus? = scopedFieldFocus?.takeIf {
-        ScopedFieldFocus.scope(windowList) == it.scope && pictureInputCurrent(it.scope)
+    fun scopedFieldFocusForPicture(): ScopedFieldFocus? {
+        val hint = scopedFieldFocus ?: return null
+        val windowScope = ScopedFieldFocus.scope(windowList)
+        if (windowScope != null) return hint.takeIf { windowScope == it.scope && pictureInputCurrent(it.scope) }
+        return hint.takeIf { ScopedFieldFocus.mirrorControlScope(windowList) == it.scope }
     }
     @Volatile private var goodbye: Goodbye? = null
     @Volatile private var connectedAt = 0L
@@ -1335,9 +1338,13 @@ class Session(
             Kind.INLINE_FIELD_EDIT -> InlineField.parseAck(m.payload)?.let(listener::onInlineFieldEdit)
             Kind.SCOPED_FIELD_FOCUS -> {
                 val hint = ScopedFieldFocus.parse(m.payload)
-                if (paired && hint != null && hint.follows(scopedFieldFocus, ScopedFieldFocus.scope(windowList))) {
+                val windowScope = ScopedFieldFocus.scope(windowList)
+                val expected = windowScope ?: ScopedFieldFocus.mirrorControlScope(windowList)
+                if (paired && hint != null && hint.follows(scopedFieldFocus, expected)) {
                     scopedFieldFocus = hint
-                    if (pictureInputCurrent(hint.scope)) listener.onScopedFieldFocus(hint)
+                    if (windowScope != null) {
+                        if (pictureInputCurrent(hint.scope)) listener.onScopedFieldFocus(hint)
+                    } else listener.onScopedFieldFocus(hint)
                 }
             }
             Kind.SCREEN_SIGN_IN -> {
@@ -1375,8 +1382,14 @@ class Session(
         }
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) ++terminalExtrasEpoch
         val scopeChanged = previous?.scopedWindowSwitch != list.scopedWindowSwitch
+        val windowFocus = ScopedFieldFocus.scope(list)
+        val mirrorFocus = ScopedFieldFocus.mirrorControlScope(list)
+        val storedFocus = scopedFieldFocus
         if (scopeChanged || previous?.active != list.active || previous.launchID != list.launchID ||
-            ScopedFieldFocus.scope(list) == null) scopedFieldFocus = null
+            (windowFocus == null && mirrorFocus == null) ||
+            (storedFocus != null && storedFocus.scope != windowFocus && storedFocus.scope != mirrorFocus)) {
+            scopedFieldFocus = null
+        }
         if (scopeChanged) scopedPictureScope = null
         synchronized(viewerModeLock) {
             synchronized(macTerminalLock) {
