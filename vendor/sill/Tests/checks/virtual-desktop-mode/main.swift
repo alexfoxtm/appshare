@@ -1591,9 +1591,235 @@ func pickerRouting(_ source: String) -> (condition: String, body: String)? {
     return (String(clean[condStart..<openPub]), String(clean[start..<branchEnd]))
 }
 
+struct SrcTok {
+    var text: String
+    var lower: String.Index
+    var upper: String.Index
+}
+
+func srcTokens(_ text: String) -> [SrcTok] {
+    var out: [SrcTok] = []
+    var i = text.startIndex
+    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
+    func emit(_ end: String.Index) {
+        out.append(SrcTok(text: String(text[i..<end]), lower: i, upper: end))
+        i = end
+    }
+    let operators = ["===", "...", "..<", ">>=", "<<=", "??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "?."]
+    while i < text.endIndex {
+        let c = text[i]
+        if c == "\n" { emit(text.index(after: i)); continue }
+        if c == "\r" || c == " " || c == "\t" { i = text.index(after: i); continue }
+        if c == "/" {
+            let next = text.index(after: i)
+            if next < text.endIndex, text[next] == "/" {
+                i = next
+                while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
+                continue
+            }
+            if next < text.endIndex, text[next] == "*" {
+                i = text.index(after: next)
+                while i < text.endIndex {
+                    let after = text.index(after: i)
+                    if text[i] == "*", after < text.endIndex, text[after] == "/" {
+                        i = text.index(after: after)
+                        break
+                    }
+                    i = text.index(after: i)
+                }
+                continue
+            }
+        }
+        if c == "\"" {
+            var j = text.index(after: i)
+            while j < text.endIndex {
+                if text[j] == "\\" {
+                    j = text.index(after: j)
+                    if j < text.endIndex { j = text.index(after: j) }
+                    continue
+                }
+                if text[j] == "\"" { j = text.index(after: j); break }
+                j = text.index(after: j)
+            }
+            emit(j)
+            continue
+        }
+        if c == "#" {
+            var j = text.index(after: i)
+            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
+            emit(j)
+            continue
+        }
+        var matched = false
+        for op in operators {
+            guard let end = text.index(i, offsetBy: op.count, limitedBy: text.endIndex), text[i..<end] == op else { continue }
+            emit(end)
+            matched = true
+            break
+        }
+        if matched { continue }
+        if ident(c) {
+            var j = text.index(after: i)
+            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
+            emit(j)
+            continue
+        }
+        emit(text.index(after: i))
+    }
+    return out
+}
+
+
+let shippedPickerCondition = "let publication = self.scopedPublication,\n                   header.kind != .ping, header.kind != .clientStats, header.kind != .hello,\n                   header.kind != .pairingWanted "
+let shippedPickerBody = "\n                    let id = ObjectIdentifier(c)\n                    if header.kind == .selectSource {\n                        if !arrived.locked, client.route.fingerprint != nil, let grant = publication.grant,\n                           grant.recipient == id, payload.count <= 512 {\n                            self.onScopedGrantMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,\n                                                          isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival, grant.generation)\n                        }\n                    } else if header.kind == .windowPicker || header.kind == .viewport {\n                        // AppShare's device-side pick, and a device's usable area for the shared window's fit\n                        // (`Viewport.fitSharedWindow`, waiting or active): only a pinned session, never while\n                        // locked; the coordinator checks pairing, the advertisement and the Mac's consent.\n                        if client.route.fingerprint != nil, !arrived.locked {\n                            let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,\n                                                        isKeyframe: header.isKeyframe, payload: payload)\n                            if header.kind == .windowPicker || client.viewerModes != nil, let onScopedPicker = self.onScopedPicker {\n                                if let modes = client.viewerModes {\n                                    if let foreground = client.pickerForeground(), let selected = modes.selected, selected.lockRevision == lockAtArrival.revision {\n                                        let permitted = header.kind == .viewport ? modes.activeMode == .windows :\n                                            WindowPickerMessage.parse(payload).map { modes.permitsPicker($0.action, under: selected) } == true\n                                        if permitted { onScopedPicker(message, c, lockAtArrival, selected, foreground) }\n                                    }\n                                } else {\n                                    onScopedPicker(message, c, lockAtArrival, nil, client.pickerForeground())\n                                }\n                            } else {\n                                self.onMessage?(message, c, lockAtArrival)\n                            }\n                        }\n                    }"
+
+// The routing region is compared token by token with the shipped region. A newline is a
+// token, and comments are dropped. The only holes are routing conditions. A condition that
+// is not the shipped condition must use names, `let`, `!`, `&&`, `||`, `==`, `!=`, `=`,
+// `.`, commas, and parentheses, and a call is accepted only when the evaluator models that
+// call with no arguments. Anything else — another statement, a changed argument, a second
+// callback, a capture, or `#if` — fails closed. A hole that the grammar accepts is still
+// evaluated, so a modeled condition that skips a pick fails the callback check.
+
+final class TokWalk {
+    let source: String
+    let toks: [SrcTok]
+    var i = 0
+    init(_ source: String) {
+        self.source = source
+        self.toks = srcTokens(source)
+    }
+    func peek() -> String? { i < toks.count ? toks[i].text : nil }
+    func pop() { if i < toks.count { i += 1 } }
+    var done: Bool { i >= toks.count }
+}
+
+func takeCondition(_ walk: TokWalk, _ terminator: String) -> String? {
+    let start = walk.i
+    var depth = 0
+    while walk.i < walk.toks.count {
+        let token = walk.toks[walk.i].text
+        if depth == 0, token == terminator { break }
+        if token == "(" || token == "[" || token == "{" { depth += 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            depth -= 1
+            if depth < 0 { return nil }
+        }
+        walk.i += 1
+    }
+    guard walk.i > start, walk.i < walk.toks.count, walk.toks[walk.i].text == terminator else { return nil }
+    return String(walk.source[walk.toks[start].lower..<walk.toks[walk.i - 1].upper])
+}
+
+func routingTokenAllowed(_ text: String) -> Bool {
+    if text == "\n" { return true }
+    switch text {
+    case "!", "&&", "||", "==", "!=", "=", "(", ")", ",", ".": return true
+    default: break
+    }
+    if text.hasPrefix("#") { return false }
+    guard let first = text.first, first.isLetter || first == "_" || first == "$" else { return false }
+    if text.allSatisfy(\.isNumber) { return false }
+    return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
+}
+
+func modeledCallName(_ name: String) -> Bool {
+    switch name {
+    case "client.pickerForeground", "WindowPickerMessage.parse", "modes.permitsPicker",
+         "StreamMessage", "onScopedPicker", "ObjectIdentifier":
+        return true
+    default:
+        return false
+    }
+}
+
+func callsModeled(_ expr: Expr) -> Bool {
+    switch expr {
+    case .id:
+        return true
+    case .call(let name, let args):
+        return modeledCallName(name) && args.isEmpty
+    case .unaryNot(let inner):
+        return callsModeled(inner)
+    case .binary(_, let left, let right):
+        return callsModeled(left) && callsModeled(right)
+    case .ternary, .optionalCall, .map:
+        return false
+    }
+}
+
+func routingHoleGrammar(_ text: String) -> Bool {
+    guard srcTokens(text).allSatisfy({ routingTokenAllowed($0.text) }) else { return false }
+    for clause in splitClauses(text) {
+        let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return false }
+        let exprText: String
+        if isLetBinding(trimmed) {
+            let rest = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+            guard let eq = rest.firstIndex(of: "=") else { return false }
+            let name = rest[..<eq].trimmingCharacters(in: .whitespaces)
+            if name.isEmpty || name.contains(where: { $0.isWhitespace }) { return false }
+            exprText = rest[rest.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            exprText = trimmed
+        }
+        guard let expr = parseExpression(exprText), callsModeled(expr) else { return false }
+    }
+    return true
+}
+
+func routingConditionAllowed(_ live: String, _ shipped: String) -> Bool {
+    if srcTokens(live).map(\.text) == srcTokens(shipped).map(\.text) { return true }
+    return routingHoleGrammar(live)
+}
+
+func matchIf(_ live: TokWalk, _ shipped: TokWalk) -> Bool {
+    guard live.peek() == "if", shipped.peek() == "if" else { return false }
+    live.pop(); shipped.pop()
+    guard let liveCond = takeCondition(live, "{"), let shipCond = takeCondition(shipped, "{") else { return false }
+    guard routingConditionAllowed(liveCond, shipCond) else { return false }
+    guard live.peek() == "{", shipped.peek() == "{" else { return false }
+    live.pop(); shipped.pop()
+    guard matchStatements(live, shipped) else { return false }
+    guard live.peek() == "}", shipped.peek() == "}" else { return false }
+    live.pop(); shipped.pop()
+    return true
+}
+
+func matchStatements(_ live: TokWalk, _ shipped: TokWalk) -> Bool {
+    while true {
+        if live.done && shipped.done { return true }
+        let left = live.peek()
+        let right = shipped.peek()
+        if left == "}" && right == "}" { return true }
+        guard let left, let right else { return false }
+        if left == "{" && right == "{" {
+            live.pop(); shipped.pop()
+            guard matchStatements(live, shipped) else { return false }
+            guard live.peek() == "}", shipped.peek() == "}" else { return false }
+            live.pop(); shipped.pop()
+            continue
+        }
+        if left == "if" && right == "if" {
+            guard matchIf(live, shipped) else { return false }
+            continue
+        }
+        if left != right { return false }
+        live.pop(); shipped.pop()
+    }
+}
+
+func routingRegionMatches(_ condition: String, _ body: String) -> Bool {
+    guard routingConditionAllowed(condition, shippedPickerCondition) else { return false }
+    return matchStatements(TokWalk(body), TokWalk(shippedPickerBody))
+}
 func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
     pickerDriveError = ""
     guard let routing = pickerRouting(source) else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return nil
+    }
+    if !routingRegionMatches(routing.condition, routing.body) {
         pickerDriveError = "unrecognized control flow in receive routing; update the check"
         return nil
     }
