@@ -197,7 +197,8 @@ let notesWithHelper = RunningApps.sources(
     ],
     ownPID: ownPID)
 let notesArranged = WindowPickerCatalog.arrange(notesWithHelper)
-check(notesArranged.count == 2 && notesArranged.allSatisfy { $0.app == "Notes" },
+check(notesArranged.count == 2 && notesArranged.allSatisfy { $0.app == "Notes" }
+      && !notesArranged.contains { $0.app.contains("(2)") },
       "a positive-pid app and its folded helper stay one row")
 if let foldedChoice = notesArranged.first(where: { $0.ownerBundleID != nil }) {
     check(WindowPickerBroker.iconKey(for: foldedChoice) == .bundle("com.apple.notes")

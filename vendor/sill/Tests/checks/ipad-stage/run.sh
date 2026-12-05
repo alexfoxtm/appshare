@@ -25,7 +25,7 @@ for drop in "${inputs[@]}"; do
     rest=(); for i in "${inputs[@]}"; do [ "$i" = "$drop" ] || rest+=("$i"); done
     check "dropping $drop from the inputs is noticed" fails python3 "$here/coverage.py" "$repo_root" "${rest[@]}" >/dev/null
 done
-check "the script is one of its own inputs" grep -Fxq scripts/stage-ipad-app.sh <<< "$(printf '%s\n' "${inputs[@]}")"
+check "the script is one of its own inputs" grep -qx '    scripts/stage-ipad-app.sh' "$repo_root/scripts/stage-ipad-app.sh"
 
 t="$(mktemp -d "${TMPDIR:-/tmp}/ipad-stage-check.XXXXXX")"
 trap 'rm -rf "$t"' EXIT
