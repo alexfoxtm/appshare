@@ -5,7 +5,7 @@
 // asked, a wide, a tall and a square one): what the keyboard takes from the pane, the area the Mac window is
 // fitted to, the rect the picture is drawn in (whole, as large as fits, centred, filling the pane above a
 // docked keyboard), and a touch's way back to the Mac window (centre, corners, edges, the black bars, the
-// zoom), after every re-fit of a show, a change and a hide.
+// zoom); hiding the keyboard returns the whole pane, and a turn with the keyboard up re-fits.
 //   python3 Tests/checks/module.py keyboard-fit . .build/checks/keyboard-fit/check
 import CoreGraphics
 import Foundation
