@@ -8,5 +8,5 @@ if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$roo
 swiftc -O iOSClient/TourPolicy.swift iOSClient/PhonePortraitLayout.swift iOSClient/DuoPosture.swift iOSClient/TouchHold.swift \
   iOSClient/PhoneKeyRow.swift iOSClient/PhoneKeyboardLift.swift iOSClient/FullScreenPolicy.swift \
   iOSClient/HardwareKeyboardPolicy.swift \
-  Sources/StreamProtocol/AppShareSurfaces.swift "$here/../swift-source-tokens.swift" "$here/main.swift" -o "$out/check"
+  Sources/StreamProtocol/AppShareSurfaces.swift "$here/main.swift" -o "$out/check"
 "$out/check"

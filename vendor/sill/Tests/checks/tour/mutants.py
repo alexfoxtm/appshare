@@ -7,7 +7,7 @@ WT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(WT, "iOSClient/TourPolicy.swift")
 LAYOUT = os.path.join(WT, "iOSClient/PhonePortraitLayout.swift")
 # Every file the check compiles but main.swift (run.sh's line).
-SOURCES = [F, LAYOUT, os.path.join(HERE, "..", "swift-source-tokens.swift")] + [os.path.join(WT, p) for p in [
+SOURCES = [F, LAYOUT] + [os.path.join(WT, p) for p in [
     "iOSClient/DuoPosture.swift", "iOSClient/TouchHold.swift", "iOSClient/PhoneKeyRow.swift", "iOSClient/PhoneKeyboardLift.swift",
     "iOSClient/FullScreenPolicy.swift", "iOSClient/HardwareKeyboardPolicy.swift", "Sources/StreamProtocol/AppShareSurfaces.swift"]]
 MUTANTS = [
