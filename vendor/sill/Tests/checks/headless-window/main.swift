@@ -1726,58 +1726,71 @@ func balancedBraceBody(_ source: String, open: String.Index) -> String? {
     return nil
 }
 
-/// `headlessResumeSettled` in this region, and not after a `return` that leaves it.
-func settlesBeforeBranchReturn(_ body: String) -> Bool {
+enum ActivationSettle {
+    case settled
+    case earlyExit
+    case missed
+}
+
+func isExitKeyword(_ source: String, _ i: String.Index) -> Bool {
+    keywordAt(source, i, "return") || keywordAt(source, i, "throw")
+        || keywordAt(source, i, "break") || keywordAt(source, i, "continue")
+}
+
+/// Top-level `headlessResumeSettled` before any exit. A `return`, `throw`, `break`, or `continue`
+/// at any depth, including `return()` and a return nested in `if` or `guard`, leaves first.
+func settlesBeforeBranchReturn(_ body: String) -> ActivationSettle {
     var i = body.startIndex
     var depth = 0
-    var settled = false
     while i < body.endIndex {
         if skipSwiftLiteral(body, &i) { continue }
         let c = body[i]
         if c == "{" { depth += 1 }
         else if c == "}" { if depth > 0 { depth -= 1 } }
-        else if depth == 0, keywordAt(body, i, "headlessResumeSettled") { settled = true }
-        else if depth == 0, keywordAt(body, i, "return") { return settled }
+        else if isExitKeyword(body, i) { return .earlyExit }
+        else if depth == 0, keywordAt(body, i, "headlessResumeSettled") { return .settled }
         i = body.index(after: i)
     }
-    return settled
+    return .missed
 }
 
-func ifSuccessSettles(_ source: String, _ activation: String) -> Bool {
-    guard activation.hasSuffix("{"), let site = source.range(of: activation) else { return false }
+func ifSuccessSettles(_ source: String, _ activation: String) -> ActivationSettle {
+    guard activation.hasSuffix("{"), let site = source.range(of: activation) else { return .missed }
     let open = source.index(before: site.upperBound)
-    guard let body = balancedBraceBody(source, open: open) else { return false }
+    guard let body = balancedBraceBody(source, open: open) else { return .missed }
     return settlesBeforeBranchReturn(body)
 }
 
-func guardSuccessSettles(_ source: String, _ activation: String) -> Bool {
-    guard let site = source.range(of: activation) else { return false }
+func guardSuccessSettles(_ source: String, _ activation: String) -> ActivationSettle {
+    guard let site = source.range(of: activation) else { return .missed }
     var i = site.upperBound
     var depth = 0
-    var settled = false
     while i < source.endIndex {
         if skipSwiftLiteral(source, &i) { continue }
         let c = source[i]
         if c == "{" { depth += 1 }
         else if c == "}" {
-            if depth == 0 { return settled }
+            if depth == 0 { return .missed }
             depth -= 1
+        } else if isExitKeyword(source, i) {
+            return .earlyExit
         } else if depth == 0, keywordAt(source, i, "headlessResumeSettled") {
-            settled = true
-        } else if depth == 0, keywordAt(source, i, "return") {
-            return settled
+            return .settled
         }
         i = source.index(after: i)
     }
-    return settled
+    return .missed
 }
 
 func settlesAfter(_ activation: String, before end: String, _ name: String) {
     let ranged = body(of: coordinator, from: activation, to: end)?.contains("headlessResumeSettled(") == true
-    let branched = activation.hasSuffix("{")
+    let flow = activation.hasSuffix("{")
         ? ifSuccessSettles(coordinator, activation)
         : guardSuccessSettles(coordinator, activation)
-    check(ranged && branched, "\(name) settles that generation after the activation")
+    if flow == .earlyExit {
+        print("unrecognized control flow in \(name); update the check")
+    }
+    check(ranged && flow == .settled, "\(name) settles that generation after the activation")
 }
 settlesAfter("publication.activateCapture(installed, generation: generation) {",
              before: "let turn = HeadlessWindowPolicy.restoreTurn(",
