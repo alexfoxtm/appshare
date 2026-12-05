@@ -9,6 +9,16 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
     checks += 1
     if !ok { failures += 1; print("FAIL (line \(line)): \(what())") }
 }
+func manifestParks(_ manifest: String, original: String, parked: String) -> Bool {
+    func same(_ field: String, _ expected: String) -> Bool {
+        URL(fileURLWithPath: field).resolvingSymlinksInPath().path
+            == URL(fileURLWithPath: expected).resolvingSymlinksInPath().path
+    }
+    return manifest.split(whereSeparator: \.isNewline).contains { line in
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        return fields.count >= 2 && same(fields[0], original) && same(fields[1], parked)
+    }
+}
 
 let env = ProcessInfo.processInfo.environment
 let fm = FileManager.default
@@ -443,7 +453,6 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
     var sawParked = false
     w3.fake.xcodebuild = { a in
         let interrupted = ProfileRenewer.backupPrefix + "CCCCCC"
-        let originalName = o3.lastPathComponent
         for name in w3.backups() where name != interrupted {
             let dir = w3.userData.appendingPathComponent(name)
             guard let manifest = try? String(contentsOf: dir.appendingPathComponent(ProfileRenewer.manifestName), encoding: .utf8) else { continue }
@@ -451,8 +460,7 @@ do {  // An interrupted run's backup is restored first; nothing is ever overwrit
                 .filter { $0.lastPathComponent != ProfileRenewer.manifestName }
             if parked.contains(where: { file in
                 (try? Data(contentsOf: file)) == d3
-                    && manifest.contains(originalName)
-                    && manifest.contains(file.lastPathComponent)
+                    && manifestParks(manifest, original: o3.path, parked: file.path)
             }) {
                 sawParked = !fm.fileExists(atPath: o3.path)
             }
